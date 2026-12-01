@@ -467,11 +467,28 @@ and KOTH internal VLANs that `apply_headscale_policy.sh --apply` verified on the
 jumpbox and in the Headscale policy. The new code reads it on every VLAN
 allocation and every Proxmox group or KOTH deployment; the old code ignores it.
 
+`migrate_koth_flag_submission_index.py` repairs `koth_flag_submissions` where
+`db.create_all()` built its one-accept-per-team index as a plain
+`UNIQUE(flag_id, team_id)`; on such a table a team's second wrong flag guess
+returns 500. **Run it between games.** The repair copies the table
+(`ALGORITHM=COPY, LOCK=SHARED`): reads continue, flag submissions wait until
+the copy ends. Measured on MySQL 8.0: 0.3 s for 2,000 rows, 0.6 s for 20,000,
+2.3 s for 200,000, 17 s for 1,000,000 (a 22-team game produces a few thousand).
+It refuses while a KOTH game is active (exit 2) unless given `--during-game`,
+and does nothing on a table that is already correct. Pre-check, which changes
+nothing and prints the row count and the change it would make:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T -w /app vm-automation \
+  python scripts/migrate_koth_flag_submission_index.py --check
+```
+
 ```bash
 for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
                  migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
                  migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
-                 migrate_add_vm_backend.py migrate_add_protected_vlans.py; do
+                 migrate_add_vm_backend.py migrate_add_protected_vlans.py \
+                 migrate_koth_flag_submission_index.py; do
   docker compose -f docker-compose.prod.yml exec -T -w /app vm-automation \
     python scripts/$migration
 done
@@ -484,7 +501,8 @@ the migration itself, the file is not there yet. Inject it for this one run:
 for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
                  migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
                  migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
-                 migrate_add_vm_backend.py migrate_add_protected_vlans.py; do
+                 migrate_add_vm_backend.py migrate_add_protected_vlans.py \
+                 migrate_koth_flag_submission_index.py; do
   docker cp scripts/$migration proxmox-vm-automation-prod:/tmp/$migration
   docker compose -f docker-compose.prod.yml exec -T vm-automation python /tmp/$migration
   docker compose -f docker-compose.prod.yml exec -T -u root vm-automation rm -f /tmp/$migration
