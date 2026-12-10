@@ -207,6 +207,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   team's second wrong guess returned 500 and its first one blocked that flag
   for the team. The model now declares the generated `accepted_singleton`
   column `migrate_add_koth.py` already created, and the unique index uses it.
+- The production and release stacks ignored the `KOTH_*` settings in `.env`
+  (`KOTH_DEFAULT_SCAN_INTERVAL_SEC` and the other nine `app/config.py`
+  reads): their Compose files never passed them to the portal container. The
+  development stack already read them, because it mounts `.env`. Every
+  Compose file now passes them; unset keeps the code defaults.
 
 ### Upgrade notes
 
