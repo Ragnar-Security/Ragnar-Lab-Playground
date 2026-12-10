@@ -169,6 +169,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   `protected_vlans`, `scripts/record_protected_vlans.py`), and never hands a
   recorded VLAN out as an entry VLAN or a student's internal VLAN.
 
+### Documentation
+
+- README, `docs/README.md`, `docs/DEVELOPMENT.md`, `docs/DEPLOYMENT.md`, `docs/AUTHENTICATION.md`, `docs/KING_OF_THE_HILL.md`, `docs/RELEASING.md` and `TESTING_ALERTS.md` brought in line with the code (backends are `proxmox`, `aws` and `gcp` only; `VPN_MODE`; `VLAN_BANDS` and the recorded layout; KOTH claim modes and protected internal networks; student groups; latest tag versus `main`). The superseded refactoring, authentication-implementation and deployment-groups notes were removed. `PROXMOX_PORT`, `APP_PORT`, `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL` and `ADMIN_STUDENT_NAME` were removed from `.env.example`: no code reads them.
+
 ### Removed
 
 - The image builder (`scripts/image_build/`), added after 1.1.0 and never in a

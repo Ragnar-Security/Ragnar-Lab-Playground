@@ -1184,11 +1184,11 @@ If you encounter issues:
 
 - [DEPLOYMENT.md](DEPLOYMENT.md) - Standard deployment guide
 - [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) - Development setup
-- [USER_AUTH_GUIDE.md](USER_AUTH_GUIDE.md) - Authentication system
+- [AUTHENTICATION.md](AUTHENTICATION.md) - Authentication system
+- [RELEASING.md](RELEASING.md) and [DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md) - Release images
 - [DOCKER.md](DOCKER.md) - Docker configuration details
 - [CLOUD_BACKENDS.md](CLOUD_BACKENDS.md) - AWS and Google Cloud backends: setup, Headscale policy, VLAN isolation, teardown
 
 ---
 
-**Last Updated:** January 28, 2026  
-**Version:** 1.0 (Production Release)
+These docs describe `main`; the release notes in `CHANGELOG.md` say which release contains what.

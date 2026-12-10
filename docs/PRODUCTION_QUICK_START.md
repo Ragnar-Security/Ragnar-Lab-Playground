@@ -178,21 +178,26 @@ SITE_NAME="Lab Playground"     # Default shown
 SITE_BRAND_TAG=                # Optional small label above title
 SITE_ORG=                      # Optional footer organization
 VPN_LOGIN_SERVER=https://vpn.example.edu  # Optional; unset omits --login-server
+VPN_MODE=headscale            # headscale (default), external or none; see README
 ```
 
 `SITE_DOMAIN` and `ACME_EMAIL` are passed to Caddy. See the README's
 **Site configuration** section for the image variables, operations variables,
-and complete list of untracked files.
+and complete list of untracked files. Cloud backends and the VLAN layout
+(`ENABLED_BACKENDS`, `LAB_SITE_ID`, `VLAN_BANDS`) are in the README's
+environment table and `CLOUD_BACKENDS.md`.
 
 ### Important Settings
 ```bash
 DB_PORT=3306                   # Loopback-only host port for MySQL
-DEFAULT_VM_UPTIME_MINUTES=480  # Default VM lifetime (8 hours)
-EXTEND_TIME_MINUTES=240        # Extension time (4 hours)
-ENABLE_LOAD_BALANCING=true     # Enable load balancing
+ENABLE_LOAD_BALANCING=true     # Enable load balancing (code default: false)
 CPU_THRESHOLD=80.0             # Max CPU % for node selection
 MEMORY_THRESHOLD=85.0          # Max memory % for node selection
 ```
+
+VM lifetime and extension time are not environment variables: set
+`uptime_minutes` and `extend_time_minutes` per deployment group in
+`templates.yaml`.
 
 ## Security Checklist
 
