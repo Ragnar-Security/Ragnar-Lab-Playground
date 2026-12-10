@@ -171,7 +171,7 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Documentation
 
-- README, `docs/README.md`, `docs/DEVELOPMENT.md`, `docs/DEPLOYMENT.md`, `docs/AUTHENTICATION.md`, `docs/KING_OF_THE_HILL.md`, `docs/RELEASING.md` and `TESTING_ALERTS.md` brought in line with the code (backends are `proxmox`, `aws` and `gcp` only; `VPN_MODE`; `VLAN_BANDS` and the recorded layout; KOTH claim modes and protected internal networks; student groups; latest tag versus `main`). The superseded refactoring, authentication-implementation and deployment-groups notes were removed. `PROXMOX_PORT`, `APP_PORT`, `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL` and `ADMIN_STUDENT_NAME` were removed from `.env.example`: no code reads them.
+- README, `docs/README.md`, `docs/DEVELOPMENT.md`, `docs/DEPLOYMENT.md`, `docs/AUTHENTICATION.md`, `docs/KING_OF_THE_HILL.md`, `docs/RELEASING.md`, `docs/DOCKER.md`, `docs/STUDENT_GUIDE.md`, `docs/LOCAL_TEST_INSTANCE.md`, `tests/README.md`, `CONTRIBUTING.md`, `VLAN_MIGRATION_GUIDE.md` and `TESTING_ALERTS.md` brought in line with the code (registration needs the SIS User ID; a local test instance needs a `VLAN_BANDS` that holds its test pair) (backends are `proxmox`, `aws` and `gcp` only; `VPN_MODE`; `VLAN_BANDS` and the recorded layout; KOTH claim modes and protected internal networks; student groups; latest tag versus `main`). The superseded refactoring, authentication-implementation and deployment-groups notes were removed. `PROXMOX_PORT`, `APP_PORT`, `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL` and `ADMIN_STUDENT_NAME` were removed from `.env.example`: no code reads them.
 
 ### Removed
 

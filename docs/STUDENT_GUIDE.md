@@ -34,7 +34,7 @@ curl -fsSL https://tailscale.com/install.sh | sh
 
 ### Step 2: Connect to the Lab Network
 
-Follow the VPN command shown by your portal or provided by your instructor.
+Follow the VPN instructions shown by your portal or provided by your instructor. Which VPN a site uses is the instructor's choice: the Tailscale/Headscale steps below are shown only when the portal runs Headscale; a site can instead point you to its own VPN guide, or to none when you are already on a network that reaches the labs.
 For a private Headscale deployment it may look like:
 
 ```bash
@@ -118,19 +118,18 @@ The web portal allows you to create and manage VMs through a browser interface.
 
 1. Make sure Tailscale is connected
 2. Open your web browser
-3. Navigate to: `http://<portal-ip-address>` (provided by instructor)
-   - Or use the portal's Tailscale hostname if available
+3. Navigate to the portal address your instructor gave you (a production portal uses `https://`)
 
 ### Step 2: Create an Account
 
 **First-time users:**
 1. Click "Register" on the login page
 2. Fill in the registration form:
-   - **Username:** Your course login ID (must match SSH username)
-   - **Email:** Your university email
-   - **Password:** Choose a secure password (can be different from SSH)
+   - **Login ID:** Your Canvas login ID (the same ID as your jumpbox username, if you have one)
+   - **Nine Digit UID:** Your university ID, as in the course roster
+   - **Password:** Choose a secure password, at least 8 characters (it can differ from any SSH password)
 3. Click "Register"
-4. Wait for instructor approval (you'll receive confirmation)
+4. There is no approval step: if your login ID and UID match the roster, the account exists at once and you can log in. If registration says your login ID is not found or the UID does not match, ask your instructor to check the roster entry.
 
 ### Step 3: Log In
 
@@ -162,6 +161,10 @@ The **My Labs** tab shows all your active deployment groups:
 - **Extend** and **Destroy** buttons for each group
 
 Only the entry-point VM's IP is shown. Internal VMs within a deployment group communicate with each other automatically.
+
+### Group labs
+
+If your instructor put you in a student group, group labs appear in the dropdown: one deployment is shared by the whole group, any member can extend or destroy it, and a group runs one at a time. Students who are in no group do not see group labs.
 
 ### Extending Lab Lifetime
 
@@ -235,8 +238,8 @@ local data.
 - VMs are isolated on your personal VLAN (in a cloud lab, your personal private subnet)
 - Only you can access your VMs (plus instructor for support)
 - VMs in the same deployment group can communicate with each other
-- Entry point VMs on the course's own servers may have external access (depending on template)
-- Cloud-hosted labs have no internet access at all: everything the lab needs is already installed, and nothing can be downloaded inside it
+- Labs have no internet access: on the course's own servers the lab router only forwards lab traffic back to the VPN, and cloud-hosted labs have no route out at all. Everything the lab needs is already installed, and nothing can be downloaded inside it
+- In a group lab (see below) your teammates share the lab's networks; a King of the Hill game's internal network is reachable only from a machine you already hold on its entry network
 
 ### Best Practices
 1. **Monitor expiration times:** Check the My Labs tab regularly so you don't lose work to automatic deletion
@@ -269,14 +272,14 @@ local data.
 4. Try using the provided VPN address instead of the hostname.
 5. Check for typos in username
 
-### Password Changed But Can't Login
+### Forgot Your Portal Password
 
-**Problem:** You changed your password but it's not working
+**Problem:** You cannot log in to the web portal
 
 **Solution:**
 1. Make sure Caps Lock is off
-2. Try typing password in a text editor first to verify it
-3. Contact instructor to reset password
+2. Ask your instructor for a one-time reset link; it works once, expires (60 minutes by default) and signs you out everywhere when used. Some sites also allow a self-service reset with your login ID and UID on the login page
+3. A reset link replaces the password only; it does not change a jumpbox password
 
 ### Can't Access Web Portal
 
@@ -284,8 +287,8 @@ local data.
 
 **Solution:**
 1. Verify Tailscale is connected
-2. Make sure you're using HTTP (not HTTPS) unless instructed otherwise
-3. Try using the IP address instead of hostname
+2. Use exactly the address your instructor gave you, with its `http://` or `https://`
+3. Try the IP address instead of the hostname, if you were given one
 4. Clear browser cache and cookies
 5. Try a different browser
 
@@ -305,7 +308,7 @@ local data.
 
 **Solution:**
 1. Verify the lab is listed in the My Labs tab with a valid IP
-2. Make sure you are SSH'd into the jumpbox first
+2. Make sure Tailscale (or your instructor's VPN) is connected; you only need the jumpbox if you were given an account on it
 3. Use the IP address shown in the My Labs tab
 4. Some VMs take 1-2 minutes after creation to accept SSH connections
 5. Verify you are using the correct default credentials for that lab
@@ -372,9 +375,8 @@ when prompted.
 
 ### Web Portal
 ```
-http://<portal-address>
+<portal-address>   (provided by your instructor, https:// on a production portal)
 ```
-(Provided by instructor)
 
 ### VM Connection (from jumpbox)
 ```bash
@@ -398,8 +400,6 @@ Violations of security policies may result in:
 - Reporting to university administration
 
 ---
-
-**Last Updated:** April 2026
 
 **Questions?** Contact your course instructor.
 

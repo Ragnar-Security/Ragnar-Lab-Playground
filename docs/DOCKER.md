@@ -1,4 +1,4 @@
-# Proxmox VM Automation - Docker Deployment
+# Docker deployment
 
 ## Quick Start with Docker
 
@@ -11,44 +11,54 @@
 ### Running with Docker
 
 ```bash
-# Start the application
-docker-compose up -d
+# Start the application (development stack)
+docker compose up -d --build
 
 # View logs
-docker-compose logs -f vm-automation
+docker compose logs -f vm-automation
 
 # Stop the application
-docker-compose down
+docker compose down
 ```
 
-The application will be available at `http://localhost:5000`
+The development stack publishes the app on `http://127.0.0.1:5001`
+(container port 5000). The production stack, `docker-compose.prod.yml`,
+publishes no app port: Caddy serves it on 80 and 443 and proxies to
+`vm-automation:5000`. Which compose file does what is in the README's
+"Project Structure"; the production procedure is
+[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md).
+
+Images: `Dockerfile` (development, runs `scripts/init_db.py` then `run.py`) and
+`Dockerfile.prod` (Gunicorn with one gevent worker, non-root `appuser`, a
+`/auth/health` health check). A released image is
+`ghcr.io/ragnar-security/lab-playground:X.Y.Z` ([DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md)).
 
 ### Database
 
 The compose stack runs MySQL 8. Its data persists in the `db_data` Docker
 volume; `docker compose down -v` deletes it.
 
-### File Structure
+### Files the containers use
 
 ```
-├── app.py                 # Main Flask application
-├── Dockerfile            # Docker image definition
-├── docker-compose.yml    # Docker Compose configuration
-├── requirements.txt      # Python dependencies
-├── templates.yaml        # VM template configuration
-├── .env                  # Environment variables (not in repo)
-├── data/                 # Bind-mounted into the app; holds the untracked roster CSV
-├── templates/            # HTML templates
-│   └── index.html
-├── static/               # Static files
-│   ├── css/style.css
-│   └── js/script.js
-└── README.md
+├── Dockerfile            # Development image
+├── Dockerfile.prod       # Production image
+├── docker-compose*.yml   # dev, prod, release, droplet, hub, test, local-example
+├── templates.yaml        # Your lab catalog (untracked), mounted read-only
+├── .env                  # Your settings (untracked)
+├── data/                 # Bind-mounted at /app/data: the untracked roster CSV,
+│                         #   failed_vms.log, the untracked-survivors file
+├── app/  templates/  static/  scripts/   # copied into the image
+└── requirements.txt      # Hash-pinned, generated from uv.lock
 ```
 
 ## Database API
 
-### List all VMs
+### List VMs
+
+Login required. A student sees their own VMs and those of their groups (never
+KOTH-game VMs); an admin sees all.
+
 ```
 GET /api/vms
 GET /api/vms?active=true  (only active/not destroyed)
@@ -67,7 +77,11 @@ Response:
       "vm_name": "student-alice",
       "vm_type": "qemu",
       "node": "node1",
-      "template_name": "Ubuntu24.04WordpressTemplate",
+      "backend": "proxmox",
+      "provider_id": null,
+      "deployment_id": null,
+      "network_slot": null,
+      "template_name": "Example Lab/linux-workstation",
       "student_name": "alice",
       "memory": 2048,
       "cores": 1,
@@ -75,7 +89,12 @@ Response:
       "ip_address": "192.0.2.100",
       "created_at": "2026-01-27T10:30:45.123456",
       "expires_at": "2026-01-27T22:30:45.123456",
+      "is_entry_point": true,
+      "owner_group_id": null,
       "destroyed": false,
+      "deletion_retry_count": 0,
+      "deletion_last_attempt_at": null,
+      "deletion_alert_sent": false,
       "destroyed_at": null
     }
   ]
@@ -107,11 +126,16 @@ The `vm_records` table tracks all created VMs:
 | memory | Integer | RAM in MB |
 | cores | Integer | CPU cores |
 | storage | Integer | Storage in GB |
+| created_by_user_id | Integer | Owner (foreign key to `users.id`) |
+| is_entry_point | Boolean | The entry-point machine of its deployment |
+| owner_group_id | Integer | Owning student group for a group lab; NULL for an individual lab |
+| koth_game_id | Integer | The KOTH game the VM belongs to; NULL otherwise |
 | ip_address | String | Assigned IP address |
 | created_at | DateTime | VM creation time |
 | expires_at | DateTime | Scheduled expiration |
 | destroyed | Boolean | Whether VM has been destroyed |
 | destroyed_at | DateTime | Destruction timestamp |
+| deletion_retry_count, deletion_last_attempt_at, deletion_alert_sent | Integer, DateTime, Boolean | Retry state of a failed deletion |
 
 ## Environment Variables
 
@@ -130,6 +154,6 @@ file (`docs/CLOUD_BACKENDS.md`, "Configure and validate the portal").
 
 ## Volume Mounts
 
-- `/app/data` - Database persistence
-- `/app/.env` - Environment configuration (read-only)
+- `/app/data` - Runtime files: the roster CSV, `failed_vms.log`, the untracked-survivors file. The database lives in the `db_data` volume, not here.
+- `/app/.env` - Environment configuration, read-only (development stack only; the production stack passes settings through `environment:`)
 - `/app/templates.yaml` - Template configuration (read-only)

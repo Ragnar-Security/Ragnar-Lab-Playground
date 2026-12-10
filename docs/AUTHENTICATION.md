@@ -109,6 +109,7 @@ Request body:
 ```json
 {
   "login_id": "jdoe1",
+  "sis_user_id": "123456789",
   "password": "mypassword123",
   "email": "jdoe1@example.edu"
 }
@@ -130,7 +131,8 @@ Response:
 ```
 
 **Validation:**
-- Login ID must exist in student whitelist
+- Login ID must exist in student whitelist, and `sis_user_id` (nine digits) must match the whitelist row's SIS User ID; a row without one cannot register
+- `email` is optional
 - Password must be at least 8 characters
 - Login ID must be unique (no duplicate accounts)
 

@@ -206,7 +206,7 @@ python3 scripts/preflight_env.py .env
 docker compose up -d
 ```
 
-The `.env.example`, `templates.example.yaml` and docs in the bundle are the ones of that release, not of `main`: settings and steps described here that `CHANGELOG.md` lists under `[Unreleased]` are not in it.
+The `.env.example`, `templates.example.yaml`, `CHANGELOG.md` and `DEPLOY-FROM-RELEASE.md` in the bundle are the ones of that release, not of `main` (the bundle carries no other docs; read the rest at that release's tag): settings and steps described here that `CHANGELOG.md` lists under `[Unreleased]` are not in it.
 
 `DEPLOY-FROM-RELEASE.md` in the bundle has the full steps, including upgrades
 and rollback. Before upgrading, read the `### Upgrade notes` of every release
@@ -427,8 +427,8 @@ The CSV is either a full Canvas gradebook export (`Student`, `ID`, `SIS User ID`
 ### Registration flow
 
 1. Admin imports student CSV into the whitelist table.
-2. Student navigates to `/register` and enters their Canvas login ID, password, and optional email.
-3. The system verifies the login ID exists in the whitelist before allowing registration.
+2. Student navigates to `/register` and enters their Canvas login ID, their nine-digit SIS User ID, and a password (the API also accepts an optional email).
+3. The system verifies the login ID exists in the whitelist and that the SIS User ID matches the whitelist row before allowing registration; a row without a SIS User ID cannot register.
 4. On first login the student sees all enabled, unrestricted labs.
 
 ### Account lifecycle

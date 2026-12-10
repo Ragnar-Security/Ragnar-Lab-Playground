@@ -3,7 +3,7 @@
 These documents describe `main`. The latest tagged release can be behind it:
 `../CHANGELOG.md` lists what `main` adds under `## [Unreleased]` and, per
 release, what that release contains and how to upgrade to it. A release's deploy
-bundle carries the docs of its own tag.
+bundle carries only `DEPLOY-FROM-RELEASE.md`, `CHANGELOG.md` and the example files of its own tag; read the other docs at that tag (`git show vX.Y.Z:docs/<file>`).
 
 ## Getting started
 
