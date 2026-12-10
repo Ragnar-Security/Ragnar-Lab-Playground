@@ -3,6 +3,13 @@
 ## Getting Started
 
 ### First Time Setup
+
+> **Shared Proxmox cluster?** A fresh portal's orphan reaper is on by default, reads every guest in the
+> cluster and deletes app-named guests past their `Expires:` line that have no record in *its own*
+> database, which includes guests another portal still tracks. Do not point a new database at a
+> cluster other people use with these steps; follow
+> [LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md) (reaper off first, test logins, test network).
+
 ```bash
 # Clone or enter the project directory
 cd /path/to/Ragnar-Lab-Playground

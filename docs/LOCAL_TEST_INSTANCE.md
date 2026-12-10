@@ -212,7 +212,7 @@ Proxmox API). Steps 1-4 use no real credentials; the real host and token appear 
 
 9. **Open it.** It listens on `127.0.0.1:5001` on its host. From another machine use a tunnel:
    `ssh -L 5001:127.0.0.1:5001 <host>`, then browse to http://localhost:5001 and log in as
-   `zz-playground-test` (or `localadmin`). Note the VMID and name of every VM you deploy; Teardown
+   `zz-playground-test` and deploy as that account: it is the one with the VLAN pair from step 8, and `/create` refuses an account without one (`localadmin` has none; use it only to inspect and clean up). Note the VMID and name of every VM you deploy; Teardown
    checks the cluster for them.
 
 ## Day-to-day

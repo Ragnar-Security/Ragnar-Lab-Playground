@@ -42,9 +42,10 @@ print(secrets.token_hex(32))
 First, export your Canvas gradebook as CSV and import the student login IDs:
 
 ```bash
-# Copy your Canvas CSV to the automation directory
-# Then run the import script
-docker compose exec vm-automation python scripts/import_students.py /app/gradebook.csv
+# Copy your Canvas CSV into the checkout's data/ directory, which the app
+# container mounts at /app/data, then run the import script on that path
+cp gradebook.csv data/gradebook.csv
+docker compose exec vm-automation python scripts/import_students.py /app/data/gradebook.csv
 ```
 
 The script will:
@@ -258,7 +259,7 @@ def list_users():
 ## Session Management
 
 Sessions are signed cookies (Flask's client-side session; there is no server-side session store). Logging out, a password reset and disabling an account each revoke every copy of a cookie through `User.session_version`:
-- **Duration**: 2 hours by default (`PERMANENT_SESSION_LIFETIME`, in seconds, default `7200`)
+- **Duration**: 2 hours by default (`PERMANENT_SESSION_LIFETIME`, in seconds, default `7200`). The cookie is permanent and Flask's default `SESSION_REFRESH_EACH_REQUEST` renews it on requests, so a session that stays in use is not cut off at a fixed two-hour deadline; it expires after two hours without a request
 - **Security**: Cookies are signed with `SECRET_KEY`; Secure, HttpOnly and SameSite follow `SESSION_COOKIE_SECURE`, `SESSION_COOKIE_HTTPONLY` and `SESSION_COOKIE_SAMESITE` (README, "Application, proxy, and image environment")
 
 Session data includes:
@@ -357,7 +358,7 @@ services:
 
 ### Session Expires Too Quickly
 
-**Cause**: The default session lifetime is 2 hours.
+**Cause**: The default session lifetime is 2 hours of inactivity (each request renews it).
 
 **Solution**: Set `PERMANENT_SESSION_LIFETIME` (seconds) in `.env`, for example `PERMANENT_SESSION_LIFETIME=28800` for 8 hours. `docker-compose.prod.yml` passes it through.
 

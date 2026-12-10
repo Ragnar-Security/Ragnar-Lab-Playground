@@ -187,22 +187,29 @@ application reads `TEMPLATES_FILE`, which defaults to `templates.yaml`
 relative to the app root:
 
 ```yaml
-templates:
-  - name: "loadbalancer"
-    template_locations:
-      node1: 110
-      node2: 210
-    deployment_groups:
-      - "homework1"
-      - "homework2"
-
-  - name: "webserver"
-    template_locations:
-      node1: 120
-      node2: 220
-    deployment_groups:
-      - "homework3"
+deployment_groups:
+  - display_name: "Homework 1"
+    enabled: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "loadbalancer"
+        type: "qemu"
+        entry_point: true
+        memory: 2048
+        cores: 2
+        template_locations:
+          node1: 110
+          node2: 210
+        storage_locations:
+          node1: "local-zfs"
+          node2: "local-zfs"
 ```
+
+Machines belong to a group by being listed under its `templates:`; a group
+needs `enabled: true` to be offered. `templates.example.yaml` has complete,
+commented groups (individual, two-machine, multi-backend); the keys are
+described in the README's "`templates.yaml`" section.
 
 On the operator workstation, copy `scripts/site.env.example` to the
 untracked `scripts/site.env` and set the remote host, checkout, Compose,
@@ -1052,7 +1059,7 @@ docker logs proxmox-vm-automation-prod --tail=200
 
 # Common issues:
 # - Database not ready: Wait 30 seconds and check again
-# - Port conflict: Change APP_PORT in .env
+# - Port conflict: ports 80 and 443 are Caddy's literal mappings in docker-compose.prod.yml; stop the other listener, or change the mapping in a Compose override
 # - Permission issues: Check file permissions
 ```
 

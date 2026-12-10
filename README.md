@@ -12,8 +12,8 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 - **My Labs tab** -- unified view of active VMs with extend and destroy controls in one place
 - **One-click deployment** -- select a lab, click Create, and the portal provisions all VMs in parallel with automatic retries
 - **Lifecycle management** -- extend VM lifetime when less than 60 minutes remain, or destroy a deployment group when finished
-- **Entry-point IP display** -- only the entry-point VM's IP is shown; internal topology stays hidden
-- **Group labs** -- a `group_mode: true` lab is deployed once per student group, on the group's own VLAN pair; any member can deploy it, and any member can destroy it. Students who are in no group do not see group labs (see "Student groups and group labs")
+- **Entry-point address** -- the entry-point VM's address is what a student connects to; the dashboard can also list other machines' addresses
+- **Group labs** -- a `group_mode: true` lab is deployed once per student group, on the group's own VLAN pair; any member can deploy it, and any member can destroy it. Students who are in no group do not see group labs, and an enabled group lab can still be hidden by lab assignments (see "Student groups and group labs")
 - **VPN instructions that match the site** -- the dashboard shows Tailscale/Headscale setup and the student's key under `VPN_MODE=headscale`, a site-written connection guide under `external`, and nothing under `none`
 
 ### For Admins
@@ -28,7 +28,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 ### King of the Hill (KOTH) Mode
 - **Competitive lab arena** -- one shared deployment of a `templates.yaml` group, multiple `StudentGroup`s play as teams, single-active-game enforced at the DB. Proxmox backend only: a `koth_mode` group on a cloud backend is refused, and on Proxmox a game starts only after `scripts/apply_headscale_policy.sh --apply` has recorded its internal VLAN as protected (below)
 - **Live scoreboard + network map** -- Cytoscape.js topology view, scoreboard with rank/score, event log, all updated via Server-Sent Events
-- **Token-authenticated box claims** -- the server pulls ownership every tick; the game's `claim_mode` picks how: `beacon` (a team serves its submission token on a TCP port of a rooted box, no Proxmox API calls), `file` (the team writes it to the claim file, `/koth/claim` on Linux or `C:\koth\claim` on Windows, read through the guest agent) or `both` (the default for new games; the beacon wins a conflict); per-team submission tokens are rotatable
+- **Token-authenticated box claims** -- the server pulls ownership every tick; the game's `claim_mode` picks how: `beacon` (a team serves its submission token on a TCP port of a rooted box; the claim read itself makes no Proxmox API call), `file` (the team writes it to the claim file, `/koth/claim` by default, read through the guest agent; a Windows template sets `koth_claim_file`, for example `C:\koth\claim`) or `both` (the default for new games; the beacon wins a conflict); per-team submission tokens are rotatable
 - **Service-uptime scoring** -- in-process port scanner ticks every 12s, awards points for each open service the team owns; exponential late-game multiplier
 - **Admin-defined flags** -- per-game flags entered in the admin UI, submitted on the KOTH page (`/koth/api/flags/submit`, session-authenticated), deduplicated per (flag, team)
 - **Pause + hide controls** -- pause non-admin deployments while the game is in progress; hide scoreboard or map for end-of-game reveal
@@ -147,7 +147,7 @@ The image builder that used to live in `scripts/image_build/` is its own public 
 
 ## Quick Start
 
-The fastest path is Docker Compose:
+The fastest path is Docker Compose. **Do not point a new database at a Proxmox cluster that other people use**: a fresh portal's orphan reaper is on by default and deletes app-named guests it holds no record of, which includes another portal's. For that case follow [docs/LOCAL_TEST_INSTANCE.md](docs/LOCAL_TEST_INSTANCE.md).
 
 ```bash
 # 1. Clone the repository
@@ -218,7 +218,7 @@ running `version` and, for release images, the git `revision`. Maintainers:
 
 Docker Hub publishing is opt-in: `.github/workflows/ci.yml` pushes
 `<DOCKERHUB_USERNAME>/<IMAGE_NAME>` only when the repository variable
-`PUBLISH_DOCKERHUB` is `true`, and then on every push to `main`, with the tags
+`PUBLISH_DOCKERHUB` is `true`, and then on a push to `main` that CI accepts (documentation-only pushes do not run CI, and both test jobs must pass), with the tags
 `latest`, `main` and the commit SHA. These tags follow `main`, **not** the
 releases (the GHCR image above); `docker-compose.hub.yml` runs `:latest`, and
 `docker-compose.droplet.yml` runs `${IMAGE_TAG:-latest}`, so set `IMAGE_TAG` to
@@ -330,7 +330,7 @@ These values normally live in `.env`:
 | `CPU_THRESHOLD` / `MEMORY_THRESHOLD` | Global resource thresholds in percent; default `80.0` and `85.0` |
 | `DISTRIBUTED_VM_LOCKS` | Serialize each VMID's stop/delete/retire across gunicorn workers with MySQL `GET_LOCK`; defaults to `false`, which uses an in-process lock only, enough for the single production worker. Set `true` before running more than one worker; each lock holder then uses a second database connection |
 | `ENABLED_BACKENDS` | Comma list of `proxmox`, `aws`, `gcp` (no other backend exists); unset or empty means `proxmox`. Startup refuses an unknown name, an empty entry and the missing settings of an enabled backend |
-| `LAB_SITE_ID` | Ownership tag on every cloud resource; required when `aws` or `gcp` is enabled. The orphan reaper deletes resources carrying it that no record owns, so two portals sharing one value would sweep each other's machines |
+| `LAB_SITE_ID` | Ownership marker on every cloud resource this portal creates (a tag or label where the provider has one, a validated site-scoped name for GCP networks and firewall rules); required when `aws` or `gcp` is enabled. The orphan reaper deletes resources carrying it that no record owns, so two portals sharing one value would sweep each other's machines |
 | `VLAN_BANDS` | The one VLAN layout, `name:first-last:offset:third` bands (default `entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4`); VLAN N in a band is `10.<N-offset>.<third>.0/24`. The student pairs, the group pools, the roster cap (the entry band's size), the jumpbox's subnets and the Headscale policy all derive from it; set the same value in `scripts/site.env`. Startup refuses a layout without exactly one `entry`, `internal`, `group-entry` and `group-internal` band, overlapping bands, an `internal` band of a different size than `entry`, a `group-internal` band smaller than `group-entry`, an invalid tag or address, a tag above cloud slot 500 with `aws`/`gcp` enabled, a stored student pair outside the `entry`/`internal` bands, and, while any student pair is stored, a layout different from the one recorded in the database. Change a recorded layout between terms with `scripts/accept_vlan_layout.py` (dry run by default; `docs/JUMPBOX.md`, "Address plan"; `docs/INTERNAL_VLAN_ROLLOUT.md`, section 2). The old `JUMPBOX_VLAN_BANDS` and `GROUP_*_VLAN_*` settings are no longer read |
 | `AWS_*` / `GCP_*` | Region and zone, lab VPC or network, lab CIDR, the mandatory `AWS_MAX_VMS` / `GCP_MAX_VMS` cap, router idle minutes and timeouts; each is described in `.env.example`. `AWS_CLIENT_CIDRS` lists the networks AWS labs admit (default: the tailnet, only under `VPN_MODE=headscale`). `AWS_ROUTER_INSTANCE_ID` and `GCP_ROUTER_INSTANCE` are optional: empty means no subnet router, which the portal then never starts or waits for. Credentials come from boto3's standard chain and Application Default Credentials (`docs/CLOUD_BACKENDS.md`) |
 | `ORPHAN_REAPER_ENABLED` / `ORPHAN_REAPER_DRY_RUN` | The orphan reaper's switch (default `true`) and log-only mode (default `false`); an empty value counts as unset. `ORPHAN_REAPER_GRACE_MINUTES` (default `60`), `ORPHAN_REAPER_MAX_PASS_SECONDS` (`120`) and `ORPHAN_REAPER_MAX_PASS_GUESTS` (`10`) bound a sweep |
@@ -441,7 +441,7 @@ A deployment group with `group_mode: true` (it needs exactly one `entry_point` m
 
 ### Changing the VLAN layout
 
-The portal records the `VLAN_BANDS` its student pairs were numbered under (table `vlan_layout_record`) and refuses to start on a different value while any pair is stored. To change the layout between terms: set the new `VLAN_BANDS` in `.env` and `scripts/site.env`, run `scripts/accept_vlan_layout.py` as a dry run (it lists every student network that moves), then with `--apply` (it refuses while any VM is live; run both with the portal stopped, for example with `docker compose run --rm`), start the portal, and re-run `jumpbox_configure.sh --apply` and `apply_headscale_policy.sh`. `scripts/audit_vlan_pairs.py` checks the exported pairs (`export_network_slots.py | audit_vlan_pairs.py -` must print `ok`). On an upgrade from a release that had no recorded layout, seed it first with `scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`. The full rollout, with its checks and rollback, is `docs/INTERNAL_VLAN_ROLLOUT.md`.
+The portal records the `VLAN_BANDS` its student pairs were numbered under (table `vlan_layout_record`) and refuses to start on a different value while any pair is stored. To change the layout between terms: set the new `VLAN_BANDS` in `.env` and `scripts/site.env`, run `scripts/accept_vlan_layout.py` as a dry run (it lists every student network that moves), then with `--apply` (it refuses while any VM is live; run both with the portal stopped, for example with `docker compose run --rm`), start the portal, then re-run `jumpbox_configure.sh --apply` on the jumpbox and `scripts/apply_headscale_policy.sh --apply` (without `--apply` it only prints a diff). The complete procedure, with the checks, is `docs/JUMPBOX.md`, "Address plan". The exported pairs are audited with `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`, which must print `ok`. On an upgrade from a release that had no recorded layout, seed it first with `scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`. The full rollout, with its checks and rollback, is `docs/INTERNAL_VLAN_ROLLOUT.md`.
 
 ### Rotating Headscale keys
 

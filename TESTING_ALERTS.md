@@ -223,7 +223,7 @@ The test alerts feature uses the following API endpoint:
 
 ## How real alerts are delivered
 
-The test button calls each channel directly. A real alert (a VM that could not be deleted, a corrupted configuration) is written to the `alert_outbox` table and delivered by the expiry loop within about a minute; a failed channel is retried with backoff, and one delivery pass is bounded by `ALERT_DISPATCH_MAX_PASS_SECONDS` and `ALERT_DISPATCH_MAX_PASS_ALERTS`. A passing test therefore proves the channel's settings, not the outbox.
+The test button calls each channel directly. Real alerts take two paths. Deletion-failure and orphan-reaped alerts are written to the `alert_outbox` table and delivered by the expiry loop within about a minute; a failed channel is retried with backoff, and one delivery pass is bounded by `ALERT_DISPATCH_MAX_PASS_SECONDS` and `ALERT_DISPATCH_MAX_PASS_ALERTS`. A VM-configuration-error report from `/list` is sent straight to the webhook (`_send_config_issue_webhook` in `app/routes/admin.py`) with no outbox and no retry. A passing test therefore proves the channel's settings, not the outbox.
 
 ## Security Notes
 

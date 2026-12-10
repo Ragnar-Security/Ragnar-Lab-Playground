@@ -8,6 +8,12 @@ release image, use [DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md).
 
 ## First-time deployment (development stack)
 
+> **Shared Proxmox cluster?** A fresh portal's orphan reaper is on by default, reads every guest in the
+> cluster and deletes app-named guests past their `Expires:` line that have no record in *its own*
+> database, which includes guests another portal still tracks. Do not point a new database at a
+> cluster other people use with these steps; follow
+> [LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md) (reaper off first, test logins, test network).
+
 ```bash
 # 1. Clone the repository
 git clone git@github.com:Ragnar-Security/Ragnar-Lab-Playground.git
@@ -32,7 +38,7 @@ At every container start, `scripts/init_db.py` runs before the app
 (`Dockerfile`): it creates missing tables, verifies the schema, seeds the
 admin account (`ADMIN_LOGIN_ID`, `ADMIN_PASSWORD`; skipped with
 `SEED_ADMIN_ACCOUNT=false`), and imports the whitelist from
-`data/students_merged.csv` when the whitelist holds no real students. It
+`data/students_merged.csv` only while the whitelist table is entirely empty (any row, including the integration test student's, makes it skip; load a roster then with `scripts/import_students.py` or `scripts/term_changeover.sh`). It
 seeds the integration test student only when `SEED_TEST_STUDENT=1`; leave
 that unset everywhere except `docker-compose.test.yml`, because the account
 has a known password.
@@ -57,8 +63,17 @@ Production Host" in [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md).
 # Backup (production: scripts/backup-database.sh)
 docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -u"$MYSQL_USER" --single-transaction --no-tablespaces "$MYSQL_DATABASE"' > backup.sql
 
-# Run one migration inside the app container
-docker compose exec vm-automation python scripts/migrate_<topic>.py
+# Stop the app, keep MySQL up, and build (or pull) the target image
+docker compose stop vm-automation
+docker compose up -d db
+docker compose build vm-automation
+
+# Run each migration in a one-off container of the NEW image. The command is
+# overridden, so init_db.py and the server do not start (init_db can refuse to
+# boot before a layout migration has run)
+docker compose run --rm --no-deps vm-automation python scripts/migrate_<topic>.py
+
+docker compose up -d
 ```
 
 If `init_db.py` reports an `Unknown column`, a migration has not run: run it
@@ -93,7 +108,7 @@ curl -i -X POST http://localhost:5001/auth/login \
   `docker compose build --no-cache`.
 - **Admin login fails**: check `ADMIN_LOGIN_ID` and `ADMIN_PASSWORD` in
   `.env`. The seed never changes an account that already exists. To reset a
-  password, use an admin-issued reset link (README, "Password recovery").
+  password, use an admin-issued reset link from another admin (README, "Password recovery"). If the seeded account is the only admin, no link can be issued: set the password from the operator console (`docs/AUTHENTICATION.md`, "Reset User Password").
 
 ## After deploying
 

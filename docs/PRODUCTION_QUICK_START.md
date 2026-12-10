@@ -2,16 +2,31 @@
 
 ## Quick Start
 
-### 1. Run Setup Script
+### 1. Create `.env`
+
+Pick **one** of the two ways; do not run the copy after the wizard, because the
+copy replaces the file the wizard filled in.
+
 ```bash
+# A. The wizard: copies .env.example to .env, generates SECRET_KEY and the
+#    MySQL passwords, and asks for the Proxmox host and credentials
 chmod +x setup-production.sh
 ./setup-production.sh
+
+# B. By hand
+cp .env.example .env && chmod 600 .env
 ```
 
-### 2. Create Site Configuration
+Either way, edit `.env` afterwards (`SITE_DOMAIN`, `ACME_EMAIL`, `ADMIN_PASSWORD`,
+the cloud and VLAN settings) and pass the preflight before deploying:
 
 ```bash
-cp .env.example .env
+python3 scripts/preflight_env.py .env
+```
+
+### 2. Create the other site files
+
+```bash
 cp templates.example.yaml templates.yaml
 cp config/headscale-acl.example.json config/headscale-acl.json
 ```
@@ -22,14 +37,29 @@ values. For workstation scripts, also copy `scripts/site.env.example` to
 
 Example template mapping:
 ```yaml
-templates:
-  - name: "loadbalancer"
-    template_locations:
-      node1: 110
-      node2: 210
-    deployment_groups:
-      - "homework1"
+deployment_groups:
+  - display_name: "Homework 1"
+    enabled: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "loadbalancer"
+        type: "qemu"
+        entry_point: true
+        memory: 2048
+        cores: 2
+        template_locations:
+          node1: 110
+          node2: 210
+        storage_locations:
+          node1: "local-zfs"
+          node2: "local-zfs"
 ```
+
+Machines belong to a group by being listed under its `templates:`; a group
+needs `enabled: true` to be offered. `templates.example.yaml` has complete,
+commented groups (individual, two-machine, multi-backend); the keys are
+described in the README's "`templates.yaml`" section.
 
 ### 3. Deploy
 ```bash
@@ -53,7 +83,7 @@ curl https://lab.example.edu/auth/health
 | Aspect | Development | Production |
 |--------|------------|------------|
 | **Server** | Flask dev server | Gunicorn (1 gevent worker) |
-| **Runtime** | Python 3.12 | Python 3.12-slim; Flask 3.1.3; Werkzeug 3.1.9; gunicorn 22.0.0 |
+| **Runtime** | Python 3.12 | Python 3.12-slim; package versions are pinned in `requirements.txt` (generated from `uv.lock`) |
 | **Dockerfile** | `Dockerfile` | `Dockerfile.prod` |
 | **Compose File** | `docker-compose.yml` | `docker-compose.prod.yml` |
 | **Entry Point** | `run.py` | `run_prod.py` |
