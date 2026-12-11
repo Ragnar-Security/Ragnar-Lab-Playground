@@ -121,15 +121,27 @@ def _fill_proxmox(machine: dict, image: Mapping, nodes: Mapping) -> None:
         updates['template_locations'] = locations
     if not isinstance(locations, Mapping):
         return
-    if 'template_names' not in effective and image_nodes:
-        # A registered name identifies a particular VMID, not any template on that node.
-        names = {}
-        for node, vmid in locations.items():
-            entry = image_nodes.get(node)
-            if isinstance(entry, Mapping) and entry.get('vmid') == vmid and 'name' in entry:
-                names[node] = entry['name']
-        if names:
+    # A registered name identifies a particular VMID, not any template on that node.
+    names = {}
+    for node, vmid in locations.items():
+        entry = image_nodes.get(node)
+        if isinstance(entry, Mapping) and entry.get('vmid') == vmid and 'name' in entry:
+            names[node] = entry['name']
+    if names:
+        # A machine may replace a node's expected name, never drop the check.
+        explicit = effective.get('template_names')
+        if explicit is DELETED or (isinstance(explicit, Mapping) and any(
+                explicit.get(node) is DELETED for node in names)):
+            raise TemplateConfigError(
+                "template_names: null would turn off the image's name check on "
+                f"{', '.join(sorted(names))}; give the expected name instead, or use an "
+                "image entry without names")
+        if explicit is None:
             updates['template_names'] = names
+        elif isinstance(explicit, Mapping):
+            combined = {**names, **explicit}
+            if combined != dict(explicit):
+                updates['template_names'] = combined
     if 'storage_locations' not in effective and nodes:
         storage = {}
         for node, vmid in locations.items():

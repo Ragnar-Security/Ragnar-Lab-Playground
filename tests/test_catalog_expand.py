@@ -312,6 +312,39 @@ def test_image_unknown_even_when_no_backend_enabled():
         _expand(root, enabled=())
 
 
+_NAMED = {'images': {'base': {'proxmox': {
+    'node-a': {'vmid': 100, 'name': 'base-a'},
+    'node-b': {'vmid': 200, 'name': 'base-b'},
+}}}}
+
+
+# Catches an explicit template_names map silently dropping the registry's
+# name check on the nodes it does not mention.
+def test_registry_names_kept_beside_explicit_template_names():
+    root = dict(_NAMED, deployment_groups=[{'display_name': 'Example', 'templates': [
+        {'name': 'guest', 'image': 'base', 'template_names': {'node-a': 'pinned-a'}},
+    ]}])
+    [machine] = _expand(root)['deployment_groups'][0]['templates']
+    assert machine['template_names'] == {'node-a': 'pinned-a', 'node-b': 'base-b'}
+
+
+@pytest.mark.parametrize('names', [None, {'node-b': None}])
+def test_null_template_names_with_registry_names_refused(names):
+    root = dict(_NAMED, deployment_groups=[{'display_name': 'Example', 'templates': [
+        {'name': 'guest', 'image': 'base', 'template_names': names},
+    ]}])
+    with pytest.raises(TemplateConfigError, match="template_names.*name check"):
+        _expand(root)
+
+
+def test_unnamed_registry_entry_allows_null_template_names():
+    root = {'images': {'legacy': {'proxmox': {'node-a': 100}}},
+            'deployment_groups': [{'display_name': 'Example', 'templates': [
+                {'name': 'guest', 'image': 'legacy', 'template_names': None}]}]}
+    [machine] = _expand(root)['deployment_groups'][0]['templates']
+    assert machine == {'name': 'guest', 'template_locations': {'node-a': 100}}
+
+
 def test_explicit_vmid_does_not_receive_another_templates_name():
     root = {
         'images': {'base': {'proxmox': {

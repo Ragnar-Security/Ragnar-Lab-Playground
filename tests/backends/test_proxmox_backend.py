@@ -643,3 +643,27 @@ def test_source_template_name_mismatch_refuses_clone(
         assert len(reads) == (1 if names and 'node-a' in names else 0)
     finally:
         release_vmid_reservation(spec.deployment_id)
+
+
+# Catches the VMID-collision retry cloning without re-reading the source,
+# after the allocator call gave the template time to change.
+def test_collision_retry_rechecks_source_identity(app, proxmox_case, monkeypatch):
+    from app.proxmox_service import release_vmid_reservation
+    case = proxmox_case
+    spec = _clone_spec(case.api, {'node-a': 'template-base'})
+    case.api.add_guest(spec.vmid, 'someone-else', node='node-a')
+    real_next = proxmox_service.get_next_available_vmid
+
+    def template_replaced_meanwhile(*args, **kwargs):
+        case.api.guests[TEMPLATE_VMID]['config']['name'] = 'template-rebuilt'
+        return real_next(*args, **kwargs)
+    monkeypatch.setattr(proxmox_service, 'get_next_available_vmid', template_replaced_meanwhile)
+    try:
+        with pytest.raises(BackendError, match='source template changed'):
+            case.backend.create(spec, 'node-a', heartbeat=lambda: None)
+        clones = [call for call in case.api.calls if call[1][-1:] == ('clone',)]
+        reads = [call for call in case.api.calls
+                 if call[0] == 'GET' and call[1] == ('nodes', 'node-a', 'qemu', str(TEMPLATE_VMID), 'config')]
+        assert len(clones) == 1 and len(reads) == 2
+    finally:
+        release_vmid_reservation(spec.deployment_id)

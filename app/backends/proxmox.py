@@ -226,6 +226,9 @@ class ProxmoxBackend:
         def verify_source():
             # A registry entry names the build it expects at this VMID; a
             # rebuilt or replaced template must not be cloned in its place.
+            # Read before every clone attempt. The read and the clone are two
+            # calls, so this narrows the window rather than closing it; the
+            # operator never reuses a VMID a registry entry names.
             expected = (config.get('template_names') or {}).get(node)
             if expected is None:
                 return
@@ -236,13 +239,13 @@ class ProxmoxBackend:
                     f"on {node} is {source.get('name')!r}, expected template {expected!r})")
 
         def clone(target_vmid):
+            verify_source()
             return vm_creation.create_qemu_vm(
                 self._api, node, node, target_vmid, spec.vm_name, source_vmid,
                 config, spec.expires_at, internal_vlan, entry_vlan)
 
         def clone_with_collision_retry():
             nonlocal vmid
-            verify_source()
             try:
                 return create_guest(clone, vmid)
             except Exception as error:

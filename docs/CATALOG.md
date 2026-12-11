@@ -265,9 +265,12 @@ for the backends it can run on (its group's `backend`, Proxmox when unset):
 
 - **Proxmox.** `template_locations` gets the entry's VMIDs, `template_names`
   the names given, and `storage_locations` each of those nodes' `storage`
-  from `nodes:`. Each key is filled only when the machine (or a profile)
-  does not already set it, and always as a whole map, never node by node. If
-  the machine has a nested `proxmox:` block, the fill goes into that block.
+  from `nodes:`. `template_locations` and `storage_locations` are filled
+  only when the machine (or a profile) does not already set them, and always
+  as a whole map, never node by node. `template_names` gets the entry's name
+  for each node whose VMID is the entry's, beside any names the machine sets
+  (see the name check below). If the machine has a nested `proxmox:` block,
+  the fill goes into that block.
 - **AWS and Google Cloud.** `aws.image_id` or `gcp.image` is filled into the
   machine's block, and the block is created if absent, so a profile's
   `instance_type` or `machine_type` stays.
@@ -275,12 +278,23 @@ for the backends it can run on (its group's `backend`, Proxmox when unset):
   exists.
 
 **The name check.** When an entry gives a template's `name`, the expanded
-machine carries `template_names`. Immediately before every clone the portal
-reads the source VM again and refuses unless it is still a template with
-exactly that name: "source template changed; rebuild the image entry". A
-replaced or renumbered template is never cloned by mistake. Without a
-`name` there is no check, as in version 1. (A version 1 file may set
-`template_names` itself for the same check.)
+machine carries `template_names`. Immediately before every clone attempt
+(including the retry after a VMID collision) the portal reads the source VM
+again and refuses unless it is still a template with exactly that name:
+"source template changed; rebuild the image entry". Without a `name` there
+is no check, as in version 1. (A version 1 file may set `template_names`
+itself for the same check.)
+
+- A machine (or profile) may set `template_names` for some nodes; it
+  replaces the registry's name on those nodes, and the registry's names stay
+  on the others.
+- `template_names: null`, or `null` for one node, while the image gives a
+  name there is an error: the check is never turned off silently. Use an
+  image entry without names for that.
+- The read and the clone are two separate requests to Proxmox, so the check
+  narrows the window for a mistake but cannot close it. **Never reuse a VMID
+  that an image entry names** for another VM: retire it, or update the entry
+  first.
 
 ### From a build to the catalog: pending, then promote
 
