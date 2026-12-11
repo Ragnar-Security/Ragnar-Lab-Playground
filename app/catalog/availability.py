@@ -47,7 +47,11 @@ def _instant(value, key: str) -> datetime:
     if instant.utcoffset() is None:
         raise ValueError(f'available.{key} {str(value)!r} needs a UTC offset (Z or +HH:MM); '
                          'a time without one is never guessed')
-    return instant.astimezone(timezone.utc)
+    try:
+        return instant.astimezone(timezone.utc)
+    except OverflowError:
+        raise ValueError(f'available.{key} {str(value)!r} is out of the supported date range '
+                         'once converted to UTC') from None
 
 
 def parse_window(value) -> Tuple[Optional[datetime], Optional[datetime]]:

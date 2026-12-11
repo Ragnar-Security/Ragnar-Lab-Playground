@@ -2,7 +2,8 @@
 
 // Load user information
 function loadUserInfo() {
-    fetch('/auth/me')
+    // Kept so pages that depend on the role (the launch options) can wait for it.
+    window.currentUserLoaded = fetch('/auth/me')
         .then(response => response.json())
         .then(data => {
             if (data.success && data.user) {

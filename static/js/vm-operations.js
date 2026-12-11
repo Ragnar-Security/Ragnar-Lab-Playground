@@ -122,7 +122,10 @@ function loadDeploymentGroups(retryCount = 0) {
     console.log('Loading deployment groups...');
     const deploymentGroupSelect = document.getElementById('deployment_group');
 
-    fetch('/templates')
+    // Whether a lab outside its window is offered depends on the role, so
+    // the options wait for /auth/me (a failed lookup counts as a student).
+    Promise.resolve(window.currentUserLoaded).catch(() => {})
+    .then(() => fetch('/templates'))
     .then(response => response.json())
     .then(data => {
         console.log('Deployment groups response:', data);
@@ -140,8 +143,10 @@ function loadDeploymentGroups(retryCount = 0) {
                 const windowLabel = availabilityLabel(group.available);
                 if (windowLabel) {
                     option.textContent += ` - ${windowLabel}`;
-                    // The server refuses students outside the window; admins are exempt.
-                    option.disabled = !(window.currentUser && window.currentUser.is_admin);
+                    // The server refuses students outside the window; admins are
+                    // exempt from a valid window, but nobody launches a malformed one.
+                    const isAdmin = !!(window.currentUser && window.currentUser.is_admin);
+                    option.disabled = group.available.state === 'invalid' || !isAdmin;
                 }
                 deploymentGroupSelect.appendChild(option);
 

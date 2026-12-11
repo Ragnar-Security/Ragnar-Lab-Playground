@@ -25,6 +25,17 @@ def _utc(text):
     return datetime.fromisoformat(text)
 
 
+# Catches a bound near the end of the calendar crashing the listing instead
+# of being reported as that lab's catalog error.
+@pytest.mark.parametrize('window', [{'from': '0001-01-01T00:00:00+01:00'},
+                                    {'until': '9999-12-31T23:59:59-01:00'}])
+def test_out_of_range_window_is_a_catalog_error(window):
+    with pytest.raises(ValueError, match=r'available\.(from|until).*range'):
+        parse_window(window)
+    [error] = validate_available({'display_name': 'Lab', 'available': window})
+    assert 'range' in error
+
+
 @pytest.mark.parametrize('now,state', [
     ('2027-02-01T12:59:59+00:00', 'not_yet'), ('2027-02-01T13:00:00+00:00', 'open'),
     ('2027-02-16T04:58:59+00:00', 'open'), ('2027-02-16T04:59:00+00:00', 'closed')])
@@ -98,6 +109,35 @@ class Portal:
     def create(self, login, group='Lab'):
         return self.post(login, '/create', deployment_group=group)
 
+    def refused_create(self, login, group='Lab'):
+        """POST /create with every later step made to fail loudly: the deploy
+        lock, the locked re-checks, the Proxmox connection, the pre-flight, the
+        deploy itself and any database write. A refusal must come first."""
+        from sqlalchemy import event
+        from app.models import db
+        from app.routes import vm_creation
+
+        def forbidden(name):
+            def fail(*args, **kwargs):
+                raise AssertionError(f'{name} reached by a refused request')
+            return fail
+
+        def no_writes(connection, cursor, statement, *args):
+            if statement.lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')):
+                raise AssertionError(f'database write by a refused request: {statement}')
+
+        with pytest.MonkeyPatch.context() as patcher:
+            for name in ('_acquire_deploy_lock', '_locked_deploy_refusal', 'get_proxmox_connection',
+                         '_preflight_deployment_group', 'deploy_bundle'):
+                patcher.setattr(vm_creation, name, forbidden(name))
+            with self.app.app_context():
+                engine = db.engine
+            event.listen(engine, 'before_cursor_execute', no_writes)
+            try:
+                return self.create(login, group)
+            finally:
+                event.remove(engine, 'before_cursor_execute', no_writes)
+
     def untouched(self):
         """Nothing was reserved, written or sent to Proxmox."""
         from app.models import NodeMemoryReservation, VMIDReservation, VMRecord
@@ -157,18 +197,18 @@ def test_bad_window_refused_for_every_actor_including_admin(portal, window, frag
     portal.set_catalog(group)
     portal.at('2027-02-05T00:00:00+00:00')
     for login in ('student', 'admin'):
-        status, body = portal.create(login)
+        status, body = portal.refused_create(login)
         assert body['success'] is False and fragment in body['error'], body
     portal.untouched()
 
 
 def test_student_refused_before_at_and_after_bounds_admin_allowed(portal):
     portal.at('2027-02-01T12:59:59+00:00')
-    assert portal.create('student') == (403, {'success': False, 'error': f'This lab opens {OPENS}'})
+    assert portal.refused_create('student') == (403, {'success': False, 'error': f'This lab opens {OPENS}'})
     portal.at('2027-02-16T04:59:00+00:00')
-    assert portal.create('student') == (403, {'success': False, 'error': 'This lab closed'})
+    assert portal.refused_create('student') == (403, {'success': False, 'error': 'This lab closed'})
     portal.at('2027-03-01T00:00:00+00:00')
-    assert portal.create('student') == (403, {'success': False, 'error': 'This lab closed'})
+    assert portal.refused_create('student') == (403, {'success': False, 'error': 'This lab closed'})
     portal.untouched()
 
     portal.at('2027-02-01T13:00:00+00:00')
@@ -177,7 +217,7 @@ def test_student_refused_before_at_and_after_bounds_admin_allowed(portal):
     # The window is checked before the one-deployment rule, so a closed lab
     # says so even to a student who already holds a deployment.
     portal.at('2027-02-16T04:59:00+00:00')
-    assert portal.create('student') == (403, {'success': False, 'error': 'This lab closed'})
+    assert portal.refused_create('student') == (403, {'success': False, 'error': 'This lab closed'})
 
     for instant in ('2027-01-01T00:00:00+00:00', '2027-03-01T00:00:00+00:00'):
         portal.at(instant)
@@ -193,7 +233,7 @@ def test_disabled_group_direct_launch_refused_for_student_allowed_for_admin(port
     else:
         group['enabled'] = enabled
     portal.set_catalog(group)
-    assert portal.create('student', 'Hidden Lab') == (403, {'success': False, 'error': NOT_AVAILABLE})
+    assert portal.refused_create('student', 'Hidden Lab') == (403, {'success': False, 'error': NOT_AVAILABLE})
     portal.untouched()
     status, body = portal.create('admin', 'Hidden Lab')
     assert status == 200 and body['success'] is True, body
