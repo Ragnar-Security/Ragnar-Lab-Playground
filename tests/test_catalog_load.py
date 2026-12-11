@@ -167,6 +167,25 @@ def test_v2_must_be_declared_directly_in_the_root(tmp_path, catalog_file, declar
         load_template_config()
 
 
+# Catches a string such as `off` (text in version 2) enabling a lab, or
+# deciding any other flag, by being truthy.
+@pytest.mark.parametrize('where,key,value', [
+    ('group', 'enabled', 'off'), ('group', 'group_mode', '"true"'),
+    ('group', 'koth_mode', 'yes'), ('group', 'admin_only', '1'),
+    ('machine', 'internal_nic', 'no'), ('machine', 'entry_point', '1'),
+    ('machine', 'full_clone', 'on'), ('nested', 'full_clone', 'off'),
+])
+def test_v2_flags_must_be_booleans(tmp_path, catalog_file, where, key, value):
+    group_line = f'    {key}: {value}\n' if where == 'group' else ''
+    machine_line = f'        {key}: {value}\n' if where == 'machine' else ''
+    nested = f'        proxmox:\n          {key}: {value}\n' if where == 'nested' else ''
+    catalog_file(_write(tmp_path, 'templates.yaml', (
+        'catalog_version: 2\ndeployment_groups:\n  - display_name: Lab\n' + group_line
+        + '    templates:\n      - name: box\n        type: qemu\n' + machine_line + nested)))
+    with pytest.raises(TemplateConfigError, match=f'{key} must be true or false'):
+        load_template_config()
+
+
 def test_v2_duplicate_key_in_root_refused(tmp_path, catalog_file):
     catalog_file(_write(tmp_path, 'templates.yaml',
                         'catalog_version: 2\ndefaults: {}\ndefaults: {}\n'))

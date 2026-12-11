@@ -20,8 +20,8 @@ from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
 from .. import network_protection
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
-    admin_only_group_names, load_template_config, get_koth_groups,
-    get_koth_services, get_koth_claim_file, is_admin_only, TemplateConfigError,
+    admin_only_group_names, load_template_config, get_deployment_group_by_name, get_koth_groups,
+    get_koth_services, get_koth_claim_file, group_errors, is_admin_only, TemplateConfigError,
 )
 from ..koth_layout import compute_layout
 from .koth import koth_bp
@@ -244,11 +244,19 @@ def create_game():
     # A game publishes its lab's name and boxes to every player, so a
     # staff-only lab is refused before anything is written.
     try:
-        staff_only = admin_only_group_names(load_template_config())
+        catalog = load_template_config()
     except TemplateConfigError as error:
         return jsonify({'error': str(error)}), 400
-    if deployment_group_name in staff_only:
+    if deployment_group_name in admin_only_group_names(catalog):
         return jsonify({'error': STAFF_ONLY_KOTH.format(name=deployment_group_name)}), 400
+    # A malformed catalog entry (a window without a UTC offset, say) refuses
+    # the game before anything below, including the wipe of ended games.
+    # A valid window does not: KOTH is admin-only, and admins are exempt.
+    selected = get_deployment_group_by_name(catalog, deployment_group_name)
+    if selected is not None:
+        errors = group_errors(catalog, selected)
+        if errors:
+            return jsonify({'error': '; '.join(errors)}), 400
     if entry == internal:
         return jsonify({
             'error': 'entry_vlan_tag and internal_vlan_tag must be different'
@@ -923,6 +931,11 @@ def _resolve_koth_group(game):
         return None, (jsonify({
             'error': STAFF_ONLY_KOTH.format(name=game.deployment_group_name)
         }), 400)
+    # A malformed catalog entry is refused before the status or VMs change.
+    # A valid window is not: KOTH is admin-only, and admins are exempt.
+    errors = group_errors(cfg, group)
+    if errors:
+        return None, (jsonify({'error': '; '.join(errors)}), 400)
     if not group.get('templates'):
         return None, (jsonify({'error': 'deployment group has no templates'}), 400)
     try:

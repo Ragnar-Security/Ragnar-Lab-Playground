@@ -228,7 +228,11 @@ value never changes meaning silently:
 
 A refused value names its file and line; quote it if it is text. A key
 written twice in one mapping is an error too, where version 1 silently keeps
-the last one.
+the last one. The flags the portal reads, `enabled`, `group_mode`,
+`koth_mode` and `admin_only` on a lab and `entry_point`, `internal_nic` and
+`full_clone` on a machine, must be `true` or `false`: `enabled: off` is
+text in version 2, and a catalog that sets a flag to text is refused rather
+than read as switched on.
 
 These rules apply to a root file only when it declares the version directly:
 a plain `catalog_version: 2`, written once in the root mapping. A file that
@@ -342,7 +346,9 @@ deployment_groups:
 - Admins are exempt and can deploy at any time. Deployments that already
   exist are not affected: they run, extend and are destroyed as before.
 - A malformed window is a catalog error, and that lab is refused to everyone,
-  admins included, until it is fixed.
+  admins included, until it is fixed. That covers King of the Hill too: a
+  game is not created, deployed or redeployed from such a lab. A valid
+  window never stops a game, since only admins run games.
 
 `/create` checks a request in this order, and refuses before reserving
 anything or contacting a provider:

@@ -39,7 +39,7 @@ from ..backends.template_spec import (
 from ..utils import sanitize_name
 from ..catalog import availability as catalog_availability
 from ..template_manager import (
-    admin_only_errors, get_deployment_group_by_name, get_group_mode,
+    admin_only_errors, get_deployment_group_by_name, get_group_mode, is_enabled,
     is_admin_only, load_template_config,
 )
 from ..models import StudentGroup, StudentGroupMember, User
@@ -1547,7 +1547,7 @@ def create_vm():
 
         # A lab the listing does not offer is not launched by naming it
         # directly. Admins keep the ability to deploy a disabled lab.
-        if not deployment_group.get('enabled', False) and not user.is_admin:
+        if not is_enabled(deployment_group) and not user.is_admin:
             return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
 
         # A staff-only lab is refused to students straight after the lookup,

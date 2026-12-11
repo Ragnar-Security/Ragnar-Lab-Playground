@@ -92,7 +92,14 @@ def get_enabled_deployment_groups(config):
         list: List of enabled deployment group dictionaries
     """
     deployment_groups = config.get('deployment_groups', [])
-    return [g for g in deployment_groups if g.get('enabled', False)]
+    return [g for g in deployment_groups if is_enabled(g)]
+
+
+def is_enabled(deployment_group) -> bool:
+    """Whether students are offered the group: the launch page lists it and
+    /create accepts it. One rule for both. A version 2 catalog only ever
+    holds a real boolean here; version 1 keeps its YAML meaning."""
+    return bool(deployment_group.get('enabled', False))
 
 
 def get_deployment_group_by_name(config, display_name):
@@ -300,9 +307,6 @@ def validate_template_config(config):
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
     """
-    # Lazy: template_spec imports TemplateConfigError from this module.
-    from .backends.template_spec import validate_group_backends
-    from .catalog.availability import validate_available
     from .catalog.hints import did_you_mean
     enabled = enabled_backends()
     errors = []
@@ -314,20 +318,33 @@ def validate_template_config(config):
         for key in sorted(unknown, key=str):
             warnings.append(f"deployment_group {name!r}: unknown top-level key {key!r}"
                             f"{did_you_mean(key, sorted(KNOWN_DEPLOYMENT_GROUP_KEYS))}")
-
-        if get_group_mode(group):
-            templates = group.get('templates') or []
-            if not any(t.get('entry_point') for t in templates):
-                errors.append(
-                    f"deployment_group {name!r}: group_mode=true requires exactly one "
-                    "template with entry_point: true"
-                )
-
-        errors.extend(validate_group_backends(group, enabled))
-        errors.extend(_reserved_node_name_errors(group, name))
-        errors.extend(admin_only_errors(config, group))
-        errors.extend(validate_available(group))
+        errors.extend(group_errors(config, group, enabled=enabled))
     return errors, warnings
+
+
+def group_errors(config, group, *, enabled=None) -> List[str]:
+    """The errors validate_template_config reports for one group.
+
+    `enabled` defaults to ENABLED_BACKENDS read now.
+    """
+    # Lazy: template_spec and app.catalog import TemplateConfigError from this module.
+    from .backends.template_spec import validate_group_backends
+    from .catalog.availability import validate_available
+    enabled = enabled_backends() if enabled is None else enabled
+    name = group.get('display_name', '<unnamed>')
+    errors = []
+    if get_group_mode(group):
+        templates = group.get('templates') or []
+        if not any(t.get('entry_point') for t in templates):
+            errors.append(
+                f"deployment_group {name!r}: group_mode=true requires exactly one "
+                "template with entry_point: true"
+            )
+    errors.extend(validate_group_backends(group, enabled))
+    errors.extend(_reserved_node_name_errors(group, name))
+    errors.extend(admin_only_errors(config, group))
+    errors.extend(validate_available(group))
+    return errors
 
 
 def get_koth_groups(config):

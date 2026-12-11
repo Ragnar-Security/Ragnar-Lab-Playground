@@ -87,6 +87,14 @@ class Portal:
         response = client.post(url, data=form)
         return response.status_code, (response.get_json(silent=True) or {})
 
+    def post_json(self, login, url, payload):
+        client = self.app.test_client()
+        with client.session_transaction() as session:
+            session['user_id'] = self.ids[login]
+            session['session_version'] = 1
+        response = client.post(url, json=payload)
+        return response.status_code, (response.get_json(silent=True) or {})
+
     def create(self, login, group='Lab'):
         return self.post(login, '/create', deployment_group=group)
 
@@ -189,6 +197,82 @@ def test_disabled_group_direct_launch_refused_for_student_allowed_for_admin(port
     portal.untouched()
     status, body = portal.create('admin', 'Hidden Lab')
     assert status == 200 and body['success'] is True, body
+
+
+# Catches the launch page and /create disagreeing about whether a lab is
+# offered: a v1 catalog keeps its YAML meaning, and both use one rule.
+@pytest.mark.parametrize('enabled', [True, False, 'yes', '', 1, 0, 'missing'])
+def test_listing_and_launch_agree_on_enabled(portal, enabled):
+    group = _lab(name='Flag Lab')
+    if enabled == 'missing':
+        del group['enabled']
+    else:
+        group['enabled'] = enabled
+    portal.set_catalog(group)
+    client = portal.app.test_client()
+    with client.session_transaction() as session:
+        session['user_id'] = portal.ids['student']
+        session['session_version'] = 1
+    listed = 'Flag Lab' in {g['display_name'] for g in client.get('/templates').get_json()['deployment_groups']}
+    status, body = portal.create('student', 'Flag Lab')
+    refused = body.get('error') == NOT_AVAILABLE
+    assert listed is not refused, (listed, status, body)
+    assert listed is bool(enabled if enabled != 'missing' else False)
+
+
+def _koth_group(**extra):
+    group = _lab(name='Arena', koth_mode=True)
+    group.update(extra)
+    return group
+
+
+def _game(portal, status):
+    from app.models import KothGame, db
+    with portal.app.app_context():
+        game = KothGame(name='Game', deployment_group_name='Arena', entry_vlan_tag=310,
+                        internal_vlan_tag=410, status=status, is_active=status == 'active',
+                        created_by=portal.ids['admin'])
+        db.session.add(game)
+        db.session.commit()
+        return game.id
+
+
+def _game_statuses(portal):
+    from app.models import KothGame
+    with portal.app.app_context():
+        return sorted((game.name, game.status) for game in KothGame.query.all())
+
+
+# Catches a game created, deployed or redeployed from a lab whose catalog
+# entry is malformed: refused before any row or VM changes, admins included.
+def test_koth_refuses_malformed_window_before_any_change(portal):
+    portal.set_catalog(_koth_group(available={'from': '2027-02-01T08:00:00'}))
+    _game(portal, 'ended')
+    status, body = portal.post_json('admin', '/koth/api/games', {
+        'name': 'New', 'deployment_group_name': 'Arena',
+        'entry_vlan_tag': 320, 'internal_vlan_tag': 420})
+    assert status == 400 and 'offset' in body['error'], body
+    assert _game_statuses(portal) == [('Game', 'ended')]
+
+    for game_status, action in (('draft', 'deploy'), ('active', 'redeploy')):
+        game_id = _game(portal, game_status)
+        status, body = portal.post('admin', f'/koth/api/games/{game_id}/{action}')
+        assert status == 400 and 'offset' in body['error'], body
+        from app.models import KothGame, db
+        with portal.app.app_context():
+            assert db.session.get(KothGame, game_id).status == game_status
+    assert portal.fake.calls == []
+
+
+# Catches the window bounds stopping an admin's game: only a malformed
+# window refuses one.
+def test_koth_admin_bypasses_a_valid_closed_window(portal):
+    portal.set_catalog(_koth_group(available={'until': '2027-01-01T00:00:00Z'}))
+    portal.at('2027-03-01T00:00:00+00:00')
+    status, body = portal.post_json('admin', '/koth/api/games', {
+        'name': 'New', 'deployment_group_name': 'Arena',
+        'entry_vlan_tag': 320, 'internal_vlan_tag': 420})
+    assert status == 201, body
 
 
 def test_existing_deployment_extend_destroy_unaffected_after_until(portal):

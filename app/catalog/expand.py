@@ -13,6 +13,10 @@ from .images import CLOUD_IMAGE_KEYS, validate_image_entry
 DELETED = object()
 
 _GROUP_DEFAULT_KEYS = frozenset({'uptime_minutes', 'extend_time_minutes', 'load_balancing', 'backend'})
+# Flags the portal reads by truthiness: in version 2 each must be a real
+# boolean, so text such as `off` can never switch one on.
+_GROUP_FLAGS = ('enabled', 'group_mode', 'koth_mode', 'admin_only')
+_MACHINE_FLAGS = ('internal_nic', 'entry_point', 'full_clone')
 _GROUPS = 'deployment_groups'
 _NAMED_MAPS = ('images', 'profiles', 'group_profiles')
 _FRAGMENT_KEYS = frozenset((*_NAMED_MAPS, _GROUPS))
@@ -258,11 +262,19 @@ def _merge_documents(root: Mapping, files: Iterable[tuple[str, Mapping]], *,
     return merged, group_sources, owners
 
 
+def _check_flags(mapping: Mapping, keys: Sequence[str], where: str) -> None:
+    for key in keys:
+        value = mapping.get(key, DELETED)
+        if value is not DELETED and value is not None and type(value) is not bool:
+            raise TemplateConfigError(f'{where}: {key} must be true or false, got {value!r}')
+
+
 def _expand_group(group: Mapping, document: Mapping, defaults: Mapping,
                   nodes: Mapping, enabled: Sequence[str], owners: Mapping) -> dict:
     group_name = group.get('display_name', '<unnamed>')
     layers = collect_layers(group, document.get('group_profiles', {}), kind=f'group {group_name!r}')
     expanded = _merge_layers((defaults, *layers))
+    _check_flags(expanded, _GROUP_FLAGS, f'group {group_name!r}')
     templates = expanded.get('templates', DELETED)
     if templates is DELETED:
         return expanded
@@ -309,6 +321,9 @@ def _expand_group(group: Mapping, document: Mapping, defaults: Mapping,
                      if value is DELETED and key in machine and machine[key] is not DELETED}
             if masks:
                 machine[BACKEND_PROXMOX] = {**nested, **masks}
+        _check_flags(machine, _MACHINE_FLAGS, f'machine {name!r}')
+        if isinstance(nested, Mapping):
+            _check_flags(nested, _MACHINE_FLAGS, f'machine {name!r}: proxmox')
         machines.append(machine)
     expanded['templates'] = machines
     return expanded
