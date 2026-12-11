@@ -6,6 +6,7 @@ ever writes a file the portal accepts.
 """
 
 import importlib
+import importlib.util
 import json
 import os
 import shutil
@@ -194,6 +195,9 @@ def test_rollback_snapshot_removes_groups_whose_window_is_not_open(capsys, tmp_p
     groups = [{'display_name': name, 'enabled': True, 'available': window,
                'templates': [{'name': 'box', 'extends': 'linux-ssh', 'image': 'linux-db'}]}
               for name, window in windows.items()]
+    # An older portal lets a student launch a disabled lab by naming it.
+    groups.append({'display_name': 'Off Lab', 'enabled': False,
+                   'templates': [{'name': 'box', 'extends': 'linux-ssh', 'image': 'linux-db'}]})
     _write(root / 'catalog.d' / 'timed.yaml', yaml.safe_dump({'deployment_groups': groups}))
     monkeypatch.setattr('app.catalog.availability._now',
                         lambda: datetime.fromisoformat('2027-02-01T00:00:00+00:00'))
@@ -201,7 +205,7 @@ def test_rollback_snapshot_removes_groups_whose_window_is_not_open(capsys, tmp_p
     snapshot = tmp_path / 'templates.v1-rollback.yaml'
     code, out, err = _run(capsys, 'rollback-snapshot', root, '--out', snapshot)
     assert code == 0, err
-    assert 'Opening Lab' in err and 'Closed Lab' in err
+    assert 'Opening Lab' in err and 'Closed Lab' in err and 'Off Lab (disabled)' in err
     document = yaml.safe_load(snapshot.read_text(encoding='utf-8'))
     assert 'catalog_version' not in document
     assert [group['display_name'] for group in document['deployment_groups']] == [
@@ -262,13 +266,46 @@ def test_explain_names_the_source_of_every_value(capsys):
 
 
 # Catches explain reporting a portal default the deploy path no longer uses.
-def test_portal_defaults_match_the_deploy_path():
-    pytest.importorskip('fcntl')
+@pytest.mark.skipif(importlib.util.find_spec('fcntl') is None,
+                    reason='the portal routes import fcntl')
+def test_portal_defaults_match_the_deploy_path(app):
+    from unittest.mock import patch
     from app.routes.vm_creation import extract_template_config
     machine = extract_template_config({})
     for key, value in PORTAL_DEFAULTS['machine'].items():
         assert machine[{'entry_point': 'is_entry_point'}.get(key, key)] == value, key
-    assert PORTAL_DEFAULTS['group'] == {'uptime_minutes': 4320, 'extend_time_minutes': 1440}
+    # The group defaults are the ones the launch page shows for a lab without them.
+    catalog = {'deployment_groups': [{'display_name': 'Bare', 'enabled': True, 'templates': []}]}
+    with patch('app.routes.templates.load_template_config', return_value=catalog):
+        [listed] = app.test_client().get('/templates').get_json()['deployment_groups']
+    assert {key: listed[key] for key in PORTAL_DEFAULTS['group']} == PORTAL_DEFAULTS['group']
+
+
+# Catches explain crediting an earlier profile for a value a later null won:
+# here the nested Proxmox block keeps a null mask for the flat cores.
+def test_explain_credits_the_null_that_won(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    _write(root / 'catalog.d' / 'masked.yaml', """\
+profiles:
+  sized:
+    extends: linux-ssh
+    proxmox:
+      cores: 4
+deployment_groups:
+  - display_name: Masked Lab
+    enabled: true
+    templates:
+      - name: box
+        extends: sized
+        image: linux-db
+        proxmox:
+          cores: null
+""")
+    code, out, err = _run(capsys, 'explain', root, 'Masked Lab')
+    assert code == 0, err
+    lines = out.splitlines()
+    assert '    proxmox.cores: null  <- deleted with null by machine box (catalog.d/masked.yaml)' in lines
+    assert '    cores: 2  <- profile linux-ssh (profiles.yaml)' in lines
 
 
 # --- new-lab -----------------------------------------------------------------------------
@@ -312,6 +349,114 @@ def test_new_lab_writes_a_valid_fragment_and_never_overwrites(capsys, tmp_path):
                           '--profile', 'linux-sh')
     assert code == 1 and "did you mean 'linux-ssh'" in err
     assert _tree(root) == files
+
+
+def test_new_lab_without_profile_clones_a_registered_proxmox_image(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    code, out, err = _run(capsys, 'new-lab', root, 'Plain Lab', '--image', 'linux-web')
+    assert code == 0, err
+    rendered = yaml.safe_load(_run(capsys, 'render', root)[1])
+    group = next(g for g in rendered['deployment_groups'] if g['display_name'] == 'Plain Lab')
+    assert group['templates'][0]['type'] == 'qemu'
+
+
+# Catches validate passing a Proxmox machine the portal would create as an
+# LXC container with no container image (type defaults to lxc).
+def test_validate_refuses_proxmox_machine_without_type_or_ostemplate(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    _write(root / 'catalog.d' / 'untyped.yaml', """\
+deployment_groups:
+  - display_name: Untyped Lab
+    enabled: true
+    templates:
+      - name: box
+        image: linux-db
+""")
+    for command in ('validate', 'render'):
+        code, out, err = _run(capsys, command, root)
+        assert code == 1 and 'ostemplate' in err and "'box'" in err, (command, err)
+    # The portal's own check is unchanged: it never required these.
+    from app.template_manager import read_catalog, validate_template_config
+    config = read_catalog(root / 'templates.yaml', enabled=('proxmox',))
+    assert validate_template_config(config)[0] == []
+
+
+# Catches the CLI accepting or refusing a file the loader would treat the
+# other way: a recursive pattern includes catalog.d/<name>.yaml directly.
+def test_candidate_checks_use_the_loader_matcher(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    text = (root / 'templates.yaml').read_text(encoding='utf-8')
+    (root / 'templates.yaml').write_text(text.replace('  - catalog.d/*.yaml', '  - catalog.d/**/*.yaml'),
+                                         encoding='utf-8')
+    code, out, err = _run(capsys, 'new-lab', root, 'Deep Lab', '--image', 'linux-web',
+                          '--profile', 'linux-ssh')
+    assert code == 0, err
+    code, out, err = _run(capsys, 'new-lab', tmp_path / 'catalog' / 'templates.yaml', 'Deep Lab 2',
+                          '--image', 'linux-web', '--profile', 'linux-ssh')
+    assert code == 0, err
+    text = (root / 'templates.yaml').read_text(encoding='utf-8')
+    (root / 'templates.yaml').write_text(text.replace('  - catalog.d/**/*.yaml', '  - catalog.d/w*.yaml'),
+                                         encoding='utf-8')
+    for name in ('deep-lab.yaml', 'deep-lab-2.yaml', 'linux-pair.yaml'):
+        (root / 'catalog.d' / name).unlink()
+    files = _tree(root)
+    code, out, err = _run(capsys, 'new-lab', root, 'Other Lab', '--image', 'linux-web')
+    assert code == 1 and 'catalog.d/other-lab.yaml' in err
+    assert _tree(root) == files
+
+
+def _symlink_or_skip(path, target, *, directory=False):
+    try:
+        path.symlink_to(target, target_is_directory=directory)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f'Creating symlinks is unavailable: {exc}')
+
+
+# Catches promote writing outside the catalog, or turning a symlinked
+# fragment into a second copy the loader then reads as well.
+def test_promote_target_confined_and_never_a_symlink(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    pending = _write(tmp_path / 'pending' / 'windows-workstation.json', json.dumps(PENDING))
+    target = root / 'images.d' / 'windows-workstation.yaml'
+    shared = root / 'shared.yaml'
+    target.rename(shared)
+    _symlink_or_skip(target, shared)
+    files = _tree(root)
+    code, out, err = _run(capsys, 'promote', root, pending)
+    assert code == 1 and 'symlink' in err
+    assert _tree(root) == files
+
+    other = _copy(EXAMPLES, tmp_path / 'second')
+    outside = tmp_path / 'outside-images'
+    shutil.move(str(other / 'images.d'), str(outside))
+    _symlink_or_skip(other / 'images.d', outside, directory=True)
+    before = _tree(outside)
+    code, out, err = _run(capsys, 'promote', other, pending)
+    assert code == 1 and 'outside the catalog' in err
+    assert _tree(outside) == before
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX file modes')
+def test_written_files_keep_or_get_readable_modes(capsys, tmp_path):
+    root = _copy(EXAMPLES, tmp_path)
+    pending = _write(tmp_path / 'pending' / 'windows-workstation.json', json.dumps(PENDING))
+    target = root / 'images.d' / 'windows-workstation.yaml'
+    target.chmod(0o640)
+    previous = os.umask(0o077)
+    try:
+        assert _run(capsys, 'promote', root, pending)[0] == 0
+        assert target.stat().st_mode & 0o777 == 0o640
+        fresh = _write(tmp_path / 'pending' / 'fresh.json',
+                       json.dumps({'images': {'fresh': {'proxmox': {'node1': 7400}}}}))
+        assert _run(capsys, 'promote', root, fresh)[0] == 0
+        assert (root / 'images.d' / 'fresh.yaml').stat().st_mode & 0o777 == 0o644
+        assert _run(capsys, 'new-lab', root, 'Mode Lab', '--image', 'linux-web')[0] == 0
+        assert (root / 'catalog.d' / 'mode-lab.yaml').stat().st_mode & 0o777 == 0o644
+        out_file = tmp_path / 'rendered.yaml'
+        assert _run(capsys, 'render', root, '--out', out_file)[0] == 0
+        assert out_file.stat().st_mode & 0o777 == 0o644
+    finally:
+        os.umask(previous)
 
 
 # --- errors ------------------------------------------------------------------------------

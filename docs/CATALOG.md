@@ -389,9 +389,12 @@ effect; it is what the portal serves again after a rollback.
 2. Check that it expands to what the portal serves now:
    `python -m app.catalog render site/catalog.next --out /tmp/rendered.yaml`
    and compare `/tmp/rendered.yaml` with `templates.yaml`.
-3. Take the rollback snapshot (below) into `./templates.v1-rollback.yaml`.
-4. `mv site/catalog.next site/catalog`, add the overlay to `COMPOSE_FILE`,
+3. `mv site/catalog.next site/catalog`, add the overlay to `COMPOSE_FILE`,
    and `docker compose up -d`.
+
+The portal container runs as UID 1000, which must be able to read every
+directory and file of the catalog. Files the commands below create are mode
+0644; a file they replace keeps its mode and owner.
 
 ### Changing a live catalog
 
@@ -411,27 +414,35 @@ a deploy; swapping it back the same way undoes the change.
 ### Rollback snapshot and rolling back
 
 An older portal reads only version 1 files, ignores `available:`, and lets a
-student deploy a disabled lab by naming it. So before switching, write a
+student deploy a disabled lab by naming it. Rolling back therefore serves a
 version 1 snapshot that an older portal can serve safely:
 
 ```bash
 python -m app.catalog rollback-snapshot site/catalog --out templates.v1-rollback.yaml
 ```
 
-The snapshot is the rendered catalog with every lab whose window is not open
-at that moment **left out** (the command lists them), and with the windows of
-the remaining labs removed, since an older portal would not enforce them.
-Take a fresh snapshot whenever a window opens or closes.
+The snapshot is the rendered catalog with every disabled lab and every lab
+whose window is not open at that moment **left out** (the command lists
+them), and with the windows of the remaining labs removed. An older portal
+cannot enforce a closing time, so a lab kept in the snapshot stays
+launchable until you take another snapshot or upgrade again, even after its
+`until` has passed. Take the snapshot at the moment of the rollback, with
+the portal stopped, so no window opens or closes between the snapshot and
+the switch.
 
 To roll back:
 
 1. Stop the portal: `docker compose stop vm-automation`.
-2. Keep the database and `data/` as they are. Restore a database backup only
+2. Take the snapshot (above) into `./templates.v1-rollback.yaml`.
+3. Keep the database and `data/` as they are. Restore a database backup only
    when a migration itself failed and nothing has been written since.
-3. `cp templates.v1-rollback.yaml templates.yaml`.
-4. Remove `docker-compose.catalog.yml` from `COMPOSE_FILE` (and set
+4. `cp templates.v1-rollback.yaml templates.yaml`.
+5. Remove `docker-compose.catalog.yml` from `COMPOSE_FILE` (and set
    `LAB_PLAYGROUND_VERSION` to the older release when rolling back the image
    too), then `docker compose up -d`.
+
+Rehearse this once before you need it, so you know the snapshot command
+works on your catalog.
 
 Deployments of a lab the snapshot left out keep running until they expire,
 and their students can still extend and destroy them. An extension then adds
@@ -449,6 +460,15 @@ error. Inside the portal's container they run as
 with the catalog under `/app/catalog`; mount a copy writable at another path
 for `promote` and `new-lab`.
 
+`promote` and `new-lab` write only inside the catalog directory: the file
+they derive (`images.d/<name>.yaml`, `catalog.d/<name>.yaml`) must resolve
+inside it after following symlinks, must not itself be a symlink, and must
+be read by one of the root's `include:` patterns (checked with the loader's
+own matching). Before writing, they validate the catalog exactly as the
+portal will read it afterwards. The pending file you name for `promote`, and
+the `--out` file of `render` and `rollback-snapshot`, are your explicit
+choice and may be anywhere.
+
 **Add a lab.**
 
 ```bash
@@ -461,9 +481,11 @@ keys filled in and the common optional ones (`group_mode`, `uptime_minutes`,
 `extend_time_minutes`, `available`, `internal_nic`, `memory`, `cores`) as
 comments to uncomment. It refuses to overwrite an existing file, and it
 checks the catalog with the new lab first, so it never writes a lab that
-does not validate. `examples/catalog-v2/profiles.yaml` has starter profiles to
-copy: `linux-ssh`, `linux-lxc`, `windows-rdp` and `group-entry` (the entry
-machine of a `group_mode` lab).
+does not validate. Without `--profile`, a lab whose image has Proxmox VMIDs
+gets `type: qemu`, since a machine without a type is created as an LXC
+container instead of cloned. `examples/catalog-v2/profiles.yaml` has starter
+profiles to copy: `linux-ssh`, `linux-lxc`, `windows-rdp` and `group-entry`
+(the entry machine of a `group_mode` lab).
 
 **See what a lab really gets.**
 
@@ -509,7 +531,10 @@ python -m app.catalog validate site/catalog.next
 ```
 
 `render` exits 1, and writes nothing, unless the result passes the same
-checks the portal applies, so a rendered file is always deployable.
+checks the portal applies, so a rendered file is always deployable. The
+commands check one thing more than the portal does: a Proxmox machine with
+no `type` (or `type: lxc`) and no `ostemplate` is refused, because the
+portal would try to create it as a container and fail at deploy time.
 `--backends proxmox,aws` overrides `ENABLED_BACKENDS` for any command.
 
 Errors name the file and line, and for an unknown profile, image or key the

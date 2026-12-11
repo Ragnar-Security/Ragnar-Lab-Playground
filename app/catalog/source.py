@@ -6,7 +6,7 @@ import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatch
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import yaml
@@ -219,6 +219,8 @@ class CatalogSource:
     root: Mapping
     files: tuple[tuple[str, Mapping], ...]
     root_name: str = 'root catalog'
+    # The resolved file behind each entry of `files`, in the same order.
+    paths: tuple[Path, ...] = ()
 
 
 def _pattern_parts(pattern: str, root_path: Path) -> tuple[str, ...]:
@@ -234,6 +236,35 @@ def _confined(path: Path, root: Path, relative: str) -> Path:
     if not resolved.is_relative_to(root):
         raise TemplateConfigError(f'{relative}: include path escapes catalog root {root}')
     return resolved
+
+
+def _wildcard(part: str) -> bool:
+    return any(char in part for char in '*?[')
+
+
+def _name_matches(name: str, part: str) -> bool:
+    # A wildcard never matches a hidden name unless the pattern part is hidden too.
+    if _wildcard(part):
+        return (part.startswith('.') or not name.startswith('.')) and fnmatch(name, part)
+    return name == part
+
+
+def _parts_match(names: tuple[str, ...], parts: tuple[str, ...]) -> bool:
+    if not parts:
+        return not names
+    if parts[0] == '**':
+        # Zero directories, or one more visible directory (never the file itself).
+        return _parts_match(names, parts[1:]) or (
+            len(names) > 1 and not names[0].startswith('.') and _parts_match(names[1:], parts))
+    return bool(names) and _name_matches(names[0], parts[0]) and _parts_match(names[1:], parts[1:])
+
+
+def include_reads(root_path: Path, root_doc: Mapping, relative: str) -> bool:
+    """Whether the root's include patterns read the file at `relative` (a POSIX
+    path inside the catalog directory) once it exists, as load_source would."""
+    names = PurePosixPath(relative).parts
+    return any(_parts_match(names, _pattern_parts(pattern, root_path))
+               for pattern in root_doc.get('include') or ())
 
 
 def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
@@ -254,10 +285,9 @@ def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
                 if resolved not in ancestors:
                     visit(resolved, relative, index, (*ancestors, resolved))
             return
-        if any(char in part for char in '*?['):
+        if _wildcard(part):
             children = sorted(
-                (child for child in directory.iterdir()
-                 if (part.startswith('.') or not child.name.startswith('.')) and fnmatch(child.name, part)),
+                (child for child in directory.iterdir() if _name_matches(child.name, part)),
                 key=lambda path: os.fsencode(path.name),
             )
         else:
@@ -304,7 +334,7 @@ def _read_fragment(path: Path, name: str) -> Mapping:
 def load_source(root_path: Path, root_doc: Mapping) -> CatalogSource:
     """Resolve, order and parse includes for an already-parsed root document."""
     if 'include' not in root_doc:
-        return CatalogSource(root_doc, (), str(root_path))
+        return CatalogSource(root_doc, (), str(root_path), ())
     patterns = root_doc['include']
     if not isinstance(patterns, list) or not patterns or any(
         not isinstance(pattern, str) or not pattern or '\0' in pattern for pattern in patterns
@@ -316,6 +346,7 @@ def load_source(root_path: Path, root_doc: Mapping) -> CatalogSource:
     except (OSError, RuntimeError) as exc:
         raise TemplateConfigError(f'{root_path}: unable to resolve catalog root: {exc}') from exc
     files = []
+    paths = []
     seen = set()
     for pattern in patterns:
         parts = _pattern_parts(pattern, root_path)
@@ -332,10 +363,11 @@ def load_source(root_path: Path, root_doc: Mapping) -> CatalogSource:
                 if not stat.S_ISREG(path.stat().st_mode):
                     raise TemplateConfigError(f'{name}: include target is not a regular file')
                 files.append((name, _read_fragment(path, name)))
+                paths.append(path)
                 seen.add(path)
         except (OSError, RuntimeError) as exc:
             raise TemplateConfigError(f'{root_path}: unable to resolve include pattern {pattern!r}: {exc}') from exc
-    return CatalogSource(root_doc, tuple(files), str(root_path))
+    return CatalogSource(root_doc, tuple(files), str(root_path), tuple(paths))
 
 
 def merge_sources(source: CatalogSource) -> dict[str, Any]:

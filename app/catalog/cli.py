@@ -14,26 +14,28 @@ command opens a database or contacts a provider. Exit status: 0 success,
 """
 
 import argparse
-import fnmatch
 import importlib
 import json
 import logging
 import os
 import re
+import stat
 import sys
 import tempfile
 from collections.abc import Mapping
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import yaml
 
-from app.template_manager import TemplateConfigError, read_catalog, validate_template_config
+from app.backends.base import BACKEND_PROXMOX
+from app.backends.template_spec import backend_block
+from app.template_manager import TemplateConfigError, is_enabled, read_catalog, validate_template_config
 
 from . import availability as catalog_availability
-from .expand import DELETED, _merge_documents, _merge_layers, _without_extends, expand_document, named_layers
+from .expand import DELETED, _merge_documents, _without_extends, expand_document, named_layers
 from .hints import did_you_mean
 from .images import CLOUD_IMAGE_KEYS, IMAGE_BACKENDS, validate_image_entry
-from .source import StrictLoader, load_source, parse_root
+from .source import CatalogSource, StrictLoader, include_reads, load_source, parse_root
 
 SCHEMA_PATH = Path(__file__).with_name('catalog-v2.schema.json')
 
@@ -75,6 +77,7 @@ def _load(root_file: Path, enabled) -> dict:
 
 def _checked(config: dict) -> dict:
     errors, warnings = validate_template_config(config)
+    errors += _clone_source_errors(config)
     for warning in warnings:
         print(f'warning: {warning}', file=sys.stderr)
     if errors:
@@ -82,7 +85,38 @@ def _checked(config: dict) -> dict:
     return config
 
 
-def _read_v2(root_file: Path) -> tuple[Mapping, dict]:
+def _clone_source_errors(config: dict) -> list[str]:
+    """Proxmox machines the portal would create as containers without an image.
+
+    `type` defaults to lxc, which is created from `ostemplate` rather than
+    cloned, so a machine that names template VMIDs but no type would fail at
+    deploy. The portal's own check is lenient here; the tooling is not.
+    """
+    errors = []
+    for group in config.get('deployment_groups') or []:
+        group_backend = group.get('backend')
+        group_backend = BACKEND_PROXMOX if group_backend is None else group_backend
+        for machine in group.get('templates') or []:
+            if not isinstance(machine, Mapping):
+                continue
+            backend = machine.get('backend')
+            if (group_backend if backend is None else backend) != BACKEND_PROXMOX:
+                continue
+            try:
+                block = backend_block(machine, BACKEND_PROXMOX)
+            except TemplateConfigError:
+                # validate_template_config already reports a malformed block.
+                continue
+            if block.get('type', 'lxc') == 'lxc' and not block.get('ostemplate'):
+                errors.append(
+                    f"deployment_group {group.get('display_name', '<unnamed>')!r}: machine "
+                    f"{machine.get('name', '<unnamed>')!r} would be created as an LXC container "
+                    "(type defaults to lxc) without an ostemplate; set type: qemu to clone its "
+                    "template, or give an ostemplate")
+    return errors
+
+
+def _read_v2(root_file: Path) -> tuple[Mapping, CatalogSource]:
     """The parsed root and its included fragments, for commands that edit them."""
     try:
         root, strict = parse_root(root_file.read_text(encoding='utf-8'), root_file.name)
@@ -91,18 +125,27 @@ def _read_v2(root_file: Path) -> tuple[Mapping, dict]:
     if not strict:
         raise Refused(f'{root_file} is not a version 2 catalog: declare catalog_version: 2 '
                       'directly in the root mapping')
-    source = load_source(root_file, root)
-    return root, dict(source.files)
+    return root, load_source(root_file, root)
 
 
-def _included(root: Mapping, relative: str) -> bool:
-    parts = PurePosixPath(relative).parts
-    for pattern in root.get('include') or ():
-        pattern_parts = PurePosixPath(pattern).parts
-        if len(pattern_parts) == len(parts) and all(
-                fnmatch.fnmatchcase(part, wanted) for part, wanted in zip(parts, pattern_parts)):
-            return True
-    return False
+def _confined_target(root_file: Path, relative: str) -> Path:
+    """The file a command derives from the catalog (images.d/, catalog.d/),
+    resolved and confined to the catalog directory, and never a symlink."""
+    root = root_file.parent.resolve(strict=True)
+    candidate = root / relative
+    existing = candidate.parent
+    while not existing.exists():
+        existing = existing.parent
+    resolved = existing.resolve(strict=True)
+    if not resolved.is_relative_to(root):
+        raise Refused(f'{relative} resolves outside the catalog directory {root}')
+    target = resolved / candidate.parent.relative_to(existing) / candidate.name
+    if target.is_symlink():
+        raise Refused(f'{relative} is a symlink; replace it with the file it points to before '
+                      'writing to it, so the catalog never holds two copies')
+    if target.exists() and not target.is_file():
+        raise Refused(f'{relative} exists and is not a regular file')
+    return target
 
 
 def _parse_fragment(text: str, name: str) -> Mapping:
@@ -118,24 +161,42 @@ def _parse_fragment(text: str, name: str) -> Mapping:
     return document
 
 
-def _check_with(root_file: Path, root: Mapping, files: dict, relative: str, document: Mapping, enabled) -> dict:
-    """Validate the catalog as it would be with `document` at `relative`."""
-    if not _included(root, relative):
+def _check_with(root_file: Path, root: Mapping, source: CatalogSource, relative: str, target: Path,
+                document: Mapping, enabled) -> dict:
+    """Validate the catalog as the loader will read it with `document` at `target`."""
+    if not include_reads(root_file, root, relative):
         raise Refused(f'{root_file.name}: no include pattern reads {relative}')
-    candidate = dict(files)
-    candidate[relative] = document
-    return _checked(expand_document(root, candidate, enabled=enabled, root_name=root_file.name))
+    # Whatever name the loader read the target's file under, it now holds `document`.
+    files = {name: fragment for (name, fragment), path in zip(source.files, source.paths)
+             if path != target and name != relative}
+    files[relative] = document
+    return _checked(expand_document(root, files, enabled=enabled, root_name=root_file.name))
 
 
 def _write_atomically(target: Path, text: str) -> None:
-    """Write a sibling temporary file, then rename it over the target."""
+    """Write a sibling temporary file, then rename it over the target.
+
+    A replaced file keeps its mode and owner; a new one is 0644, so the
+    portal container (UID 1000) can read it whoever runs the command.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        current = os.stat(target)
+    except FileNotFoundError:
+        current = None
     handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f'.{target.name}.', suffix='.tmp')
     try:
         with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
+        if current is None:
+            os.chmod(temporary, 0o644)
+        else:
+            os.chmod(temporary, stat.S_IMODE(current.st_mode))
+            written = os.stat(temporary)
+            if hasattr(os, 'chown') and (written.st_uid, written.st_gid) != (current.st_uid, current.st_gid):
+                os.chown(temporary, current.st_uid, current.st_gid)
         os.replace(temporary, target)
     except BaseException:
         if os.path.exists(temporary):
@@ -186,10 +247,10 @@ def _promote(args) -> int:
               for error in validate_image_entry(name, entry, active_backends=IMAGE_BACKENDS)]
     if errors:
         raise Refused('\n'.join(f'{pending.name}: {error}' for error in errors))
-    root, files = _read_v2(root_file)
     relative = f'images.d/{pending.stem}.yaml'
-    _check_with(root_file, root, files, relative, document, enabled)
-    target = root_file.parent / relative
+    target = _confined_target(root_file, relative)
+    root, source = _read_v2(root_file)
+    _check_with(root_file, root, source, relative, target, document, enabled)
     _write_atomically(target, text)
     print(f'promoted {pending} to {relative}')
     return 0
@@ -201,6 +262,10 @@ def _rollback_snapshot(args) -> int:
     now = catalog_availability._now()
     kept, removed = [], []
     for group in config.get('deployment_groups') or []:
+        if not is_enabled(group):
+            # An older portal lets a student launch a disabled lab by naming it.
+            removed.append(f"{group.get('display_name')} (disabled)")
+            continue
         if 'available' not in group:
             kept.append(group)
             continue
@@ -215,14 +280,14 @@ def _rollback_snapshot(args) -> int:
             removed.append(f"{group.get('display_name')} ({state})")
     snapshot = dict(config, deployment_groups=kept)
     header = (f'# Rollback snapshot of {root_file}, taken {now.isoformat()} by\n'
-              '# `python -m app.catalog rollback-snapshot`. A version 1 catalog: groups whose\n'
-              '# availability window was not open then are left out.\n')
+              '# `python -m app.catalog rollback-snapshot`. A version 1 catalog: disabled groups\n'
+              '# and groups whose availability window was not open then are left out.\n')
     if removed:
         header += f"# Left out: {', '.join(removed)}.\n"
     _write_atomically(Path(args.out), header + _dump(snapshot))
     print(f'wrote {args.out}: {len(kept)} deployment group(s)')
     if removed:
-        print(f"left out (window not open): {', '.join(removed)}", file=sys.stderr)
+        print(f"left out: {', '.join(removed)}", file=sys.stderr)
     return 0
 
 
@@ -246,20 +311,33 @@ def _lookup(layer, path):
     return True, layer
 
 
-def _setter(layers, path):
-    for label, layer in reversed(layers):
-        found, value = _lookup(layer, path)
-        if found and value is not None:
-            return label
-    return None
+def _traced_merge(layers):
+    """Merge (label, layer) pairs as expansion does, recording which layer's
+    decision each value (or deletion) in the result comes from."""
+    merged, sources = {}, {}
+
+    def merge_into(result, origin, layer, label):
+        for key, value in layer.items():
+            if value is None:
+                result[key] = DELETED
+                origin[key] = label
+            elif isinstance(value, Mapping):
+                if not isinstance(result.get(key), dict):
+                    result[key] = {}
+                    origin[key] = {}
+                merge_into(result[key], origin[key], value, label)
+            else:
+                result[key] = value
+                origin[key] = label
+
+    for label, layer in layers:
+        merge_into(merged, sources, layer, label)
+    return merged, sources
 
 
-def _deleter(layers, path):
-    for label, layer in reversed(layers):
-        found, value = _lookup(layer, path)
-        if found and value is None:
-            return label
-    return None
+def _origin(sources, path):
+    found, label = _lookup(sources, path)
+    return label if found and isinstance(label, str) else None
 
 
 def _deleted_paths(merged, path=()):
@@ -270,20 +348,23 @@ def _deleted_paths(merged, path=()):
             yield from _deleted_paths(value, (*path, key))
 
 
-def _explain_lines(indent, output, layers, merged, defaults, fill_source):
+def _explain_lines(indent, output, merged, sources, defaults, fill_source):
     lines = []
     for path, value in _leaves(output):
         dotted = '.'.join(map(str, path))
-        source = _setter(layers, path)
-        if source is None and value is None:
-            source = f'deleted with null by {_deleter(layers, path)}'
-        lines.append(f'{indent}{dotted}: {_value(value)}  <- {source or fill_source(path)}')
+        source = _origin(sources, path)
+        if source is None:
+            source = fill_source(path)
+        elif _lookup(merged, path)[1] is DELETED:
+            # A null that won but is kept as a mask over a flat key.
+            source = f'deleted with null by {source}'
+        lines.append(f'{indent}{dotted}: {_value(value)}  <- {source}')
     for path in _deleted_paths(merged):
         found, _ = _lookup(output, path)
         if found or path == ('image',):
             continue
         dotted = '.'.join(map(str, path))
-        deleted = f'deleted with null by {_deleter(layers, path)}'
+        deleted = f'deleted with null by {_origin(sources, path)}'
         if len(path) == 1 and path[0] in defaults:
             lines.append(f'{indent}{dotted}: {_value(defaults[path[0]])}  <- portal default ({deleted})')
         else:
@@ -294,7 +375,8 @@ def _explain_lines(indent, output, layers, merged, defaults, fill_source):
 def _explain(args) -> int:
     root_file = _root_file(args.catalog)
     enabled = _enabled(args)
-    root, files = _read_v2(root_file)
+    root, source = _read_v2(root_file)
+    files = dict(source.files)
     root_name = root_file.name
     expanded = _checked(expand_document(root, files, enabled=enabled, root_name=root_name))
     document, sources, owners = _merge_documents(root, files.items(), root_name=root_name)
@@ -314,13 +396,13 @@ def _explain(args) -> int:
         label = (f"group profile {name} ({owner('group_profiles', name)})" if name
                  else f'the lab ({group_file})')
         group_layers.append((label, _without_extends(layer)))
-    merged_group = _merge_layers(layer for _, layer in group_layers)
+    merged_group, group_sources = _traced_merge(group_layers)
 
     lines = [f'{args.name}  ({group_file})']
     shown = {key: value for key, value in output.items() if key != 'templates'}
-    lines += _explain_lines('  ', shown, group_layers,
+    lines += _explain_lines('  ', shown,
                             {key: value for key, value in merged_group.items() if key != 'templates'},
-                            PORTAL_DEFAULTS['group'], lambda path: 'the catalog')
+                            group_sources, PORTAL_DEFAULTS['group'], lambda path: 'the catalog')
 
     profiles = document.get('profiles', {})
     templates = merged_group.get('templates')
@@ -333,7 +415,7 @@ def _explain(args) -> int:
             label = (f"profile {name} ({owner('profiles', name)})" if name
                      else f'machine {machine_name} ({machine_file})')
             layers.append((label, _without_extends(layer)))
-        merged = _merge_layers(layer for _, layer in layers)
+        merged, machine_sources = _traced_merge(layers)
         image = merged.get('image')
         image_label = (f"image {image} ({owner('images', image)})" if isinstance(image, str)
                        else 'an image')
@@ -349,7 +431,8 @@ def _explain(args) -> int:
 
         order = ' -> '.join(label.split(' (')[0] for label, _ in layers)
         lines.append(f'  machine {machine_name} ({order}):')
-        lines += _explain_lines('    ', machine, layers, merged, PORTAL_DEFAULTS['machine'], fill_source)
+        lines += _explain_lines('    ', machine, merged, machine_sources, PORTAL_DEFAULTS['machine'],
+                                fill_source)
     print('\n'.join(lines))
     return 0
 
@@ -358,7 +441,7 @@ def _slug(text: str) -> str:
     return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')
 
 
-def _new_lab_text(display: str, image: str, profile, group_mode: bool) -> str:
+def _new_lab_text(display: str, image: str, profile, group_mode: bool, clone: bool) -> str:
     lines = [
         f'# {display}: written by `python -m app.catalog new-lab`.',
         '# Uncomment and change the optional keys you need; docs/CATALOG.md lists every key.',
@@ -380,6 +463,9 @@ def _new_lab_text(display: str, image: str, profile, group_mode: bool) -> str:
     ]
     if profile:
         lines.append(f'        extends: {_value(profile)}')
+    elif clone:
+        # Without a profile the type would default to lxc, which is never cloned.
+        lines.append('        type: qemu')
     lines += [
         f'        image: {_value(image)}',
         '        entry_point: true',
@@ -397,12 +483,15 @@ def _new_lab(args) -> int:
     if not slug:
         raise Refused(f'{args.name!r} has no letters or digits to name a file after')
     relative = f'catalog.d/{slug}.yaml'
-    target = root_file.parent / relative
+    target = _confined_target(root_file, relative)
     if target.exists():
         raise Refused(f'{relative} exists; edit it, or choose another display name')
-    root, files = _read_v2(root_file)
-    text = _new_lab_text(args.name, args.image, args.profile, args.group_mode)
-    _check_with(root_file, root, files, relative, _parse_fragment(text, relative), enabled)
+    root, source = _read_v2(root_file)
+    images = _merge_documents(root, source.files, root_name=root_file.name)[0].get('images', {})
+    registered = images.get(args.image)
+    clone = isinstance(registered, Mapping) and bool(registered.get(BACKEND_PROXMOX))
+    text = _new_lab_text(args.name, args.image, args.profile, args.group_mode, clone)
+    _check_with(root_file, root, source, relative, target, _parse_fragment(text, relative), enabled)
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         # O_EXCL: a file created since the check above is never overwritten.
@@ -411,6 +500,8 @@ def _new_lab(args) -> int:
         raise Refused(f'{relative} exists; edit it, or choose another display name') from exc
     with os.fdopen(handle, 'w', encoding='utf-8', newline='\n') as stream:
         stream.write(text)
+    # Readable by the portal container (UID 1000) whatever the umask.
+    os.chmod(target, 0o644)
     print(f'wrote {relative} (validated). Next: python -m app.catalog explain {args.catalog} {_value(args.name)}')
     return 0
 
@@ -470,6 +561,6 @@ def main(argv=None) -> int:
         app_logger.addHandler(logging.NullHandler())
     try:
         return args.run(args)
-    except (Refused, TemplateConfigError) as exc:
+    except (Refused, TemplateConfigError, OSError) as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 1
