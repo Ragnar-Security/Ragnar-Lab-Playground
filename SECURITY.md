@@ -11,8 +11,9 @@ problems.** Public reports can expose users before a fix exists.
 
 ## Supported versions
 
-Only the `main` branch is supported. Fixes land there; older commits and
-forks are not patched.
+Supported are the `main` branch and the latest tagged release (`vX.Y.Z`; see
+`CHANGELOG.md`). Fixes land on `main` first and ship in the next release.
+Older releases, other commits and forks are not patched.
 
 ## Scope
 

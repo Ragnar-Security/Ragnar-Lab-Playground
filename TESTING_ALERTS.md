@@ -140,7 +140,7 @@ Test Alert Results:
 ### Database
 - Query the `admin_alert` table:
   ```sql
-  SELECT * FROM admin_alert ORDER BY created_at DESC LIMIT 1;
+  SELECT * FROM admin_alerts ORDER BY created_at DESC LIMIT 1;
   ```
 - The most recent record should have:
   - `alert_type`: "vm_deletion_failed"
@@ -192,9 +192,8 @@ Test Alert Results:
 
 ### Database Alerts Not Working
 
-**Error: "Table 'admin_alert' doesn't exist"**
-- Run database migrations: `python migrate_db.py`
-- Or reinitialize database: `python init_db.py`
+**Error: "Table 'admin_alerts' doesn't exist"**
+- Run `python scripts/init_db.py` (it creates missing tables) and the migrations in `docs/PRODUCTION_DEPLOYMENT.md` inside the app container
 
 ## API Endpoint
 
@@ -222,6 +221,10 @@ The test alerts feature uses the following API endpoint:
 }
 ```
 
+## How real alerts are delivered
+
+The test button calls each channel directly. Real alerts take two paths. Deletion-failure and orphan-reaped alerts are written to the `alert_outbox` table and delivered by the expiry loop within about a minute; a failed channel is retried with backoff, and one delivery pass is bounded by `ALERT_DISPATCH_MAX_PASS_SECONDS` and `ALERT_DISPATCH_MAX_PASS_ALERTS`. A VM-configuration-error report from `/list` is sent straight to the webhook (`_send_config_issue_webhook` in `app/routes/admin.py`) with no outbox and no retry. A passing test therefore proves the channel's settings, not the outbox.
+
 ## Security Notes
 
 - Only users with `is_admin=True` can access the test alerts feature
@@ -235,11 +238,11 @@ After successfully testing your alerts:
 
 1. **Monitor Real Alerts:** Watch for alerts triggered by actual VM deletion failures
 2. **Review Logs:** Regularly check `/app/data/failed_vms.log` for any issues
-3. **Database Maintenance:** Periodically clean up old `admin_alert` records
+3. **Database Maintenance:** Periodically clean up old `admin_alerts` records
 4. **Fine-tune Configuration:** Adjust retry limits or alert thresholds as needed
 
 ## Related Documentation
 
-- [AUTHENTICATION.md](AUTHENTICATION.md) - User authentication and admin roles
-- [REFACTORING_SUMMARY.md](REFACTORING_SUMMARY.md) - Overview of alert system architecture
+- [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md) - User authentication and admin roles
+- [docs/PRODUCTION_DEPLOYMENT.md](docs/PRODUCTION_DEPLOYMENT.md) - The alert outbox migration and rollout
 - [.env.example](.env.example) - Environment variable configuration template

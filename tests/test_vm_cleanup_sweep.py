@@ -9,7 +9,7 @@ class ExactCleanupSweepTestCase(unittest.TestCase):
     def _run_sweep(self, inventory, **kwargs):
         captured = []
 
-        def cleanup(payload):
+        def cleanup(payload, **_checks):
             captured.extend(payload)
             return {item['vmid'] for item in payload}
 

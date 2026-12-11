@@ -11,6 +11,7 @@ database back and check that the guest becomes tracked (and destroyed).
 import json
 import os
 import stat
+from contextlib import nullcontext
 from datetime import datetime
 from unittest.mock import patch
 
@@ -87,11 +88,13 @@ def _create_result(index, template, vmid, *args, **kwargs):
     }
 
 
-def _deploy_with_database_down(app):
+def _deploy_with_database_down(app, *, database_down=True, staff_managed=False):
     """Run a bundle whose second clone fails, cleanup cannot delete the
     first, and every commit fails. Returns the reservation ids released."""
     released = []
     outage = OperationalError('COMMIT', {}, Exception('server has gone away'))
+    commit = (patch.object(db.session, 'commit', side_effect=outage)
+              if database_down else nullcontext())
     with app.app_context():
         with patch('app.proxmox_service.ProxmoxAPI',
                    return_value=_proxmox(available_gib=8)), \
@@ -101,7 +104,7 @@ def _deploy_with_database_down(app):
                    return_value=set()), \
              patch('app.proxmox_service.release_node_reservation',
                    side_effect=lambda rid: released.append(rid) or True), \
-             patch.object(db.session, 'commit', side_effect=outage):
+             commit:
             with pytest.raises(Exception):
                 deploy_bundle(
                     deployment_group_name='windows-lab',
@@ -112,6 +115,7 @@ def _deploy_with_database_down(app):
                     uptime_minutes=60,
                     user_id=None,
                     load_balancing_config=LB_ON,
+                    staff_managed=staff_managed,
                 )
     return released
 
@@ -267,6 +271,24 @@ def test_legacy_line_imports_as_proxmox_without_cloud_identity(
         assert record.backend == 'proxmox'
         assert (record.provider_id, record.deployment_id,
                 record.network_slot) == (None, None, None)
+        # A line written before staff-managed labs existed is an ordinary lab.
+        assert record.staff_managed is False
+
+
+# Catches a staff lab's failed-deploy leftover becoming an ordinary record a
+# member could destroy, whether it is committed at once or imported from the
+# fallback file after a database outage.
+@pytest.mark.parametrize('database_down', [False, True])
+def test_staff_managed_leftover_keeps_its_bit(app, survivors_file, database_down):
+    _deploy_with_database_down(app, database_down=database_down, staff_managed=True)
+    if database_down:
+        assert [entry['staff_managed'] for entry in _lines(survivors_file)] == [True]
+        with app.app_context():
+            recover_untracked_survivors()
+    with app.app_context():
+        record = VMRecord.query.one()
+        assert record.template_name.startswith('failed-deploy-leftover/')
+        assert record.staff_managed is True
 
 
 # Catches a cloud line whose vm_type or backend could send expiry to the wrong

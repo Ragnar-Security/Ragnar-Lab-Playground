@@ -793,6 +793,24 @@ key logins. The affected names go to a mode-0600 undo list in
 `JUMPBOX_LOCK_LIST_DIR` (default `/root`), and `unlock` reverses exactly that
 list.
 
+## Script internals and test hooks
+
+These names appear in the scripts but are not operator settings; do not put
+them in `scripts/site.env`.
+
+| Name | Where | What it is |
+|------|-------|------------|
+| `JUMPBOX_SYSROOT` | `jumpbox_configure.sh`, and the remote script `apply_headscale_policy.sh` sends | **Test hook.** A directory that prefixes every system path the script reads or writes (`/etc/...`), so the tests can run it against a scratch tree. Never set it on a real jumpbox. |
+| `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
+| `JUMPBOX_FACTS_PY` | `apply_headscale_policy.sh` | Python source the script pipes to the jumpbox over SSH (`sudo -n python3 -`) to read its listeners, SSH filter and egress table. |
+| `HEADSCALE_MEMFD_RUNNER`, `HEADSCALE_SUMMARY_PY` | `term_changeover.sh` | Python snippets the script runs: one hands the roster to the Headscale host through an in-memory file instead of a path, the other summarises the Headscale users and roster. |
+
+Two settings that are real, if rarely changed: `HEADSCALE_SCRIPT` and
+`HEADSCALE_DB` (where `term_changeover.sh` finds the Headscale-side script and
+the SQLite database inside `HEADSCALE_DIR`), and `JUMPBOX_TS_KEY_DIR` (where
+`jumpbox_configure.sh --tailscale` places the one-run auth-key file). All three
+are in `scripts/site.env.example`, with their defaults.
+
 ## Troubleshooting
 
 | Symptom | Check |

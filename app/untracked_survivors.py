@@ -10,7 +10,8 @@ The fallback is an append-only JSON-lines file on persistent storage
 (`config.untracked_survivors_file()`, mode 0600). Each line describes one
 guest: vmid, node, name, type, owner, its backend identity (backend,
 provider id, deployment id, network slot; a line without them is a Proxmox
-guest), and the reason. It holds no credentials.
+guest), whether it belongs to a staff-managed lab (absent means it does not),
+and the reason. It holds no credentials.
 `recover_untracked_survivors()` runs at startup and on every
 expiry pass. It imports the lines as already-expired VMRecords once the
 database answers, and removes the file only after that commit.
@@ -76,6 +77,8 @@ def track_survivor(entry, expires_at, record=None):
     record.provider_id = entry.get('provider_id')
     record.deployment_id = entry.get('deployment_id')
     record.network_slot = entry.get('network_slot')
+    # Entries from before staff-managed labs existed are ordinary labs.
+    record.staff_managed = entry.get('staff_managed') is True
     record.destroyed = False
     record.destroyed_at = None
     record.deletion_retry_count = 0
@@ -189,6 +192,54 @@ def _import(path, report):
     return report
 
 
+def pending_survivors():
+    """The survivor entries not yet imported, from both pending files.
+
+    A guest listed here belongs to the failed deploy that recorded it, even
+    though no VMRecord says so yet; a deploy that finds a guest by name must
+    treat it as owned, not as an untracked straggler. A line that does not
+    parse but still names a vmid or a guest name is returned with only
+    those, so it never matches anyone as its owner. Raises OSError when a
+    file exists but cannot be read: the caller cannot tell then whose the
+    guest is and must not touch it.
+    """
+    path = untracked_survivors_file()
+    importing = path + '.importing'
+    if not (os.path.exists(path) or os.path.exists(importing)):
+        return []
+    lines = []
+    # The append lock orders this read against recovery's hand-off from the
+    # pending file to the import file, so no line is missed in between. The
+    # import file is removed only after its rows committed.
+    with _appending(path):
+        for name in (importing, path):
+            try:
+                with open(name, 'rb') as handle:
+                    lines.extend(handle.read().splitlines())
+            except FileNotFoundError:
+                continue
+    entries = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            entries.append(_parse(line))
+            continue
+        except ValueError:
+            pass
+        try:
+            data = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        identity = {key: data[key] for key in ('vmid', 'vm_name')
+                    if key in data}
+        if identity:
+            entries.append(identity)
+    return entries
+
+
 @contextmanager
 def _appending(path):
     """Exclusive right to append to `path` or hand it over, across threads,
@@ -278,6 +329,7 @@ def _parse(line):
                             'failed-deploy-leftover/unknown'),
         student_name=_text(data, 'student_name', 'unknown'),
         is_entry_point=data.get('is_entry_point') is True,
+        staff_managed=data.get('staff_managed') is True,
     )
     return entry
 
