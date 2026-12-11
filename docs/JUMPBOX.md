@@ -351,9 +351,11 @@ the file afterwards. It joins with:
 With `--snat-subnet-routes=false`, lab VMs see each student's tailnet address
 rather than the jumpbox's address. Return traffic to `100.64.0.0/10` must
 therefore route back through the jumpbox, which it does because the jumpbox is
-every lab VLAN's gateway. If the jumpbox has already joined, the script
-re-asserts the routes, SNAT and filtering settings with `tailscale set` and
-needs no key.
+every lab VLAN's gateway. If the jumpbox is already running on the tailnet,
+the script re-asserts the routes, SNAT and filtering settings with
+`tailscale set` and needs no key. For the same reason it ignores any key it is
+given: it cannot change the tags of a node that is already running (see
+"Re-enrolling an untagged jumpbox" below).
 
 **Why one route per VLAN, not `10.0.0.0/8`.** Headscale sends a client every
 advertised route that overlaps a network the policy grants it (`ReduceRoutes`
@@ -394,6 +396,40 @@ covering entry approves each per-VLAN `/24`:
 ```json
 "autoApprovers": { "routes": { "10.0.0.0/8": ["tag:jumpbox"] } }
 ```
+
+### Re-enrolling an untagged jumpbox
+
+A jumpbox that joined with an untagged key stays untagged:
+`jumpbox_configure.sh --apply --tailscale` on a node whose Tailscale is already
+running only replaces the advertised routes, so no key you pass it can make the
+node tagged. Check, on the jumpbox:
+
+```bash
+sudo tailscale status --json | python3 -c 'import json, sys; print(json.load(sys.stdin)["Self"].get("Tags"))'
+```
+
+`['tag:jumpbox']` is correct. `None` means the node is untagged. The
+tag is applied only when the node joins, so the node has to leave the tailnet
+and join again with a tagged key. **The jumpbox is off the tailnet from the
+logout until step 4 is done**: no student or staff device reaches any lab
+network meanwhile. Do it only with player access paused, from the console or
+from a session on the management address, not over the tailnet.
+
+1. On the Headscale host, create a tagged pre-auth key, as in the first
+   command of this step: `headscale preauthkeys create --user
+   <infrastructure-user-id> --expiration 1h --tags tag:jumpbox`.
+2. On the jumpbox, log out: `sudo tailscale logout`. `sudo tailscale status
+   --json` must then report a `BackendState` other than `Running` (for
+   example `NeedsLogin`), which is what makes the script run `tailscale up`.
+3. Join again with the tagged key, which the script reads from stdin:
+   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`.
+4. Approve the routes, as described above (unless `autoApprovers` covers them).
+   On the Headscale host, `headscale nodes list -o json` must show
+   `tag:jumpbox` in the jumpbox node's `forced_tags`, and the jumpbox's own
+   command above must print `['tag:jumpbox']`. If Headscale still lists the
+   earlier, untagged record of the jumpbox beside the new one, delete the
+   untagged one (`headscale nodes delete --identifier <old-node-id>`) after
+   confirming the tagged one is online.
 
 ### Headscale peer watchdog
 

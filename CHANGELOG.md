@@ -235,7 +235,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      `migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`, then
      accept the new one with `accept_vlan_layout.py` (dry run, then
      `--apply`). Stored tags do not change.
-  3. **Adopt the jumpbox.** Re-run `jumpbox_configure.sh --apply`; a hand-built
+  3. **Adopt the jumpbox.** First remove `JUMPBOX_TS_ROUTES` from
+     `scripts/site.env`: `jumpbox_configure.sh` refuses to run while it is
+     set. Then re-run `jumpbox_configure.sh --apply`; a hand-built
      jumpbox is adopted first (`docs/JUMPBOX.md`). This installs the lab egress
      table, which removes any egress a hand-built jumpbox gave lab VMs toward
      the management network or the internet (no lab needs outbound internet
@@ -303,8 +305,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
      "Staff-only SSH"). In the operator's `scripts/site.env`, set
      `JUMPBOX_TAILNET_STAFF_IPS` to the staff devices that need the internal
-     networks and, when KOTH runs, the portal host's tailnet address; remove
-     `JUMPBOX_TS_ROUTES`. `JUMPBOX_SSH` must have passwordless `sudo`.
+     networks and, when KOTH runs, the portal host's tailnet address.
+     `JUMPBOX_TS_ROUTES` must already be removed (the "Adopt the jumpbox" step).
+     `JUMPBOX_SSH` must have passwordless `sudo`.
   3. **Install and verify the firewall, then load the narrowed policy.**
      `scripts/apply_headscale_policy.sh` (dry run), then `--apply`. It
      derives the protected VLANs and checks the staff exemptions and the

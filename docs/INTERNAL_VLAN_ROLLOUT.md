@@ -24,6 +24,15 @@ exiting 1 when `L > 0`. It tests only each student's **entry** /24; the
 staging acceptance test and the smoke test (section 6) prove the internal
 VLANs.
 
+No script in this repository performs this check; it is site-provided. Write
+it against your own Headscale and roster, and make it prove the property the
+release exists for: **each student's VPN device reaches that student's own lab
+networks and no other student's.** The output line above is the shape the
+counts in this runbook assume. The shipped proof of the same property is the
+two-student acceptance test on staging (`docs/STAGING.md`, section 7, step 5:
+each student reaches their own three addresses and none of the other's); the
+site's check repeats it for the whole roster.
+
 The expected results:
 
 - **Baseline (section 1):** exit 0 and `L = 0`. Record `N` and `K`. A red
@@ -231,10 +240,27 @@ Then run the access check.
 
 ## 3. Adopt the jumpbox
 
+**Before the first adoption command, remove `JUMPBOX_TS_ROUTES` from
+`scripts/site.env`** if it is set there. `jumpbox_configure.sh` refuses to
+run in any mode, the dry run included, while it is set: the setting is no
+longer read, because the script advertises one `/24` per VLAN in
+`VLAN_BANDS` instead of a covering route. Removing the line changes nothing on
+the running jumpbox: plain `--apply` never changes the advertised routes, and
+section 9 replaces them.
+
 Follow `docs/JUMPBOX.md` "Adopting a jumpbox that was built by hand" from an
 interactive console session, with `scripts/site.env` carrying the same
 `VLAN_BANDS`. Never start `nftables.service`. Read the differences you
 recorded when you adopted the staging jumpbox first.
+
+Check that the jumpbox is a tagged node. On the jumpbox,
+`sudo tailscale status --json | python3 -c 'import json, sys;
+print(json.load(sys.stdin)["Self"].get("Tags"))'` must print
+`['tag:jumpbox']`; `None` means it joined untagged, and Headscale then treats
+it as a node of its user (`docs/JUMPBOX.md`, step 3). The script cannot fix
+that: re-enroll it as `docs/JUMPBOX.md` "Re-enrolling an untagged jumpbox"
+describes. The jumpbox leaves the tailnet while it does, so do it in section
+9 step 2, with player access paused, not here.
 
 The dry run lists the dnsmasq open-file drop-in
 (`/etc/systemd/system/dnsmasq.service.d/60-jumpbox-limits.conf`): without it
@@ -510,6 +536,24 @@ it replaced, stage 3 a MySQL dump only if it purged and seeded, and stage 4 a
 `backup:` line only if it installed a policy. Then undo, newest first, in
 this order, skipping any item whose section never ran.
 
+**Rolling back is not free once students have used the new release.** The
+backward direction of item 3 returns Headscale, the roster and the database
+to their state at the changeover and puts the previous release back, so
+whatever students were given since is undone: devices they enrolled with the
+incoming roster's keys no longer exist in the restored Headscale database,
+their lab deployments are no longer in the restored database (and so are no
+longer tracked by the portal, while the VMs may remain on Proxmox until you
+destroy them), and the networks and access they were told to use change back
+to the outgoing layout. Section 9's rollback likewise withdraws the narrowed
+policy students are already working under. So before students have used the
+new release, roll back whenever a check fails. After they have, prefer a
+forward fix wherever the fault can be corrected in place (item 3, "Forward
+to the incoming roster", a policy or route correction, a template fix), and
+roll back only when no forward fix is known and the access check shows a
+student losing their own `/24` or reaching another student's networks; pause
+player access first, and tell students that their enrolled devices and
+deployments will not survive.
+
 1. **Smoke test.** Run 6i in full, including its item 8 verification.
 2. **J2.** If section 7 ran:
 
@@ -647,8 +691,14 @@ started. One maintenance window, in this order:
    device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
    "Staff-only SSH"). In the operator's `scripts/site.env`, set
    `JUMPBOX_TAILNET_STAFF_IPS` to the staff devices that need the internal
-   networks and, when KOTH runs, the portal host's tailnet address; remove
-   `JUMPBOX_TS_ROUTES`. `JUMPBOX_SSH` must have passwordless `sudo`.
+   networks and, when KOTH runs, the portal host's tailnet address.
+   `JUMPBOX_TS_ROUTES` must already be gone (section 3 removed it; the script
+   refuses to run while it is set). `JUMPBOX_SSH` must have passwordless
+   `sudo`. The jumpbox must also be a tagged node, or Headscale treats it as
+   a node of its user and a staff user's jumpbox gets the staff rule: check
+   it as section 3 describes, and if it is untagged, re-enroll it now, while
+   player access is paused, as `docs/JUMPBOX.md` "Re-enrolling an untagged
+   jumpbox" describes.
 3. **Install and verify the firewall, then load the narrowed policy.**
    `scripts/apply_headscale_policy.sh` (dry run), then `--apply`. It
    derives the protected VLANs and checks the staff exemptions and the

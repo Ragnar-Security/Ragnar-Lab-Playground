@@ -336,6 +336,11 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
 - Proxmox VE 9 has no `VM.Monitor`; `VM.GuestAgent.Audit` is what lets the portal read guest
   addresses. `SDN.Use` on a local bridge exists from Proxmox VE 8. Confirm each name with
   `pveum role list` before creating the roles.
+- **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
+  destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
+  guest was destroyed answers the portal's next deploy onto it with `403`. Section 7's Reset
+  restores every grant and counts them. The loop is idempotent: running it again at any time, on
+  VMIDs that already carry the grant, changes nothing.
 
 ### Prove the token cannot touch a non-staging guest
 
@@ -599,7 +604,26 @@ Portal commands run in the staging checkout on `<STAGING_PORTAL_HOST>`.
      used the range; the next deploy would otherwise fail with `VMIDRangeExhausted`.
   4. Run `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d` (`init_db.py`
      reseeds `zz-a`/`zz-b`), then section 6 again.
-  5. On the jumpbox, `jumpbox_configure.sh --apply` must report every file unchanged.
+  5. **Restore the per-VMID ACLs** on `<STAGING_NODE>` as root. The destroys in step 1 (and in every
+     earlier run) removed the `/vms/<id>` entries of the VMIDs they destroyed, and the reset
+     reopens those VMIDs, so the first deploys after it would get `403` without this step:
+
+     ```bash
+     for v in $(seq <range min> <range max>); do
+       pveum acl modify /vms/$v --users staging-portal@pve --roles StagingGuest
+     done
+     pvesh get /access/acl --output-format json | python3 -c '
+     import json, sys
+     lo, hi = int(sys.argv[1]), int(sys.argv[2])
+     have = {int(a["path"][5:]) for a in json.load(sys.stdin)
+             if a["path"].startswith("/vms/") and a["path"][5:].isdigit()
+             and a["type"] == "user" and a["ugid"] == "staging-portal@pve" and a["roleid"] == "StagingGuest"}
+     print(len([v for v in have if lo <= v <= hi]))' <range min> <range max>
+     ```
+
+     The count must equal *n*, the range size from section 1 (`<range max>` − `<range min>` + 1).
+     A smaller count means some VMIDs still lack the grant: run the loop again and recount.
+  6. On the jumpbox, `jumpbox_configure.sh --apply` must report every file unchanged.
 - **Remove** (the site owner's decision only): `qm destroy` both VMs and the template; remove the token,
   user, roles and pool (`pveum user delete staging-portal@pve`, `pveum role delete Staging…`,
   `pveum pool delete <STAGING_POOL>` after removing the template from it); then remove the bridge as
