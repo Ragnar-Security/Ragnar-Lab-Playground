@@ -36,9 +36,13 @@ def test_pyproject_version_matches_package():
 
 
 def test_uv_lock_records_the_same_project_version():
+    # uv writes the PEP 440 normal form, so a prerelease such as 1.2.0-rc.1
+    # appears in the lock as 1.2.0rc1.
+    from packaging.version import Version
+
     lock = tomllib.loads((REPO / 'uv.lock').read_text())
     project = next(p for p in lock['package'] if p['name'] == 'automation')
-    assert project['version'] == app.__version__
+    assert project['version'] == str(Version(app.__version__))
 
 
 def test_top_released_changelog_section_is_the_package_version():

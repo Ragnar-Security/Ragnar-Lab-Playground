@@ -12,6 +12,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [1.2.0-rc.1] - 2026-12-11
+
 ### Added
 
 - `scripts/sync_template.sh` takes an optional fifth argument, the target
@@ -254,6 +256,18 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+- **Migrations, in this order**, each from the new image before it serves
+  (`docker compose run --rm vm-automation python scripts/<name>.py`, or the
+  loop in `docs/PRODUCTION_DEPLOYMENT.md` step 3, which runs every migration
+  and skips what is already present):
+  1. `migrate_add_protected_vlans.py`;
+  2. `migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`, then
+     `accept_vlan_layout.py` (dry run, then `--apply`), as described below;
+  3. `migrate_koth_flag_submission_index.py`, between games;
+  4. `migrate_add_staff_managed.py`.
+
+  The previous release runs on the migrated schema; a rollback needs no
+  database restore unless a migration itself failed.
 - `VPN_MODE` defaults to `headscale`, `AWS_CLIENT_CIDRS` to the tailnet, and
   a configured router behaves exactly as before; existing security groups
   already match the default rule set.
@@ -691,6 +705,7 @@ that runs a checkout of the older repository this one replaced follows
   failed-deploy survivor files; see the rollback step in
   `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.2.0-rc.1...HEAD
+[1.2.0-rc.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.1.0...v1.2.0-rc.1
 [1.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/releases/tag/v1.0.0
