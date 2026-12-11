@@ -109,12 +109,12 @@ source_node = target_node  # Local operation!
 ### 1. **Eliminates NFS Lock Contention**
 - No cross-node storage operations during VM creation
 - Each node clones from its own local storage
-- Can run full parallelism (5 concurrent VMs) without issues
+- Up to 5 VMs of one deployment are created in parallel (`MAX_CONCURRENT_WORKERS`), with at most 2 clones at once per node (`MAX_CONCURRENT_CLONES`, a ZFS limit, in `app/routes/vm_creation.py`)
 
 ### 2. **Better Performance**
 - Local cloning is much faster than cross-node cloning
 - No network overhead for template data
-- No storage semaphore needed (removed)
+- Clones stay within the per-node limit, with no cross-node storage semaphore
 
 ### 3. **More Reliable**
 - No NFS timeout errors
@@ -266,21 +266,7 @@ Recommendation: Migrate to `template_locations` format.
 
 ## Related Files
 
-- [templates.yaml](../templates.yaml): Template configuration with template_locations
-- [app/routes.py](../app/routes.py): VM creation logic using local templates
+- `templates.yaml` (your untracked copy of [templates.example.yaml](../templates.example.yaml)): `template_locations` per machine
+- [app/routes/vm_creation.py](../app/routes/vm_creation.py): VM creation logic using local templates
 - [app/proxmox_service.py](../app/proxmox_service.py): Node selection with available_nodes filter
 - [LOAD_BALANCING.md](LOAD_BALANCING.md): Load balancing configuration guide
-
-## Performance Comparison
-
-### Before (Cross-Node Cloning)
-- 5 VMs with throttling: ~4-5 minutes
-- NFS lock errors: Common
-- Reliability: Moderate
-
-### After (Local Template Copies)
-- 5 VMs with full parallelism: ~2-3 minutes
-- NFS lock errors: None
-- Reliability: High
-
-**Result**: ~40% faster with 100% reliability

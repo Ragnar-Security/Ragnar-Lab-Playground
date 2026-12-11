@@ -1,144 +1,106 @@
 # Test Suite
 
-Comprehensive test suite for the Proxmox VM Automation system.
+The unit suite runs without a cluster, a cloud account or a browser. The
+repository's rules for running it are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-## Test Coverage
-
-### Core Modules
-- **test_models.py** - Database models (VMRecord, User, StudentWhitelist, AdminAlert)
-- **test_auth_routes.py** - Authentication and authorization
-- **test_api_routes.py** - API endpoints for VM management
-- **test_template_manager.py** - Template configuration management
-- **test_tasks.py** - Background tasks (NEW - retry logic, alerts, batch processing)
-
-### New Test Coverage (Latest)
-- ✅ VM stop/delete batch processing
-- ✅ Deletion retry logic (5 attempts)
-- ✅ Admin alert system (file, database, email, webhook)
-- ✅ AdminAlert database model
-- ✅ VMRecord deletion_retry_count field
-- ✅ Discord/Slack webhook notifications
-- ✅ SMTP email notifications
-
-## Running Tests
-
-### Option 1: Run Locally with UV (Recommended)
+## Running tests
 
 ```bash
-# Make sure UV is installed
-curl -LsSf https://astral.sh/uv/install.sh | sh
+# Unit suite (what CI runs)
+uv run python -m pytest tests/ --ignore=tests/integration -q
 
-# Run all tests
-./run-tests.sh
-
-# Or run specific test file
-uv run pytest tests/test_tasks.py -v
-
-# Run with coverage
-uv run pytest tests/ -v --cov=app --cov-report=html
-```
-
-### Option 2: Run in Docker
-
-```bash
-# Development environment
-docker compose exec vm-automation pytest tests/ -v
+# One file, or one test
+uv run python -m pytest tests/test_tasks.py -v
+uv run python -m pytest tests/test_models.py::TestModels::test_user_creation -v
 
 # With coverage
-docker compose exec vm-automation pytest tests/ -v --cov=app --cov-report=term-missing
+uv run python -m pytest tests/ --ignore=tests/integration --cov=app --cov-report=html
 ```
 
-### Option 3: Run Directly with Python
+`./run-tests.sh` does the same through `uv` and writes `htmlcov/index.html`.
+Without `uv`: `pip install -r requirements.txt` and `python -m pytest tests/
+--ignore=tests/integration`. The development container also works:
+`docker compose exec vm-automation python -m pytest tests/ --ignore=tests/integration`.
 
-```bash
-# Install dependencies
-pip install -r requirements.txt
+Some tests exercise shell scripts and read the repository's documentation, so
+they need `bash`, `git` and, for a few, POSIX file modes. One test in
+`test_cloud_docs.py` (`test_headscale_rollback_restores_contents_and_keeps_the_live_mode`)
+checks a `0644` mode and fails on a Windows checkout; run the suite on Linux
+or WSL.
 
-# Run tests
-pytest tests/ -v
-
-# With coverage
-pytest tests/ -v --cov=app --cov-report=html
-```
-
-## Test Organization
+## Layout
 
 ```
 tests/
-├── conftest.py              # Shared fixtures and configuration
-├── test_models.py           # Database model tests
-├── test_auth_routes.py      # Authentication tests
-├── test_api_routes.py       # API endpoint tests
-├── test_template_manager.py # Template config tests
-├── test_tasks.py           # Background task tests (NEW)
-├── integration/             # Browser flows against a running stack
-└── live/                    # Opt-in contract run against a real Proxmox cluster
+├── conftest.py                  # Fixtures: app, client, in-memory SQLite, template catalog helpers
+├── test_models.py, test_auth_routes.py, test_api_routes.py, test_config.py ...   # core app
+├── test_admin_dashboard.py, test_lab_assignments.py, test_student_groups_*.py    # admin features
+├── test_password_reset*.py, test_security_settings.py, test_session_version_migration.py
+├── test_vm_*.py                 # VM creation, destroy safety, access control, cleanup, backend migration
+├── test_tasks.py, test_orphan_reaper.py, test_alert_outbox.py, test_cross_worker_coordination.py
+├── test_template_manager.py, test_templates_*.py, test_node_selection.py, test_admission_control.py
+├── test_vlan_bands.py, test_vlan_allocator.py, test_network_protection.py, test_audit_vlan_pairs.py
+├── test_koth_*.py               # King of the Hill: scoring, claim modes, scanner, routes, events
+├── test_headscale_policy.py, test_jumpbox_scripts.py, test_ops_scripts.py, test_deploy_*.py
+├── test_release_*.py, test_preflight_env.py, test_dependency_lock.py
+├── test_cloud_docs.py, test_public_repository.py   # guards over the docs, examples and the tree
+├── test_live_contract_guards.py, test_live_cloud_contract_guards.py  # the live harness's safety guards
+├── backends/                    # One contract suite for every backend; AWS/GCP against in-memory fakes
+├── integration/                 # Playwright flows against a running stack (tests/integration/README.md)
+└── live/                        # Opt-in runs against real Proxmox, AWS and GCP (tests/live/README.md)
 ```
 
-`tests/live/` is skipped unless `LIVE_PROXMOX=1` and its environment are set,
-so `pytest tests/` and CI skip it. See `tests/live/README.md`.
+`tests/live/` is skipped unless `LIVE_PROXMOX=1`, `LIVE_AWS=1` or `LIVE_GCP=1`
+and their variables are set, so `pytest tests/` and CI never open a
+connection. See `tests/live/README.md`.
 
-## Key Test Fixtures
+## Fixtures and conventions
 
-- `app` - Flask application with test configuration
-- `client` - Test client for making HTTP requests
-- `create_test_templates_yaml()` - Test template configuration
+- `app` and `client`: a Flask app with test configuration and its test client
+  (`app.test_client()`; no real sockets).
+- `create_test_templates_yaml()`: a throwaway template catalog.
+- Mock Proxmox at the `proxmoxer.ProxmoxAPI` boundary. SMTP and webhooks are
+  mocked as well.
+- Tests use an in-memory SQLite database, created and destroyed per test
+  session; MySQL is not needed. Behaviour that differs on MySQL (for example the
+  KOTH flag index) has its own test that is skipped without one.
+- A new backend goes into the shared contract suite
+  (`tests/backends/test_backend_contract.py`), whose test bodies never change
+  per backend.
 
-## Coverage Report
+## Test hooks in the scripts
 
-After running tests with coverage, open the HTML report:
+These environment variables exist so tests can drive the operations scripts
+without a real host; none is an operator setting and none belongs in
+`scripts/site.env`:
 
-```bash
-# Mac
-open htmlcov/index.html
+| Variable | Read by | Effect |
+|----------|---------|--------|
+| `JUMPBOX_SYSROOT` | `scripts/jumpbox_configure.sh`, the remote script of `scripts/apply_headscale_policy.sh` | Prefixes every system path (`/etc/...`) so the script writes into a scratch tree. |
+| `SEED_TEST_STUDENT=1`, `TEST_STUDENT_LOGIN_ID`, `TEST_STUDENT_PASSWORD` | `scripts/init_db.py` | Seed the integration suite's student; set only by `docker-compose.test.yml` (and a local test instance), never in production. |
 
-# Linux
-xdg-open htmlcov/index.html
+(`JUMPBOX_LISTENERS`, `JUMPBOX_FACTS_PY`, `HEADSCALE_MEMFD_RUNNER` and
+`HEADSCALE_SUMMARY_PY` are constants and embedded scripts inside the scripts,
+not variables; see `docs/JUMPBOX.md`, "Script internals and test hooks".)
 
-# Or just open in browser
-firefox htmlcov/index.html
-```
+## Writing new tests
 
-## Test Database
-
-Tests use an in-memory SQLite database that's created and destroyed for each test session. No need to configure MySQL for testing.
-
-## Continuous Integration
-
-Tests can be run in CI/CD pipelines:
-
-```yaml
-# Example GitHub Actions
-- name: Run tests
-  run: |
-    pip install -r requirements.txt
-    pytest tests/ -v --cov=app --cov-report=xml
-```
-
-## Writing New Tests
-
-1. Add test file in `tests/` directory
-2. Import necessary fixtures from `conftest.py`
-3. Use descriptive test names: `test_<feature>_<scenario>()`
-4. Mock external dependencies (Proxmox API, SMTP, webhooks)
-
-Example:
+1. Add `tests/test_<feature>.py` and use the fixtures from `conftest.py`.
+2. Name tests `test_<feature>_<scenario>`.
+3. Mock external dependencies (Proxmox API, cloud SDKs, SMTP, webhooks).
+4. Make the test able to fail for the bug it guards: a test that cannot go
+   red is not a check.
 
 ```python
 def test_vm_creation_success(app, client):
     """Test successful VM creation"""
     with app.app_context():
-        # Test code here
-        pass
+        ...
 ```
 
 ## Troubleshooting
 
-### Import Errors
-Make sure you're running from the project root directory.
-
-### Database Errors
-The test suite creates its own SQLite database. MySQL not required for tests.
-
-### Missing Dependencies
-Run: `uv pip install -r requirements.txt` or `pip install -r requirements.txt`
+- **Import errors**: run from the repository root.
+- **Database errors**: the suite builds its own SQLite database; MySQL is not
+  required.
+- **Missing dependencies**: `uv sync` (or `pip install -r requirements.txt`).

@@ -1,160 +1,61 @@
 # Documentation Index
 
-This directory contains all documentation for the Proxmox VM Automation application.
+These documents describe `main`. The latest tagged release can be behind it:
+`../CHANGELOG.md` lists what `main` adds under `## [Unreleased]` and, per
+release, what that release contains and how to upgrade to it. A release's deploy
+bundle carries only `DEPLOY-FROM-RELEASE.md`, `CHANGELOG.md` and the example files of its own tag; read the other docs at that tag (`git show vX.Y.Z:docs/<file>`).
 
-## Getting Started
+## Getting started
 
-### New Users
-Start here to get the application up and running:
+- **[../README.md](../README.md)**: project overview, features, configuration tables, API reference
+- **[PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md)**: production commands and a quick reference
+- **[DEVELOPMENT.md](DEVELOPMENT.md)**: development setup, running, debugging
+- **[../CONTRIBUTING.md](../CONTRIBUTING.md)**: repository rules, conventions, test commands and the change workflow
 
-1. **[../README.md](../README.md)** - Main project overview and quick start
-2. **[PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md)** - Quick production deployment
-3. **[DEVELOPMENT.md](DEVELOPMENT.md)** - Development environment setup
+## Deployment
 
-## Deployment Guides
+- **[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md)**: the complete production guide: setup, migrations, upgrade, rollback, backup, troubleshooting
+- **[DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md)**: run a published release image from its deploy bundle (shipped in every release)
+- **[RELEASING.md](RELEASING.md)**: maintainer checklist for cutting a `vX.Y.Z` release; how the latest tag relates to `main`
+- **[DEPLOYMENT.md](DEPLOYMENT.md)**: general deployment and verification, development stack
+- **[DOCKER.md](DOCKER.md)**: container architecture, volumes, networking
+- **[STAGING.md](STAGING.md)**: the permanent staging stack (isolated bridge, jumpbox, Headscale, portal) and the acceptance test that gates changes to the lab network
+- **[LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md)**: a throwaway local portal against a real Proxmox cluster
 
-### Production Deployment
-- **[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md)** - Complete production deployment guide (400+ lines)
-  - Prerequisites and setup
-  - Security configuration
-  - Monitoring and maintenance
-  - Backup and recovery procedures
-  - Troubleshooting
+## Operating a term
 
-- **[PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md)** - Production quick reference
-  - Common commands
-  - Quick troubleshooting
-  - Maintenance schedules
-  - Performance tuning
+- **[TERM_CHANGEOVER.md](TERM_CHANGEOVER.md)**: replace the roster across Headscale, the roster file and the database; key rotation; rollback
+- **[JUMPBOX.md](JUMPBOX.md)**: the router for every Proxmox lab VLAN: address plan (`VLAN_BANDS`), DHCP, Tailscale subnet router, lab egress table, staff-only SSH, VLAN isolation, peer watchdog
+- **[INTERNAL_VLAN_ROLLOUT.md](INTERNAL_VLAN_ROLLOUT.md)**: the runbook that upgrades a running site to per-student internal VLANs and to group and KOTH internal-network isolation (section 9), with checks and rollback
+- **[CLOUD_BACKENDS.md](CLOUD_BACKENDS.md)**: Amazon EC2 and Google Compute Engine beside Proxmox (the only backends are `proxmox`, `aws` and `gcp`): safety model, address plan, one-time setup, `VPN_MODE` (headscale, another VPN, none), the per-student Headscale policy, teardown
+- **[KING_OF_THE_HILL.md](KING_OF_THE_HILL.md)**: the competitive arena: admin and player guides, claim modes (`beacon`, `file`, `both`), scoring, protected internal networks, API
+- **[LOAD_BALANCING.md](LOAD_BALANCING.md)**: Proxmox node selection and memory admission (cloud backends use a machine cap instead)
+- **[../TESTING_ALERTS.md](../TESTING_ALERTS.md)**: test the alert channels from the admin dashboard
 
-- **[DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md)** - Run a published release image from its deploy bundle (shipped in every release)
-- **[RELEASING.md](RELEASING.md)** - Maintainer checklist for cutting a `vX.Y.Z` release
+## For students
 
-### Development
-- **[CONTRIBUTING.md](../CONTRIBUTING.md)** - Repository rules, conventions, test commands and the change → test → review → commit workflow
+- **[STUDENT_GUIDE.md](STUDENT_GUIDE.md)**: connecting, deploying and destroying labs
 
-- **[DEVELOPMENT.md](DEVELOPMENT.md)** - Comprehensive development guide
-  - Local setup with Docker
-  - Hot reload configuration
-  - Development workflow
-  - Testing procedures
-  - Debugging tips
+## Architecture and authentication
 
-- **[LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md)** - Run a throwaway local portal against the real Proxmox cluster
-  - The orphan reaper must be `false` (an empty value turns it on)
-  - Test logins, a test VLAN and a test-only catalog
-  - Start, check, use and tear down
+- **[AUTHENTICATION.md](AUTHENTICATION.md)**: registration, sessions, admin accounts
+- **[DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)**: module map, code flow, the backend contract
+- **[NFS_LOCK_FIX.md](NFS_LOCK_FIX.md)**: why every Proxmox node keeps its own copy of each template
+- **[../VLAN_MIGRATION_GUIDE.md](../VLAN_MIGRATION_GUIDE.md)**: the per-student VLAN pair and the NICs each machine gets
 
-- **[DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)** - Original developer documentation
-  - Code architecture
-  - Contributing guidelines
+## Quick reference by use case
 
-### General Deployment
-- **[DEPLOYMENT.md](DEPLOYMENT.md)** - General deployment instructions
-  - Docker setup
-  - Environment configuration
-  - Basic troubleshooting
+- **Deploy in production**: PRODUCTION_QUICK_START, then PRODUCTION_DEPLOYMENT, then CLOUD_BACKENDS if labs go on AWS or Google Cloud
+- **Run a release**: DEPLOY-FROM-RELEASE, then the `### Upgrade notes` of each release in `../CHANGELOG.md`
+- **Upgrade to per-student internal VLANs**: INTERNAL_VLAN_ROLLOUT, after a recorded pass of STAGING section 7
+- **Start a new term**: TERM_CHANGEOVER
+- **Build the Proxmox lab network**: JUMPBOX, then the Headscale policy section of CLOUD_BACKENDS
+- **Develop or contribute**: CONTRIBUTING, DEVELOPMENT, DEVELOPER_GUIDE
+- **Something is wrong**: the Troubleshooting sections of PRODUCTION_QUICK_START and PRODUCTION_DEPLOYMENT
 
-- **[DOCKER.md](DOCKER.md)** - Docker-specific configuration
-  - Container architecture
-  - Volume management
-  - Networking setup
+## VM images
 
-## Feature Documentation
-
-### Authentication System
-- **[AUTHENTICATION.md](AUTHENTICATION.md)** - Authentication system overview
-  - Session management
-  - Password security
-  - Role-based access
-
-- **[USER_AUTH_GUIDE.md](USER_AUTH_GUIDE.md)** - User authentication guide
-  - Registration process
-  - Login procedures
-  - Canvas integration
-
-### Load Balancing
-- **[LOAD_BALANCING.md](LOAD_BALANCING.md)** - Proxmox node selection and memory admission (cloud backends use a machine cap instead)
-  - Node selection algorithm
-  - Weighted random distribution
-  - Resource monitoring
-
-### Deployment Groups
-- **[DEPLOYMENT_GROUPS_UPDATE.md](DEPLOYMENT_GROUPS_UPDATE.md)** - Deployment groups feature
-  - Configuration in templates.yaml
-  - Multi-VM deployments
-  - Lifecycle management
-
-### King of the Hill (KOTH)
-- **[KING_OF_THE_HILL.md](KING_OF_THE_HILL.md)** - Competitive lab arena mode
-  - Admin guide: marking a deployment group as `koth_mode`, creating + deploying a game, adding flags, hide/pause toggles
-  - Student guide: scoreboard page, claim-from-box curl snippet, flag submission
-  - Scoring algorithm, scheduler lifecycle, security considerations
-  - Full HTTP API + file-by-file architecture reference
-
-### Lab Jumpbox
-- **[JUMPBOX.md](JUMPBOX.md)** - The router for every Proxmox lab VLAN
-  - Provisioning the VM, VLAN gateways and DHCP, Tailscale subnet router
-  - Recommended Headscale ACL and key-only SSH
-  - Optional Zeek/RITA monitoring and student accounts
-  - VLAN isolation (`jumpbox_configure.sh --isolate-vlans`)
-
-### Cloud Backends (AWS, Google Cloud)
-- **[CLOUD_BACKENDS.md](CLOUD_BACKENDS.md)** - Operator runbook for lab VMs on Amazon EC2 and Google Compute Engine beside Proxmox
-  - Safety model: `LAB_SITE_ID` ownership, no public address or internet route, caps, conservative sweeping
-  - Shared address plan: per-owner `/26` network slots
-  - One-time VPC, subnet router and IAM setup per cloud; router Tailscale flags
-  - Settings, credentials, validation, cost model and quotas
-  - Applying the per-student Headscale policy and jumpbox VLAN isolation
-  - Teardown, incident response and rollback
-
-## Architecture & Technical Details
-
-### System Architecture
-- **[NFS_LOCK_FIX.md](NFS_LOCK_FIX.md)** - Template replication strategy
-  - Local template copies per node
-  - NFS lock contention solution
-
-### Refactoring Documentation
-- **[REFACTORING.md](REFACTORING.md)** - Major refactoring decisions
-- **[REFACTORING_SUMMARY.md](REFACTORING_SUMMARY.md)** - Refactoring summary
-- **[AUTH_IMPLEMENTATION_SUMMARY.md](AUTH_IMPLEMENTATION_SUMMARY.md)** - Authentication implementation
-
-## Quick Reference by Use Case
-
-### "I want to deploy in production"
-1. [PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md) - Start here
-2. [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md) - Full details
-3. [DOCKER.md](DOCKER.md) - Docker specifics
-4. [CLOUD_BACKENDS.md](CLOUD_BACKENDS.md) - Only when placing labs on AWS or Google Cloud
-
-### "I want to develop/contribute"
-1. [../CONTRIBUTING.md](../CONTRIBUTING.md) - Repository rules and workflow
-2. [DEVELOPMENT.md](DEVELOPMENT.md) - Development setup
-3. [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md) - Code architecture
-4. [../README.md](../README.md) - Project overview
-
-### "I need to configure authentication"
-1. [AUTHENTICATION.md](AUTHENTICATION.md) - System overview
-2. [USER_AUTH_GUIDE.md](USER_AUTH_GUIDE.md) - User guide
-
-### "I'm having issues"
-1. [PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md#troubleshooting) - Quick fixes
-2. [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md#troubleshooting) - Detailed troubleshooting
-3. [DEPLOYMENT.md](DEPLOYMENT.md) - General issues
-
-### "I want to understand the architecture"
-1. [LOAD_BALANCING.md](LOAD_BALANCING.md) - Load balancing
-2. [NFS_LOCK_FIX.md](NFS_LOCK_FIX.md) - Template strategy
-3. [DEPLOYMENT_GROUPS_UPDATE.md](DEPLOYMENT_GROUPS_UPDATE.md) - Deployment groups
-
-## Quick Links
-
-- Main project: [../README.md](../README.md)
-- Configuration: [../templates.yaml](../templates.yaml)
-- Scripts: [../scripts/](../scripts/)
-- Tests: [../tests/](../tests/)
-
----
-
-**Last Updated:** January 28, 2026
+The tool that builds lab VM images (Proxmox, AWS, GCP and Azure) is its own
+repository, [`Ragnar-Security/lab-image-builder`](https://github.com/Ragnar-Security/lab-image-builder).
+This repository only keeps `../scripts/sync_template.sh`, which that builder's Proxmox backend
+also calls. The portal itself places labs on Proxmox, AWS and GCP only.

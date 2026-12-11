@@ -1,246 +1,133 @@
-# Fresh Deployment Guide
+# General deployment guide
 
-## For Clean/First-Time Deployment
+This guide covers the development stack (`docker-compose.yml`) and the checks
+that apply to any deployment. For production, use
+[PRODUCTION_QUICK_START.md](PRODUCTION_QUICK_START.md) and
+[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md); to run a published
+release image, use [DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md).
 
-When deploying to a fresh environment (no existing database):
+## First-time deployment (development stack)
+
+> **Shared Proxmox cluster?** A fresh portal's orphan reaper is on by default, reads every guest in the
+> cluster and deletes app-named guests past their `Expires:` line that have no record in *its own*
+> database, which includes guests another portal still tracks. Do not point a new database at a
+> cluster other people use with these steps; follow
+> [LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md) (reaper off first, test logins, test network).
 
 ```bash
-# 1. Clone/copy the project
-cd /path/to/automation
+# 1. Clone the repository
+git clone git@github.com:Ragnar-Security/Ragnar-Lab-Playground.git
+cd Ragnar-Lab-Playground
 
-# 2. Configure environment variables
+# 2. Create operator-owned configuration
 cp .env.example .env
-nano .env  # Set your Proxmox credentials, SECRET_KEY, etc.
+cp templates.example.yaml templates.yaml
+# Edit both: Proxmox credentials, SECRET_KEY, ADMIN_PASSWORD, your template VMIDs
 
-# 3. Start the application
-docker compose up -d
+# 3. Start the stack
+docker compose up -d --build
 
-# 4. Wait for initialization (check logs)
+# 4. Watch the first start; the app retries until MySQL is ready
 docker compose logs -f vm-automation
 
-# 5. Verify the application is running
-curl http://localhost:8080
+# 5. Check it is up (the dev stack publishes 127.0.0.1:5001)
+curl http://localhost:5001/auth/health
 ```
 
-**Expected output in production logs:**
-```
-✓ Database initialized successfully
-✓ Schema verified: vm_records.created_by_user_id exists
-✓ Admin account created: admin
-✓ Flask app created
-Starting Proxmox VM Automation Server...
-```
+At every container start, `scripts/init_db.py` runs before the app
+(`Dockerfile`): it creates missing tables, verifies the schema, seeds the
+admin account (`ADMIN_LOGIN_ID`, `ADMIN_PASSWORD`; skipped with
+`SEED_ADMIN_ACCOUNT=false`), and imports the whitelist from
+`data/students_merged.csv` only while the whitelist table is entirely empty (any row, including the integration test student's, makes it skip; load a roster then with `scripts/import_students.py` or `scripts/term_changeover.sh`). It
+seeds the integration test student only when `SEED_TEST_STUDENT=1`; leave
+that unset everywhere except `docker-compose.test.yml`, because the account
+has a known password.
 
-The test student is seeded only when `SEED_TEST_STUDENT=1`. Leave this
-variable unset in production because the account uses a known password.
+The dev stack's containers are `proxmox-vm-automation` (the app) and
+`mysql-db`; the database is `vmdatabase` for user `vmuser`, with the
+development-only credentials written in `docker-compose.yml`. The production
+stack uses `proxmox-vm-automation-prod` and `mysql-db-prod`, with credentials
+from `.env`.
 
-## For Upgrading Existing Deployment
+## Upgrading an existing database
 
-If you already have an existing database and are adding authentication:
+`db.create_all()` creates missing tables but never adds a column to an
+existing one, so every release that changes the schema ships an idempotent
+migration under `scripts/migrate_*.py`. Back up first, then run the ones the
+release needs, before the new code starts. The list for each release is under
+its `### Upgrade notes` in [CHANGELOG.md](../CHANGELOG.md), and the production
+procedure, with the full list and the order, is step 3 of "Redeploy an Existing
+Production Host" in [PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md).
 
 ```bash
-# 1. Stop the application
-docker compose down
+# Backup (production: scripts/backup-database.sh)
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysqldump -u"$MYSQL_USER" --single-transaction --no-tablespaces "$MYSQL_DATABASE"' > backup.sql
 
-# 2. Backup your database (IMPORTANT!)
-docker exec proxmox-vm-automation-mysql-1 mysqldump -u proxmox_user -p proxmox_automation > backup.sql
+# Stop the app, keep MySQL up, and build (or pull) the target image
+docker compose stop vm-automation
+docker compose up -d db
+docker compose build vm-automation
 
-# 3. Update code
-git pull  # or copy new files
+# Run each migration in a one-off container of the NEW image. The command is
+# overridden, so init_db.py and the server do not start (init_db can refuse to
+# boot before a layout migration has run)
+docker compose run --rm --no-deps vm-automation python scripts/migrate_<topic>.py
 
-# 4. Run migration
-docker compose up -d
-docker exec proxmox-vm-automation python migrate_db.py
-
-# 5. Verify schema
-docker compose logs vm-automation | grep "Schema verified"
-```
-
-## If Schema Issues Occur
-
-If you see the error: `Unknown column 'vm_records.created_by_user_id'`
-
-**Option 1: Drop and Recreate (Development/Testing)**
-```bash
-# This will DELETE all data!
-docker compose down -v
 docker compose up -d
 ```
 
-**Option 2: Manual Migration (Production)**
-```bash
-# Backup first!
-docker exec proxmox-vm-automation-mysql-1 mysqldump -u proxmox_user -p proxmox_automation > backup.sql
+If `init_db.py` reports an `Unknown column`, a migration has not run: run it
+(`scripts/migrate_db.py` covers the oldest schema changes). On a throwaway
+development database, `docker compose down -v` drops the volume and starts
+clean; it deletes all data.
 
-# Run migration
-docker exec proxmox-vm-automation python migrate_db.py
-
-# Restart application
-docker compose restart vm-automation
-```
-
-**Option 3: Manual SQL (Advanced)**
-```bash
-# Connect to MySQL
-docker exec -it proxmox-vm-automation-mysql-1 mysql -u proxmox_user -p
-
-# Run this SQL
-USE proxmox_automation;
-
-ALTER TABLE vm_records 
-ADD COLUMN created_by_user_id INT DEFAULT NULL,
-ADD INDEX idx_created_by_user_id (created_by_user_id),
-ADD FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL;
-
-# Exit and restart
-docker compose restart vm-automation
-```
-
-## Verification Steps
-
-After deployment, verify everything is working:
+## Verification
 
 ```bash
-# 1. Check containers are running
+# Containers and logs
 docker compose ps
-
-# 2. Check logs for errors
 docker compose logs vm-automation --tail 50
 
-# 3. Verify schema
-docker exec proxmox-vm-automation python -c "
-from app import create_app, db
-from sqlalchemy import inspect
+# Health: reports the running version
+curl http://localhost:5001/auth/health
 
-app = create_app()
-with app.app_context():
-    inspector = inspect(db.engine)
-    columns = [col['name'] for col in inspector.get_columns('vm_records')]
-    print('✓ created_by_user_id exists' if 'created_by_user_id' in columns else '✗ Missing column')
-"
-
-# 4. Test admin login
-curl -X POST http://localhost:8080/auth/login \
-  -F "login_id=admin" \
-  -F "password=<admin-password>"
+# Log in as the admin (a session cookie is returned)
+curl -i -X POST http://localhost:5001/auth/login \
+  -F "login_id=<ADMIN_LOGIN_ID>" -F "password=<ADMIN_PASSWORD>"
 ```
 
-## Common Issues & Solutions
+## Common issues
 
-### Issue: "Unknown column 'vm_records.created_by_user_id'"
-**Cause:** Database has old schema from before authentication was added
-**Solution:** Run migration or drop volume and recreate (see above)
+- **`Database not ready, retrying`**: MySQL is still starting; the app keeps
+  retrying for up to 30 seconds (30 tries, one second apart).
+- **A configuration error instead of a retry**: an invalid `.env` value, a
+  missing or invalid `templates.yaml`, or a rejected admin password stops
+  startup at once with the reason in the log. Fix it and recreate the
+  container.
+- **`No module named 'app'`**: the image is broken; rebuild with
+  `docker compose build --no-cache`.
+- **Admin login fails**: check `ADMIN_LOGIN_ID` and `ADMIN_PASSWORD` in
+  `.env`. The seed never changes an account that already exists. To reset a
+  password, use an admin-issued reset link from another admin (README, "Password recovery"). If the seeded account is the only admin, no link can be issued: set the password from the operator console (`docs/AUTHENTICATION.md`, "Reset User Password").
 
-### Issue: "No module named 'app'"
-**Cause:** Application files not copied correctly
-**Solution:** Rebuild container
-```bash
-docker compose down
-docker compose build --no-cache
-docker compose up -d
-```
+## After deploying
 
-### Issue: "Database not ready, retrying..."
-**Cause:** MySQL container is still starting
-**Solution:** Wait 30-60 seconds, it will connect automatically
+1. Import the roster: `docker compose exec vm-automation python scripts/import_students.py <csv>`
+   (the CSV must be readable inside the container, for example under
+   `data/`). Between terms use `scripts/term_changeover.sh`
+   ([TERM_CHANGEOVER.md](TERM_CHANGEOVER.md)).
+2. Install database backups with `scripts/backup-database.sh` and the units
+   under `scripts/systemd/`.
+3. Open the firewall for the selected deployment (production serves 80 and
+   443 through Caddy) and keep MySQL on loopback.
+4. On a Proxmox site, build the lab network: [JUMPBOX.md](JUMPBOX.md), then
+   the per-student policy ([CLOUD_BACKENDS.md](CLOUD_BACKENDS.md), "Apply the
+   Headscale policy").
 
-### Issue: Admin login fails
-**Cause:** Admin password not matching
-**Solution:** Check .env for ADMIN_PASSWORD or reset:
-```bash
-docker exec proxmox-vm-automation python -c "
-from app import create_app, db
-from app.models import User
+## Rollback
 
-app = create_app()
-with app.app_context():
-    admin = User.query.filter_by(login_id='admin').first()
-    admin.set_password('newpassword')
-    db.session.commit()
-    print('Password reset')
-"
-```
-
-## Environment Variables Required
-
-```env
-# Database
-MYSQL_ROOT_PASSWORD=root_password
-MYSQL_DATABASE=proxmox_automation
-MYSQL_USER=proxmox_user
-MYSQL_PASSWORD=proxmox_password
-MYSQL_HOST=mysql
-
-# Proxmox
-PROXMOX_HOST=<proxmox-host>
-PROXMOX_USER=root@pam
-PROXMOX_PASSWORD=<choose-a-password>
-
-# Application
-SECRET_KEY=generate-with-python-secrets-token-hex-32
-DEFAULT_VM_UPTIME_MINUTES=60
-EXTEND_TIME_MINUTES=60
-
-# Authentication
-ADMIN_LOGIN_ID=admin
-ADMIN_PASSWORD=secure_password_here
-ADMIN_USERS=admin,ta1,ta2
-
-# SEED_TEST_STUDENT is intentionally unset in production
-```
-
-## Database Schema Overview
-
-### Tables Created:
-- `users` - User accounts (admin and students)
-- `student_whitelist` - Allowed Canvas login IDs
-- `vm_records` - VM tracking with user ownership
-
-### Key Fields in vm_records:
-- `vmid` - Proxmox VM ID
-- `vm_name` - VM name
-- `student_name` - Student identifier (from login_id)
-- `created_by_user_id` - Foreign key to users.id (enables ownership tracking)
-- `created_at` - Creation timestamp
-- `expires_at` - Expiration timestamp
-
-## Post-Deployment Tasks
-
-1. **Change admin password** via UI or CLI
-2. **Import student whitelist** from Canvas CSV:
-   ```bash
-   docker cp students.csv proxmox-vm-automation:/app/
-   docker exec proxmox-vm-automation python import_students.py students.csv
-   ```
-3. **Configure firewall** for the selected deployment. Production uses Caddy on ports 80 and 443.
-4. **Install database backups** with `scripts/backup-database.sh` and the units under `scripts/systemd/`.
-5. **Configure SSL/HTTPS** if exposing a non-production stack publicly.
-
-## Monitoring
-
-```bash
-# Watch logs in real-time
-docker compose logs -f vm-automation
-
-# Check VM expiration monitoring
-docker compose logs vm-automation | grep "VMs found in database"
-
-# Check authentication
-docker compose logs vm-automation | grep "Admin account"
-```
-
-## Rollback Plan
-
-If deployment fails:
-
-```bash
-# 1. Stop new deployment
-docker compose down
-
-# 2. Restore from backup
-docker compose up -d mysql
-docker exec -i proxmox-vm-automation-mysql-1 mysql -u proxmox_user -p < backup.sql
-
-# 3. Start application
-docker compose up -d
-```
+Stop the new stack, restore the database backup into a fresh MySQL, then start
+the previous release. Production's procedure is "Recovery Procedure" in
+[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md) and the rollback notes in
+[DEPLOY-FROM-RELEASE.md](DEPLOY-FROM-RELEASE.md); a code rollback alone is not
+enough when a release's upgrade notes say its migrations cannot be undone.

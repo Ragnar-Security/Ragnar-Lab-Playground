@@ -3,6 +3,13 @@
 ## Getting Started
 
 ### First Time Setup
+
+> **Shared Proxmox cluster?** A fresh portal's orphan reaper is on by default, reads every guest in the
+> cluster and deletes app-named guests past their `Expires:` line that have no record in *its own*
+> database, which includes guests another portal still tracks. Do not point a new database at a
+> cluster other people use with these steps; follow
+> [LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md) (reaper off first, test logins, test network).
+
 ```bash
 # Clone or enter the project directory
 cd /path/to/Ragnar-Lab-Playground
@@ -13,8 +20,9 @@ uv pip install -r requirements.txt
 # Copy environment template
 cp .env.example .env
 
-# Edit .env with your Proxmox credentials
+# Edit .env with your Proxmox credentials, then create the catalog
 nano .env
+cp templates.example.yaml templates.yaml
 ```
 
 ### Running the Application
@@ -23,20 +31,20 @@ nano .env
 # Start with uv
 uv run python3 run.py
 
-# Or with Docker
-docker-compose up -d
+# Or with Docker (the dev stack serves http://localhost:5001)
+docker compose up -d
 
 # View logs
-docker-compose logs -f vm-automation
+docker compose logs -f vm-automation
 
 # Stop Docker container
-docker-compose down
+docker compose down
 ```
 
 ## Project Structure at a Glance
 
 ```
-project/
+Ragnar-Lab-Playground/
 ├── app/                 ← Application package
 │   ├── __init__.py      ← Package initialization & app factory
 │   ├── backends/        ← VMBackend contract + proxmox/aws/gcp adapters
@@ -50,18 +58,22 @@ project/
 ├── templates/           ← HTML templates
 ├── static/              ← CSS & JavaScript files
 ├── tests/               ← Unit tests
-├── data/                ← Database storage
-├── run.py               ← Entry point (run this)
-├── templates.yaml       ← VM template configuration
-└── requirements.txt     ← Python dependencies
+├── scripts/             ← Migrations, init_db.py, operations tools
+├── data/                ← Runtime data (untracked)
+├── run.py               ← Dev entry point (run_prod.py under Gunicorn)
+├── templates.yaml       ← Your lab catalog (untracked; copy of templates.example.yaml)
+└── requirements.txt     ← Python dependencies (generated from uv.lock)
 ```
 
 ## Commonly Needed Tasks
 
 ### ❓ "Where do I add a new web endpoint?"
-→ **app/routes.py**
+→ **app/routes/<module>.py**, in the blueprint of the matching module
+(`app/routes/__init__.py` aggregates them). Protect it with `@login_required`,
+and `@admin_required` for admin routes (`app/auth.py`).
 ```python
-@api.route('/my-endpoint', methods=['GET'])
+@vm_status_bp.route('/my-endpoint', methods=['GET'])
+@login_required
 def my_endpoint():
     """Endpoint documentation"""
     return jsonify({'result': 'data'})
@@ -264,31 +276,28 @@ proxmox = get_proxmox_connection()
 print(proxmox.nodes.get())  # Should list your nodes
 ```
 
-## Adding Tests (Future)
+## Tests
 
-When you want to add tests:
+The suite lives in `tests/` (pytest, in-memory SQLite, the Proxmox API mocked;
+AWS and GCP adapters run against in-memory fakes in `tests/backends/`).
+Run it through `uv`, as CONTRIBUTING.md requires:
 
-```python
-# tests/test_proxmox_service.py
-import unittest
-from app.proxmox_service import get_next_available_vmid
-
-class TestProxmoxService(unittest.TestCase):
-    def test_next_vmid(self):
-        # Mock test here
-        pass
-```
-
-Then run with:
 ```bash
-python3 -m unittest discover tests/
+uv run python -m pytest tests/ --ignore=tests/integration -q
+uv run python -m pytest tests/test_<x>.py -q
 ```
+
+Prefer `app.test_client()` (no real sockets) and the fixtures in
+`tests/conftest.py`; mock Proxmox at the `proxmoxer.ProxmoxAPI` boundary. A
+new backend is added to the shared contract suite
+(`tests/backends/test_backend_contract.py`) rather than given its own
+lifecycle tests.
 
 ## Useful Commands
 
 ```bash
 # Check syntax
-python3 -m py_compile app/__init__.py app/routes.py app/models.py
+python3 -m py_compile app/__init__.py app/routes/__init__.py app/models.py
 
 # Run specific module
 uv run python3 -c "from app.models import db; print('DB loaded')"
@@ -305,10 +314,10 @@ grep -r "TODO\|FIXME" app/
 
 ## Documentation Files
 
-- **REFACTORING.md** - Detailed refactoring guide with examples
-- **REFACTORING_SUMMARY.md** - Quick overview of changes
+- **DEVELOPMENT.md** - Local setup, running and debugging
 - **DOCKER.md** - Docker deployment guide
-- **README.md** - General project documentation
+- **../README.md** - Project overview, configuration and API reference
+- **../CONTRIBUTING.md** - Repository rules and workflow
 
 ## Quick Reference: Where to Edit
 
@@ -319,14 +328,14 @@ grep -r "TODO\|FIXME" app/
 | Add Proxmox call | app/proxmox_service.py | `def ` |
 | Add or change a VM backend | app/backends/ | `KNOWN_BACKENDS`, `class VMBackend` |
 | Add template feature | app/template_manager.py | `def ` |
-| Add web endpoint | app/routes.py | `@api.route` |
-| Add background task | app/tasks.py | `while True` |
+| Add web endpoint | app/routes/<module>.py | `Blueprint(` |
+| Add background task | app/tasks.py | `def ` |
 | Change app startup | run.py | `create_app()` |
 
 ## Getting Help
 
 1. Check the relevant module's docstring
-2. Look at REFACTORING.md for examples
+2. Look at the matching module under `app/routes/` for a similar endpoint
 3. Search for similar code in the codebase
 4. Review git history: `git log -p` (if using git)
 
