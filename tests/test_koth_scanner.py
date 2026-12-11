@@ -1,3 +1,4 @@
+import contextlib
 import socket
 import threading
 import time
@@ -43,12 +44,19 @@ class _DripListener:
         self.sock.close()
 
 
-def _free_port():
+@contextlib.contextmanager
+def _closed_port():
+    """A port nothing listens on, held for the whole probe.
+
+    The socket stays bound but never listens, so a connect is refused and no
+    other test process can take the port and answer in the meantime.
+    """
     s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    try:
+        s.bind(('127.0.0.1', 0))
+        yield s.getsockname()[1]
+    finally:
+        s.close()
 
 
 class _Listener:
@@ -97,8 +105,9 @@ class ProbePortTests(unittest.TestCase):
             listener.close()
 
     def test_closed_port_reports_closed(self):
-        self.assertEqual(probe_port('127.0.0.1', _free_port(), timeout=0.5),
-                         'closed')
+        with _closed_port() as port:
+            self.assertEqual(probe_port('127.0.0.1', port, timeout=0.5),
+                             'closed')
 
     def test_missing_host_reports_closed(self):
         # A box whose IP has not been discovered yet must read as closed
@@ -179,8 +188,9 @@ class ProbeBeaconTests(unittest.TestCase):
         self.assertIsNone(token)
 
     def test_closed_port_has_no_token(self):
-        self.assertEqual(probe_beacon('127.0.0.1', _free_port(), timeout=0.5),
-                         ('closed', None))
+        with _closed_port() as port:
+            self.assertEqual(probe_beacon('127.0.0.1', port, timeout=0.5),
+                             ('closed', None))
 
     def test_binary_banner_is_up_but_not_a_claim(self):
         # Some other service answering on the claim port must not be
@@ -199,11 +209,11 @@ class FanOutTests(unittest.TestCase):
         # The scorer zips results back onto (box, service) pairs, so an
         # out-of-order result would assign a status to the wrong service.
         listener = _Listener(accepts=4)
-        closed = _free_port()
-        targets = [('127.0.0.1', listener.port), ('127.0.0.1', closed),
-                   ('127.0.0.1', listener.port), (None, 22)]
         try:
-            statuses = probe_many(targets, timeout=1.0, concurrency=4)
+            with _closed_port() as closed:
+                targets = [('127.0.0.1', listener.port), ('127.0.0.1', closed),
+                           ('127.0.0.1', listener.port), (None, 22)]
+                statuses = probe_many(targets, timeout=1.0, concurrency=4)
         finally:
             listener.close()
         self.assertEqual(statuses, ['open', 'closed', 'open', 'closed'])

@@ -20,8 +20,8 @@ from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
 from .. import network_protection
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
-    load_template_config, get_koth_groups, get_koth_services,
-    get_koth_claim_file, TemplateConfigError,
+    admin_only_group_names, load_template_config, get_koth_groups,
+    get_koth_services, get_koth_claim_file, is_admin_only, TemplateConfigError,
 )
 from ..koth_layout import compute_layout
 from .koth import koth_bp
@@ -31,6 +31,9 @@ from ..backends.template_spec import resolve_group_backend
 from .vm_creation import deploy_bundle, DeployFailed, cleanup_vms, named_instances
 
 logger = logging.getLogger(__name__)
+
+STAFF_ONLY_KOTH = ('deployment group {name!r} is deployed by staff only and '
+                   'cannot host a KOTH game')
 
 
 # Per-game in-process locks to reject concurrent deploy/redeploy/end/cleanup
@@ -219,7 +222,16 @@ def admin_page():
 @login_required
 @admin_required
 def create_game():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'the request body must be a JSON object'}), 400
+    for key in ('name', 'deployment_group_name'):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            return jsonify({'error': f'{key} must be a string'}), 400
+    if not isinstance(data.get('team_group_ids') or [], list):
+        return jsonify({'error': 'team_group_ids must be a list'}), 400
     name = (data.get('name') or '').strip()
     deployment_group_name = (data.get('deployment_group_name') or '').strip()
     try:
@@ -229,6 +241,14 @@ def create_game():
         return jsonify({'error': 'entry_vlan_tag and internal_vlan_tag are required ints'}), 400
     if not name or not deployment_group_name:
         return jsonify({'error': 'name and deployment_group_name are required'}), 400
+    # A game publishes its lab's name and boxes to every player, so a
+    # staff-only lab is refused before anything is written.
+    try:
+        staff_only = admin_only_group_names(load_template_config())
+    except TemplateConfigError as error:
+        return jsonify({'error': str(error)}), 400
+    if deployment_group_name in staff_only:
+        return jsonify({'error': STAFF_ONLY_KOTH.format(name=deployment_group_name)}), 400
     if entry == internal:
         return jsonify({
             'error': 'entry_vlan_tag and internal_vlan_tag must be different'
@@ -896,6 +916,13 @@ def _resolve_koth_group(game):
             'error': f'deployment group {game.deployment_group_name!r} not koth_mode or not found'
         }), 400)
     group = matches[0]
+    if is_admin_only(group):
+        # The catalog refuses admin_only with koth_mode; a game whose lab was
+        # edited into one after it was created is refused here, before its
+        # status or VMs change.
+        return None, (jsonify({
+            'error': STAFF_ONLY_KOTH.format(name=game.deployment_group_name)
+        }), 400)
     if not group.get('templates'):
         return None, (jsonify({'error': 'deployment group has no templates'}), 400)
     try:

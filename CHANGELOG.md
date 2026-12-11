@@ -74,6 +74,18 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   VLANs may forward only to the tailnet (`tailscale0`). Traffic from a lab VLAN
   to the management NIC or any other interface is counted and dropped. It needs
   `nft`; `--apply` refuses without it.
+- Staff-only labs: a deployment group with `admin_only: true` (and
+  `group_mode: true`) is deployed only by an admin, onto a named student
+  group. Students never see it on the launch page, and `/create` answers 403
+  to them. The group's members see it on their dashboard read-only: Extend
+  and Destroy answer 403 to everyone but admins. The record keeps this
+  (`vm_records.staff_managed`), so renaming the group, clearing `admin_only`
+  or removing the group leaves live deployments protected. A staff-only lab
+  does not take the group's own lab slot, and an admin cannot deploy a second
+  live copy of it onto the same group. The catalog check refuses a
+  non-boolean value, `admin_only` without `group_mode`, `admin_only` with
+  `koth_mode`, a `/` in its display name, and machine names shared with
+  another group-mode lab; a KOTH game never uses such a group.
 
 ### Changed
 
@@ -168,6 +180,33 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the apply script has recorded its internal VLAN (new table
   `protected_vlans`, `scripts/record_protected_vlans.py`), and never hands a
   recorded VLAN out as an entry VLAN or a student's internal VLAN.
+- `/list` and `/api/vms` show a group's labs to its current members only. A
+  student who left a group no longer sees, through having deployed it, a lab
+  that group still owns; `/api/vms/<id>`, Extend and Destroy already refused
+  them.
+- `/create` makes its slot and duplicate decisions under the deploy lock,
+  from the database as it is after the lock is taken: a deploy that another
+  request committed meanwhile is seen, and a student whose group changed
+  meanwhile gets 409 "Your group changed; reload and try again".
+- The deploy pre-flight acts only on machines its records prove belong to the
+  lab being deployed. A machine with one of the lab's names that another lab
+  tracks now answers 409 "Another lab already uses the machine name ...;
+  nothing was changed" instead of being destroyed as a straggler or counted
+  as already deployed. A guest waiting in the failed-deploy fallback files
+  counts as its failed deploy's. The ownership is checked again right
+  before each destroy, and a failed deploy's cleanup takes only guests it
+  launched itself (or that no record or survivor entry claims), and never
+  rewrites another deployment's record.
+- When the provider inventory or the failed-deploy fallback files cannot be
+  read, `/create` refuses with 503 and changes nothing; it used to go ahead
+  as if no machine of the lab existed.
+- Extend and Destroy check the user's rights again under each machine's
+  lifecycle lock, so an account disabled, an admin demoted or a member moved
+  to another group while the request waited no longer acts.
+
+### Documentation
+
+- README, `docs/README.md`, `docs/DEVELOPMENT.md`, `docs/DEPLOYMENT.md`, `docs/AUTHENTICATION.md`, `docs/KING_OF_THE_HILL.md`, `docs/RELEASING.md`, `docs/DOCKER.md`, `docs/STUDENT_GUIDE.md`, `docs/LOCAL_TEST_INSTANCE.md`, `tests/README.md`, `CONTRIBUTING.md`, `VLAN_MIGRATION_GUIDE.md` and `TESTING_ALERTS.md` brought in line with the code (registration needs the SIS User ID; a local test instance needs a `VLAN_BANDS` that holds its test pair) (backends are `proxmox`, `aws` and `gcp` only; `VPN_MODE`; `VLAN_BANDS` and the recorded layout; KOTH claim modes and protected internal networks; student groups; latest tag versus `main`). The superseded refactoring, authentication-implementation and deployment-groups notes were removed. `PROXMOX_PORT`, `APP_PORT`, `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL` and `ADMIN_STUDENT_NAME` were removed from `.env.example`: no code reads them.
 
 ### Removed
 
@@ -207,6 +246,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   team's second wrong guess returned 500 and its first one blocked that flag
   for the team. The model now declares the generated `accepted_singleton`
   column `migrate_add_koth.py` already created, and the unique index uses it.
+- The production and release stacks ignored the `KOTH_*` settings in `.env`
+  (`KOTH_DEFAULT_SCAN_INTERVAL_SEC` and the other nine `app/config.py`
+  reads): their Compose files never passed them to the portal container. The
+  development stack already read them, because it mounts `.env`. Every
+  Compose file now passes them; unset keeps the code defaults.
 
 ### Upgrade notes
 
@@ -235,7 +279,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      `migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`, then
      accept the new one with `accept_vlan_layout.py` (dry run, then
      `--apply`). Stored tags do not change.
-  3. **Adopt the jumpbox.** Re-run `jumpbox_configure.sh --apply`; a hand-built
+  3. **Adopt the jumpbox.** First remove `JUMPBOX_TS_ROUTES` from every
+     place `jumpbox_configure.sh` reads it: the `site.env` it actually uses
+     (`jumpbox/site.env` on the jumpbox, or the file `SITE_ENV_FILE` names,
+     as well as `scripts/site.env`) and the invoking shell's environment. The
+     script refuses to run while it is set. Then re-run
+     `jumpbox_configure.sh --apply`; a hand-built
      jumpbox is adopted first (`docs/JUMPBOX.md`). This installs the lab egress
      table, which removes any egress a hand-built jumpbox gave lab VMs toward
      the management network or the internet (no lab needs outbound internet
@@ -303,8 +352,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
      "Staff-only SSH"). In the operator's `scripts/site.env`, set
      `JUMPBOX_TAILNET_STAFF_IPS` to the staff devices that need the internal
-     networks and, when KOTH runs, the portal host's tailnet address; remove
-     `JUMPBOX_TS_ROUTES`. `JUMPBOX_SSH` must have passwordless `sudo`.
+     networks and, when KOTH runs, the portal host's tailnet address.
+     `JUMPBOX_TS_ROUTES` must already be removed (the "Adopt the jumpbox"
+     step). `JUMPBOX_SSH` must have passwordless `sudo`. The jumpbox must be
+     a tagged node: if it joined untagged, tag it in place with `headscale
+     nodes tag` on the verified node ID, without leaving the tailnet
+     (`docs/JUMPBOX.md`, "Tagging a jumpbox that joined untagged"). Its
+     re-enrollment fallback takes every lab off the VPN until the routes are
+     served again, so it needs a window that drains individual labs too.
   3. **Install and verify the firewall, then load the narrowed policy.**
      `scripts/apply_headscale_policy.sh` (dry run), then `--apply`. It
      derives the protected VLANs and checks the staff exemptions and the
@@ -333,14 +388,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      reach the internal networks; the portal's KOTH service probes see every
      box. Then reopen.
 
-  **Rollback**, in the reverse order, also with player access paused: on the
-  jumpbox advertise `10.0.0.0/8` beside the list, approve it, then withdraw the
-  list; re-apply the previous release's policy with its own
+  **Rollback**, in the reverse order, also with player access paused. First
+  decide whether to roll back at all or to fix forward: after students have
+  used the release, a rollback undoes their enrolled devices, deployments and
+  access (`docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, "Decide first"). Then,
+  on the jumpbox advertise `10.0.0.0/8` beside the list, approve it, then
+  withdraw the list; re-apply the previous release's policy with its own
   `apply_headscale_policy.sh`; write `{"vlans": [], "staff_ips": []}` to the
   protection file and re-run `jumpbox_configure.sh --apply` (or reload the
   table rendered from it), which leaves the lab egress table without the
   tailnet drop; roll the portal back (`protected_vlans` is ignored by the
-  previous release); verify individual access; reopen.
+  previous release); verify individual access. Keep group and KOTH access
+  closed until the policy and firewall in force enforce the isolation, and,
+  if the jumpbox was tagged or re-enrolled since the Headscale backup, match
+  its identity and tag to the restored database before reopening (the same
+  section). Then reopen.
 - Run `scripts/migrate_koth_flag_submission_index.py` with the other
   migrations, **between games**: it copies `koth_flag_submissions`
   (`ALGORITHM=COPY, LOCK=SHARED`), so reads continue and flag submissions
@@ -354,6 +416,30 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - New optional setting `KOTH_STREAM_REVALIDATE_SEC` (default `60`): the
   longest an open scoreboard stream outlives a logout, password change,
   disabled or deleted account, or the end of its game.
+- Run `scripts/migrate_add_staff_managed.py` with the other migrations,
+  before the new portal starts. It adds `vm_records.staff_managed` (`BOOLEAN
+  NOT NULL DEFAULT FALSE`); existing rows become ordinary labs, and the
+  previous release keeps working on the migrated schema. A catalog without
+  `admin_only` behaves as before.
+- **Rolling back to 1.1.0 with staff-only labs in use.** 1.1.0 ignores
+  `admin_only`, so it would show those groups to students and let members
+  destroy their labs, and it imports a failed-deploy survivor line without
+  its `staff_managed` field. Before the rollback:
+  1. have an admin destroy every live staff-managed deployment
+     (`SELECT vmid FROM vm_records WHERE staff_managed AND NOT destroyed`
+     must return nothing);
+  2. make sure no staff-managed survivor waits in the failed-deploy fallback
+     files (`UNTRACKED_SURVIVORS_FILE`, by default under `data/`, and the
+     same path with `.importing` appended): no line may carry
+     `"staff_managed": true`. If one does, let the portal import it (it
+     does on start and on every expiry pass, once the database answers)
+     and destroy the deployment, or destroy the guest by hand and remove
+     its line;
+  3. switch to a `templates.yaml` without the `admin_only` groups.
+
+  Stop the portal for the switch. Keep the migrated database and `data/`;
+  1.1.0 reads them. Restore the pre-upgrade backup only when a migration
+  itself failed and nothing has been written since.
 
 ## [1.1.0] - 2026-11-14
 

@@ -40,6 +40,10 @@ would not notice. Closing this needs a maintainer decision: limit
 repository write access to the maintainers, or publish with a
 package-scoped credential that other workflows cannot reach.
 
+## Latest tag versus `main`
+
+Documentation, `.env.example`, `templates.example.yaml` and scripts on `main` can be ahead of the latest `vX.Y.Z` tag (`git describe --tags` on `main` shows how far). `CHANGELOG.md` keeps unreleased changes under `## [Unreleased]`. Only a release tag moves the GHCR `latest` and `X.Y` aliases; a push to `main` never does. The Docker Hub image, which is opt-in (`PUBLISH_DOCKERHUB`), is a separate image that follows `main`.
+
 ## Versioning
 
 Semantic versioning: a breaking change for operators or students (a removed

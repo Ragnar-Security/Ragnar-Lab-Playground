@@ -6,6 +6,9 @@ unrestricted (visible to everyone) by default. The moment an admin assigns
 even one student to that group, it becomes restricted -- only assigned students
 see it. This is the opposite of a whitelist: you opt *in* to restriction, not
 out of it. Admins always bypass the filter.
+
+A group with admin_only is deployed by staff onto a student group, so only
+admins ever see it here, whatever else applies.
 """
 
 import logging
@@ -13,8 +16,8 @@ import logging
 from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
 from ..template_manager import (
-    load_template_config, get_enabled_deployment_groups, get_group_mode,
-    validate_template_config,
+    admin_only_group_names, load_template_config,
+    get_enabled_deployment_groups, get_group_mode, validate_template_config,
 )
 from ..models import db, StudentLabAssignment, StudentGroupMember
 
@@ -53,8 +56,13 @@ def get_templates_list():
         config = load_template_config()
         enabled_groups = get_enabled_deployment_groups(config)
 
-        # Filter restricted groups for non-admin students
         user = get_authenticated_user()
+        if user is None or not user.is_admin:
+            staff_only = admin_only_group_names(config)
+            enabled_groups = [g for g in enabled_groups
+                              if g.get('display_name') not in staff_only]
+
+        # Filter restricted groups for non-admin students
         if user is not None and not user.is_admin:
             user_id = user.id
             # Find groups that have ANY assignments (these are restricted)

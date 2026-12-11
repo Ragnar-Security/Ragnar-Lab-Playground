@@ -34,9 +34,15 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    # A pytest-xdist worker sets this. Two workers on one live site would each
+    # pass the empty-site precheck and could tear down the other's resources,
+    # so the contract runs only in a serial run (no `-n`).
+    parallel = bool(os.environ.get('PYTEST_XDIST_WORKER'))
     for item in items:
-        reason = select_live_skip_reason(
-            {mark.name for mark in item.iter_markers()}, os.environ)
+        marks = {mark.name for mark in item.iter_markers()}
+        reason = select_live_skip_reason(marks, os.environ)
+        if reason is None and parallel and marks & {'live', 'live_aws', 'live_gcp'}:
+            reason = 'live contract tests run serially: rerun without -n'
         if reason is not None:
             item.add_marker(pytest.mark.skip(reason=reason))
 

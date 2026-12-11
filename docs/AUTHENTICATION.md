@@ -8,7 +8,7 @@ This application includes a secure user authentication system that allows studen
 - **Password Security**: Passwords are hashed using werkzeug.security (PBKDF2)
 - **Session Management**: Secure session cookies signed with SECRET_KEY
 - **Admin Accounts**: Support for multiple administrator accounts (instructor and TAs)
-- **Session Duration**: 24 hours
+- **Session Duration**: 2 hours by default (`PERMANENT_SESSION_LIFETIME`)
 
 ## Environment Variables
 
@@ -42,15 +42,16 @@ print(secrets.token_hex(32))
 First, export your Canvas gradebook as CSV and import the student login IDs:
 
 ```bash
-# Copy your Canvas CSV to the automation directory
-# Then run the import script
-docker exec -it proxmox-vm-automation python import_students.py /app/gradebook.csv
+# Copy your Canvas CSV into the checkout's data/ directory, which the app
+# container mounts at /app/data, then run the import script on that path
+cp gradebook.csv data/gradebook.csv
+docker compose exec vm-automation python scripts/import_students.py /app/data/gradebook.csv
 ```
 
 The script will:
-- Parse the Canvas CSV file
+- Parse the Canvas CSV file (a full gradebook export, or just `SIS User ID` and `SIS Login ID`)
 - Extract student login IDs (SIS Login ID column)
-- Add them to the `student_whitelist` table
+- Add them to the `student_whitelist` table with the next free entry/internal VLAN pair from `VLAN_BANDS`
 - Skip duplicate entries
 
 Example output:
@@ -109,6 +110,7 @@ Request body:
 ```json
 {
   "login_id": "jdoe1",
+  "sis_user_id": "123456789",
   "password": "mypassword123",
   "email": "jdoe1@example.edu"
 }
@@ -130,7 +132,8 @@ Response:
 ```
 
 **Validation:**
-- Login ID must exist in student whitelist
+- Login ID must exist in student whitelist, and `sis_user_id` (nine digits) must match the whitelist row's SIS User ID; a row without one cannot register
+- `email` is optional
 - Password must be at least 8 characters
 - Login ID must be unique (no duplicate accounts)
 
@@ -255,18 +258,19 @@ def list_users():
 
 ## Session Management
 
-Sessions are stored server-side and linked via signed cookies:
-- **Duration**: 24 hours (configurable via `PERMANENT_SESSION_LIFETIME`)
-- **Security**: Cookies are signed with `SECRET_KEY`
-- **Storage**: Server-side in filesystem (`SESSION_TYPE='filesystem'`)
+Sessions are signed cookies (Flask's client-side session; there is no server-side session store). Logging out, a password reset and disabling an account each revoke every copy of a cookie through `User.session_version`:
+- **Duration**: 2 hours by default (`PERMANENT_SESSION_LIFETIME`, in seconds, default `7200`). The cookie is permanent and Flask's default `SESSION_REFRESH_EACH_REQUEST` renews it on requests, so a session that stays in use is not cut off at a fixed two-hour deadline; it expires after two hours without a request
+- **Security**: Cookies are signed with `SECRET_KEY`; Secure, HttpOnly and SameSite follow `SESSION_COOKIE_SECURE`, `SESSION_COOKIE_HTTPONLY` and `SESSION_COOKIE_SAMESITE` (README, "Application, proxy, and image environment")
 
 Session data includes:
 ```python
 session['user_id'] = user.id
+session['session_version'] = user.session_version
 session['login_id'] = user.login_id
 session['full_name'] = user.full_name
 session['is_admin'] = user.is_admin
 ```
+Authorize through `get_authenticated_user()` / `@login_required`, never through `session['user_id']` alone.
 
 ## Database Schema
 
@@ -340,7 +344,7 @@ services:
 
 **Solution**: 
 1. Export latest Canvas gradebook as CSV
-2. Run import script: `docker exec -it proxmox-vm-automation python import_students.py /path/to/csv`
+2. Run import script: `docker compose exec vm-automation python scripts/import_students.py /path/to/csv` (the container name and Compose file are your deployment's; the CSV must be readable inside the container)
 
 ### Admin Account Not Working
 
@@ -354,12 +358,9 @@ services:
 
 ### Session Expires Too Quickly
 
-**Cause**: Default 24-hour session timeout.
+**Cause**: The default session lifetime is 2 hours of inactivity (each request renews it).
 
-**Solution**: Increase `PERMANENT_SESSION_LIFETIME` in `app/__init__.py`:
-```python
-app.config['PERMANENT_SESSION_LIFETIME'] = 86400  # seconds (24 hours)
-```
+**Solution**: Set `PERMANENT_SESSION_LIFETIME` (seconds) in `.env`, for example `PERMANENT_SESSION_LIFETIME=28800` for 8 hours. `docker-compose.prod.yml` passes it through.
 
 ### "Authentication required" on Valid Session
 
@@ -368,7 +369,7 @@ app.config['PERMANENT_SESSION_LIFETIME'] = 86400  # seconds (24 hours)
 **Solution**:
 1. Ensure browser accepts cookies
 2. Don't change `SECRET_KEY` after users have logged in
-3. Check session storage directory has write permissions
+3. Check that the Secure cookie flag matches how you reach the site (HTTPS through Caddy in production)
 
 ## Manual User Management
 
@@ -411,20 +412,14 @@ docker exec -it proxmox-vm-automation python
 ...         print(f"{u.login_id}: {u.full_name} (Admin: {u.is_admin})")
 ```
 
-## Next Steps
+## Password recovery
 
-After setting up authentication:
-
-1. **Update Frontend**: Add login/register pages
-2. **Protect Routes**: Add `@login_required` to VM creation endpoints
-3. **User Dashboard**: Show user's own VMs
-4. **Admin Panel**: List users, manage whitelist
-5. **Audit Logging**: Track VM creation by user
+An admin issues a one-time reset link from the Students tab (`POST /admin/students/<id>/reset-link`), or, only with `SELF_SERVICE_PASSWORD_RESET=true`, a student resets with the login ID and roster SIS ID. See the README's "Password recovery". Setting a password by hand with `set_password` (above) does not sign out the student's existing sessions; prefer a reset link.
 
 ## Support
 
 For issues or questions about authentication:
-1. Check application logs: `docker logs proxmox-vm-automation`
+1. Check application logs: `docker logs <portal container>` (the container name is in your Compose file)
 2. Verify environment variables in `.env`
 3. Test API endpoints with curl or Postman
 4. Review `AUTHENTICATION.md` (this file)

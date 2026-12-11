@@ -17,16 +17,15 @@ import logging
 from .. import tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import BACKEND_PROXMOX, VMRef
-from ..models import db, VMRecord, StudentGroupMember
+from ..models import db, VMRecord
 from ..auth import login_required, get_authenticated_user
 from ..template_manager import load_template_config, get_template_for_vm
 from .utils import (
     _format_time_remaining, mask_ip_address, note_vm_state,
-    user_can_access_vm, ORPHAN_CONFIRM_SECONDS, VM_CONFIG_ERROR, VM_MISSING,
-    VM_PRESENT, VM_UNKNOWN,
+    user_can_modify_vm, user_can_view_vm, visible_vm_query,
+    ORPHAN_CONFIRM_SECONDS, VM_CONFIG_ERROR, VM_MISSING, VM_PRESENT, VM_UNKNOWN,
 )
 from .admin import _send_config_issue_webhook
-from sqlalchemy import or_
 
 logger = logging.getLogger(__name__)
 
@@ -128,8 +127,12 @@ def list_vms():
     """
     List VMs grouped by student and deployment group.
 
-    Non-admin users: Only see VMs they created
+    Non-admin users: their own labs and their current groups' labs
     Admin users: See all VMs
+
+    A card the user may see but not change (a staff-managed lab, for a
+    member of its group) carries read_only: true; the key is absent
+    otherwise, so a portal without such labs answers as before.
 
     Returns:
         JSON: { success: bool, students: [...] }
@@ -137,28 +140,8 @@ def list_vms():
     try:
         # The decorator validated the revocable session user.
         user = get_authenticated_user()
-        user_id = user.id
 
-        # Get active (non-destroyed) VMs from database
-        if user.is_admin:
-            vm_records = VMRecord.query.filter_by(destroyed=False).all()
-        else:
-            member_group_ids = [row.group_id for row in
-                                StudentGroupMember.query.filter_by(user_id=user_id).all()]
-            if member_group_ids:
-                query = VMRecord.query.filter(
-                    or_(
-                        VMRecord.created_by_user_id == user_id,
-                        VMRecord.owner_group_id.in_(member_group_ids),
-                    ),
-                    VMRecord.destroyed == False,
-                )
-            else:
-                query = VMRecord.query.filter_by(
-                    created_by_user_id=user_id, destroyed=False)
-            # Hide KOTH-game VMs from non-admins; they have their own dedicated UI.
-            query = query.filter(VMRecord.koth_game_id.is_(None))
-            vm_records = query.all()
+        vm_records = visible_vm_query(user, active=True).all()
 
         # Group VMs by student, then by deployment group
         students = {}
@@ -260,6 +243,11 @@ def list_vms():
                     'time_remaining_seconds': remaining_secs,
                     'vms': []
                 }
+            card = students[student_key]['deployment_groups'][card_key]
+            # One record this user may not change makes the whole card
+            # read-only: Extend and Destroy act on every record it shows.
+            if record.staff_managed and not user_can_modify_vm(user, record):
+                card['read_only'] = True
 
             # The backend already returned only usable addresses; empty
             # means none yet (or, unverified, none cached).
@@ -345,7 +333,7 @@ def api_vms_list():
     """
     Get list of VMs from database filtered by user role.
 
-    Non-admin users: Only see VMs they created
+    Non-admin users: their own labs and their current groups' labs
     Admin users: See all VMs
 
     Query params:
@@ -356,50 +344,10 @@ def api_vms_list():
     """
     try:
         user = get_authenticated_user()
-        user_id = user.id
 
         active = request.args.get('active', 'true').lower() == 'true'
-
-        # Build query based on user role
-        if user.is_admin:
-            # Admin sees all VMs
-            if active:
-                vms = VMRecord.query.filter_by(destroyed=False).order_by(VMRecord.created_at.desc()).all()
-            else:
-                vms = VMRecord.query.order_by(VMRecord.created_at.desc()).all()
-        else:
-            # Student sees their own VMs plus group VMs for any group they belong to
-            member_group_ids = [row.group_id for row in
-                                StudentGroupMember.query.filter_by(user_id=user_id).all()]
-            if member_group_ids:
-                if active:
-                    query = VMRecord.query.filter(
-                        or_(
-                            VMRecord.created_by_user_id == user_id,
-                            VMRecord.owner_group_id.in_(member_group_ids),
-                        ),
-                        VMRecord.destroyed == False,
-                    )
-                else:
-                    query = VMRecord.query.filter(
-                        or_(
-                            VMRecord.created_by_user_id == user_id,
-                            VMRecord.owner_group_id.in_(member_group_ids),
-                        )
-                    )
-            else:
-                if active:
-                    query = VMRecord.query.filter_by(
-                        destroyed=False,
-                        created_by_user_id=user_id
-                    )
-                else:
-                    query = VMRecord.query.filter_by(
-                        created_by_user_id=user_id
-                    )
-            # Hide KOTH-game VMs from non-admins; they have their own dedicated UI.
-            query = query.filter(VMRecord.koth_game_id.is_(None))
-            vms = query.order_by(VMRecord.created_at.desc()).all()
+        vms = (visible_vm_query(user, active=active)
+               .order_by(VMRecord.created_at.desc()).all())
 
         return jsonify({
             'success': True,
@@ -434,7 +382,7 @@ def api_vm_detail(vmid):
                 return jsonify({
                     'error': 'VM not found or you do not have permission to view it',
                 }), 403
-            if not user_can_access_vm(user, db_vm):
+            if not user_can_view_vm(user, db_vm):
                 return jsonify({
                     'error': 'You can only view VMs assigned to you or your group',
                 }), 403

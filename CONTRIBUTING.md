@@ -42,12 +42,17 @@ README edit can skip the review. Anything else gets one.
 
 | Action | Command |
 |--------|---------|
-| Unit tests (full) | `uv run python -m pytest tests/ --ignore=tests/integration -q` |
+| Unit tests (full) | `uv run python -m pytest tests/ --ignore=tests/integration -q -n auto` (one process per core; drop `-n auto` to run serially) |
 | Unit tests (focused) | `uv run python -m pytest tests/test_<x>.py -q` |
 | Local dev stack | `docker compose up -d` (uses `docker-compose.yml`) |
 | Local prod-parity stack | `docker compose -f docker-compose.prod.yml up -d --build` |
 | Apply a migration | `docker compose -f docker-compose.prod.yml exec vm-automation python scripts/migrate_<name>.py` (all idempotent) |
 | Tail prod logs | `docker compose -f docker-compose.prod.yml logs -f vm-automation` |
+
+CI on a pull request whose changes are all documentation (Markdown files,
+`docs/`, `.gitignore`, `LICENSE`) runs only the unit tests that read
+documentation and skips the integration job; both checks still report. A push
+to `main` that touches only those files runs no CI.
 
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.
@@ -246,15 +251,27 @@ app/                        # Flask app (blueprints, models, helpers)
   vm_provisioning.py        # admit -> router -> slot network -> create; retire cleanup
   orphan_reaper.py          # Proxmox + cloud leftover sweep
   tasks.py                  # expiry loop: destroy, reconcile, reap, stop idle cloud routers
-  template_manager.py       # templates.yaml accessors
+  template_manager.py       # templates.yaml accessors and validate_template_config()
+  vlan_allocator.py         # student/group/KOTH VLAN pairs from VLAN_BANDS; the recorded layout
+  network_protection.py     # protected group/KOTH internal VLANs (set by apply_headscale_policy.sh)
+  coordination.py           # admission, VMID and reset-limiter state shared through the database
+  alert_outbox.py           # transactional outbox for operator alerts
   models.py                 # SQLAlchemy models
   config.py                 # env-var-driven config + KOTH defaults
   __init__.py               # create_app() factory + boot recovery
-docs/                       # user-facing docs
+docs/                       # guides and runbooks (docs/README.md is the index)
   KING_OF_THE_HILL.md       # KOTH user/admin guide
   PRODUCTION_DEPLOYMENT.md  # deploy guide (read this before changing prod stack)
   CLOUD_BACKENDS.md         # AWS/GCP operator runbook
+  JUMPBOX.md, STAGING.md    # the Proxmox lab router; the permanent staging stack
+  INTERNAL_VLAN_ROLLOUT.md  # upgrade to per-student internal VLANs and group/KOTH isolation
+  TERM_CHANGEOVER.md        # roster changeover across Headscale, files and database
+  RELEASING.md              # cutting a vX.Y.Z release
 scripts/                    # idempotent migration scripts (migrate_*.py) + ops tools
+  site.env.example          # workstation operations settings (copy to scripts/site.env)
+  jumpbox_*.sh/.py          # build and configure the lab jumpbox (docs/JUMPBOX.md)
+  term_changeover.sh        # roster changeover (docs/TERM_CHANGEOVER.md)
+  accept_vlan_layout.py, audit_vlan_pairs.py  # VLAN_BANDS layout record and pair audit
   export_network_slots.py   # roster/VLAN/backend export; create_app(start_background_tasks=False)
   headscale_policy.py       # renders the per-student Headscale policy
   apply_headscale_policy.sh # export -> render -> diff -> apply (dry run by default)
@@ -315,3 +332,7 @@ tests/                      # unit tests; tests/integration: Playwright against 
 - `docs/CLOUD_BACKENDS.md` — AWS/GCP setup, IAM, cost, Headscale policy,
   jumpbox VLAN isolation, teardown and rollback
 - `docs/JUMPBOX.md` — the Proxmox lab router
+- `docs/STAGING.md` — the permanent staging stack; its acceptance test gates changes to the lab network
+- `docs/INTERNAL_VLAN_ROLLOUT.md`, `docs/TERM_CHANGEOVER.md` — the upgrade and roster runbooks
+- `docs/RELEASING.md` — versions and tags (`main` can be ahead of the latest tag)
+- `docs/README.md` — index of every doc

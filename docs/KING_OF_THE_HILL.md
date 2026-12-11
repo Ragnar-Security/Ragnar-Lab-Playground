@@ -7,8 +7,8 @@ scoreboard, network map, and event log via Server-Sent Events.
 
 **Audience:** course instructors (admins) and students competing in a KOTH event.
 
-**Status:** v1 — single-active-game, admin-controlled deployment, web scoreboard,
-in-process scoring loop.
+**Status:** single-active-game, admin-controlled deployment, web scoreboard,
+in-process scoring loop. Proxmox only: a `koth_mode` group on a cloud backend is refused at deploy.
 
 ---
 
@@ -20,7 +20,7 @@ in-process scoring loop.
 | **Deployment group** | A `templates.yaml` group with `koth_mode: true`. The admin picks one when creating a game; the bundle's templates become the targets. |
 | **Team** | An existing `StudentGroup` selected to play. Each team gets a color and a per-team **submission token**. |
 | **Box** | One VM in the KOTH deployment, mirrored to a `KothBox` row. Has a name, IPs, services to probe, and an owner team. |
-| **Claim** | A team takes ownership of a box by proving it controls the box with its submission token. Two transports, selected per game by `claim_mode`: a **beacon** (a TCP listener on the box serves the token; the scorer reads it with one extra local connect per box per tick, in the same bounded fan-out as the service probes, and **zero Proxmox API calls**) or a **claim file** (`/koth/claim` on Linux, `C:\koth\claim` on Windows, read through the QEMU guest agent — **one Proxmox API call per box per tick**). Both are server-pulled, never client-pushed. |
+| **Claim** | A team takes ownership of a box by proving it controls the box with its submission token. Two transports, selected per game by `claim_mode` (`beacon`, `file` or `both`; new games take `KOTH_DEFAULT_CLAIM_MODE`, default `both`): a **beacon** (a TCP listener on the box serves the token; the scorer reads it with one extra local connect per box per tick, in the same bounded fan-out as the service probes, and **zero Proxmox API calls**) or a **claim file** (`/koth/claim` by default for every template (a Windows template sets `koth_claim_file`, for example `C:\koth\claim`), read through the QEMU guest agent — **one Proxmox API call per box per tick**). Both are server-pulled, never client-pushed. |
 | **Flag** | An admin-defined UUID worth one-time bonus points. Teams submit flags from the player website (session-authed); one accepted submission per (flag, team), enforced at the database level. |
 | **Scan tick** | A scheduler job (default every 12s) that captures claims, TCP-probes each box's `koth_services`, recomputes scores, and broadcasts one `scan` event carrying the complete state. Claim reads and port probes run concurrently (32 in flight), so tick cost does not scale linearly with box count. |
 | **Score** | Accumulates per team on `KothTeam.score`: `box_ownership_score` per claimed box + `port_open_score` per open service, multiplied by an exponential growth factor (`1 + iteration/exp_val`). Accepted-flag bonuses are summed separately at read time so the tick and a flag submission can never clobber each other. `KothScoreSnapshot` is history only, written every `KOTH_SNAPSHOT_INTERVAL_SEC`. |
@@ -87,6 +87,8 @@ All idempotent — safe to re-run in order:
 6. `migrate_koth_claim_mode.py` — adds `koth_games.claim_mode` / `claim_port` (the beacon transport), `koth_teams.score` (the live scoreboard value, backfilled from the latest snapshot so an in-flight game keeps its scores), and the per-team history index.
 7. `migrate_koth_flag_submission_index.py` — repairs the one-accepted-flag-per-team UNIQUE on a `koth_flag_submissions` table that `db.create_all()` built as plain `UNIQUE(flag_id, team_id)` (MySQL ignores the SQLite-only partial index): adds the generated `accepted_singleton` column and keys the index on it, so wrong guesses no longer collide. Run it between games: it copies the table, so flag submissions wait for the copy (under a second for a game's worth of rows), and it refuses while a game is active unless given `--during-game`. `--check` reports without changing anything. Timings: `docs/PRODUCTION_DEPLOYMENT.md`.
 
+A KOTH deploy also reads the `protected_vlans` table, which `scripts/migrate_add_protected_vlans.py` creates (see "Network reachability"); run it too.
+
 ### 3. Create a game
 
 Open `/admin/koth` (or click "King of the Hill" in the admin sidebar) and fill
@@ -96,9 +98,10 @@ in the **CREATE NEW GAME** form:
 |---|---|
 | **Name** | Free-form label (e.g., "Final Showdown"). |
 | **Deployment group** | Auto-populated from `koth_mode: true` groups in `templates.yaml`. |
-| **Entry VLAN** | Integer 2–4094. Validated against all User/StudentGroup/active-KothGame VLANs. |
-| **Internal VLAN** | Same validation. |
-| **Participating teams** | Checkboxes over your existing `StudentGroup`s. Each gets an auto-assigned color from the palette (`red`, `blue`, `green`, `orange`, `purple`, `yellow`, `cyan`, `magenta`). |
+| **Entry VLAN** | Integer 2–4094, different from the internal VLAN. Validated against all User/StudentGroup/active-KothGame VLANs, and refused while it is a protected VLAN (see "Network reachability"). |
+| **Internal VLAN** | Same range and validation. To deploy, it must be recorded as protected. |
+| **Duration** | Optional minutes, blank = unlimited. Editable later (`duration_minutes`, `extend_minutes`). |
+| **Participating teams** | Checkboxes over your existing `StudentGroup`s. Each gets an auto-assigned color from the palette (24 names, which is also the cap on teams per game). |
 
 Submitting creates a **draft** game. Each team's submission token is
 displayed once on creation — copy them and share with each team's captain (or
@@ -111,7 +114,7 @@ game returns a 409 from the API.
 
 Click **DEPLOY** on the current-game card. The system will:
 
-1. Set `KothGame.status='deploying'` and commit immediately, so the admin
+1. Refuse the deploy with HTTP 409 unless the game's internal VLAN is recorded as protected and its entry VLAN is not (`network_protection.deployment_refusal`; the apply script records them, see "Network reachability"). Then set `KothGame.status='deploying'` and commit immediately, so the admin
    page (and any other open tab) flips to the cyan **DEPLOYMENT IN
    PROGRESS** panel.
 2. Call `deploy_bundle()` in `app/routes/vm_creation.py` — the same
@@ -154,10 +157,16 @@ The current-game card has three checkboxes (live-toggled, no reload needed):
 - **Show scoreboard** — when off, students see "HIDDEN BY INSTRUCTOR" instead of scores. Server-side redaction (no client-side trick to bypass). Admins always see scores.
 - **Show network map** — same redaction for the box ownership map.
 
+The card also has a **claim mode** selector (`BOTH`, `BEACON`, `FILE`) with its **claim port** (1024–65535, default 31337), and a scan-interval field (1–3600 s); the cooldown, scores and exponent are further fields. Each is a `PATCH /koth/api/games/<id>` field (the API also takes `duration_minutes` and `extend_minutes`); the scorer reads the claim mode from the game on every tick, so a change applies on the next one.
+
 And action buttons:
 
 - **REDEPLOY** — destroys the current KOTH VMs in Proxmox (via `cleanup_vms`, also marks `VMRecord.destroyed=True`), then re-clones them through `deploy_bundle()`. **Scores, claim history, and team assignments persist.** Box ownership clears (new IPs). Box positions and `KothBox.id` persist when template names match (so `KothClaimEvent` foreign keys survive). The game flips to `deploying` during the re-clone, then back to `active`.
-- **END GAME** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler.
+- **REFRESH IPS** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
+- **END GAME** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
+- **FORCE RESET (STUCK?)** — shown while a game is `deploying`: puts it back to `draft` and destroys partial VMs (`force-reset`). Use it only when a deploy is genuinely stuck.
+
+`POST /koth/api/games/<id>/cleanup-vms` (API only) destroys any VM of the game that is still alive without ending it, to recover from a partial deploy.
 
 ### 7. Token rotation
 
@@ -170,7 +179,7 @@ with the new token.
 
 There's an API endpoint `POST /koth/api/games/<id>/boxes/<id>/manual-claim`
 that lets an admin force a box's ownership. Used when a team can prove they
-owned a box but the callback didn't fire. Logged as an event with
+owned a box but the scorer could not read their token (for example a box whose guest agent was down in `file` mode). Logged as an event with
 `meta.manual = true`.
 
 ---
@@ -225,7 +234,7 @@ local, and crucially not a Proxmox API call.
 # Linux box
 echo 'YOUR-TEAM-TOKEN' > /koth/claim
 
-# Windows box
+# Windows box (the template must set koth_claim_file to this path)
 echo YOUR-TEAM-TOKEN > C:\koth\claim
 ```
 
@@ -325,7 +334,7 @@ Defaults live in `app/config.py`; per-game overrides are editable in the admin U
 | `KOTH_TEAM_COLORS` | 24 distinct names | Auto-assigned in order of selection; caps teams per game. |
 
 Override any default by setting the matching environment variable (e.g.
-`KOTH_DEFAULT_SCAN_INTERVAL_SEC=20`).
+`KOTH_DEFAULT_SCAN_INTERVAL_SEC=20`). **`docker-compose.prod.yml` does not pass the `KOTH_*` variables into the container**, so a value in `.env` changes nothing under that stack: add the ones you set to the `environment:` of a Compose override (`docker-compose.hub.yml` reads `.env` whole through `env_file`). An unknown `KOTH_DEFAULT_CLAIM_MODE` falls back to `both`.
 
 ---
 
@@ -333,9 +342,13 @@ Override any default by setting the matching environment variable (e.g.
 
 ### Network reachability
 
-The KOTH VMs sit on the admin-supplied entry/internal VLANs. For students to
-attack them, your firewall/router must route from each team's normal VLAN
-into the KOTH internal VLAN.
+The KOTH VMs sit on the admin-supplied entry/internal VLANs (2–4094, not inside a protected pair).
+On Proxmox the isolation is enforced, not left to your router:
+
+- The per-student Headscale policy (`scripts/apply_headscale_policy.sh`) grants a non-ended game's **entry** network to the roster and never its internal network. The jumpbox drops tailnet traffic to and from the internal VLAN, except for the single staff addresses in `JUMPBOX_TAILNET_STAFF_IPS`. Players reach the internal network by **pivoting through a box they hold on the entry network**.
+- The portal host reaches the boxes over the tailnet, so its tailnet address is one of the `JUMPBOX_TAILNET_STAFF_IPS` when KOTH runs (`docs/INTERNAL_VLAN_ROLLOUT.md`, section 9, step 2).
+- `--apply` records the protected VLANs in the portal (`protected_vlans`, `scripts/record_protected_vlans.py`). A deploy is refused with HTTP 409 until the game's internal VLAN is recorded and its entry VLAN is not, and creating a game with an entry VLAN that is still protected is refused. **Re-run `apply_headscale_policy.sh --apply` after creating a game and before deploying it, and after ending one.** Setup and rollback are in `docs/INTERNAL_VLAN_ROLLOUT.md`, section 9; the acceptance test is in `docs/STAGING.md`, section 7.
+- This is not yet enforced on the cloud backends or through another VPN; KOTH is Proxmox-only anyway.
 
 The boxes never need outbound access to the Flask host — claims are
 server-pulled either way. What each transport does need:
@@ -406,7 +419,7 @@ the scoreboard and map but no "MY TEAM" panel and no submission token.
 
 - **Box ownership comes from "who has shell on the box."** The team that can run the beacon listener, or write the claim file, owns the box on the next tick. That is the entire identity check — no source-IP, no client-supplied box name, no callback to hijack. The threat model is "rooting the box = owning it," which is exactly the intent for a competitive lab.
 - **Your token is visible to whoever else is on the box.** Anyone who can read `/koth/claim`, or simply connect to your beacon port, sees your submission token. That lets them claim boxes *as you* — which helps you, not them — but it does muddy attribution, and a team that wants to can keep a box pinned to a rival to deny them a reclaim. Rotate via the admin UI if it matters. There is no transport where the token stays secret from someone standing on the same box.
-- **Beacon mode has no guest-agent dependency.** A box with a broken or missing `qemu-guest-agent` can still be claimed. The reverse is also true: beacon mode needs the Flask host to reach the box's `claim_port`, which the service probe already requires.
+- **A beacon claim read needs no guest agent.** A box with a broken or missing `qemu-guest-agent` can still be claimed once its address is known; while a box has no address yet the scorer may query the guest agent to find it (`refresh-ips`). The reverse is also true: beacon mode needs the Flask host to reach the box's `claim_port`, which the service probe already requires.
 - **Guest agent must be available for `file` mode.** If `qemu-guest-agent` isn't running on a template, the read fails, the box enters backoff, and ownership stays at whatever it was before. Confirm with `systemctl status qemu-guest-agent` (Linux) or `Get-Service QEMU-GA` (Windows). Proxmox VM config must also have `agent: 1` set.
 - **A hostile box can't flood or stall the scorer.** The beacon read is capped at 256 bytes with a 1.5 s budget for the *whole* exchange, and the guest-agent read at 4096 bytes — so a root-owned box can neither make the tick buffer nor hold its slot in the fan-out by drip-feeding bytes. (It could before: the beacon's timeout used to apply per-`recv()` inside a 256-iteration loop, which one box could stretch to minutes, freezing scoring for the whole class.) Watch `tick.overruns` in `/koth/api/_diag` during a game regardless.
 - **Flag submission** is session-authed via the player's already-logged-in browser. Team identity comes from the user's `StudentGroupMember` row, not from a token. A user not on a participating team gets HTTP 403 with no points credited.
@@ -423,13 +436,18 @@ Admin (session + admin):
 |---|---|---|
 | GET | `/admin/koth` | KOTH admin page |
 | POST | `/koth/api/games` | Create draft game + teams |
-| PATCH | `/koth/api/games/<id>` | Update settings (toggles, scoring tunables) |
+| PATCH | `/koth/api/games/<id>` | Update settings: toggles, scoring tunables, `claim_mode` (`file`, `beacon`, `both`), `claim_port`, `duration_minutes`, `extend_minutes` |
+| GET | `/koth/api/games/current` | The latest non-ended game with teams, tokens, flags and boxes (admin view, includes drafts) |
 | POST | `/koth/api/games/<id>/deploy` | Clone VMs, activate game, start scheduler |
 | POST | `/koth/api/games/<id>/redeploy` | Re-clone VMs, preserve scores |
 | POST | `/koth/api/games/<id>/end` | End game, stop scheduler |
+| POST | `/koth/api/games/<id>/cleanup-vms` | Destroy any still-alive VM of the game without ending it |
+| POST | `/koth/api/games/<id>/refresh-ips` | Re-read each box's addresses from the guest agent |
+| POST | `/koth/api/games/<id>/force-reset` | Put a game stuck in `deploying` back to `draft` and clean up partial VMs |
 | DELETE | `/koth/api/games/<id>` | Delete ended game (only if VMs destroyed) |
 | POST | `/koth/api/games/<id>/flags` | Add a single flag (allowed in draft/deploying/active; rejected on ended) |
 | POST | `/koth/api/games/<id>/flags/upload` | Bulk-add flags from YAML (`Content-Type: application/x-yaml` with the YAML body, or JSON `{yaml: "..."}`). Atomic. |
+| PATCH | `/koth/api/games/<id>/flags/<flag_id>` | Edit a flag |
 | DELETE | `/koth/api/games/<id>/flags/<flag_id>` | Delete (force=1 if accepted submissions exist) |
 | POST | `/koth/api/games/<id>/teams/<id>/rotate-token` | New token for a team |
 | POST | `/koth/api/games/<id>/boxes/<id>/manual-claim` | Override box ownership |
@@ -457,6 +475,7 @@ There are no token-authed callback endpoints. Box claims are server-pulled, over
 | `app/config.py` | KOTH defaults, color palette, `get_koth_defaults()` |
 | `app/template_manager.py` | `get_koth_groups()`, `get_koth_services()`, `get_koth_claim_file()` |
 | `app/vlan_allocator.py` | KOTH VLAN-collision check (active games reserve their tags) |
+| `app/network_protection.py` | The recorded protected VLANs; `deployment_refusal()` and `reuse_refusal()` gate create and deploy |
 | `app/koth_layout.py` | Deterministic circular network-map layout |
 | `app/koth_scoring.py` | Pure scoring math (`compute_team_deltas`) |
 | `app/koth_scanner.py` | TCP service probe (`probe_port`, `probe_many`) and claim-beacon read (`probe_beacon`, `probe_beacons`) |
@@ -474,11 +493,5 @@ There are no token-authed callback endpoints. Box claims are server-pulled, over
 | `static/css/koth.css` | Player + admin theme (JetBrains Mono, charcoal + amber, scanline overlay) |
 | `static/js/koth-player.js` | Scoreboard, map, SSE handler |
 | `static/js/koth-admin.js` | Game lifecycle UI |
-| `scripts/migrate_add_koth.py` | MySQL migration |
-| `tests/test_koth_*.py` | Unit tests (~35 tests) |
-
----
-
-## See also
-
-- Original Node.js KOTH (the inspiration for the scoring algorithm): `koth/app.js` in the repo root.
+| `scripts/migrate_*koth*.py`, `scripts/migrate_add_protected_vlans.py` | Schema migrations ("Apply the schema migrations") |
+| `tests/test_koth_*.py` | Unit tests |
