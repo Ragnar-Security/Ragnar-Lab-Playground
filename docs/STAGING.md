@@ -67,7 +67,9 @@ cannot act on a production guest.
 
 One acceptance run deploys four VMs (two students × `srv01` + `dc01`). Destroyed records keep their
 VMIDs until a reset (section 7), so a range of *n* VMIDs holds ⌊*n*/4⌋ runs between resets. Choose
-*n* ≥ 100, which gives 25 runs. Record the chosen *n* and ⌊*n*/4⌋ in the operator's notes.
+*n* ≥ 100, which gives 25 runs. Record the chosen *n* and ⌊*n*/4⌋ in the operator's notes. The range
+is reserved for staging for the life of the stack: no other guest may use a VMID in it, because the
+token holds guest privileges on every VMID of the range (section 5).
 
 ### Preconditions
 
@@ -339,8 +341,9 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
 - **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
   destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
   guest was destroyed answers the portal's next deploy onto it with `403`. Section 7's Reset
-  restores every grant and counts them. The loop is idempotent: running it again at any time, on
-  VMIDs that already carry the grant, changes nothing.
+  checks that the range is empty, restores every grant and counts them. The loop is idempotent, but
+  it hands the token guest privileges on every VMID it names: run it only on a range that is
+  reserved for staging and proved empty, never on a VMID that holds a guest.
 
 ### Prove the token cannot touch a non-staging guest
 
@@ -602,11 +605,29 @@ Portal commands run in the staging checkout on `<STAGING_PORTAL_HOST>`.
   3. Run `docker compose -f docker-compose.yml -f docker-compose.local.yml down -v`, which wipes the
      staging database and with it the in-range high-water mark. Reset whenever ⌊*n*/4⌋ runs have
      used the range; the next deploy would otherwise fail with `VMIDRangeExhausted`.
-  4. Run `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d` (`init_db.py`
-     reseeds `zz-a`/`zz-b`), then section 6 again.
-  5. **Restore the per-VMID ACLs** on `<STAGING_NODE>` as root. The destroys in step 1 (and in every
-     earlier run) removed the `/vms/<id>` entries of the VMIDs they destroyed, and the reset
-     reopens those VMIDs, so the first deploys after it would get `403` without this step:
+  4. **Restore the per-VMID ACLs** on `<STAGING_NODE>` as root, before the portal starts. The
+     destroys in step 1 (and in every earlier run) removed the `/vms/<id>` entries of the VMIDs they
+     destroyed, and the reset reopens those VMIDs, so the first deploys after it would get `403`
+     without this step. `<STAGING_VMID_RANGE>` is reserved for staging for good: no other guest may
+     ever be created in it. The loop below grants the token power over every VMID it names
+     (`VM.PowerMgmt`, `VM.Config.Network`, `VM.Allocate`), so first prove that nothing of any name
+     occupies the range, cluster-wide:
+
+     ```bash
+     pvesh get /cluster/resources --type vm --output-format json | python3 -c '
+     import json, sys
+     lo, hi = int(sys.argv[1]), int(sys.argv[2])
+     held = sorted((r["vmid"], r.get("name") or "?", r.get("node") or "?") for r in json.load(sys.stdin)
+                   if lo <= r["vmid"] <= hi)
+     print(*held, sep="\n"); print(len(held), "occupied")
+     sys.exit(1 if held else 0)' <range min> <range max>
+     ```
+
+     It must print `0 occupied` and exit 0. On any occupant, stop: do not grant. The guest does not
+     belong to staging, so move it out of the range or choose another range (which changes
+     `VMID_RANGE` and the section 5 grants); do not destroy it to make the check pass. For about 10 s
+     after a clone, `/cluster/resources` can report a new guest without its name, so a guest
+     of any name, even `?`, counts. Then grant and count:
 
      ```bash
      for v in $(seq <range min> <range max>); do
@@ -623,6 +644,8 @@ Portal commands run in the staging checkout on `<STAGING_PORTAL_HOST>`.
 
      The count must equal *n*, the range size from section 1 (`<range max>` − `<range min>` + 1).
      A smaller count means some VMIDs still lack the grant: run the loop again and recount.
+  5. Run `docker compose -f docker-compose.yml -f docker-compose.local.yml up -d` (`init_db.py`
+     reseeds `zz-a`/`zz-b`), then section 6 again.
   6. On the jumpbox, `jumpbox_configure.sh --apply` must report every file unchanged.
 - **Remove** (the site owner's decision only): `qm destroy` both VMs and the template; remove the token,
   user, roles and pool (`pveum user delete staging-portal@pve`, `pveum role delete Staging…`,
