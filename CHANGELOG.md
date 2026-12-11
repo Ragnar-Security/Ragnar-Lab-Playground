@@ -74,6 +74,18 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   VLANs may forward only to the tailnet (`tailscale0`). Traffic from a lab VLAN
   to the management NIC or any other interface is counted and dropped. It needs
   `nft`; `--apply` refuses without it.
+- Staff-only labs: a deployment group with `admin_only: true` (and
+  `group_mode: true`) is deployed only by an admin, onto a named student
+  group. Students never see it on the launch page, and `/create` answers 403
+  to them. The group's members see it on their dashboard read-only: Extend
+  and Destroy answer 403 to everyone but admins. The record keeps this
+  (`vm_records.staff_managed`), so renaming the group, clearing `admin_only`
+  or removing the group leaves live deployments protected. A staff-only lab
+  does not take the group's own lab slot, and an admin cannot deploy a second
+  live copy of it onto the same group. The catalog check refuses a
+  non-boolean value, `admin_only` without `group_mode`, `admin_only` with
+  `koth_mode`, a `/` in its display name, and machine names shared with
+  another group-mode lab; a KOTH game never uses such a group.
 
 ### Changed
 
@@ -168,6 +180,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the apply script has recorded its internal VLAN (new table
   `protected_vlans`, `scripts/record_protected_vlans.py`), and never hands a
   recorded VLAN out as an entry VLAN or a student's internal VLAN.
+- `/list` and `/api/vms` show a group's labs to its current members only. A
+  student who left a group no longer sees, through having deployed it, a lab
+  that group still owns; `/api/vms/<id>`, Extend and Destroy already refused
+  them.
+- `/create` makes its slot and duplicate decisions under the deploy lock,
+  from the database as it is after the lock is taken: a deploy that another
+  request committed meanwhile is seen, and a student whose group changed
+  meanwhile gets 409 "Your group changed; reload and try again".
+- The deploy pre-flight acts only on machines its records prove belong to the
+  lab being deployed. A machine with one of the lab's names that another lab
+  tracks now answers 409 "Another lab already uses the machine name ...;
+  nothing was changed" instead of being destroyed as a straggler or counted
+  as already deployed.
 
 ### Removed
 
@@ -359,6 +384,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - New optional setting `KOTH_STREAM_REVALIDATE_SEC` (default `60`): the
   longest an open scoreboard stream outlives a logout, password change,
   disabled or deleted account, or the end of its game.
+- Run `scripts/migrate_add_staff_managed.py` with the other migrations,
+  before the new portal starts. It adds `vm_records.staff_managed` (`BOOLEAN
+  NOT NULL DEFAULT FALSE`); existing rows become ordinary labs, and the
+  previous release keeps working on the migrated schema. A catalog without
+  `admin_only` behaves as before.
+- **Rolling back to 1.1.0 with staff-only labs in use.** 1.1.0 ignores
+  `admin_only`, so it would show those groups to students and let members
+  destroy their labs. Before the rollback: have an admin destroy every live
+  staff-managed deployment, and switch to a `templates.yaml` without the
+  `admin_only` groups. Stop the portal for the switch. Keep the migrated
+  database and `data/`; 1.1.0 reads them, and ignores the `staff_managed`
+  field in failed-deploy survivor files. Restore the pre-upgrade backup only
+  when a migration itself failed and nothing has been written since.
 
 ## [1.1.0] - 2026-11-14
 

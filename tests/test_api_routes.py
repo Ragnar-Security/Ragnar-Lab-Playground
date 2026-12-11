@@ -848,8 +848,12 @@ class TestAPIRoutes(unittest.TestCase):
         self.assertIsNotNone(db.session.get(VMRecord, second_id))
 
     def test_list_card_names_the_group_that_owns_it(self):
-        """The buttons can only send the group id the list gave the card."""
-        [(first_group, _), (second_group, _)], _ = \
+        """The buttons can only send the group id the list gave the card.
+
+        The lab of the group the student left is not listed at all: group
+        labs are shown by current membership, not by who deployed them.
+        """
+        [(_first_group, _), (second_group, _)], _ = \
             self._two_groups_with_same_lab()
 
         with patch('app.routes.vm_listing.backend_for',
@@ -863,7 +867,6 @@ class TestAPIRoutes(unittest.TestCase):
             for card in student['deployment_groups']
         ]
         self.assertCountEqual(cards, [
-            ('group', first_group, [130]),
             ('group', second_group, [131]),
         ])
     

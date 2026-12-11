@@ -7,9 +7,11 @@ Supports both deployment groups (multiple VMs per assignment) and legacy single 
 import yaml
 import logging
 from collections.abc import Mapping
+from typing import FrozenSet, List
 from .backends import enabled_backends
 from .backends.base import BACKEND_AWS, BACKEND_GCP
 from .config import TEMPLATES_FILE
+from .utils import sanitize_name
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +130,7 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode',
+    'group_mode', 'backend', 'koth_mode', 'admin_only',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -171,6 +173,77 @@ def get_group_mode(deployment_group):
     return bool(deployment_group.get('group_mode', False))
 
 
+def is_admin_only(deployment_group) -> bool:
+    """True when the group carries any admin_only value but false.
+
+    A malformed value ('yes', 1) is a catalog error, and until it is fixed
+    the group is treated as staff-only, so a typo never shows it to students.
+    """
+    value = deployment_group.get('admin_only')
+    return value is not None and value is not False
+
+
+def admin_only_group_names(config) -> FrozenSet[str]:
+    """Display names of the groups only staff deploy.
+
+    For catalog visibility only. Whether a live deployment may be changed is
+    decided by its record's staff_managed bit, which no catalog edit moves.
+    """
+    return frozenset(
+        group.get('display_name')
+        for group in config.get('deployment_groups', []) or []
+        if is_admin_only(group))
+
+
+def _machine_names(group):
+    """The sanitized machine names a group-mode deploy of `group` creates."""
+    return {sanitize_name(str(template.get('name', 'vm')))
+            for template in group.get('templates') or []}
+
+
+def admin_only_errors(config, deployment_group) -> List[str]:
+    """The admin_only rules for one group; empty when it has no admin_only key.
+
+    - the value is a boolean;
+    - a staff-only group is group-mode, so staff deploy it onto a named
+      student group instead of their own networks;
+    - it is never a KOTH arena, whose name and boxes are shown to players;
+    - its display name has no '/', because records store '<group>/<machine>'
+      and split on the first slash;
+    - its machine names differ from every other group-mode group's, because
+      both deploy as group-<slug>-<machine> into the same student group.
+    """
+    if 'admin_only' not in deployment_group:
+        return []
+    name = deployment_group.get('display_name', '<unnamed>')
+    value = deployment_group.get('admin_only')
+    if not isinstance(value, bool):
+        return [f"deployment_group {name!r}: admin_only must be true or false"]
+    if not value:
+        return []
+    errors = []
+    if not get_group_mode(deployment_group):
+        errors.append(f"deployment_group {name!r}: admin_only: true requires "
+                      "group_mode: true")
+    if deployment_group.get('koth_mode'):
+        errors.append(f"deployment_group {name!r}: admin_only cannot be "
+                      "combined with koth_mode")
+    if '/' in str(name):
+        errors.append(f"deployment_group {name!r}: the display name of an "
+                      "admin_only group cannot contain '/'")
+    own = _machine_names(deployment_group)
+    for other in config.get('deployment_groups', []) or []:
+        if other is deployment_group or not get_group_mode(other):
+            continue
+        shared = own & _machine_names(other)
+        if shared:
+            errors.append(
+                f"deployment_group {name!r}: machine name(s) "
+                f"{', '.join(sorted(shared))} are also used by group-mode "
+                f"group {other.get('display_name', '<unnamed>')!r}")
+    return errors
+
+
 def validate_template_config(config):
     """
     Scan a loaded templates.yaml dict for problems.
@@ -181,6 +254,7 @@ def validate_template_config(config):
         - backend problems (mixed, unknown, not enabled, koth_mode on cloud,
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - Proxmox node names that are reserved cloud backend names
+        - admin_only rules (admin_only_errors)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
@@ -207,6 +281,7 @@ def validate_template_config(config):
 
         errors.extend(validate_group_backends(group, enabled))
         errors.extend(_reserved_node_name_errors(group, name))
+        errors.extend(admin_only_errors(config, group))
     return errors, warnings
 
 

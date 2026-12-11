@@ -1,11 +1,11 @@
-"""Tests for user_can_access_vm() helper in app.routes.utils."""
+"""Tests for user_can_view_vm() helper in app.routes.utils."""
 
 import unittest
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from app import create_app
 from app.models import db, User, VMRecord, StudentGroup, StudentGroupMember
-from app.routes.utils import user_can_access_vm
+from app.routes.utils import user_can_view_vm
 
 
 class AccessControlTestCase(unittest.TestCase):
@@ -55,25 +55,25 @@ class AccessControlTestCase(unittest.TestCase):
         self.ctx.pop()
 
     def test_admin_can_access_anything(self):
-        self.assertTrue(user_can_access_vm(self.admin, self.indiv_vm))
-        self.assertTrue(user_can_access_vm(self.admin, self.group_vm))
+        self.assertTrue(user_can_view_vm(self.admin, self.indiv_vm))
+        self.assertTrue(user_can_view_vm(self.admin, self.group_vm))
 
     def test_creator_can_access_own_individual_vm(self):
-        self.assertTrue(user_can_access_vm(self.alice, self.indiv_vm))
+        self.assertTrue(user_can_view_vm(self.alice, self.indiv_vm))
 
     def test_non_creator_cannot_access_individual_vm(self):
-        self.assertFalse(user_can_access_vm(self.bob, self.indiv_vm))
+        self.assertFalse(user_can_view_vm(self.bob, self.indiv_vm))
 
     def test_group_member_can_access_group_vm(self):
-        self.assertTrue(user_can_access_vm(self.alice, self.group_vm))
+        self.assertTrue(user_can_view_vm(self.alice, self.group_vm))
 
     def test_non_member_cannot_access_group_vm(self):
-        self.assertFalse(user_can_access_vm(self.bob, self.group_vm))
+        self.assertFalse(user_can_view_vm(self.bob, self.group_vm))
 
     def test_removed_member_loses_access(self):
         StudentGroupMember.query.filter_by(user_id=self.alice.id).delete()
         db.session.commit()
-        self.assertFalse(user_can_access_vm(self.alice, self.group_vm))
+        self.assertFalse(user_can_view_vm(self.alice, self.group_vm))
 
     def test_koth_vm_accessible_to_team_member(self):
         from app.models import (StudentGroup, StudentGroupMember, KothGame,
@@ -93,8 +93,8 @@ class AccessControlTestCase(unittest.TestCase):
                       koth_game_id=g.id,
                       expires_at=datetime.now() + timedelta(days=1))
         db.session.add(vm); db.session.commit()
-        from app.routes.utils import user_can_access_vm
-        self.assertTrue(user_can_access_vm(self.bob, vm))
+        from app.routes.utils import user_can_view_vm
+        self.assertTrue(user_can_view_vm(self.bob, vm))
 
     def test_koth_vm_not_accessible_to_non_member(self):
         from app.models import KothGame, VMRecord
@@ -108,13 +108,13 @@ class AccessControlTestCase(unittest.TestCase):
                       koth_game_id=g.id,
                       expires_at=datetime.now() + timedelta(days=1))
         db.session.add(vm); db.session.commit()
-        from app.routes.utils import user_can_access_vm
+        from app.routes.utils import user_can_view_vm
         from app.models import User
         from werkzeug.security import generate_password_hash
         outsider = User(login_id='outsider-koth',
                         password_hash=generate_password_hash('p'))
         db.session.add(outsider); db.session.commit()
-        self.assertFalse(user_can_access_vm(outsider, vm))
+        self.assertFalse(user_can_view_vm(outsider, vm))
 
 
 class RouteAccessTestCase(unittest.TestCase):
