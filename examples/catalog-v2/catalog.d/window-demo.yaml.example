@@ -1,0 +1,19 @@
+# Rename to window-demo.yaml to include it. Students can launch this lab only
+# from `from` until just before `until`; outside the window the launch page
+# shows "Opens <date>" or "Closed" and /create refuses them. Admins are
+# exempt, and deployments that already exist are not affected. Both times
+# need a UTC offset (Z or +HH:MM); either bound may be left out.
+deployment_groups:
+  - display_name: "Timed Lab"
+    description: >
+      Open for two weeks only.
+    enabled: true
+    available:
+      from: "2027-02-01T08:00:00-05:00"
+      until: "2027-02-15T23:59:00-05:00"
+    templates:
+      - name: workstation
+        extends: windows-rdp
+        image: windows-workstation
+        entry_point: true
+        internal_nic: false

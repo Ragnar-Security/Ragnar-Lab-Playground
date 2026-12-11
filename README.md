@@ -412,7 +412,23 @@ The disabled `two-machine-individual-example` group in `templates.example.yaml` 
 
 At startup the portal only requires `templates.yaml` to load as a YAML mapping. `validate_template_config()` (`app/template_manager.py`) checks the groups' structure: a `group_mode` group needs one `entry_point` machine, a group's backend must be known, enabled and the same for every machine, a cloud machine needs its `aws:` or `gcp:` block, `koth_mode` groups stay on Proxmox, node names `aws` and `gcp` are reserved, and unknown top-level group keys are warnings. Admins see the errors as `config_errors` in the `/templates` response. Nothing checks the template VMIDs against Proxmox before a student deploys, so test each group once as a student.
 
+A group may also set `available: {from: ..., until: ...}` (ISO 8601 times with a UTC offset, either bound optional): outside that window students see the lab as "Opens <date>" or "Closed" and cannot deploy it; admins are exempt, and running deployments are not affected. A student cannot deploy a group that is not `enabled: true`, even by naming it directly.
+
 A group runs on Proxmox unless it, or one of its machines, sets `backend: aws` or `backend: gcp`. Every machine of a group must resolve to the same backend, that backend must be in `ENABLED_BACKENDS`, and `koth_mode` groups stay on Proxmox. A cloud machine takes its image and size only from its own `aws:` (`image_id`, `instance_type`) or `gcp:` (`image`, `machine_type`) block, with `disk_gb` defaulting to 20; `memory`, `cores`, `template_locations` and `load_balancing` apply to Proxmox only. The disabled `multi-backend-example` group in `templates.example.yaml` describes one machine for all three backends. A group that breaks these rules is refused at create, and the admin template listing reports why.
+
+### Catalog version 2: profiles, images and several files
+
+A long catalog can be written as a version 2 catalog instead: a directory
+whose `templates.yaml` sets `catalog_version: 2` and includes other files.
+Machine settings are written once as profiles and reused with `extends:`,
+template VMIDs once per image in an images registry, and each node's storage
+once. The portal expands it in memory into the version 1 structure above, so
+nothing else changes, and a file without `catalog_version: 2` is read exactly
+as before. `python -m app.catalog` checks a catalog, renders the version 1
+file it stands for, explains where each value of a lab comes from, adds a lab
+and promotes a rebuilt image's entry. `docker-compose.catalog.yml` serves the
+directory read-only. [docs/CATALOG.md](docs/CATALOG.md) is the full guide,
+and `examples/catalog-v2/` a worked example.
 
 ## Student Management
 

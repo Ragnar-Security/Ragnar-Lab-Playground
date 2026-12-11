@@ -18,6 +18,7 @@ from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 from app.template_manager import TemplateConfigError
 
 from .expand import _merge_documents, _validate_fragment
+from .hints import LocatedMap
 
 _MAX_YAML_WEIGHT = 100_000
 _MERGE_TAG = 'tag:yaml.org,2002:merge'
@@ -165,10 +166,26 @@ class StrictLoader(yaml.SafeLoader):
             self._ambiguous(node, 'a base-60 number')
         return super().construct_yaml_float(node)
 
+    def construct_yaml_map(self, node):
+        if not self.strict:
+            yield from super().construct_yaml_map(node)
+            return
+        # Remember where each key was written, for errors that name a line.
+        data = LocatedMap()
+        data.source = self.name
+        data.line = node.start_mark.line + 1
+        data.key_lines = {}
+        yield data
+        data.update(self.construct_mapping(node))
+        # Merged keys come first in node.value, so a key written here wins.
+        for key_node, _ in node.value:
+            data.key_lines[self.construct_object(key_node)] = key_node.start_mark.line + 1
+
 
 StrictLoader.add_constructor('tag:yaml.org,2002:bool', StrictLoader.construct_yaml_bool)
 StrictLoader.add_constructor(_INT_TAG, StrictLoader.construct_yaml_int)
 StrictLoader.add_constructor('tag:yaml.org,2002:float', StrictLoader.construct_yaml_float)
+StrictLoader.add_constructor('tag:yaml.org,2002:map', StrictLoader.construct_yaml_map)
 
 
 class _RootLoader(StrictLoader):

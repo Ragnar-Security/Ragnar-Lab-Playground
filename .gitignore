@@ -27,6 +27,8 @@ scripts/image_build/config.env
 config/headscale-acl.json
 # Operator-owned cloud credentials override (docs/CLOUD_BACKENDS.md).
 /docker-compose.cloud.yml
+# A site's version 2 catalog directory (docs/CATALOG.md).
+/site/
 
 # Isolated worktrees (local working state, never repository content).
 .worktrees/

@@ -75,6 +75,25 @@ without an instance role or metadata-server identity needs its own
 `COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml:docker-compose.cloud.yml`.
 Keep `.env.example`'s `ENABLED_BACKENDS=proxmox` for a Proxmox-only portal.
 
+To write the catalog as a version 2 directory (profiles, an images registry,
+one file per lab) instead of one `templates.yaml`, start from the bundle's
+`examples/catalog-v2/`, copy it to `site/catalog/`, and add the overlay that
+serves it read-only to `COMPOSE_FILE` in `.env`:
+
+```bash
+mkdir -p site && cp -a examples/catalog-v2 site/catalog
+# in .env:
+COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml:docker-compose.catalog.yml
+```
+
+Check it before starting with
+`docker compose run --rm --no-deps vm-automation python -m app.catalog validate /app/catalog`.
+Keep a `templates.yaml` in place as well: it stays mounted, and it is what the
+portal serves if you drop the overlay to roll back. `docs/CATALOG.md` in the
+repository describes the format, the commands and the rollback snapshot;
+`app/catalog/catalog-v2.schema.json` in this bundle lets an editor check the
+files as you write them.
+
 Then check `.env` against the production rules:
 
 ```bash

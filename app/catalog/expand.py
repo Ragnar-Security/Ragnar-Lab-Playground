@@ -1,12 +1,13 @@
 """Expand catalog shorthand using only already-parsed mappings."""
 
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any
+from typing import Any, Optional
 
 from app.backends.base import BACKEND_PROXMOX
 from app.backends.template_spec import backend_block
 from app.template_manager import TemplateConfigError
 
+from .hints import at, did_you_mean, location
 from .images import CLOUD_IMAGE_KEYS, validate_image_entry
 
 DELETED = object()
@@ -15,7 +16,8 @@ _GROUP_DEFAULT_KEYS = frozenset({'uptime_minutes', 'extend_time_minutes', 'load_
 _GROUPS = 'deployment_groups'
 _NAMED_MAPS = ('images', 'profiles', 'group_profiles')
 _FRAGMENT_KEYS = frozenset((*_NAMED_MAPS, _GROUPS))
-_CATALOG_KEYS = _FRAGMENT_KEYS | {'catalog_version', 'defaults', 'include', 'nodes'}
+_ROOT_ONLY_KEYS = frozenset({'catalog_version', 'defaults', 'include', 'nodes'})
+_CATALOG_KEYS = _FRAGMENT_KEYS | _ROOT_ONLY_KEYS
 
 
 def _merge_layers(layers: Iterable[Mapping]) -> dict:
@@ -48,13 +50,13 @@ def deep_merge(base: Mapping, override: Mapping) -> dict:
     return _merge_layers((base, override))
 
 
-def collect_layers(item: Mapping, profiles: Mapping, *, kind: str) -> list[Mapping]:
-    """Collect ancestor layers left to right, reapplying shared ancestors on each path."""
+def named_layers(item: Mapping, profiles: Mapping, *, kind: str) -> list[tuple[Optional[str], Mapping]]:
+    """(profile name, or None for the item itself; the layer as written), in merge order."""
     layers = []
     chain: list[str] = []
     active: set[str] = set()
 
-    def visit(layer: Mapping) -> None:
+    def visit(layer: Mapping, label: Optional[str]) -> None:
         names = layer.get('extends')
         if names is None or names is DELETED:
             names = []
@@ -62,23 +64,35 @@ def collect_layers(item: Mapping, profiles: Mapping, *, kind: str) -> list[Mappi
             names = [names]
         if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
             where = f" ({' -> '.join(chain)})" if chain else ''
-            raise TemplateConfigError(f"{kind}{where}: 'extends' must be a profile name or list of names")
+            raise TemplateConfigError(f"{kind}{where}: 'extends' must be a profile name or list of "
+                                      f"names{at(layer, 'extends')}")
         for name in names:
             if name in active:
                 path = ' -> '.join((*chain, name))
-                raise TemplateConfigError(f'{kind}: profile cycle: {path}')
+                raise TemplateConfigError(f"{kind}: profile cycle: {path}{at(layer, 'extends')}")
             if name not in profiles:
                 path = ' -> '.join((*chain, name))
-                raise TemplateConfigError(f'{kind}: unknown profile {name!r}: {path}')
+                raise TemplateConfigError(
+                    f"{kind}: unknown profile {name!r}{did_you_mean(name, profiles)}: {path}"
+                    f"{at(layer, 'extends')}")
             chain.append(name)
             active.add(name)
-            visit(profiles[name])
+            visit(profiles[name], name)
             active.remove(name)
             chain.pop()
-        layers.append({key: value for key, value in layer.items() if key != 'extends'})
+        layers.append((label, layer))
 
-    visit(item)
+    visit(item, None)
     return layers
+
+
+def _without_extends(layer: Mapping) -> dict:
+    return {key: value for key, value in layer.items() if key != 'extends'}
+
+
+def collect_layers(item: Mapping, profiles: Mapping, *, kind: str) -> list[Mapping]:
+    """Collect ancestor layers left to right, reapplying shared ancestors on each path."""
+    return [_without_extends(layer) for _, layer in named_layers(item, profiles, kind=kind)]
 
 
 def effective_proxmox_block(machine: Mapping) -> Mapping:
@@ -175,7 +189,10 @@ def strip_deleted(value: Any) -> Any:
 def _validate_fragment(doc: Mapping, filename: str) -> None:
     for key in doc:
         if key not in _FRAGMENT_KEYS:
-            raise TemplateConfigError(f'{filename}: {key!r} is not allowed in a catalog fragment')
+            hint = ('; it belongs in the root catalog file' if key in _ROOT_ONLY_KEYS
+                    else did_you_mean(key, sorted(_FRAGMENT_KEYS)))
+            raise TemplateConfigError(
+                f'{location(doc, key) or filename}: {key!r} is not allowed in a catalog fragment{hint}')
 
 
 def _merge_documents(root: Mapping, files: Iterable[tuple[str, Mapping]], *,
@@ -251,12 +268,16 @@ def _expand_group(group: Mapping, document: Mapping, defaults: Mapping,
         if not isinstance(template, Mapping):
             raise TemplateConfigError(f'group {group_name!r}: templates must contain mappings')
         name = template.get('name', '<unnamed>')
-        machine = _merge_layers(collect_layers(template, profiles, kind=f'machine {name!r}'))
+        layers = named_layers(template, profiles, kind=f'machine {name!r}')
+        machine = _merge_layers(_without_extends(layer) for _, layer in layers)
         image_name = machine.pop('image', DELETED)
         image = {}
         if image_name is not DELETED:
             if not isinstance(image_name, str) or image_name not in images:
-                raise TemplateConfigError(f'machine {name!r}: unknown image {image_name!r}')
+                written = next((layer for _, layer in reversed(layers) if 'image' in layer), template)
+                raise TemplateConfigError(
+                    f"machine {name!r}: unknown image {image_name!r}{did_you_mean(image_name, images)}"
+                    f"{at(written, 'image')}")
             image = images[image_name]
         selected = machine.get('backend', primary)
         if selected is DELETED:
@@ -287,7 +308,7 @@ def expand_document(root: Mapping, files: Mapping[str, Mapping], *, enabled: Seq
     if 'include' in root and not files:
         raise TemplateConfigError(f'{root_name}: include requires preloaded catalog fragments')
     document, sources, owners = _merge_documents(root, files.items(), root_name=root_name)
-    image_errors = [f"{owners['images', name]}: {error}"
+    image_errors = [f"{location(entry) or owners['images', name]}: {error}"
                     for name, entry in document.get('images', {}).items()
                     for error in validate_image_entry(name, entry, active_backends=enabled)]
     if image_errors:
@@ -297,7 +318,10 @@ def expand_document(root: Mapping, files: Mapping[str, Mapping], *, enabled: Seq
         raise TemplateConfigError(f"{root_name}: 'defaults' must be a mapping")
     for key in defaults:
         if key not in _GROUP_DEFAULT_KEYS:
-            raise TemplateConfigError(f'{root_name}: {key!r} is not allowed in group defaults')
+            raise TemplateConfigError(
+                f'{location(defaults, key) or root_name}: {key!r} is not allowed in group '
+                f'defaults{did_you_mean(key, sorted(_GROUP_DEFAULT_KEYS))} '
+                f"(allowed: {', '.join(sorted(_GROUP_DEFAULT_KEYS))})")
     nodes = document.get('nodes', {})
     if not isinstance(nodes, Mapping) or any(not isinstance(node, Mapping) for node in nodes.values()):
         raise TemplateConfigError(f"{root_name}: 'nodes' must map node names to mappings")

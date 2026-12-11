@@ -29,6 +29,7 @@ bundle carries only `DEPLOY-FROM-RELEASE.md`, `CHANGELOG.md` and the example fil
 - **[INTERNAL_VLAN_ROLLOUT.md](INTERNAL_VLAN_ROLLOUT.md)**: the runbook that upgrades a running site to per-student internal VLANs and to group and KOTH internal-network isolation (section 9), with checks and rollback
 - **[CLOUD_BACKENDS.md](CLOUD_BACKENDS.md)**: Amazon EC2 and Google Compute Engine beside Proxmox (the only backends are `proxmox`, `aws` and `gcp`): safety model, address plan, one-time setup, `VPN_MODE` (headscale, another VPN, none), the per-student Headscale policy, teardown
 - **[KING_OF_THE_HILL.md](KING_OF_THE_HILL.md)**: the competitive arena: admin and player guides, claim modes (`beacon`, `file`, `both`), scoring, protected internal networks, API
+- **[CATALOG.md](CATALOG.md)**: the version 2 catalog (profiles, images registry, `include:`, `null` deletion, `available:` windows), `python -m app.catalog`, the Compose overlay and the rollback snapshot
 - **[LOAD_BALANCING.md](LOAD_BALANCING.md)**: Proxmox node selection and memory admission (cloud backends use a machine cap instead)
 - **[../TESTING_ALERTS.md](../TESTING_ALERTS.md)**: test the alert channels from the admin dashboard
 

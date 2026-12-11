@@ -14,6 +14,7 @@ scripts/site.env
 config/headscale-acl.json
 templates.yaml
 templates.yaml.bak
+site/
 
 # Student data, credentials, databases, backups and dumps.
 data/

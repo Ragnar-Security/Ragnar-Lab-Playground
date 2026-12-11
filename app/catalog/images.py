@@ -6,10 +6,11 @@ expanded machine keeps as `template_names` so a clone re-checks it.
 """
 
 from collections.abc import Mapping, Sequence
-from difflib import get_close_matches
 from typing import Any, List
 
 from app.backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX
+
+from .hints import did_you_mean
 
 # The cloud field each backend's machine block takes the image from. Azure is
 # accepted and checked before that backend exists, so a registry written by
@@ -17,14 +18,6 @@ from app.backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX
 CLOUD_IMAGE_KEYS = {BACKEND_AWS: 'image_id', BACKEND_GCP: 'image', 'azure': 'image'}
 IMAGE_BACKENDS = (BACKEND_PROXMOX, *CLOUD_IMAGE_KEYS)
 _PROXMOX_NODE_KEYS = ('vmid', 'name')
-
-
-def did_you_mean(name: Any, known: Sequence[str]) -> str:
-    """' (did you mean 'x'?)' for the closest known name, or ''."""
-    if not isinstance(name, str):
-        return ''
-    match = get_close_matches(name, [str(item) for item in known], n=1, cutoff=0.6)
-    return f' (did you mean {match[0]!r}?)' if match else ''
 
 
 def _positive_int(value: Any) -> bool:

@@ -86,6 +86,26 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   non-boolean value, `admin_only` without `group_mode`, `admin_only` with
   `koth_mode`, a `/` in its display name, and machine names shared with
   another group-mode lab; a KOTH game never uses such a group.
+- Catalog version 2 (`catalog_version: 2`, `docs/CATALOG.md`): a shorter
+  `templates.yaml` with machine and group profiles (`extends:`), an images
+  registry (template VMIDs and names, cloud image IDs) filled into the
+  machines that name an image, each node's storage written once, group
+  `defaults`, `null` to delete an inherited key, and `include:` to split the
+  catalog over files inside its directory. The portal expands it in memory
+  into the version 1 structure, without contacting any provider; a file
+  without the key loads exactly as before. Version 2 files take only
+  `true`/`false` as booleans and refuse duplicate keys and unquoted numbers
+  with a leading zero or a colon. An image entry with a template name makes
+  every clone re-read the source VM first and refuse when it is no longer
+  that template (a version 1 machine can set `template_names` for the same
+  check). `python -m app.catalog` validates, renders the version 1 file,
+  prints the JSON Schema (`app/catalog/catalog-v2.schema.json`), promotes a
+  built image's pending entry, writes a rollback snapshot, explains where each
+  value of a lab comes from, and writes a new lab's file. Errors name the file
+  and line and suggest the closest known name. `docker-compose.catalog.yml`
+  serves a catalog directory (`CATALOG_DIR`, default `./site/catalog`)
+  read-only. The release bundle carries the overlay, the schema and
+  `examples/catalog-v2/`.
 - Availability windows: a deployment group may declare
   `available: {from: ..., until: ...}` (either bound optional, each an ISO
   8601 time with a UTC offset). Outside the window students see the lab on

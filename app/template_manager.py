@@ -26,48 +26,52 @@ def load_template_config():
 
     A missing or unreadable catalog is a deployment error, not an empty site:
     silently returning no groups made a bad bind mount look like a valid app.
+    """
+    return read_catalog(TEMPLATES_FILE, enabled=enabled_backends())
+
+
+def read_catalog(path, *, enabled, name=None):
+    """Read the catalog at `path` into the v1 structure.
 
     `catalog_version` selects the format: absent or 1 returns the file as
     parsed; 2 expands profiles, images and includes in memory into the same
-    structure, without contacting any provider.
+    structure, without contacting any provider. `enabled` is the backends a
+    machine may land on, which decides the image fields filled in. `name`
+    is how errors refer to the root file (default: the path).
     """
     # Lazy: app.catalog imports TemplateConfigError from this module.
     from .catalog.source import parse_root
+    name = str(path) if name is None else name
     try:
-        with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = parse_root(catalog.read(), str(TEMPLATES_FILE))
+        with open(path, 'r', encoding='utf-8') as catalog:
+            config = parse_root(catalog.read(), name)
         if config is None:
             raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} is empty"
+                f"Template catalog {path} is empty"
             )
         if not isinstance(config, dict):
             raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} must contain a YAML mapping"
+                f"Template catalog {path} must contain a YAML mapping"
             )
     except (OSError, yaml.YAMLError) as exc:
-        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
+        message = f"Unable to load template catalog {path}: {exc}"
         logger.error(message)
         raise TemplateConfigError(message) from exc
     version = config.get('catalog_version', 1)
     # type(): YAML true is a bool, which is an int; 2.0 is not a version.
     if type(version) is not int or version not in (1, 2):
         raise TemplateConfigError(
-            f"Template catalog {TEMPLATES_FILE}: catalog_version must be 1 or 2, "
+            f"Template catalog {path}: catalog_version must be 1 or 2, "
             f"got {version!r}")
     if version == 1:
         return config
-    return _expand_catalog(config)
-
-
-def _expand_catalog(root):
     from .catalog.expand import expand_document
     from .catalog.source import load_source
     try:
-        source = load_source(Path(TEMPLATES_FILE), root)
-        return expand_document(source.root, dict(source.files), enabled=enabled_backends(),
-                               root_name=source.root_name)
+        source = load_source(Path(path), config)
+        return expand_document(source.root, dict(source.files), enabled=enabled, root_name=name)
     except TemplateConfigError as exc:
-        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
+        message = f"Unable to load template catalog {path}: {exc}"
         logger.error(message)
         raise TemplateConfigError(message) from exc
 
@@ -294,6 +298,7 @@ def validate_template_config(config):
     # Lazy: template_spec imports TemplateConfigError from this module.
     from .backends.template_spec import validate_group_backends
     from .catalog.availability import validate_available
+    from .catalog.hints import did_you_mean
     enabled = enabled_backends()
     errors = []
     warnings = []
@@ -301,8 +306,9 @@ def validate_template_config(config):
         name = group.get('display_name', '<unnamed>')
 
         unknown = set(group.keys()) - KNOWN_DEPLOYMENT_GROUP_KEYS
-        for key in sorted(unknown):
-            warnings.append(f"deployment_group {name!r}: unknown top-level key {key!r}")
+        for key in sorted(unknown, key=str):
+            warnings.append(f"deployment_group {name!r}: unknown top-level key {key!r}"
+                            f"{did_you_mean(key, sorted(KNOWN_DEPLOYMENT_GROUP_KEYS))}")
 
         if get_group_mode(group):
             templates = group.get('templates') or []

@@ -1,0 +1,71 @@
+# The v1 catalog that examples/catalog-v2/ renders to, written by hand.
+#   python -m app.catalog render examples/catalog-v2
+deployment_groups:
+  - display_name: "Linux Pair Lab"
+    description: >
+      A web server and its database, one pair per student.
+    enabled: true
+    uptime_minutes: 240
+    load_balancing:
+      enabled: true
+      cpu_threshold: 80.0
+      memory_threshold: 75.0
+    templates:
+      - name: "web"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        entry_point: true
+        connect:
+          protocol: "ssh"
+          port: 22
+          username: "student"
+        storage_locations:
+          node1: "local-zfs"
+          node2: "local-zfs"
+        template_locations:
+          node1: 7105
+          node2: 7205
+        template_names:
+          node1: "linux-web-def5678-202702081200"
+          node2: "linux-web-def5678-202702081200"
+      - name: "db"
+        type: "qemu"
+        memory: 4096
+        cores: 2
+        storage_locations:
+          node1: "local-zfs"
+        template_locations:
+          node1: 7106
+  - display_name: "Windows Lab"
+    description: >
+      Generic Windows workstation available through Remote Desktop.
+    enabled: true
+    group_mode: false
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    load_balancing:
+      enabled: true
+      cpu_threshold: 80.0
+      memory_threshold: 85.0
+    templates:
+      - name: "windows-workstation"
+        type: "qemu"
+        memory: 6144
+        cores: 4
+        entry_point: true
+        full_clone: true
+        internal_nic: false
+        connect:
+          protocol: "rdp"
+          port: 3389
+          username: "student"
+        storage_locations:
+          node1: "local-zfs"
+          node2: "local-zfs"
+        template_locations:
+          node1: 7101
+          node2: 7201
+        template_names:
+          node1: "windows-workstation-abc1234-202702081200"
+          node2: "windows-workstation-abc1234-202702081200"

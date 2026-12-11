@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import List, Optional, Tuple
 
-from .images import did_you_mean
+from .hints import did_you_mean
 
 WINDOW_KEYS = ('from', 'until')
 OPEN = 'open'

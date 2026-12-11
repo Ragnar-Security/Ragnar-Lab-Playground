@@ -34,6 +34,8 @@ PLANTED = {
     'config/headscale-acl.json': f'{{"secret": "{MARKER}"}}\n',
     'scripts/migrate_planted.py': f'# {MARKER}\n',
     'config/site.example.local.json': f'{{"secret": "{MARKER}"}}\n',
+    'site/catalog/templates.yaml': f'# {MARKER}\n',
+    'examples/catalog-v2/catalog.d/site-lab.yaml': f'# {MARKER}\n',
 }
 
 GIT_ENV = {
@@ -126,9 +128,34 @@ def test_bundle_holds_the_deploy_files(clone, bundle):
         'scripts/systemd/vm-automation-backup.env.example',
         'config/headscale-acl.example.json', 'LICENSE', 'NOTICE',
         'CHANGELOG.md', 'DEPLOY-FROM-RELEASE.md', *migrations,
+        *CATALOG_FILES,
     }
     assert len(migrations) >= 6
     assert names == {PREFIX + name for name in expected}
+
+
+CATALOG_FILES = {
+    'docker-compose.catalog.yml', 'app/catalog/catalog-v2.schema.json',
+    'examples/catalog-v2/templates.yaml', 'examples/catalog-v2/profiles.yaml',
+    'examples/catalog-v2/expected-v1.yaml',
+    'examples/catalog-v2/images.d/windows-workstation.yaml',
+    'examples/catalog-v2/images.d/linux.yaml',
+    'examples/catalog-v2/catalog.d/windows-lab.yaml',
+    'examples/catalog-v2/catalog.d/linux-pair.yaml',
+    'examples/catalog-v2/catalog.d/window-demo.yaml.example',
+}
+
+
+# Catches the catalog overlay, its schema or the example shipping without the
+# others, and an operator's site/ catalog reaching the public bundle.
+def test_bundle_contains_overlay_schema_examples_and_no_site_dir(bundle):
+    names = set(_members(bundle))
+    assert {PREFIX + name for name in CATALOG_FILES} <= names
+    assert not any(name.startswith(PREFIX + 'site/') for name in names)
+    assert PREFIX + 'examples/catalog-v2/catalog.d/site-lab.yaml' not in names
+    ignored = subprocess.run(['git', '-C', str(REPO), 'check-ignore', '-q',
+                              'site/catalog/templates.yaml'], check=False)
+    assert ignored.returncode == 0
 
 
 def test_untracked_operator_files_never_enter_the_bundle(bundle):

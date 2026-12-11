@@ -36,6 +36,8 @@ VERSION = re.compile(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?')
 REQUIRED = [
     ('docker-compose.prod.yml', None),
     ('docker-compose.release.yml', None),
+    ('docker-compose.catalog.yml', None),
+    ('app/catalog/catalog-v2.schema.json', None),
     ('Caddyfile', None),
     ('.env.example', None),
     ('templates.example.yaml', None),
@@ -54,6 +56,9 @@ GLOBS = [
     'scripts/migrate_*.py',
     'scripts/systemd/vm-automation-backup.*',
     'config/*.example*',
+    'examples/catalog-v2/*',
+    'examples/catalog-v2/images.d/*',
+    'examples/catalog-v2/catalog.d/*',
 ]
 
 

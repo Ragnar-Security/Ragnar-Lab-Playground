@@ -99,6 +99,30 @@ def test_production_file_alone_still_builds_from_source(tmp_path):
     assert not app.get('image', '').startswith(IMAGE)
 
 
+# Catches the catalog overlay mounting a writable catalog, or leaving the
+# portal reading the old single file.
+def test_overlay_mount_read_only_and_templates_file(tmp_path):
+    prod = _services(_config(tmp_path, ['docker-compose.prod.yml']))['vm-automation']
+    for files in (['docker-compose.prod.yml', 'docker-compose.catalog.yml'],
+                  ['docker-compose.prod.yml', 'docker-compose.release.yml',
+                   'docker-compose.catalog.yml']):
+        app = _services(_config(tmp_path, files, LAB_PLAYGROUND_VERSION='1.0.0'))['vm-automation']
+        assert app['environment']['TEMPLATES_FILE'] == '/app/catalog/templates.yaml'
+        [catalog] = [volume for volume in app['volumes'] if volume['target'] == '/app/catalog']
+        assert catalog['type'] == 'bind'
+        assert catalog['read_only'] is True
+        assert Path(catalog['source']) == REPO / 'site' / 'catalog'
+        assert catalog.get('bind', {}).get('create_host_path') is False
+        # Nothing else about the service changes.
+        others = [volume for volume in app['volumes'] if volume['target'] != '/app/catalog']
+        assert others == prod['volumes']
+
+    app = _services(_config(tmp_path, ['docker-compose.prod.yml', 'docker-compose.catalog.yml'],
+                            CATALOG_DIR=str(tmp_path / 'elsewhere')))['vm-automation']
+    [catalog] = [volume for volume in app['volumes'] if volume['target'] == '/app/catalog']
+    assert Path(catalog['source']) == tmp_path / 'elsewhere'
+
+
 def test_release_override_requires_a_version(tmp_path):
     result = _config(
         tmp_path, ['docker-compose.prod.yml', 'docker-compose.release.yml'])
