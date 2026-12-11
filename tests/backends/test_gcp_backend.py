@@ -435,7 +435,9 @@ def test_list_managed_names_round_trip_to_the_portal_vm_name(backend, gce, spec)
     [managed] = _instances(backend)
     assert managed.name == spec.vm_name
     assert named_instances(backend, 'test-gcp-') == [
-        {'vmid': VMID, 'node': ZONE, 'vm_type': 'gcp', 'name': spec.vm_name}]
+        {'vmid': VMID, 'node': ZONE, 'vm_type': 'gcp', 'name': spec.vm_name,
+         'provider_id': NAME, 'network_slot': spec.network_slot,
+         'deployment_id': spec.deployment_id}]
 
 
 @pytest.mark.parametrize('fault', [{'status': 500}, {'invalid_json': True}, {'transport': True}])

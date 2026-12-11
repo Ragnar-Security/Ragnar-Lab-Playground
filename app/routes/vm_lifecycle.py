@@ -10,10 +10,10 @@ import logging
 from .. import tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
-from ..models import db, VMRecord, StudentGroupMember
+from ..models import db, User, VMRecord, StudentGroupMember
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
-from .utils import user_can_access_vm
+from .utils import user_can_modify_vm, user_can_view_vm
 from sqlalchemy import or_
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 vm_lifecycle_bp = Blueprint('vm_lifecycle', __name__)
 
 DEPLOYMENT_SCOPES = ('', 'individual', 'group')
+
+STAFF_MANAGED_REFUSAL = 'This lab is managed by staff.'
 
 
 def _select_deployment(user, action):
@@ -105,11 +107,31 @@ def _select_deployment(user, action):
 
     if not user.is_admin:
         for vm_record in vm_records:
-            if not user_can_access_vm(user, vm_record):
+            if not user_can_view_vm(user, vm_record):
                 return refuse(f'You can only {action} your own deployment '
                               'groups', 403)
+            if not user_can_modify_vm(user, vm_record):
+                return refuse(STAFF_MANAGED_REFUSAL, 403)
 
     return vm_records, deployment_group_name, None
+
+
+def _locked_refusal(user_id, vm_record, action):
+    """Authorize `action` on `vm_record` again, under its lifecycle lock.
+
+    The selection ran before the lock; an account disabled, an admin
+    demoted or a member moved to another group while the request waited
+    must not still act. Returns an error response, or None to go on.
+    """
+    actor = db.session.get(User, user_id)
+    if actor is None or actor.disabled:
+        return jsonify({'success': False, 'error': 'Authentication required'}), 401
+    if user_can_modify_vm(actor, vm_record):
+        return None
+    if user_can_view_vm(actor, vm_record):
+        return jsonify({'success': False, 'error': STAFF_MANAGED_REFUSAL}), 403
+    return jsonify({'success': False,
+                    'error': f'You can only {action} your own deployment groups'}), 403
 
 
 
@@ -134,6 +156,7 @@ def extend_vm():
         JSON: { success: bool, new_expiration: str, extended_count: int }
     """
     user = get_authenticated_user()
+    user_id = user.id
 
     try:
         # Scope the deployment before checking its extension window.
@@ -186,6 +209,10 @@ def extend_vm():
                 if (vm_record is None or vm_record.destroyed
                         or vm_record.vmid != vmid):
                     continue
+                refusal = _locked_refusal(user_id, vm_record, 'extend')
+                if refusal is not None:
+                    db.session.rollback()
+                    return refusal
 
                 new_expiration = vm_record.expires_at + timedelta(minutes=extend_minutes)
                 vm_record.expires_at = new_expiration
@@ -244,6 +271,7 @@ def destroy_vm():
         JSON: { success: bool, output: str, destroyed_count: int }
     """
     user = get_authenticated_user()
+    user_id = user.id
 
     try:
         vm_records, deployment_group_name, error = _select_deployment(
@@ -276,6 +304,10 @@ def destroy_vm():
                     logger.warning(
                         "Skipping stale destroy request for VMID %s", vmid)
                     continue
+                refusal = _locked_refusal(user_id, vm_record, 'destroy')
+                if refusal is not None:
+                    db.session.rollback()
+                    return refusal
 
                 # The record's own backend, never the current template: an
                 # operator editing templates.yaml must not redirect a
