@@ -49,6 +49,11 @@ README edit can skip the review. Anything else gets one.
 | Apply a migration | `docker compose -f docker-compose.prod.yml exec vm-automation python scripts/migrate_<name>.py` (all idempotent) |
 | Tail prod logs | `docker compose -f docker-compose.prod.yml logs -f vm-automation` |
 
+CI on a pull request whose changes are all documentation (Markdown files,
+`docs/`, `.gitignore`, `LICENSE`) runs only the unit tests that read
+documentation and skips the integration job; both checks still report. A push
+to `main` that touches only those files runs no CI.
+
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.
 
