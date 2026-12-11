@@ -351,9 +351,12 @@ the file afterwards. It joins with:
 With `--snat-subnet-routes=false`, lab VMs see each student's tailnet address
 rather than the jumpbox's address. Return traffic to `100.64.0.0/10` must
 therefore route back through the jumpbox, which it does because the jumpbox is
-every lab VLAN's gateway. If the jumpbox has already joined, the script
-re-asserts the routes, SNAT and filtering settings with `tailscale set` and
-needs no key.
+every lab VLAN's gateway. If the jumpbox is already running on the tailnet,
+the script re-asserts the routes, SNAT and filtering settings with
+`tailscale set` (or does nothing when they already match) and needs no key.
+For the same reason it ignores any key it is given: it cannot change the tags
+of a node that is already running (see "Tagging a jumpbox that joined
+untagged" below).
 
 **Why one route per VLAN, not `10.0.0.0/8`.** Headscale sends a client every
 advertised route that overlaps a network the policy grants it (`ReduceRoutes`
@@ -394,6 +397,91 @@ covering entry approves each per-VLAN `/24`:
 ```json
 "autoApprovers": { "routes": { "10.0.0.0/8": ["tag:jumpbox"] } }
 ```
+
+### Tagging a jumpbox that joined untagged
+
+A jumpbox that joined with an untagged key stays untagged, and
+`jumpbox_configure.sh --apply --tailscale` cannot change that: on a node whose
+Tailscale is already running it only re-asserts the routes, SNAT and filtering
+settings (or does nothing when they already match) and never reads a key, so no
+key you pass it makes the node tagged. Check, on the jumpbox:
+
+```bash
+sudo tailscale status --json | python3 -c 'import json, sys; s = json.load(sys.stdin)["Self"]; print(s.get("Tags"), s["PublicKey"], s["TailscaleIPs"])'
+```
+
+`['tag:jumpbox']` is correct. `None` means the node is untagged. Fix it in
+place on the Headscale host; re-enrolling is the fallback.
+
+**In place (the default; the jumpbox stays on the tailnet).** Headscale v0.27.1
+has `headscale nodes tag`, which takes `--identifier`/`-i` (the numeric node ID)
+and `--tags`/`-t` (a comma-separated list) and sets the node's forced tags. It
+replaces the node's whole tag list, so name every tag the node must carry. This
+was checked against `cmd/headscale/cli/nodes.go` at the `v0.27.1` tag, where
+`tagCmd` registers exactly those two flags and sends them as a `SetTags`
+request; confirm with `headscale nodes tag --help` on your version before
+running it.
+
+1. Find the node ID, and prove it is the jumpbox. `headscale nodes list -o json`
+   lists every node: take the one whose `node_key` equals the `PublicKey`
+   printed above and whose `ip_addresses` match `TailscaleIPs`. A name alone
+   is not enough; tagging the wrong node changes its access.
+2. `headscale nodes tag --identifier <jumpbox-node-id> --tags tag:jumpbox`.
+   `tag:jumpbox` must be in the policy's `tagOwners`.
+3. Verify on Headscale: `headscale nodes list -o json` shows `tag:jumpbox` in
+   that node's `forced_tags`, the node is online, and `headscale nodes
+   list-routes --identifier <jumpbox-node-id>` still serves every `/24`.
+4. Verify on the jumpbox: the command above prints `['tag:jumpbox']`. The
+   client learns it from the next network-map update, usually within seconds;
+   if it still prints `None` after a minute, run `sudo tailscale status --json`
+   again before concluding anything, and treat Headscale's `forced_tags` as
+   the authoritative record.
+5. Run `scripts/headscale_peer_watchdog.sh` once, and the site's student-access
+   check (`docs/INTERNAL_VLAN_ROLLOUT.md`, "Run the access check after every
+   change"): a policy that treats the node as tagged can change what it may
+   reach and who may reach it.
+
+**Fallback: re-enroll.** Use it only when tagging in place is not possible.
+The tag is applied when the node joins, so the node has to leave the tailnet
+and join again with a tagged key, and **from the logout until its routes are
+served again every lab is unreachable over the VPN**, even though the node may
+show online earlier: students reach labs only through the routes. Do it in a
+window that drains individual labs as well as group and KOTH deployments (ending
+group and KOTH games does not stop individual access), with new deployments
+disabled by your own site procedure, from the console or a session on the
+management address, not over the tailnet.
+
+1. Record what the jumpbox advertises and what is approved:
+   `sudo tailscale debug prefs | grep -A8 AdvertiseRoutes` on the jumpbox
+   and `headscale nodes list-routes` on the Headscale host. During a
+   changeover that has not yet reached `docs/INTERNAL_VLAN_ROLLOUT.md` section
+   9 step 4, that is `10.0.0.0/8`: it must be advertised and approved again
+   after the rejoin (step 5 below), because the script's own join advertises
+   only the per-VLAN list.
+2. On the Headscale host, create a tagged pre-auth key, as in section 3 above:
+   `headscale preauthkeys create --user <infrastructure-user-id> --expiration
+   1h --tags tag:jumpbox`.
+3. On the jumpbox, log out: `sudo tailscale logout`. `sudo tailscale status
+   --json` must then report a `BackendState` other than `Running` (for
+   example `NeedsLogin`), which is what makes the script run `tailscale up`.
+4. Join again with the tagged key, which the script reads from stdin:
+   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`.
+5. Restore the route transition to where it was. If step 1 recorded the
+   aggregate, advertise it beside the per-VLAN list, as the section 9 step 4
+   staging does: `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3
+   jumpbox/jumpbox_netgen.py routes --bands "$VLAN_BANDS")"`. Approve the
+   routes on the new node (a new node starts with none approved, unless
+   `autoApprovers` covers them): `headscale nodes approve-routes --identifier
+   <new-node-id> --routes "<the advertised list>"`. The aggregate is withdrawn
+   later, by that staging, and not here.
+6. Verify. On Headscale, the new node's `forced_tags` contains `tag:jumpbox`
+   and `headscale nodes list-routes` shows every route you advertised as
+   approved and served; on the jumpbox, the command above prints
+   `['tag:jumpbox']`. Run `scripts/headscale_peer_watchdog.sh` once, then the
+   student-access check; only then reopen deployments. If Headscale still lists
+   the earlier, untagged record of the jumpbox beside the new one, delete the
+   untagged one (`headscale nodes delete --identifier <old-node-id>`) after
+   confirming the tagged one is online and serves its routes.
 
 ### Headscale peer watchdog
 

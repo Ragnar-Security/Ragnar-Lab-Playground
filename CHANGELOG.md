@@ -279,7 +279,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      `migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`, then
      accept the new one with `accept_vlan_layout.py` (dry run, then
      `--apply`). Stored tags do not change.
-  3. **Adopt the jumpbox.** Re-run `jumpbox_configure.sh --apply`; a hand-built
+  3. **Adopt the jumpbox.** First remove `JUMPBOX_TS_ROUTES` from every
+     place `jumpbox_configure.sh` reads it: the `site.env` it actually uses
+     (`jumpbox/site.env` on the jumpbox, or the file `SITE_ENV_FILE` names,
+     as well as `scripts/site.env`) and the invoking shell's environment. The
+     script refuses to run while it is set. Then re-run
+     `jumpbox_configure.sh --apply`; a hand-built
      jumpbox is adopted first (`docs/JUMPBOX.md`). This installs the lab egress
      table, which removes any egress a hand-built jumpbox gave lab VMs toward
      the management network or the internet (no lab needs outbound internet
@@ -347,8 +352,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
      "Staff-only SSH"). In the operator's `scripts/site.env`, set
      `JUMPBOX_TAILNET_STAFF_IPS` to the staff devices that need the internal
-     networks and, when KOTH runs, the portal host's tailnet address; remove
-     `JUMPBOX_TS_ROUTES`. `JUMPBOX_SSH` must have passwordless `sudo`.
+     networks and, when KOTH runs, the portal host's tailnet address.
+     `JUMPBOX_TS_ROUTES` must already be removed (the "Adopt the jumpbox"
+     step). `JUMPBOX_SSH` must have passwordless `sudo`. The jumpbox must be
+     a tagged node: if it joined untagged, tag it in place with `headscale
+     nodes tag` on the verified node ID, without leaving the tailnet
+     (`docs/JUMPBOX.md`, "Tagging a jumpbox that joined untagged"). Its
+     re-enrollment fallback takes every lab off the VPN until the routes are
+     served again, so it needs a window that drains individual labs too.
   3. **Install and verify the firewall, then load the narrowed policy.**
      `scripts/apply_headscale_policy.sh` (dry run), then `--apply`. It
      derives the protected VLANs and checks the staff exemptions and the
@@ -377,14 +388,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      reach the internal networks; the portal's KOTH service probes see every
      box. Then reopen.
 
-  **Rollback**, in the reverse order, also with player access paused: on the
-  jumpbox advertise `10.0.0.0/8` beside the list, approve it, then withdraw the
-  list; re-apply the previous release's policy with its own
+  **Rollback**, in the reverse order, also with player access paused. First
+  decide whether to roll back at all or to fix forward: after students have
+  used the release, a rollback undoes their enrolled devices, deployments and
+  access (`docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, "Decide first"). Then,
+  on the jumpbox advertise `10.0.0.0/8` beside the list, approve it, then
+  withdraw the list; re-apply the previous release's policy with its own
   `apply_headscale_policy.sh`; write `{"vlans": [], "staff_ips": []}` to the
   protection file and re-run `jumpbox_configure.sh --apply` (or reload the
   table rendered from it), which leaves the lab egress table without the
   tailnet drop; roll the portal back (`protected_vlans` is ignored by the
-  previous release); verify individual access; reopen.
+  previous release); verify individual access. Keep group and KOTH access
+  closed until the policy and firewall in force enforce the isolation, and,
+  if the jumpbox was tagged or re-enrolled since the Headscale backup, match
+  its identity and tag to the restored database before reopening (the same
+  section). Then reopen.
 - Run `scripts/migrate_koth_flag_submission_index.py` with the other
   migrations, **between games**: it copies `koth_flag_submissions`
   (`ALGORITHM=COPY, LOCK=SHARED`), so reads continue and flag submissions
