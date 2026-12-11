@@ -220,14 +220,22 @@ value never changes meaning silently:
 
 - Only `true` and `false` (in any case) are booleans. `yes`, `no`, `on`,
   `off`, `y` and `n` are text.
-- An unquoted number with a leading zero, such as `0755`, is refused: YAML
-  reads it as octal (493).
-- An unquoted number with a colon, such as `1:30`, is refused: YAML reads it
-  as base 60 (90).
+- An unquoted number with a leading zero, such as `0755` or `08`, is
+  refused: YAML reads the first as octal (493) and the second as text.
+- An unquoted number with a colon, such as `1:30`, `0:30` or `08:00`, is
+  refused: YAML reads some of these as base 60 (`1:30` is 90) and others as
+  text. Quote times, MAC addresses and port mappings.
 
 A refused value names its file and line; quote it if it is text. A key
 written twice in one mapping is an error too, where version 1 silently keeps
 the last one.
+
+These rules apply to a root file only when it declares the version directly:
+a plain `catalog_version: 2`, written once in the root mapping. A file that
+comes to version 2 any other way (through a `<<` merge key, a repeated key,
+a quoted key or a value such as `0x2`) is refused rather than read with the
+version 1 rules and expanded. Included files are always read with these
+rules.
 
 ## The images registry
 

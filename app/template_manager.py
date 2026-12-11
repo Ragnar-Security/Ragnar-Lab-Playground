@@ -44,7 +44,7 @@ def read_catalog(path, *, enabled, name=None):
     name = str(path) if name is None else name
     try:
         with open(path, 'r', encoding='utf-8') as catalog:
-            config = parse_root(catalog.read(), name)
+            config, strict = parse_root(catalog.read(), name)
         if config is None:
             raise TemplateConfigError(
                 f"Template catalog {path} is empty"
@@ -65,6 +65,11 @@ def read_catalog(path, *, enabled, name=None):
             f"got {version!r}")
     if version == 1:
         return config
+    if not strict:
+        raise TemplateConfigError(
+            f"Template catalog {path}: declare catalog_version: 2 directly in the root "
+            "mapping (a plain key with the plain value 2, written once), so the "
+            "version 2 rules apply to the whole file")
     from .catalog.expand import expand_document
     from .catalog.source import load_source
     try:

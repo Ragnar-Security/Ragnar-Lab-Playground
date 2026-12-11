@@ -85,11 +85,12 @@ def _checked(config: dict) -> dict:
 def _read_v2(root_file: Path) -> tuple[Mapping, dict]:
     """The parsed root and its included fragments, for commands that edit them."""
     try:
-        root = parse_root(root_file.read_text(encoding='utf-8'), root_file.name)
+        root, strict = parse_root(root_file.read_text(encoding='utf-8'), root_file.name)
     except (OSError, yaml.YAMLError) as exc:
         raise Refused(f'Unable to load template catalog {root_file}: {exc}') from exc
-    if not isinstance(root, Mapping) or root.get('catalog_version') != 2 or type(root['catalog_version']) is not int:
-        raise Refused(f'{root_file} is not a version 2 catalog (catalog_version: 2)')
+    if not strict:
+        raise Refused(f'{root_file} is not a version 2 catalog: declare catalog_version: 2 '
+                      'directly in the root mapping')
     source = load_source(root_file, root)
     return root, dict(source.files)
 

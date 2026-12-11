@@ -120,7 +120,7 @@ deployment_groups:
     assert group['templates'] == [{'name': 'no', 'type': 'on', 'static_mac': 'off', 'tag': 'y'}]
 
 
-@pytest.mark.parametrize('scalar', ['0755', '-012', '1:30', '1:30.5', '190:20:30'])
+@pytest.mark.parametrize('scalar', ['0755', '-012', '1:30', '1:30.5', '190:20:30', '08', '0:30', '08:00'])
 @pytest.mark.parametrize('where', ['root', 'fragment'])
 def test_v2_leading_zero_and_sexagesimal_refused(tmp_path, catalog_file, scalar, where):
     group = f'deployment_groups:\n  - display_name: Lab\n    uptime_minutes: {scalar}\n'
@@ -143,10 +143,28 @@ def test_v2_leading_zero_and_sexagesimal_refused(tmp_path, catalog_file, scalar,
 
 # Catches the strict loader applied before the version is known.
 def test_v1_scalar_rules_unchanged(tmp_path, catalog_file):
-    text = 'catalog_version: 1\nnumbers: [0755, 1:30, 0x1F]\nflags: [yes, no, on, off]\nk: 1\nk: 2\n'
+    text = 'catalog_version: 1\nnumbers: [0755, 1:30, 0x1F, 08, 0:30]\nflags: [yes, no, on, off]\nk: 1\nk: 2\n'
     catalog_file(_write(tmp_path, 'templates.yaml', text))
-    assert load_template_config() == {'catalog_version': 1, 'numbers': [0o755, 90, 31],
+    assert load_template_config() == {'catalog_version': 1, 'numbers': [0o755, 90, 31, '08', '0:30'],
                                       'flags': [True, False, True, False], 'k': 2}
+
+
+# Catches a document that resolves to version 2 without the strict checks
+# having run: through a merge key, a duplicate, a quoted key or a non-plain
+# value. Each also carries a duplicate key the strict loader would refuse.
+@pytest.mark.parametrize('declaration', [
+    '<<: {catalog_version: 2}\n',
+    'catalog_version: 2\ncatalog_version: 2\n',
+    '"catalog_version": 2\n',
+    'catalog_version: 0x2\n',
+    'catalog_version: !!int "2"\n',
+    'catalog_version: 1\ncatalog_version: 2\n',
+])
+def test_v2_must_be_declared_directly_in_the_root(tmp_path, catalog_file, declaration):
+    catalog_file(_write(tmp_path, 'templates.yaml',
+                        declaration + 'defaults: {}\ndefaults: {uptime_minutes: 5}\n'))
+    with pytest.raises(TemplateConfigError, match='declare catalog_version: 2 directly in the root'):
+        load_template_config()
 
 
 def test_v2_duplicate_key_in_root_refused(tmp_path, catalog_file):

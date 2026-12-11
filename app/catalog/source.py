@@ -24,15 +24,18 @@ _MAX_YAML_WEIGHT = 100_000
 _MERGE_TAG = 'tag:yaml.org,2002:merge'
 _INT_TAG = 'tag:yaml.org,2002:int'
 _STR_TAG = 'tag:yaml.org,2002:str'
-_LEADING_ZERO = re.compile(r'[-+]?0[0-9_]+')
+# Plain scalars YAML 1.1 may read as octal or base-60 numbers, or that look
+# like one (08, 0:30): refused in version 2 files before any type is chosen.
+_LEADING_ZERO = re.compile(r'[-+]?0[0-9_]+(?:\.[0-9_]*)?')
+_SEXAGESIMAL = re.compile(r'[-+]?[0-9][0-9_]*(?::[0-9_]+)+(?:\.[0-9_]*)?')
 
 
 class StrictLoader(yaml.SafeLoader):
     """Version 2 catalog rules on top of SafeLoader.
 
     Duplicate keys are refused, alias and merge expansion is bounded, only
-    true and false are booleans, and integers with a leading zero or base-60
-    numbers are refused because YAML 1.1 reads them as octal or as minutes.
+    true and false are booleans, and plain numbers with a leading zero or a
+    colon are refused because YAML 1.1 reads them as octal or base 60.
     """
 
     # None: decided from the document's own catalog_version (the root file).
@@ -57,7 +60,7 @@ class StrictLoader(yaml.SafeLoader):
     def compose_document(self):
         node = super().compose_document()
         if self.strict is None:
-            self.strict = _declares_version_two(self, node)
+            self.strict = _declares_version_two(node)
         if not self.strict:
             return node
         if self._deferred is not None:
@@ -74,6 +77,7 @@ class StrictLoader(yaml.SafeLoader):
             elif isinstance(child, SequenceNode):
                 size = 1 + sum(weight(value) for value in child.value)
             else:
+                self._check_plain(child)
                 return 1
             if size > _MAX_YAML_WEIGHT:
                 raise ComposerError(None, None, 'YAML expanded node budget exceeded', child.start_mark)
@@ -142,29 +146,21 @@ class StrictLoader(yaml.SafeLoader):
                 raise ConstructorError('while constructing a mapping', node.start_mark,
                                        f'duplicate key {label!r}', key_node.start_mark)
 
-    def _ambiguous(self, node, reading):
-        raise ConstructorError(None, None,
-                               f'{node.value!r} would be read as {reading}; quote it if it is text, '
-                               'or write the number without a leading zero or colon',
-                               node.start_mark)
+    @staticmethod
+    def _check_plain(node):
+        if not getattr(node, 'plain', False):
+            return
+        if _LEADING_ZERO.fullmatch(node.value) or _SEXAGESIMAL.fullmatch(node.value):
+            raise ComposerError(None, None,
+                                f'{node.value!r} is ambiguous: YAML may read it as an octal or '
+                                'base-60 number; quote it if it is text, or write the number '
+                                'without a leading zero or colon',
+                                node.start_mark)
 
     def construct_yaml_bool(self, node):
         if self.strict and getattr(node, 'plain', False) and node.value.lower() not in ('true', 'false'):
             return self.construct_scalar(node)
         return super().construct_yaml_bool(node)
-
-    def construct_yaml_int(self, node):
-        if self.strict and getattr(node, 'plain', False):
-            if ':' in node.value:
-                self._ambiguous(node, 'a base-60 number')
-            if _LEADING_ZERO.fullmatch(node.value):
-                self._ambiguous(node, 'an octal number')
-        return super().construct_yaml_int(node)
-
-    def construct_yaml_float(self, node):
-        if self.strict and getattr(node, 'plain', False) and ':' in node.value:
-            self._ambiguous(node, 'a base-60 number')
-        return super().construct_yaml_float(node)
 
     def construct_yaml_map(self, node):
         if not self.strict:
@@ -183,8 +179,6 @@ class StrictLoader(yaml.SafeLoader):
 
 
 StrictLoader.add_constructor('tag:yaml.org,2002:bool', StrictLoader.construct_yaml_bool)
-StrictLoader.add_constructor(_INT_TAG, StrictLoader.construct_yaml_int)
-StrictLoader.add_constructor('tag:yaml.org,2002:float', StrictLoader.construct_yaml_float)
 StrictLoader.add_constructor('tag:yaml.org,2002:map', StrictLoader.construct_yaml_map)
 
 
@@ -192,24 +186,30 @@ class _RootLoader(StrictLoader):
     strict = None
 
 
-def _declares_version_two(loader, node) -> bool:
+def _declares_version_two(node) -> bool:
+    """True only for a root mapping with exactly one plain `catalog_version`
+    key whose value is the plain scalar 2."""
     if not isinstance(node, MappingNode):
         return False
-    for key, value in node.value:
-        if (isinstance(key, ScalarNode) and key.tag == _STR_TAG and key.value == 'catalog_version'
-                and isinstance(value, ScalarNode) and value.tag == _INT_TAG):
-            return yaml.SafeLoader.construct_yaml_int(loader, value) == 2
-    return False
+    declarations = [(key, value) for key, value in node.value
+                    if isinstance(key, ScalarNode) and key.value == 'catalog_version']
+    if len(declarations) != 1:
+        return False
+    key, value = declarations[0]
+    return (getattr(key, 'plain', False) and key.tag == _STR_TAG and isinstance(value, ScalarNode)
+            and getattr(value, 'plain', False) and value.tag == _INT_TAG and value.value == '2')
 
 
-def parse_root(text: str, name: str):
-    """Parse the root catalog once; version 2 rules apply only to a version 2 file.
+def parse_root(text: str, name: str) -> tuple[Any, bool]:
+    """Parse the root catalog once: (document, whether version 2 rules applied).
 
-    A file without catalog_version: 2 is read exactly as yaml.safe_load reads it.
+    Version 2 rules apply only when the root declares `catalog_version: 2`
+    directly; anything else is read exactly as yaml.safe_load reads it, and a
+    caller must not expand such a document as version 2.
     """
     loader = _RootLoader(text, name)
     try:
-        return loader.get_single_data()
+        return loader.get_single_data(), bool(loader.strict)
     finally:
         loader.dispose()
 
