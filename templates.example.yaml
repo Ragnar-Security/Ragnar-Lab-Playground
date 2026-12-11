@@ -1,6 +1,12 @@
 # Copy this file to templates.yaml and replace the example VMIDs with template
 # VMIDs that exist on each configured Proxmox node. templates.yaml is local
 # deployment configuration and is intentionally not tracked.
+#
+# This is a version 1 catalog: every machine is written out in full. A
+# version 2 catalog (catalog_version: 2) is a shorter way to write the same
+# thing, with profiles, an images registry and several files; it is described
+# in docs/CATALOG.md, and examples/catalog-v2/ is this file's first lab
+# written that way.
 deployment_groups:
   - display_name: "Windows Lab"
     description: >

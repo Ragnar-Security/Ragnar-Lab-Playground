@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../app/catalog/catalog-v2.schema.json
+#
+# Catalog v2 root. Copy this directory to site/catalog/, replace the example
+# VMIDs, and check it with:
+#   python -m app.catalog validate site/catalog
+#   python -m app.catalog render site/catalog     # the v1 file the portal sees
+# expected-v1.yaml is the hand-written v1 file this directory renders to.
+# docs/CATALOG.md describes every key.
+catalog_version: 2
+
+# Proxmox nodes. A machine whose image has a VMID on a node gets that node's
+# storage as its storage_locations entry.
+nodes:
+  node1:
+    storage: local-zfs
+  node2:
+    storage: local-zfs
+
+# Applied under every deployment group; a group's own value wins.
+defaults:
+  uptime_minutes: 240
+  extend_time_minutes: 120
+  load_balancing:
+    enabled: true
+    cpu_threshold: 80.0
+    memory_threshold: 85.0
+
+# Read in this order: profiles first, then images, then the labs.
+include:
+  - profiles.yaml
+  - images.d/*.yaml
+  - catalog.d/*.yaml

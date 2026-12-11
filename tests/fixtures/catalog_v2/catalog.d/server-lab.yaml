@@ -1,0 +1,12 @@
+deployment_groups:
+  - display_name: Server Lab
+    description: One server; extend time falls back to the portal default.
+    enabled: true
+    extend_time_minutes: null
+    templates:
+      - name: server
+        extends: base-qemu
+        image: server
+        memory: 1024
+        full_clone: null
+        entry_point: true

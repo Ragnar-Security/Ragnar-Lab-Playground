@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Ragnar-Security/Ragnar-Lab-Playground/app/catalog/catalog-v2.schema.json",
+  "title": "Lab catalog, version 2",
+  "description": "A version 2 root catalog (it has catalog_version: 2) or a fragment it includes. null deletes an inherited key. Machine keys the portal does not know are passed through unchanged. `python -m app.catalog validate` checks what a schema cannot: references between files, merges and the rendered v1 catalog.",
+  "type": "object",
+  "if": {"required": ["catalog_version"]},
+  "then": {"$ref": "#/$defs/root"},
+  "else": {"$ref": "#/$defs/fragment"},
+  "$defs": {
+    "root": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "catalog_version": {"const": 2, "type": "integer"},
+        "nodes": {
+          "type": "object",
+          "description": "Proxmox nodes; storage is the storage_locations entry a machine gets on that node.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {"storage": {"type": ["string", "null"], "minLength": 1}}
+          }
+        },
+        "defaults": {
+          "type": "object",
+          "description": "Applied under every deployment group; the group's own value wins.",
+          "additionalProperties": false,
+          "properties": {
+            "uptime_minutes": {"$ref": "#/$defs/minutes"},
+            "extend_time_minutes": {"$ref": "#/$defs/minutes"},
+            "load_balancing": {"type": ["object", "null"]},
+            "backend": {"type": ["string", "null"]}
+          }
+        },
+        "include": {
+          "type": "array",
+          "description": "Relative glob patterns, read in order; each must match a file inside the catalog directory.",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1}
+        },
+        "images": {"$ref": "#/$defs/images"},
+        "profiles": {"$ref": "#/$defs/profiles"},
+        "group_profiles": {"$ref": "#/$defs/group_profiles"},
+        "deployment_groups": {"$ref": "#/$defs/deployment_groups"}
+      },
+      "required": ["catalog_version"]
+    },
+    "fragment": {
+      "type": "object",
+      "description": "A file the root includes: only images, profiles, group_profiles and deployment_groups.",
+      "additionalProperties": false,
+      "properties": {
+        "images": {"$ref": "#/$defs/images"},
+        "profiles": {"$ref": "#/$defs/profiles"},
+        "group_profiles": {"$ref": "#/$defs/group_profiles"},
+        "deployment_groups": {"$ref": "#/$defs/deployment_groups"}
+      }
+    },
+    "minutes": {"type": ["integer", "null"], "minimum": 1},
+    "flag": {"type": ["boolean", "null"]},
+    "extends": {
+      "description": "One profile name or a list, applied left to right before the item's own keys.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "array", "items": {"type": "string", "minLength": 1}},
+        {"type": "null"}
+      ]
+    },
+    "positive_vmid": {"type": "integer", "minimum": 1},
+    "images": {
+      "type": "object",
+      "description": "Image name to the IDs a build produced, per backend.",
+      "additionalProperties": {"$ref": "#/$defs/image"}
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "proxmox": {
+          "type": "object",
+          "description": "Node to a template VMID, or to {vmid, name}; with a name, each clone first checks that the VMID still holds that template.",
+          "minProperties": 1,
+          "additionalProperties": {
+            "oneOf": [
+              {"$ref": "#/$defs/positive_vmid"},
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["vmid"],
+                "properties": {
+                  "vmid": {"$ref": "#/$defs/positive_vmid"},
+                  "name": {"type": "string", "minLength": 1}
+                }
+              }
+            ]
+          }
+        },
+        "aws": {"$ref": "#/$defs/cloud_image_id"},
+        "gcp": {"$ref": "#/$defs/cloud_image"},
+        "azure": {"$ref": "#/$defs/cloud_image"}
+      }
+    },
+    "cloud_image_id": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image_id"],
+      "properties": {"image_id": {"type": "string", "minLength": 1}}
+    },
+    "cloud_image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image"],
+      "properties": {"image": {"type": "string", "minLength": 1}}
+    },
+    "profiles": {
+      "type": "object",
+      "description": "Named machine settings a machine extends.",
+      "additionalProperties": {"$ref": "#/$defs/machine"}
+    },
+    "group_profiles": {
+      "type": "object",
+      "description": "Named group settings a deployment group extends.",
+      "additionalProperties": {"$ref": "#/$defs/group"}
+    },
+    "deployment_groups": {
+      "type": "array",
+      "items": {
+        "allOf": [{"$ref": "#/$defs/group"}],
+        "required": ["display_name"]
+      }
+    },
+    "window": {
+      "description": "Students may launch the lab from `from` until just before `until`. Times need a UTC offset.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "from": {"type": ["string", "null"], "format": "date-time"},
+            "until": {"type": ["string", "null"], "format": "date-time"}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "display_name": {"type": "string", "minLength": 1},
+        "description": {"type": ["string", "null"]},
+        "enabled": {"$ref": "#/$defs/flag"},
+        "uptime_minutes": {"$ref": "#/$defs/minutes"},
+        "extend_time_minutes": {"$ref": "#/$defs/minutes"},
+        "load_balancing": {"type": ["object", "null"]},
+        "group_mode": {"$ref": "#/$defs/flag"},
+        "koth_mode": {"$ref": "#/$defs/flag"},
+        "admin_only": {"$ref": "#/$defs/flag"},
+        "backend": {"type": ["string", "null"]},
+        "available": {"$ref": "#/$defs/window"},
+        "extends": {"$ref": "#/$defs/extends"},
+        "templates": {
+          "oneOf": [
+            {"type": "array", "items": {"$ref": "#/$defs/machine"}},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "description": "A machine as in a version 1 catalog, plus extends and image. Other keys pass through.",
+      "additionalProperties": true,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "extends": {"$ref": "#/$defs/extends"},
+        "image": {"type": ["string", "null"], "minLength": 1},
+        "type": {"enum": ["qemu", "lxc", null]},
+        "memory": {"type": ["integer", "null"], "minimum": 1},
+        "cores": {"type": ["integer", "null"], "minimum": 1},
+        "storage": {"type": ["integer", "null"], "minimum": 1},
+        "entry_point": {"$ref": "#/$defs/flag"},
+        "full_clone": {"$ref": "#/$defs/flag"},
+        "internal_nic": {"$ref": "#/$defs/flag"},
+        "backend": {"type": ["string", "null"]},
+        "connect": {"type": ["object", "null"]},
+        "template_locations": {
+          "type": ["object", "null"],
+          "additionalProperties": {"oneOf": [{"$ref": "#/$defs/positive_vmid"}, {"type": "null"}]}
+        },
+        "template_names": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": ["string", "null"]}
+        },
+        "storage_locations": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": ["string", "null"]}
+        },
+        "proxmox": {"type": ["object", "null"]},
+        "aws": {"type": ["object", "null"]},
+        "gcp": {"type": ["object", "null"]},
+        "azure": {"type": ["object", "null"]}
+      }
+    }
+  }
+}

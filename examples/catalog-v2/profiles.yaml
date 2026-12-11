@@ -1,0 +1,38 @@
+# Starter machine profiles. A machine names one (or a list) with `extends:`
+# and overrides any key; `null` deletes an inherited key.
+profiles:
+  # A Linux VM reached over SSH.
+  linux-ssh:
+    type: qemu
+    cores: 2
+    memory: 2048
+    connect:
+      protocol: ssh
+      port: 22
+      username: student
+
+  # A Linux container. Containers are created from an ostemplate, not
+  # cloned, so the machine sets `ostemplate:` itself.
+  linux-lxc:
+    type: lxc
+    cores: 1
+    memory: 1024
+    storage: 8
+
+  # A Windows desktop reached over Remote Desktop. Full clones keep a large
+  # Windows template independent of its clones.
+  windows-rdp:
+    type: qemu
+    cores: 4
+    memory: 6144
+    full_clone: true
+    connect:
+      protocol: rdp
+      port: 3389
+      username: student
+
+  # The entry machine of a group_mode lab: students reach it first, and it
+  # carries the second NIC into the group's internal network.
+  group-entry:
+    extends: linux-ssh
+    entry_point: true

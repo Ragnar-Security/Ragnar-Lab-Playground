@@ -86,9 +86,40 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   non-boolean value, `admin_only` without `group_mode`, `admin_only` with
   `koth_mode`, a `/` in its display name, and machine names shared with
   another group-mode lab; a KOTH game never uses such a group.
+- Catalog version 2 (`catalog_version: 2`, `docs/CATALOG.md`): a shorter
+  `templates.yaml` with machine and group profiles (`extends:`), an images
+  registry (template VMIDs and names, cloud image IDs) filled into the
+  machines that name an image, each node's storage written once, group
+  `defaults`, `null` to delete an inherited key, and `include:` to split the
+  catalog over files inside its directory. The portal expands it in memory
+  into the version 1 structure, without contacting any provider; a file
+  without the key loads exactly as before. Version 2 files take only
+  `true`/`false` as booleans and refuse duplicate keys and unquoted numbers
+  with a leading zero or a colon. An image entry with a template name makes
+  every clone re-read the source VM first and refuse when it is no longer
+  that template (a version 1 machine can set `template_names` for the same
+  check). `python -m app.catalog` validates, renders the version 1 file,
+  prints the JSON Schema (`app/catalog/catalog-v2.schema.json`), promotes a
+  built image's pending entry, writes a rollback snapshot, explains where each
+  value of a lab comes from, and writes a new lab's file. Errors name the file
+  and line and suggest the closest known name. `docker-compose.catalog.yml`
+  serves a catalog directory (`CATALOG_DIR`, default `./site/catalog`)
+  read-only. The release bundle carries the overlay, the schema and
+  `examples/catalog-v2/`.
+- Availability windows: a deployment group may declare
+  `available: {from: ..., until: ...}` (either bound optional, each an ISO
+  8601 time with a UTC offset). Outside the window students see the lab on
+  the launch page as "Opens <date>" or "Closed" and cannot deploy it, and
+  `/create` refuses them before reserving anything. Admins are exempt, and
+  deployments that already exist keep running, extending and destroying as
+  before. A malformed window is a catalog error for everyone. Groups without
+  the key list and deploy exactly as before.
 
 ### Changed
 
+- `/create` refuses students a group whose `enabled` is not true ("This lab
+  is not available."), as the launch page already hid it; naming it in a
+  direct request used to deploy it. Admins can still deploy a disabled group.
 - The tailnet range `100.64.0.0/10` is a reserved lab-CIDR range only under
   `VPN_MODE=headscale`.
 - Outside `VPN_MODE=headscale`, `/auth/me` and the other user payloads no
@@ -254,6 +285,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+- Students can no longer deploy a group with `enabled: false` (or without
+  `enabled`) by posting its name to `/create`. If a lab is meant to be
+  deployable by students, set `enabled: true`.
 - `VPN_MODE` defaults to `headscale`, `AWS_CLIENT_CIDRS` to the tailnet, and
   a configured router behaves exactly as before; existing security groups
   already match the default rule set.

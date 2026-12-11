@@ -106,12 +106,26 @@ document.addEventListener('click', function(event) {
   if (el && window.bootstrap) bootstrap.Modal.getOrCreateInstance(el).show();
 });
 
+// The launch-option label for a lab with an availability window, or '' when
+// it is open now. Times show in the browser's own zone.
+function availabilityLabel(available) {
+    if (!available || available.state === 'open') return '';
+    if (available.state === 'not_yet') {
+        return `Opens ${new Date(available.opens_at).toLocaleString()}`;
+    }
+    if (available.state === 'closed') return 'Closed';
+    return 'Not available';
+}
+
 // Load deployment groups
 function loadDeploymentGroups(retryCount = 0) {
     console.log('Loading deployment groups...');
     const deploymentGroupSelect = document.getElementById('deployment_group');
 
-    fetch('/templates')
+    // Whether a lab outside its window is offered depends on the role, so
+    // the options wait for /auth/me (a failed lookup counts as a student).
+    Promise.resolve(window.currentUserLoaded).catch(() => {})
+    .then(() => fetch('/templates'))
     .then(response => response.json())
     .then(data => {
         console.log('Deployment groups response:', data);
@@ -126,6 +140,14 @@ function loadDeploymentGroups(retryCount = 0) {
                 const option = document.createElement('option');
                 option.value = group.display_name;
                 option.textContent = `${group.display_name} (${group.template_count} VM${group.template_count > 1 ? 's' : ''})`;
+                const windowLabel = availabilityLabel(group.available);
+                if (windowLabel) {
+                    option.textContent += ` - ${windowLabel}`;
+                    // The server refuses students outside the window; admins are
+                    // exempt from a valid window, but nobody launches a malformed one.
+                    const isAdmin = !!(window.currentUser && window.currentUser.is_admin);
+                    option.disabled = group.available.state === 'invalid' || !isAdmin;
+                }
                 deploymentGroupSelect.appendChild(option);
 
                 // Store group data

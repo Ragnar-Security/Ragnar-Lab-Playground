@@ -39,6 +39,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Checks app/catalog/catalog-v2.schema.json in the tests; the portal never imports it.
+    "jsonschema==4.26.0",
     "moto[ec2]==5.2.5",
     # Runs the unit suite on every core (`-n auto`), as CI does.
     "pytest-xdist==3.8.0",

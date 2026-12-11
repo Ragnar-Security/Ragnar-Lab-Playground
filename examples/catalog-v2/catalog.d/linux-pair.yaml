@@ -1,0 +1,21 @@
+deployment_groups:
+  - display_name: "Linux Pair Lab"
+    description: >
+      A web server and its database, one pair per student.
+    enabled: true
+    # Deleted: the portal's own default (1440 minutes) applies.
+    extend_time_minutes: null
+    # Merged into the defaults' load_balancing; the other two keys stay.
+    load_balancing:
+      memory_threshold: 75.0
+    templates:
+      - name: web
+        extends: linux-ssh
+        image: linux-web
+        entry_point: true
+      - name: db
+        extends: linux-ssh
+        image: linux-db
+        memory: 4096
+        # Not reached directly: no connect hint.
+        connect: null

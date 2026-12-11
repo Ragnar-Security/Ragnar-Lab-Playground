@@ -1,0 +1,12 @@
+images:
+  workstation:
+    proxmox:
+      node1:
+        vmid: 9101
+        name: workstation-0000000-202701010000
+      node2:
+        vmid: 9201
+        name: workstation-0000000-202701010000
+  server:
+    proxmox:
+      node1: 9102

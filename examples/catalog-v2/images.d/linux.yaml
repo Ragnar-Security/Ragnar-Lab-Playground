@@ -1,0 +1,15 @@
+# Image entries hold IDs, never names to look up. With a `name`, every clone
+# first checks that the VMID still holds that template.
+images:
+  linux-web:
+    proxmox:
+      node1:
+        vmid: 7105
+        name: linux-web-def5678-202702081200
+      node2:
+        vmid: 7205
+        name: linux-web-def5678-202702081200
+  # A bare VMID per node is accepted too; no name check then.
+  linux-db:
+    proxmox:
+      node1: 7106

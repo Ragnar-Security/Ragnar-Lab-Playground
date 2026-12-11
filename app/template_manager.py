@@ -7,6 +7,7 @@ Supports both deployment groups (multiple VMs per assignment) and legacy single 
 import yaml
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 from typing import FrozenSet, List
 from .backends import enabled_backends
 from .backends.base import BACKEND_AWS, BACKEND_GCP
@@ -26,20 +27,56 @@ def load_template_config():
     A missing or unreadable catalog is a deployment error, not an empty site:
     silently returning no groups made a bad bind mount look like a valid app.
     """
+    return read_catalog(TEMPLATES_FILE, enabled=enabled_backends())
+
+
+def read_catalog(path, *, enabled, name=None):
+    """Read the catalog at `path` into the v1 structure.
+
+    `catalog_version` selects the format: absent or 1 returns the file as
+    parsed; 2 expands profiles, images and includes in memory into the same
+    structure, without contacting any provider. `enabled` is the backends a
+    machine may land on, which decides the image fields filled in. `name`
+    is how errors refer to the root file (default: the path).
+    """
+    # Lazy: app.catalog imports TemplateConfigError from this module.
+    from .catalog.source import parse_root
+    name = str(path) if name is None else name
     try:
-        with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+        with open(path, 'r', encoding='utf-8') as catalog:
+            config, strict = parse_root(catalog.read(), name)
         if config is None:
             raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} is empty"
+                f"Template catalog {path} is empty"
             )
         if not isinstance(config, dict):
             raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} must contain a YAML mapping"
+                f"Template catalog {path} must contain a YAML mapping"
             )
-        return config
     except (OSError, yaml.YAMLError) as exc:
-        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
+        message = f"Unable to load template catalog {path}: {exc}"
+        logger.error(message)
+        raise TemplateConfigError(message) from exc
+    version = config.get('catalog_version', 1)
+    # type(): YAML true is a bool, which is an int; 2.0 is not a version.
+    if type(version) is not int or version not in (1, 2):
+        raise TemplateConfigError(
+            f"Template catalog {path}: catalog_version must be 1 or 2, "
+            f"got {version!r}")
+    if version == 1:
+        return config
+    if not strict:
+        raise TemplateConfigError(
+            f"Template catalog {path}: declare catalog_version: 2 directly in the root "
+            "mapping (a plain key with the plain value 2, written once), so the "
+            "version 2 rules apply to the whole file")
+    from .catalog.expand import expand_document
+    from .catalog.source import load_source
+    try:
+        source = load_source(Path(path), config)
+        return expand_document(source.root, dict(source.files), enabled=enabled, root_name=name)
+    except TemplateConfigError as exc:
+        message = f"Unable to load template catalog {path}: {exc}"
         logger.error(message)
         raise TemplateConfigError(message) from exc
 
@@ -55,7 +92,14 @@ def get_enabled_deployment_groups(config):
         list: List of enabled deployment group dictionaries
     """
     deployment_groups = config.get('deployment_groups', [])
-    return [g for g in deployment_groups if g.get('enabled', False)]
+    return [g for g in deployment_groups if is_enabled(g)]
+
+
+def is_enabled(deployment_group) -> bool:
+    """Whether students are offered the group: the launch page lists it and
+    /create accepts it. One rule for both. A version 2 catalog only ever
+    holds a real boolean here; version 1 keeps its YAML meaning."""
+    return bool(deployment_group.get('enabled', False))
 
 
 def get_deployment_group_by_name(config, display_name):
@@ -130,7 +174,7 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode', 'admin_only',
+    'group_mode', 'backend', 'koth_mode', 'admin_only', 'available',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -258,12 +302,12 @@ def validate_template_config(config):
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - Proxmox node names that are reserved cloud backend names
         - admin_only rules (admin_only_errors)
+        - a malformed available: window (validate_available)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
     """
-    # Lazy: template_spec imports TemplateConfigError from this module.
-    from .backends.template_spec import validate_group_backends
+    from .catalog.hints import did_you_mean
     enabled = enabled_backends()
     errors = []
     warnings = []
@@ -271,21 +315,36 @@ def validate_template_config(config):
         name = group.get('display_name', '<unnamed>')
 
         unknown = set(group.keys()) - KNOWN_DEPLOYMENT_GROUP_KEYS
-        for key in sorted(unknown):
-            warnings.append(f"deployment_group {name!r}: unknown top-level key {key!r}")
-
-        if get_group_mode(group):
-            templates = group.get('templates') or []
-            if not any(t.get('entry_point') for t in templates):
-                errors.append(
-                    f"deployment_group {name!r}: group_mode=true requires exactly one "
-                    "template with entry_point: true"
-                )
-
-        errors.extend(validate_group_backends(group, enabled))
-        errors.extend(_reserved_node_name_errors(group, name))
-        errors.extend(admin_only_errors(config, group))
+        for key in sorted(unknown, key=str):
+            warnings.append(f"deployment_group {name!r}: unknown top-level key {key!r}"
+                            f"{did_you_mean(key, sorted(KNOWN_DEPLOYMENT_GROUP_KEYS))}")
+        errors.extend(group_errors(config, group, enabled=enabled))
     return errors, warnings
+
+
+def group_errors(config, group, *, enabled=None) -> List[str]:
+    """The errors validate_template_config reports for one group.
+
+    `enabled` defaults to ENABLED_BACKENDS read now.
+    """
+    # Lazy: template_spec and app.catalog import TemplateConfigError from this module.
+    from .backends.template_spec import validate_group_backends
+    from .catalog.availability import validate_available
+    enabled = enabled_backends() if enabled is None else enabled
+    name = group.get('display_name', '<unnamed>')
+    errors = []
+    if get_group_mode(group):
+        templates = group.get('templates') or []
+        if not any(t.get('entry_point') for t in templates):
+            errors.append(
+                f"deployment_group {name!r}: group_mode=true requires exactly one "
+                "template with entry_point: true"
+            )
+    errors.extend(validate_group_backends(group, enabled))
+    errors.extend(_reserved_node_name_errors(group, name))
+    errors.extend(admin_only_errors(config, group))
+    errors.extend(validate_available(group))
+    return errors
 
 
 def get_koth_groups(config):

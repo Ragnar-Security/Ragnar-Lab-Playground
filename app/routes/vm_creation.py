@@ -37,8 +37,9 @@ from ..backends.template_spec import (
     backend_block, resolve_group_backend, validate_group_backends,
 )
 from ..utils import sanitize_name
+from ..catalog import availability as catalog_availability
 from ..template_manager import (
-    admin_only_errors, get_deployment_group_by_name, get_group_mode,
+    admin_only_errors, get_deployment_group_by_name, get_group_mode, is_enabled,
     is_admin_only, load_template_config,
 )
 from ..models import StudentGroup, StudentGroupMember, User
@@ -52,6 +53,7 @@ vm_creation_bp = Blueprint('vm_creation', __name__)
 # Constants
 MAX_CONCURRENT_WORKERS = 5
 STAFF_ONLY_DEPLOY = 'This lab is deployed by staff only.'
+LAB_NOT_AVAILABLE = 'This lab is not available.'
 GROUP_CHANGED = 'Your group changed; reload and try again'
 ACCOUNT_CHANGED = 'Your account changed; reload and try again'
 # template_name prefix of the promptly-expiring records a failed deploy
@@ -141,7 +143,7 @@ def build_koth_vm_name(game_id, template_name):
 
 def extract_template_config(template_config):
     """Extract and provide defaults for template configuration"""
-    return {
+    config = {
         'name': template_config.get('name', 'vm'),
         'type': template_config.get('type', 'lxc'),
         'memory': template_config.get('memory', 2048),
@@ -166,6 +168,11 @@ def extract_template_config(template_config):
         # every existing template uses.
         'connect': template_config.get('connect'),
     }
+    # The expected source template name per node, which the clone re-reads
+    # first. Only present when configured, so other templates are unchanged.
+    if 'template_names' in template_config:
+        config['template_names'] = template_config['template_names']
+    return config
 
 
 # ============================================================================
@@ -1538,11 +1545,18 @@ def create_vm():
         if not deployment_group:
             return jsonify({'success': False, 'error': f'Deployment group {deployment_group_name} not found'})
 
+        # A lab the listing does not offer is not launched by naming it
+        # directly. Admins keep the ability to deploy a disabled lab.
+        if not is_enabled(deployment_group) and not user.is_admin:
+            return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
+
         # A staff-only lab is refused to students straight after the lookup,
         # before anything else about it is decided or touched.
         if is_admin_only(deployment_group) and not user.is_admin:
             return jsonify({'success': False, 'error': STAFF_ONLY_DEPLOY}), 403
-        catalog_errors = admin_only_errors(config, deployment_group)
+        # A malformed window is a catalog error for every actor, admins too.
+        catalog_errors = (admin_only_errors(config, deployment_group)
+                          + catalog_availability.validate_available(deployment_group))
         if catalog_errors:
             return jsonify({'success': False, 'error': '; '.join(catalog_errors)})
         staff_managed = deployment_group.get('admin_only') is True
@@ -1554,6 +1568,17 @@ def create_vm():
         if backend_errors:
             return jsonify({'success': False, 'error': '; '.join(backend_errors)})
         backend_name = resolve_group_backend(deployment_group)
+
+        # The window applies to whoever issues the deploy; admins are exempt.
+        # Checked before the one-deployment rule, the lock and any reservation.
+        if not user.is_admin:
+            window = catalog_availability.availability(
+                deployment_group, catalog_availability._now())
+            if window.state == catalog_availability.NOT_YET:
+                return jsonify({'success': False,
+                                'error': f'This lab opens {window.opens_at.isoformat()}'}), 403
+            if window.state == catalog_availability.CLOSED:
+                return jsonify({'success': False, 'error': 'This lab closed'}), 403
 
         if backend_name == BACKEND_PROXMOX:
             valid, error = validate_user_vlans(user)

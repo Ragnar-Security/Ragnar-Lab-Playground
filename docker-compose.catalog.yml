@@ -1,0 +1,26 @@
+# Serve a version 2 catalog directory instead of the single templates.yaml.
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.catalog.yml up -d
+#
+# or set, in .env (add docker-compose.release.yml when running a release image):
+#   COMPOSE_FILE=docker-compose.prod.yml:docker-compose.catalog.yml
+#   CATALOG_DIR=./site/catalog
+#
+# The directory (default ./site/catalog, holding templates.yaml and whatever
+# it includes) is mounted read-only at /app/catalog, and the portal reads
+# /app/catalog/templates.yaml. The portal only reads it; change it by editing
+# a copy, checking the copy with `python -m app.catalog validate`, and then
+# swapping the whole directory by rename (docs/CATALOG.md). ./templates.yaml
+# stays mounted but unused while this file is in effect; dropping this file
+# from COMPOSE_FILE serves it again, which is the rollback.
+services:
+  vm-automation:
+    environment:
+      - TEMPLATES_FILE=/app/catalog/templates.yaml
+    volumes:
+      - type: bind
+        source: ${CATALOG_DIR:-./site/catalog}
+        target: /app/catalog
+        read_only: true
+        bind:
+          create_host_path: false

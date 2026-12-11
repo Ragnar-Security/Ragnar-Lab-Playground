@@ -1,0 +1,12 @@
+deployment_groups:
+  - display_name: "Windows Lab"
+    description: >
+      Generic Windows workstation available through Remote Desktop.
+    enabled: true
+    group_mode: false
+    templates:
+      - name: windows-workstation
+        extends: windows-rdp
+        image: windows-workstation
+        entry_point: true
+        internal_nic: false

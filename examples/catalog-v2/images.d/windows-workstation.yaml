@@ -1,0 +1,2 @@
+{"images": {"windows-workstation": {"proxmox": {"node1": {"vmid": 7101, "name": "windows-workstation-abc1234-202702081200"},
+                                                "node2": {"vmid": 7201, "name": "windows-workstation-abc1234-202702081200"}}}}}

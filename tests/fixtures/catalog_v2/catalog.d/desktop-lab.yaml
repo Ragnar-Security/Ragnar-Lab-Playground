@@ -1,0 +1,12 @@
+deployment_groups:
+  - display_name: Desktop Lab
+    description: Workstation reached over remote desktop.
+    enabled: true
+    group_mode: false
+    extends: balanced
+    templates:
+      - name: workstation
+        extends: desktop
+        image: workstation
+        entry_point: true
+        internal_nic: false

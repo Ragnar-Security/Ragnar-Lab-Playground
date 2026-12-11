@@ -7,7 +7,7 @@ the fake holds, because only Proxmox has a separate stop step.
 
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -591,3 +591,79 @@ def test_admission_renew_and_release_round_trip_a_reservation_row(
         assert case.backend.renew_admission('reservation-a') is False
         assert case.backend.release_admission('reservation-a') is False
         assert case.backend.release_admission(None) is False
+
+
+# --- source template identity ------------------------------------------------
+
+def _clone_spec(api, template_names):
+    from app.backends.base import BACKEND_PROXMOX, VMSpec
+    from app.proxmox_service import get_next_available_vmid
+    from app.routes.vm_creation import extract_template_config
+    deployment_id = 'b' * 32
+    vmid = get_next_available_vmid(api, count=1, reservation_id=deployment_id)
+    machine = {'name': 'box', 'type': 'qemu', 'memory': 1024, 'cores': 1,
+               'template_locations': {'node-a': TEMPLATE_VMID}}
+    if template_names is not None:
+        machine['template_names'] = template_names
+    return VMSpec(
+        vmid=vmid, vm_name='student-test-box', display_name='box',
+        backend=BACKEND_PROXMOX, template=extract_template_config(machine),
+        memory_mb=1024, cores=1, storage_gb=20, is_entry_point=True,
+        entry_slot=101, internal_slot=201,
+        expires_at=datetime.now() + timedelta(hours=1),
+        deployment_id=deployment_id, owner='student')
+
+
+# Catches a stale image registry cloning whatever template now sits at the
+# registered VMID: the name and the template flag are re-read before cloning.
+@pytest.mark.parametrize('names,template_flag,refused', [
+    ({'node-a': 'template-base'}, 1, False),
+    ({'node-a': 'template-rebuilt'}, 1, True),
+    ({'node-a': 'template-base'}, 0, True),
+    ({'node-b': 'elsewhere'}, 1, False),
+    (None, 1, False),
+])
+def test_source_template_name_mismatch_refuses_clone(
+        app, proxmox_case, names, template_flag, refused):
+    from app.proxmox_service import release_vmid_reservation
+    case = proxmox_case
+    case.api.guests[TEMPLATE_VMID]['config']['template'] = template_flag
+    spec = _clone_spec(case.api, names)
+    try:
+        if refused:
+            with pytest.raises(BackendError, match='source template changed; rebuild the image entry'):
+                case.backend.create(spec, 'node-a', heartbeat=lambda: None)
+            assert spec.vmid not in case.api.guests
+            assert not [call for call in case.api.calls if call[1][-1:] == ('clone',)]
+        else:
+            launched = case.backend.create(spec, 'node-a', heartbeat=lambda: None)
+            assert launched.vmid in case.api.guests
+        reads = [call for call in case.api.calls
+                 if call[0] == 'GET' and call[1] == ('nodes', 'node-a', 'qemu', str(TEMPLATE_VMID), 'config')]
+        assert len(reads) == (1 if names and 'node-a' in names else 0)
+    finally:
+        release_vmid_reservation(spec.deployment_id)
+
+
+# Catches the VMID-collision retry cloning without re-reading the source,
+# after the allocator call gave the template time to change.
+def test_collision_retry_rechecks_source_identity(app, proxmox_case, monkeypatch):
+    from app.proxmox_service import release_vmid_reservation
+    case = proxmox_case
+    spec = _clone_spec(case.api, {'node-a': 'template-base'})
+    case.api.add_guest(spec.vmid, 'someone-else', node='node-a')
+    real_next = proxmox_service.get_next_available_vmid
+
+    def template_replaced_meanwhile(*args, **kwargs):
+        case.api.guests[TEMPLATE_VMID]['config']['name'] = 'template-rebuilt'
+        return real_next(*args, **kwargs)
+    monkeypatch.setattr(proxmox_service, 'get_next_available_vmid', template_replaced_meanwhile)
+    try:
+        with pytest.raises(BackendError, match='source template changed'):
+            case.backend.create(spec, 'node-a', heartbeat=lambda: None)
+        clones = [call for call in case.api.calls if call[1][-1:] == ('clone',)]
+        reads = [call for call in case.api.calls
+                 if call[0] == 'GET' and call[1] == ('nodes', 'node-a', 'qemu', str(TEMPLATE_VMID), 'config')]
+        assert len(clones) == 1 and len(reads) == 2
+    finally:
+        release_vmid_reservation(spec.deployment_id)
