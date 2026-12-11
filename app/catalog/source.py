@@ -1,0 +1,183 @@
+"""Read catalog fragments without leaving the root catalog directory."""
+
+import os
+import stat
+from collections.abc import Mapping
+from dataclasses import dataclass
+from fnmatch import fnmatch
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+import yaml
+from yaml.composer import ComposerError
+from yaml.constructor import ConstructorError
+from yaml.events import AliasEvent, CollectionStartEvent
+
+from app.template_manager import TemplateConfigError
+
+from .expand import _merge_documents, _validate_fragment
+
+
+class StrictLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects repeated explicit mapping keys."""
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._checked_mappings = set()
+        self._active_anchors = set()
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if isinstance(event, AliasEvent) and event.anchor in self._active_anchors:
+            raise ComposerError(None, None, f'recursive alias {event.anchor!r}', event.start_mark)
+        if (not isinstance(event, CollectionStartEvent) or event.anchor is None
+                or event.anchor in self._active_anchors):
+            return super().compose_node(parent, index)
+        self._active_anchors.add(event.anchor)
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._active_anchors.remove(event.anchor)
+
+    def flatten_mapping(self, node):
+        # Check before flattening to distinguish duplicate keys from YAML merge overrides.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            seen = set()
+            merge_key = object()
+            for key_node, _ in node.value:
+                if key_node.tag == 'tag:yaml.org,2002:merge':
+                    key = merge_key
+                    label = '<<'
+                elif key_node.tag == 'tag:yaml.org,2002:value':
+                    key = label = key_node.value
+                else:
+                    key = label = self.construct_object(key_node)
+                try:
+                    duplicate = key in seen
+                    seen.add(key)
+                except TypeError as exc:
+                    raise ConstructorError('while constructing a mapping', node.start_mark,
+                                           'found an unhashable key', key_node.start_mark) from exc
+                if duplicate:
+                    raise ConstructorError('while constructing a mapping', node.start_mark,
+                                           f'duplicate key {label!r}', key_node.start_mark)
+        super().flatten_mapping(node)
+
+
+@dataclass(frozen=True)
+class CatalogSource:
+    root: Mapping
+    files: tuple[tuple[str, Mapping], ...]
+    root_name: str = 'root catalog'
+
+
+def _pattern_parts(pattern: str, root_path: Path) -> tuple[str, ...]:
+    # Recognize both flavors on every host, including drive-relative Windows paths.
+    path = PureWindowsPath(pattern)
+    if path.anchor or not path.parts or any(part == '..' or ':' in part for part in path.parts):
+        raise TemplateConfigError(f'{root_path}: include pattern must be relative without drive or .. components: {pattern!r}')
+    return path.parts
+
+
+def _confined(path: Path, root: Path, relative: str) -> Path:
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(root):
+        raise TemplateConfigError(f'{relative}: include path escapes catalog root {root}')
+    return resolved
+
+
+def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
+    matches = {}
+
+    def visit(directory: Path, prefix: str, index: int, ancestors: tuple[Path, ...]) -> None:
+        if index == len(parts):
+            matches[prefix or '.'] = directory
+            return
+        part = parts[index]
+        if part == '**':
+            visit(directory, prefix, index + 1, ancestors)
+            for child in sorted(directory.iterdir(), key=lambda path: os.fsencode(path.name)):
+                if not child.is_dir():
+                    continue
+                relative = f'{prefix}/{child.name}' if prefix else child.name
+                resolved = _confined(child, root, relative)
+                if resolved not in ancestors:
+                    visit(resolved, relative, index, (*ancestors, resolved))
+            return
+        if any(char in part for char in '*?['):
+            children = sorted((child for child in directory.iterdir() if fnmatch(child.name, part)),
+                              key=lambda path: os.fsencode(path.name))
+        else:
+            child = directory / part
+            try:
+                child.lstat()
+            except FileNotFoundError:
+                return
+            children = (child,)
+        for child in children:
+            relative = f'{prefix}/{child.name}' if prefix else child.name
+            resolved = _confined(child, root, relative)
+            if index == len(parts) - 1:
+                matches[relative] = resolved
+            elif resolved.is_dir():
+                visit(resolved, relative, index + 1, (*ancestors, resolved))
+
+    visit(root, '', 0, (root,))
+    return matches
+
+
+def _read_fragment(path: Path, name: str) -> Mapping:
+    try:
+        with path.open(encoding='utf-8') as stream:
+            document = yaml.load(stream, Loader=StrictLoader)
+    except (OSError, ValueError, OverflowError, RecursionError, yaml.YAMLError) as exc:
+        raise TemplateConfigError(f'{name}: unable to read catalog fragment: {exc}') from exc
+    if not isinstance(document, Mapping):
+        raise TemplateConfigError(f'{name}: catalog fragment must contain a YAML mapping')
+    _validate_fragment(document, name)
+    return document
+
+
+def load_source(root_path: Path, root_doc: Mapping) -> CatalogSource:
+    """Resolve, order and parse includes for an already-parsed root document."""
+    if 'include' not in root_doc:
+        return CatalogSource(root_doc, (), str(root_path))
+    patterns = root_doc['include']
+    if not isinstance(patterns, list) or not patterns or any(
+        not isinstance(pattern, str) or not pattern or '\0' in pattern for pattern in patterns
+    ):
+        raise TemplateConfigError(f'{root_path}: include must be a nonempty list of relative glob patterns')
+    try:
+        root = root_path.parent.resolve(strict=True)
+        root_file = root_path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise TemplateConfigError(f'{root_path}: unable to resolve catalog root: {exc}') from exc
+    files = []
+    seen = set()
+    for pattern in patterns:
+        parts = _pattern_parts(pattern, root_path)
+        try:
+            matches = _matches(root, parts)
+            if not matches:
+                raise TemplateConfigError(f'{root_path}: include pattern {pattern!r} matches no files')
+            for name in sorted(matches, key=os.fsencode):
+                path = matches[name]
+                if path in seen:
+                    continue
+                if path == root_file:
+                    raise TemplateConfigError(f'{root_path}: include matches the root catalog itself: {name}')
+                if not stat.S_ISREG(path.stat().st_mode):
+                    raise TemplateConfigError(f'{name}: include target is not a regular file')
+                files.append((name, _read_fragment(path, name)))
+                seen.add(path)
+        except (OSError, RuntimeError) as exc:
+            raise TemplateConfigError(f'{root_path}: unable to resolve include pattern {pattern!r}: {exc}') from exc
+    return CatalogSource(root_doc, tuple(files), str(root_path))
+
+
+def merge_sources(source: CatalogSource) -> dict[str, Any]:
+    """Combine declarations in source order into a standalone v2 document."""
+    document, _, _ = _merge_documents(source.root, source.files, root_name=source.root_name)
+    document.pop('include', None)
+    return document
