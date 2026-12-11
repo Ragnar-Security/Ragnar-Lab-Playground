@@ -78,7 +78,7 @@ Without Docker: `pip install -r requirements.txt` (or `uv sync`), export
 ## Tests
 
 ```bash
-uv run python -m pytest tests/ --ignore=tests/integration -q     # unit suite
+uv run python -m pytest tests/ --ignore=tests/integration -q -n auto   # unit suite, all cores
 uv run python -m pytest tests/test_<x>.py -q                      # one file
 ```
 

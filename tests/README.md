@@ -6,8 +6,9 @@ repository's rules for running it are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 ## Running tests
 
 ```bash
-# Unit suite (what CI runs)
-uv run python -m pytest tests/ --ignore=tests/integration -q
+# Unit suite (what CI runs): one worker process per core, from pytest-xdist
+# in the dev group. Drop `-n auto` to run serially, for example under a debugger.
+uv run python -m pytest tests/ --ignore=tests/integration -q -n auto
 
 # One file, or one test
 uv run python -m pytest tests/test_tasks.py -v

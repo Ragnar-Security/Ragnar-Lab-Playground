@@ -283,7 +283,7 @@ AWS and GCP adapters run against in-memory fakes in `tests/backends/`).
 Run it through `uv`, as CONTRIBUTING.md requires:
 
 ```bash
-uv run python -m pytest tests/ --ignore=tests/integration -q
+uv run python -m pytest tests/ --ignore=tests/integration -q -n auto
 uv run python -m pytest tests/test_<x>.py -q
 ```
 

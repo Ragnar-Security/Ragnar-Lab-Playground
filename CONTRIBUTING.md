@@ -42,7 +42,7 @@ README edit can skip the review. Anything else gets one.
 
 | Action | Command |
 |--------|---------|
-| Unit tests (full) | `uv run python -m pytest tests/ --ignore=tests/integration -q` |
+| Unit tests (full) | `uv run python -m pytest tests/ --ignore=tests/integration -q -n auto` (one process per core; drop `-n auto` to run serially) |
 | Unit tests (focused) | `uv run python -m pytest tests/test_<x>.py -q` |
 | Local dev stack | `docker compose up -d` (uses `docker-compose.yml`) |
 | Local prod-parity stack | `docker compose -f docker-compose.prod.yml up -d --build` |
