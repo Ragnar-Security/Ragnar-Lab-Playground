@@ -15,6 +15,7 @@ import logging
 
 from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
+from ..catalog import availability as catalog_availability
 from ..template_manager import (
     admin_only_group_names, load_template_config,
     get_enabled_deployment_groups, get_group_mode, validate_template_config,
@@ -41,6 +42,47 @@ def _config_errors(config):
     except Exception as exc:
         logger.exception("Template validation failed")
         return [f'template validation failed: {exc}']
+
+
+def _window(group):
+    """The `available` entry for a group that declares a window."""
+    try:
+        window = catalog_availability.availability(group, catalog_availability._now())
+    except ValueError:
+        return {'state': 'invalid', 'opens_at': None, 'closes_at': None}
+    return {
+        'state': window.state,
+        'opens_at': window.opens_at.isoformat() if window.opens_at else None,
+        'closes_at': window.closes_at.isoformat() if window.closes_at else None,
+    }
+
+
+def _listing_entry(g):
+    entry = {
+        'display_name': g.get('display_name'),
+        'description': g.get('description', ''),
+        'template_count': len(g.get('templates', [])),
+        'uptime_minutes': g.get('uptime_minutes', 4320),
+        'extend_time_minutes': g.get('extend_time_minutes', 1440),
+        'group_mode': get_group_mode(g),
+        'koth_mode': bool(g.get('koth_mode')),
+        'templates': [
+            {
+                'name': t.get('name', f'vm{i+1}'),
+                'type': t.get('type', 'lxc'),
+                'memory': t.get('memory'),
+                'cores': t.get('cores'),
+                'storage': t.get('storage'),
+                'connect': t.get('connect')
+            }
+            for i, t in enumerate(g.get('templates', []))
+        ]
+    }
+    # Only groups that declare a window carry the key, so every other
+    # group's entry is unchanged.
+    if 'available' in g:
+        entry['available'] = _window(g)
+    return entry
 
 
 @templates_bp.route('/templates', methods=['GET'])
@@ -91,29 +133,7 @@ def get_templates_list():
 
         response = {
             'success': True,
-            'deployment_groups': [
-                {
-                    'display_name': g.get('display_name'),
-                    'description': g.get('description', ''),
-                    'template_count': len(g.get('templates', [])),
-                    'uptime_minutes': g.get('uptime_minutes', 4320),
-                    'extend_time_minutes': g.get('extend_time_minutes', 1440),
-                    'group_mode': get_group_mode(g),
-                    'koth_mode': bool(g.get('koth_mode')),
-                    'templates': [
-                        {
-                            'name': t.get('name', f'vm{i+1}'),
-                            'type': t.get('type', 'lxc'),
-                            'memory': t.get('memory'),
-                            'cores': t.get('cores'),
-                            'storage': t.get('storage'),
-                            'connect': t.get('connect')
-                        }
-                        for i, t in enumerate(g.get('templates', []))
-                    ]
-                }
-                for g in enabled_groups
-            ]
+            'deployment_groups': [_listing_entry(g) for g in enabled_groups],
         }
         # Only admins can fix the YAML; students keep the unchanged listing.
         if user is not None and user.is_admin:

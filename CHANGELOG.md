@@ -86,9 +86,20 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   non-boolean value, `admin_only` without `group_mode`, `admin_only` with
   `koth_mode`, a `/` in its display name, and machine names shared with
   another group-mode lab; a KOTH game never uses such a group.
+- Availability windows: a deployment group may declare
+  `available: {from: ..., until: ...}` (either bound optional, each an ISO
+  8601 time with a UTC offset). Outside the window students see the lab on
+  the launch page as "Opens <date>" or "Closed" and cannot deploy it, and
+  `/create` refuses them before reserving anything. Admins are exempt, and
+  deployments that already exist keep running, extending and destroying as
+  before. A malformed window is a catalog error for everyone. Groups without
+  the key list and deploy exactly as before.
 
 ### Changed
 
+- `/create` refuses students a group whose `enabled` is not true ("This lab
+  is not available."), as the launch page already hid it; naming it in a
+  direct request used to deploy it. Admins can still deploy a disabled group.
 - The tailnet range `100.64.0.0/10` is a reserved lab-CIDR range only under
   `VPN_MODE=headscale`.
 - Outside `VPN_MODE=headscale`, `/auth/me` and the other user payloads no
@@ -254,6 +265,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+- Students can no longer deploy a group with `enabled: false` (or without
+  `enabled`) by posting its name to `/create`. If a lab is meant to be
+  deployable by students, set `enabled: true`.
 - `VPN_MODE` defaults to `headscale`, `AWS_CLIENT_CIDRS` to the tailnet, and
   a configured router behaves exactly as before; existing security groups
   already match the default rule set.

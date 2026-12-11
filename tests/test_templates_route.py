@@ -139,6 +139,49 @@ class TemplatesGroupFilterTestCase(unittest.TestCase):
         assert len(body['deployment_groups']) == 2
         assert body['config_errors'] == ['template validation failed: boom']
 
+    # Catches the window field changing the payload of groups that declare none.
+    def test_listing_unchanged_for_groups_without_window(self):
+        self._login('solo')
+        with patch('app.routes.templates.load_template_config', return_value=FAKE_CONFIG):
+            body = self.client.get('/templates').get_json()
+        [group] = body['deployment_groups']
+        assert group == {
+            'display_name': 'Individual Lab', 'description': '', 'template_count': 1,
+            'uptime_minutes': 4320, 'extend_time_minutes': 1440, 'group_mode': False,
+            'koth_mode': False,
+            'templates': [{'name': 'vm', 'type': 'lxc', 'memory': None, 'cores': None,
+                           'storage': None, 'connect': None}],
+        }
+
+    # Catches a student's launch page offering a lab outside its window
+    # without saying when it opens.
+    def test_listing_reports_window_state_where_declared(self):
+        windowed = {'deployment_groups': [
+            {'display_name': 'Soon', 'enabled': True,
+             'available': {'from': '2027-02-01T08:00:00-05:00'}, 'templates': []},
+            {'display_name': 'Over', 'enabled': True,
+             'available': {'until': '2027-01-01T00:00:00Z'}, 'templates': []},
+            {'display_name': 'Now', 'enabled': True,
+             'available': {'from': '2027-01-01T00:00:00Z', 'until': '2027-03-01T00:00:00Z'},
+             'templates': []},
+            {'display_name': 'Broken', 'enabled': True,
+             'available': {'from': '2027-01-01T00:00:00'}, 'templates': []},
+        ]}
+        self._login('solo')
+        from datetime import datetime
+        with patch('app.routes.templates.load_template_config', return_value=windowed), \
+                patch('app.catalog.availability._now',
+                      return_value=datetime.fromisoformat('2027-01-15T00:00:00+00:00')):
+            body = self.client.get('/templates').get_json()
+        available = {g['display_name']: g['available'] for g in body['deployment_groups']}
+        assert available == {
+            'Soon': {'state': 'not_yet', 'opens_at': '2027-02-01T13:00:00+00:00', 'closes_at': None},
+            'Over': {'state': 'closed', 'opens_at': None, 'closes_at': '2027-01-01T00:00:00+00:00'},
+            'Now': {'state': 'open', 'opens_at': '2027-01-01T00:00:00+00:00',
+                    'closes_at': '2027-03-01T00:00:00+00:00'},
+            'Broken': {'state': 'invalid', 'opens_at': None, 'closes_at': None},
+        }
+
 
 if __name__ == '__main__':
     unittest.main()

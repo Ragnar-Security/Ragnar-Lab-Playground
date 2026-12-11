@@ -286,12 +286,14 @@ def validate_template_config(config):
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - Proxmox node names that are reserved cloud backend names
         - admin_only rules (admin_only_errors)
+        - a malformed available: window (validate_available)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
     """
     # Lazy: template_spec imports TemplateConfigError from this module.
     from .backends.template_spec import validate_group_backends
+    from .catalog.availability import validate_available
     enabled = enabled_backends()
     errors = []
     warnings = []
@@ -313,6 +315,7 @@ def validate_template_config(config):
         errors.extend(validate_group_backends(group, enabled))
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
+        errors.extend(validate_available(group))
     return errors, warnings
 
 
