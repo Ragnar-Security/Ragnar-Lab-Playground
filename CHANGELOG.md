@@ -192,7 +192,17 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   lab being deployed. A machine with one of the lab's names that another lab
   tracks now answers 409 "Another lab already uses the machine name ...;
   nothing was changed" instead of being destroyed as a straggler or counted
-  as already deployed.
+  as already deployed. A guest waiting in the failed-deploy fallback files
+  counts as its failed deploy's. The ownership is checked again right
+  before each destroy, and a failed deploy's cleanup takes only guests it
+  launched itself (or that no record or survivor entry claims), and never
+  rewrites another deployment's record.
+- When the provider inventory or the failed-deploy fallback files cannot be
+  read, `/create` refuses with 503 and changes nothing; it used to go ahead
+  as if no machine of the lab existed.
+- Extend and Destroy check the user's rights again under each machine's
+  lifecycle lock, so an account disabled, an admin demoted or a member moved
+  to another group while the request waited no longer acts.
 
 ### Removed
 
@@ -386,12 +396,23 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   `admin_only` behaves as before.
 - **Rolling back to 1.1.0 with staff-only labs in use.** 1.1.0 ignores
   `admin_only`, so it would show those groups to students and let members
-  destroy their labs. Before the rollback: have an admin destroy every live
-  staff-managed deployment, and switch to a `templates.yaml` without the
-  `admin_only` groups. Stop the portal for the switch. Keep the migrated
-  database and `data/`; 1.1.0 reads them, and ignores the `staff_managed`
-  field in failed-deploy survivor files. Restore the pre-upgrade backup only
-  when a migration itself failed and nothing has been written since.
+  destroy their labs, and it imports a failed-deploy survivor line without
+  its `staff_managed` field. Before the rollback:
+  1. have an admin destroy every live staff-managed deployment
+     (`SELECT vmid FROM vm_records WHERE staff_managed AND NOT destroyed`
+     must return nothing);
+  2. make sure no staff-managed survivor waits in the failed-deploy fallback
+     files (`UNTRACKED_SURVIVORS_FILE`, by default under `data/`, and the
+     same path with `.importing` appended): no line may carry
+     `"staff_managed": true`. If one does, let the portal import it (it
+     does on start and on every expiry pass, once the database answers)
+     and destroy the deployment, or destroy the guest by hand and remove
+     its line;
+  3. switch to a `templates.yaml` without the `admin_only` groups.
+
+  Stop the portal for the switch. Keep the migrated database and `data/`;
+  1.1.0 reads them. Restore the pre-upgrade backup only when a migration
+  itself failed and nothing has been written since.
 
 ## [1.1.0] - 2026-11-14
 
