@@ -7,7 +7,7 @@ import secrets
 from flask import current_app
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
-from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint
+from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, false
 from sqlalchemy.orm import validates
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -49,6 +49,8 @@ class VMRecord(db.Model):
         provider_id (str): Cloud instance identifier; NULL for Proxmox
         deployment_id (str): Groups the machines of one launch
         network_slot (int): Per-deployment network slot
+        staff_managed (bool): Deployed by staff from an admin_only group;
+            only admins may extend or destroy it
     """
     
     __tablename__ = 'vm_records'
@@ -91,6 +93,13 @@ class VMRecord(db.Model):
     # KOTH game ownership (populated for VMs that belong to a KOTH game deployment)
     koth_game_id = db.Column(db.Integer, db.ForeignKey('koth_games.id'),
                              nullable=True, index=True)
+
+    # Set at deploy from the group's admin_only and never changed afterwards,
+    # so renaming, editing or removing the catalog group cannot hand a live
+    # staff deployment to its members. The server default keeps inserts
+    # that do not name the column (the previous release) working.
+    staff_managed = db.Column(db.Boolean, nullable=False, default=False,
+                              server_default=false())
 
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)

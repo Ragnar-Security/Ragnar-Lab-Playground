@@ -12,6 +12,17 @@ services:
       - ORPHAN_REAPER_ENABLED=false
       - ORPHAN_REAPER_DRY_RUN=true
       - PYTHONUNBUFFERED=1
+      # King of the Hill defaults for new games. Empty keeps the code default.
+      - KOTH_DEFAULT_SCAN_INTERVAL_SEC=${KOTH_DEFAULT_SCAN_INTERVAL_SEC:-}
+      - KOTH_DEFAULT_CLAIM_COOLDOWN_SEC=${KOTH_DEFAULT_CLAIM_COOLDOWN_SEC:-}
+      - KOTH_DEFAULT_BOX_OWNERSHIP_SCORE=${KOTH_DEFAULT_BOX_OWNERSHIP_SCORE:-}
+      - KOTH_DEFAULT_PORT_OPEN_SCORE=${KOTH_DEFAULT_PORT_OPEN_SCORE:-}
+      - KOTH_DEFAULT_EXP_SCORING=${KOTH_DEFAULT_EXP_SCORING:-}
+      - KOTH_DEFAULT_EXP_VAL=${KOTH_DEFAULT_EXP_VAL:-}
+      - KOTH_DEFAULT_CLAIM_MODE=${KOTH_DEFAULT_CLAIM_MODE:-}
+      - KOTH_DEFAULT_CLAIM_PORT=${KOTH_DEFAULT_CLAIM_PORT:-}
+      - KOTH_SNAPSHOT_INTERVAL_SEC=${KOTH_SNAPSHOT_INTERVAL_SEC:-}
+      - KOTH_STREAM_REVALIDATE_SEC=${KOTH_STREAM_REVALIDATE_SEC:-}
     # run.py configures no logging, so the "Orphan reaper disabled" line would never print.
     # This starts the same entry point with INFO logging so the check in the guide works.
     command:

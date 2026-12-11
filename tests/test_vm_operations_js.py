@@ -154,3 +154,18 @@ def test_each_destroy_button_posts_its_own_deployment():
         ('homework1', 'team1', 'group', '7'),
         ('homework1', 'team2', 'group', '8'),
     ]
+
+
+# Catches a staff-managed card still offering Extend and Destroy to a member.
+def test_js_hides_buttons_on_read_only_card():
+    read_only = _card('group', student_name='team1', group_id=7)
+    read_only['deployment_groups'][0]['read_only'] = True
+    payload = {'success': True, 'students': [
+        read_only,
+        _card('group', student_name='team2', group_id=8),
+    ]}
+
+    posts = _button_posts(payload)
+
+    for url in ('/extend', '/destroy'):
+        assert _identities(posts, url) == [('homework1', 'team2', 'group', '8')]
