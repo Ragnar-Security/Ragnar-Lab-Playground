@@ -13,39 +13,42 @@ _GROUP_DEFAULT_KEYS = frozenset({'uptime_minutes', 'extend_time_minutes', 'load_
 _GROUPS = 'deployment_groups'
 _NAMED_MAPS = ('images', 'profiles', 'group_profiles')
 _FRAGMENT_KEYS = frozenset((*_NAMED_MAPS, _GROUPS))
-_CATALOG_KEYS = _FRAGMENT_KEYS | {'catalog_version', 'defaults', 'include'}
+_CATALOG_KEYS = _FRAGMENT_KEYS | {'catalog_version', 'defaults', 'include', 'nodes'}
 _CLOUD_IMAGE_KEYS = {BACKEND_AWS: 'image_id', BACKEND_GCP: 'image', 'azure': 'image'}
 
 
 def _merge_layers(layers: Iterable[Mapping]) -> dict:
     result = {}
     for layer in layers:
-        _merge_into(result, layer)
+        _merge_into(result, layer, {})
     return result
 
 
-def _merge_into(result: dict, layer: Mapping) -> None:
+def _merge_into(result: dict, layer: Mapping, memo: dict) -> None:
     for key, value in layer.items():
-        prior = result.get(key)
-        if prior is DELETED:
-            continue
         if value is None:
             result[key] = DELETED
         elif isinstance(value, Mapping):
-            if not isinstance(prior, dict):
-                prior = result[key] = {}
-            _merge_into(prior, value)
+            prior = result.get(key)
+            prior = prior if isinstance(prior, dict) else None
+            pair = id(prior), id(value)
+            if pair not in memo:
+                merged = {} if prior is None else prior.copy()
+                _merge_into(merged, value, memo)
+                # Keep the previous object alive while its identity is cached.
+                memo[pair] = prior, merged
+            result[key] = memo[pair][1]
         else:
             result[key] = value
 
 
 def deep_merge(base: Mapping, override: Mapping) -> dict:
-    """Merge two layers, carrying deleted keys forward as tombstones."""
+    """Merge two layers, retaining tombstones until explicitly overridden."""
     return _merge_layers((base, override))
 
 
 def collect_layers(item: Mapping, profiles: Mapping, *, kind: str) -> list[Mapping]:
-    """Collect ancestor layers left to right before the item itself."""
+    """Collect ancestor layers left to right, reapplying shared ancestors on each path."""
     layers = []
     chain: list[str] = []
     active: set[str] = set()
@@ -86,10 +89,8 @@ def effective_proxmox_block(machine: Mapping) -> Mapping:
 
 def _fill_proxmox(machine: dict, image: Mapping, nodes: Mapping) -> None:
     nested = machine.get(BACKEND_PROXMOX)
-    if nested is DELETED:
-        return
     effective = effective_proxmox_block(machine)
-    target = machine if nested is None else nested
+    updates = {}
     image_nodes = image.get(BACKEND_PROXMOX, {})
     if not isinstance(image_nodes, Mapping):
         raise TemplateConfigError("'proxmox' image block must be a mapping")
@@ -102,7 +103,7 @@ def _fill_proxmox(machine: dict, image: Mapping, nodes: Mapping) -> None:
                     raise TemplateConfigError(f"Proxmox image node {node!r} is missing 'vmid'")
                 entry = entry['vmid']
             locations[node] = entry
-        target['template_locations'] = locations
+        updates['template_locations'] = locations
     if not isinstance(locations, Mapping):
         return
     if 'template_names' not in effective and image_nodes:
@@ -113,7 +114,7 @@ def _fill_proxmox(machine: dict, image: Mapping, nodes: Mapping) -> None:
             if isinstance(entry, Mapping) and entry.get('vmid') == vmid and 'name' in entry:
                 names[node] = entry['name']
         if names:
-            target['template_names'] = names
+            updates['template_names'] = names
     if 'storage_locations' not in effective and nodes:
         storage = {}
         for node, vmid in locations.items():
@@ -123,7 +124,12 @@ def _fill_proxmox(machine: dict, image: Mapping, nodes: Mapping) -> None:
             if pool is not None and pool is not DELETED:
                 storage[node] = pool
         if storage:
-            target['storage_locations'] = storage
+            updates['storage_locations'] = storage
+    if updates:
+        if nested is None or nested is DELETED:
+            machine.update(updates)
+        else:
+            machine[BACKEND_PROXMOX] = {**nested, **updates}
 
 
 def fill_from_image(machine: dict, image: Mapping, *, candidates: Sequence[str], nodes: Mapping) -> dict:
@@ -142,18 +148,27 @@ def fill_from_image(machine: dict, image: Mapping, *, candidates: Sequence[str],
             continue
         if backend not in machine:
             machine[backend] = {key: registered[key]}
-        elif isinstance(machine[backend], dict):
-            machine[backend].setdefault(key, registered[key])
+        elif isinstance(block := machine[backend], Mapping) and key not in block:
+            machine[backend] = {**block, key: registered[key]}
     return machine
 
 
 def strip_deleted(value: Any) -> Any:
     """Remove tombstones after all merge and automatic fill work is done."""
-    if isinstance(value, Mapping):
-        return {key: strip_deleted(child) for key, child in value.items() if child is not DELETED}
-    if isinstance(value, list):
-        return [strip_deleted(child) for child in value if child is not DELETED]
-    return value
+    memo = {}
+
+    def clean(item):
+        if not isinstance(item, (Mapping, list)):
+            return item
+        identity = id(item)
+        if identity not in memo:
+            if isinstance(item, Mapping):
+                memo[identity] = {key: clean(child) for key, child in item.items() if child is not DELETED}
+            else:
+                memo[identity] = [clean(child) for child in item if child is not DELETED]
+        return memo[identity]
+
+    return clean(value)
 
 
 def _validate_fragment(doc: Mapping, filename: str) -> None:
@@ -255,29 +270,31 @@ def _expand_group(group: Mapping, document: Mapping, defaults: Mapping,
             raise TemplateConfigError(f'{source}: image {image_name!r} on machine {name!r}: {exc}') from exc
         nested = machine.get(BACKEND_PROXMOX)
         if isinstance(nested, Mapping):
-            # Removing the nested key must not uncover the flat key it masked.
-            for key, value in nested.items():
-                if value is DELETED:
-                    machine.pop(key, None)
+            # Keep flat keys for other backends while leaving the Proxmox masks in place.
+            masks = {key: None for key, value in nested.items()
+                     if value is DELETED and key in machine and machine[key] is not DELETED}
+            if masks:
+                machine[BACKEND_PROXMOX] = {**nested, **masks}
         machines.append(machine)
     expanded['templates'] = machines
     return expanded
 
 
-def expand_document(root: Mapping, files: Mapping[str, Mapping], *, enabled: Sequence[str]) -> dict:
+def expand_document(root: Mapping, files: Mapping[str, Mapping], *, enabled: Sequence[str],
+                    root_name: str = 'root catalog') -> dict:
     """Expand the root and ordered fragments to the v1 catalog structure."""
     if 'include' in root and not files:
-        raise TemplateConfigError('root catalog: include requires preloaded catalog fragments')
-    document, sources, owners = _merge_documents(root, files.items())
+        raise TemplateConfigError(f'{root_name}: include requires preloaded catalog fragments')
+    document, sources, owners = _merge_documents(root, files.items(), root_name=root_name)
     defaults = document.get('defaults', {})
     if not isinstance(defaults, Mapping):
-        raise TemplateConfigError("root catalog: 'defaults' must be a mapping")
+        raise TemplateConfigError(f"{root_name}: 'defaults' must be a mapping")
     for key in defaults:
         if key not in _GROUP_DEFAULT_KEYS:
-            raise TemplateConfigError(f'root catalog: {key!r} is not allowed in group defaults')
+            raise TemplateConfigError(f'{root_name}: {key!r} is not allowed in group defaults')
     nodes = document.get('nodes', {})
     if not isinstance(nodes, Mapping) or any(not isinstance(node, Mapping) for node in nodes.values()):
-        raise TemplateConfigError("root catalog: 'nodes' must map node names to mappings")
+        raise TemplateConfigError(f"{root_name}: 'nodes' must map node names to mappings")
 
     expanded = {key: value for key, value in document.items() if key not in _CATALOG_KEYS}
     if _GROUPS in document:

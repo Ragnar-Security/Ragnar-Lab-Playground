@@ -6,8 +6,8 @@ from app.catalog.expand import DELETED, deep_merge, expand_document, strip_delet
 from app.template_manager import TemplateConfigError
 
 
-def _expand(root, *, files=None, enabled=('proxmox', 'aws', 'gcp')):
-    return expand_document(root, files or {}, enabled=enabled)
+def _expand(root, *, files=None, enabled=('proxmox', 'aws', 'gcp'), **kwargs):
+    return expand_document(root, files or {}, enabled=enabled, **kwargs)
 
 
 def test_deep_merge_mappings_recursive_lists_replace():
@@ -26,44 +26,51 @@ def test_null_deletes_inherited_default_across_sibling_and_transitive_profiles()
         'defaults': {'uptime_minutes': 90, 'extend_time_minutes': 30},
         'group_profiles': {
             'remove': {'uptime_minutes': None},
-            'parent': {'extends': 'remove', 'uptime_minutes': 120},
-            'sibling': {'uptime_minutes': 180},
+            'parent': {'extends': 'remove'},
+            'restore': {'uptime_minutes': 180},
         },
         'deployment_groups': [
-            {'display_name': 'Example', 'extends': ['parent', 'sibling'],
-             'uptime_minutes': 60, 'templates': [{'name': 'guest'}]},
+            {'display_name': 'Example', 'extends': ['restore', 'parent'],
+             'templates': [{'name': 'guest'}]},
+            {'display_name': 'Restored by profile', 'extends': ['parent', 'restore']},
+            {'display_name': 'Restored directly', 'extends': 'parent', 'uptime_minutes': 60},
         ],
     }
     assert _expand(root) == {'deployment_groups': [
         {'display_name': 'Example', 'extend_time_minutes': 30,
          'templates': [{'name': 'guest'}]},
+        {'display_name': 'Restored by profile', 'extend_time_minutes': 30, 'uptime_minutes': 180},
+        {'display_name': 'Restored directly', 'extend_time_minutes': 30, 'uptime_minutes': 60},
     ]}
-    merged = deep_merge({'keep': 1, 'drop': None}, {'drop': 2})
-    assert merged == {'keep': 1, 'drop': DELETED}
-    assert strip_deleted(merged) == {'keep': 1}
+    deleted = deep_merge({'keep': 1, 'drop': 2}, {'drop': None})
+    assert deleted == {'keep': 1, 'drop': DELETED}
+    assert strip_deleted(deleted) == {'keep': 1}
+    assert deep_merge(deleted, {'drop': 3}) == {'keep': 1, 'drop': 3}
 
 
 @pytest.mark.parametrize('machine,expected_machine', [
     ({'extends': 'remove', 'image': 'base'}, {'name': 'guest'}),
     ({'image': 'base', 'template_locations': {'node-a': 100},
       'proxmox': {'template_locations': None, 'cores': 2}},
-     {'name': 'guest', 'proxmox': {'cores': 2}}),
+     {'name': 'guest', 'template_locations': {'node-a': 100},
+      'proxmox': {'template_locations': None, 'cores': 2}}),
     ({'image': 'base', 'template_locations': {'node-a': 100},
       'storage_locations': None, 'proxmox': {'cores': 2}},
      {'name': 'guest', 'template_locations': {'node-a': 100}, 'proxmox': {'cores': 2}}),
-    ({'image': 'base', 'proxmox': None}, {'name': 'guest'}),
+    ({'extends': 'nested', 'image': 'base', 'proxmox': None},
+     {'name': 'guest', 'template_locations': {'node-a': 100}, 'storage_locations': {'node-a': 'pool'}}),
 ])
 def test_deleted_key_is_not_refilled_from_image_or_nodes(machine, expected_machine):
     root = {
         'nodes': {'node-a': {'storage': 'pool'}},
         'images': {'base': {'proxmox': {'node-a': 100}}},
-        'profiles': {'remove': {'template_locations': None, 'storage_locations': None}},
+        'profiles': {'remove': {'template_locations': None, 'storage_locations': None},
+                     'nested': {'proxmox': {'cores': 2}}},
         'deployment_groups': [{'display_name': 'Example', 'templates': [
             {'name': 'guest', **machine},
         ]}],
     }
     assert _expand(root) == {
-        'nodes': {'node-a': {'storage': 'pool'}},
         'deployment_groups': [{'display_name': 'Example', 'templates': [expected_machine]}],
     }
 
@@ -98,6 +105,19 @@ def test_extends_order_left_to_right_then_own_keys():
              'connect': {'protocol': 'ssh', 'port': 2222}},
         ]},
     ]}
+
+
+def test_repeated_ancestor_is_reapplied_in_later_profile():
+    root = {
+        'profiles': {'base': {'cores': 1}, 'sized': {'extends': 'base', 'cores': 8},
+                     'remote': {'extends': 'base', 'connect': {'protocol': 'ssh'}}},
+        'deployment_groups': [{'display_name': 'Example', 'templates': [
+            {'name': 'guest', 'extends': ['sized', 'remote']},
+        ]}],
+    }
+    assert _expand(root) == {'deployment_groups': [{'display_name': 'Example', 'templates': [
+        {'name': 'guest', 'cores': 1, 'connect': {'protocol': 'ssh'}},
+    ]}]}
 
 
 @pytest.mark.parametrize('last,chain', [('first', 'first -> second -> first'),
@@ -170,9 +190,6 @@ def test_storage_only_for_effective_nodes():
         }]}],
     }
     assert _expand(root) == {
-        'nodes': {'node-a': {'storage': 'pool-a'}, 'node-b': {'storage': 'pool-b'},
-                  'node-c': {'storage': 'pool-c'}, 'node-d': {},
-                  'node-e': {'storage': 'pool-e'}},
         'deployment_groups': [{'display_name': 'Example', 'templates': [{
             'name': 'guest', 'template_locations': {'node-a': 100},
             'proxmox': {'template_locations': {'node-b': 210, 'node-d': 400},
@@ -209,6 +226,32 @@ def test_only_candidate_backends_filled(enabled):
     assert _expand(root, enabled=enabled) == {'deployment_groups': [
         {'display_name': 'Example', 'backend': 'proxmox', 'overflow': ['aws'], 'templates': [
             {'name': 'guest', 'template_locations': {'node-a': 100}, 'aws': {'image_id': 'image-token'}},
+        ]},
+    ]}
+
+
+def test_disabled_candidate_backend_is_not_filled():
+    root = {
+        'images': {'base': {'proxmox': {'node-a': 100}, 'aws': {'image_id': 'image-token'}}},
+        'deployment_groups': [{'display_name': 'Example', 'backend': 'proxmox',
+                               'overflow': ['aws'], 'templates': [{'name': 'guest', 'image': 'base'}]}],
+    }
+    assert _expand(root, enabled=('proxmox',)) == {'deployment_groups': [
+        {'display_name': 'Example', 'backend': 'proxmox', 'overflow': ['aws'],
+         'templates': [{'name': 'guest', 'template_locations': {'node-a': 100}}]},
+    ]}
+
+
+def test_machine_backend_override_selects_its_own_image():
+    root = {
+        'images': {'base': {'proxmox': {'node-a': 100}, 'aws': {'image_id': 'image-token'}}},
+        'deployment_groups': [{'display_name': 'Example', 'backend': 'proxmox', 'templates': [
+            {'name': 'guest', 'backend': 'aws', 'image': 'base'},
+        ]}],
+    }
+    assert _expand(root) == {'deployment_groups': [
+        {'display_name': 'Example', 'backend': 'proxmox', 'templates': [
+            {'name': 'guest', 'backend': 'aws', 'aws': {'image_id': 'image-token'}},
         ]},
     ]}
 
@@ -295,3 +338,51 @@ def test_unusable_image_names_its_fragment(entry):
     ]}
     with pytest.raises(TemplateConfigError, match=r'parts/images\.yaml.*base'):
         _expand(root, files={'parts/images.yaml': {'images': {'base': entry}}})
+
+
+@pytest.mark.parametrize('root,match', [
+    ({'include': ['*.yaml']}, 'include'),
+    ({'defaults': {'enabled': True}}, 'enabled'),
+    ({'nodes': []}, 'nodes'),
+    ({'deployment_groups': [{'display_name': 'Example', 'extends': 'missing'}]}, 'missing'),
+])
+def test_expansion_errors_name_the_supplied_root(root, match):
+    with pytest.raises(TemplateConfigError, match=rf'catalog\.yaml.*{match}'):
+        _expand(root, root_name='catalog.yaml')
+
+
+def test_aliases_survive_merge_and_strip_without_mutating_inputs():
+    left = {'drop': True, 'cores': 2}
+    right = {'drop': None, 'memory': 1024}
+    for _ in range(10):
+        left = {'a': left, 'b': left}
+        right = {'a': right, 'b': right}
+    root = {
+        'profiles': {'base': {'connect': left}},
+        'deployment_groups': [{'display_name': 'Example', 'templates': [
+            {'name': 'guest', 'extends': 'base', 'connect': right},
+        ]}],
+    }
+    merged = _expand(root)['deployment_groups'][0]['templates'][0]['connect']
+    for _ in range(10):
+        assert merged['a'] is merged['b']
+        merged, left, right = merged['a'], left['a'], right['a']
+    assert merged == {'cores': 2, 'memory': 1024}
+    assert left == {'drop': True, 'cores': 2}
+    assert right == {'drop': None, 'memory': 1024}
+
+
+def test_fill_does_not_mutate_another_key_sharing_the_same_yaml_block():
+    shared = {'instance_type': 'small'}
+    root = {
+        'images': {'base': {'aws': {'image_id': 'image-token'}}},
+        'deployment_groups': [{'display_name': 'Example', 'backend': 'aws', 'templates': [
+            {'name': 'guest', 'image': 'base', 'aws': shared, 'customize': shared},
+        ]}],
+    }
+    assert _expand(root) == {'deployment_groups': [
+        {'display_name': 'Example', 'backend': 'aws', 'templates': [
+            {'name': 'guest', 'aws': {'instance_type': 'small', 'image_id': 'image-token'},
+             'customize': {'instance_type': 'small'}},
+        ]},
+    ]}
