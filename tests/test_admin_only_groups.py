@@ -10,7 +10,10 @@ of mock calls.
 """
 
 import copy
+import json
+import os
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pytest
@@ -294,7 +297,7 @@ def test_admin_can_destroy_and_extend_admin_only(portal):
 # Catches a quoted or numeric admin_only being read as true by one check and
 # false by another: the catalog reports it, /create refuses it, and the
 # listing hides it from students meanwhile.
-@pytest.mark.parametrize('value', ['yes', 'true', 1, 0])
+@pytest.mark.parametrize('value', ['yes', 'true', 1, 0, None])
 def test_admin_only_must_be_boolean(portal, value):
     lab = staff_lab()
     lab['admin_only'] = value
@@ -339,8 +342,22 @@ ORIGIN_CARD_KEYS = {'group_name', 'deployment_scope', 'group_id', 'vm_count',
                     'created_at', 'expires_at', 'time_remaining_seconds', 'vms'}
 
 
+ORIGIN_DETAIL_KEYS = {'vmid', 'name', 'type', 'node', 'backend', 'status',
+                      'memory', 'cores', 'uptime', 'ip_addresses',
+                      'database_info', 'expires_at', 'created_at',
+                      'time_remaining_seconds', 'time_remaining'}
+ORIGIN_RECORD_KEYS = {'id', 'vmid', 'vm_name', 'vm_type', 'node', 'backend',
+                      'provider_id', 'deployment_id', 'network_slot',
+                      'template_name', 'student_name', 'memory', 'cores',
+                      'storage', 'ip_address', 'created_at', 'expires_at',
+                      'is_entry_point', 'owner_group_id', 'destroyed',
+                      'deletion_retry_count', 'deletion_last_attempt_at',
+                      'deletion_alert_sent', 'destroyed_at'}
+
+
 # Catches the feature changing anything for a catalog that never uses it:
-# payload shapes, the slot rule and its wording, extend and destroy.
+# payload shapes, the slot rule and its wording, detail, time remaining,
+# extend and destroy.
 def test_existing_groups_unchanged(portal):
     portal.set_catalog(catalog(ordinary_lab(), solo_lab()))
     member = portal.client('member')
@@ -360,12 +377,28 @@ def test_existing_groups_unchanged(portal):
     [card] = _listed_cards(member)
     assert set(card) == ORIGIN_CARD_KEYS
     vms = member.get('/api/vms').get_json()['vms']
-    assert len(vms) == 1 and 'staff_managed' not in vms[0]
+    assert len(vms) == 1 and set(vms[0]) == ORIGIN_RECORD_KEYS
+    vmid = vms[0]['vmid']
 
-    status, body = _post(member, '/destroy', deployment_group='Ordinary Lab',
-                         deployment_scope='group',
-                         group_id=str(portal.ids['team-a']))
-    assert body['success'] is True, body
+    detail = member.get(f'/api/vms/{vmid}')
+    assert detail.status_code == 200
+    assert set(detail.get_json()['vm']) == ORIGIN_DETAIL_KEYS
+    assert set(detail.get_json()['vm']['database_info']) == ORIGIN_RECORD_KEYS
+    remaining = member.get(f'/time-remaining?vm_id={vmid}')
+    assert remaining.status_code == 200
+    assert set(remaining.get_json()) == {
+        'success', 'vm_id', 'time_remaining', 'seconds_remaining', 'expires_at'}
+
+    group_form = {'deployment_group': 'Ordinary Lab', 'deployment_scope': 'group',
+                  'group_id': str(portal.ids['team-a'])}
+    before = portal.record(vmid)['expires_at']
+    status, body = _post(member, '/extend', **group_form)
+    assert status == 200 and body['success'] is True, body
+    assert set(body) == {'success', 'output', 'extended_count', 'new_expiration'}
+    assert portal.record(vmid)['expires_at'] == before + timedelta(minutes=30)
+
+    status, body = _post(member, '/destroy', **group_form)
+    assert status == 200 and body['success'] is True, body
     with portal.app.app_context():
         assert VMRecord.query.filter_by(destroyed=False).count() == 0
 
@@ -388,10 +421,12 @@ def _errors(config):
     return validate_template_config(config)[0]
 
 
-# Catches an individual-mode staff lab landing on the deploying admin's VLANs.
-def test_admin_only_requires_group_mode(portal):
+# Catches an individual-mode staff lab landing on the deploying admin's VLANs,
+# including through a quoted or numeric group_mode.
+@pytest.mark.parametrize('group_mode', [False, 'true', 1])
+def test_admin_only_requires_group_mode(portal, group_mode):
     lab = staff_lab()
-    lab['group_mode'] = False
+    lab['group_mode'] = group_mode
     assert any("'Staff Lab': admin_only: true requires group_mode: true" in error
                for error in _errors(catalog(lab)))
     portal.set_catalog(catalog(lab))
@@ -460,69 +495,101 @@ def test_record_flag_survives_catalog_rename_and_removal(portal):
 # --- the access matrix ---------------------------------------------------------
 
 USERS = ('anonymous', 'loner', 'member', 'outsider', 'admin')
-VIEWERS = {'member', 'admin'}
-ALLOWED = {
-    'ordinary': {
-        '/templates': {'anonymous', 'member', 'outsider', 'admin'},
-        '/list': VIEWERS, '/api/vms': VIEWERS, '/api/vms/<id>': VIEWERS,
-        '/time-remaining': VIEWERS,
-        '/create': {'loner', 'member', 'outsider', 'admin'},
-        '/extend': VIEWERS, '/destroy': VIEWERS,
-    },
-    'staff': {
-        '/templates': {'admin'},
-        '/list': VIEWERS, '/api/vms': VIEWERS, '/api/vms/<id>': VIEWERS,
-        '/time-remaining': VIEWERS,
-        '/create': {'admin'},
-        '/extend': {'admin'}, '/destroy': {'admin'},
-    },
-}
+ROUTES = ('/templates', '/list', '/api/vms', '/api/vms/<id>', '/time-remaining',
+          '/create', '/extend', '/destroy')
 LABS = {'ordinary': ('Ordinary Lab', 801), 'staff': ('Staff Lab', 802)}
+NO_VMS = 'No VMs found in deployment group'
 
 
-def _route_allows(portal, login, route, lab, vmid):
-    """True when `route` let `login` see or act on `lab`'s deployment."""
+def _expected(login, kind, route):
+    """(status, outcome) each user must get from each route.
+
+    Listings answer whether the lab is shown; /create names what it deployed
+    (the owning group and the staff bit) or the error; Extend and Destroy
+    answer True or the error.
+    """
+    staff = kind == 'staff'
+    viewer = login in ('member', 'admin')
+    if login == 'anonymous':
+        return (200, not staff) if route == '/templates' else (401, None)
+    if route == '/templates':
+        # A group-mode lab is listed to students in a group, and a staff lab
+        # to admins only.
+        return 200, (login == 'admin' if staff else login != 'loner')
+    if route in ('/list', '/api/vms'):
+        return 200, viewer
+    if route in ('/api/vms/<id>', '/time-remaining'):
+        return (200 if viewer else 403), None
+    if route == '/create':
+        if staff and login != 'admin':
+            return 403, STAFF_ONLY_DEPLOY
+        if login == 'loner':
+            return 200, 'You are not in a student group'
+        group = 'team-b' if login == 'outsider' else 'team-a'
+        return 200, ('deployed', group, staff)
+    if not viewer:
+        return 200, NO_VMS
+    if staff and login != 'admin':
+        return 403, STAFF_MANAGED
+    return 200, True
+
+
+def _route_result(portal, login, route, lab, vmid):
     client = portal.client(None if login == 'anonymous' else login)
     if route == '/templates':
-        return lab in _template_names(client)
+        response = client.get('/templates')
+        return response.status_code, lab in _template_names(client)
     if route == '/list':
         response = client.get('/list')
-        return response.status_code == 200 and vmid in _listed_vmids(client)
+        return response.status_code, vmid in _listed_vmids(client)
     if route == '/api/vms':
         response = client.get('/api/vms')
-        return (response.status_code == 200
-                and vmid in {vm['vmid'] for vm in response.get_json()['vms']})
+        if response.status_code != 200:
+            return response.status_code, None
+        return 200, vmid in {vm['vmid'] for vm in response.get_json()['vms']}
     if route == '/api/vms/<id>':
-        return client.get(f'/api/vms/{vmid}').status_code == 200
+        return client.get(f'/api/vms/{vmid}').status_code, None
     if route == '/time-remaining':
-        return client.get(f'/time-remaining?vm_id={vmid}').status_code == 200
+        return client.get(f'/time-remaining?vm_id={vmid}').status_code, None
     if route == '/create':
         form = {'deployment_group': lab}
         if login == 'admin':
             form['group_slug'] = 'team-a'
-        status, _body = _post(client, '/create', **form)
-        return status not in (401, 403)
+        status, body = _post(client, '/create', **form)
+        if body.get('success') is not True:
+            return status, body.get('error')
+        with portal.app.app_context():
+            [record] = VMRecord.query.filter(
+                VMRecord.template_name.like(f'{lab}/%')).all()
+            group = db.session.get(StudentGroup, record.owner_group_id)
+            return status, ('deployed', group.name, record.staff_managed)
     before = portal.record(vmid)
-    form = _lifecycle_form(portal, login, lab)
-    status, body = _post(client, route, **form)
+    status, body = _post(client, route, **_lifecycle_form(portal, login, lab))
     if body.get('success') is True:
-        return True
+        return status, True
     assert portal.record(vmid) == before
-    return False
+    return status, body.get('error')
 
 
 # Catches any route granting a staff lab to a non-admin, or any route
-# changing who may see or act on an ordinary group lab.
-@pytest.mark.parametrize('route', list(ALLOWED['ordinary']))
-@pytest.mark.parametrize('kind', list(ALLOWED))
+# changing who may see or act on an ordinary group lab. /create runs with
+# every slot empty, so a positive case must actually deploy.
+@pytest.mark.parametrize('route', ROUTES)
+@pytest.mark.parametrize('kind', list(LABS))
 @pytest.mark.parametrize('login', USERS)
 def test_access_matrix(portal, login, kind, route):
-    portal.ordinary_record()
-    portal.staff_record()
+    if route != '/create':
+        portal.ordinary_record()
+        portal.staff_record()
     lab, vmid = LABS[kind]
-    assert _route_allows(portal, login, route, lab, vmid) == (
-        login in ALLOWED[kind][route])
-    if login not in ALLOWED[kind][route] and route == '/create':
+    status, outcome = _route_result(portal, login, route, lab, vmid)
+    expected_status, expected_outcome = _expected(login, kind, route)
+    assert status == expected_status, (status, outcome)
+    if isinstance(expected_outcome, str) and isinstance(outcome, str):
+        assert expected_outcome in outcome
+    elif expected_outcome is not None:
+        assert outcome == expected_outcome
+    if route == '/create' and not isinstance(expected_outcome, tuple):
         assert portal.clones() == []
 
 
@@ -554,8 +621,11 @@ def _koth_game(portal, *, name, status, is_active=False, group='Arena'):
         return game.id
 
 
-# Catches a KOTH game publishing a staff lab's name and boxes to its players.
-def test_create_game_refuses_admin_only_group(portal):
+# Catches a KOTH game publishing a staff lab's name and boxes to its players,
+# also when the catalog left the value empty.
+@pytest.mark.parametrize('value', [True, None])
+def test_create_game_refuses_admin_only_group(portal, value):
+    portal.set_catalog(catalog(ordinary_lab(), staff_lab(admin_only=value), solo_lab()))
     ended = _koth_game(portal, name='old', status='ended', group='Old Arena')
     response = portal.client('admin').post('/koth/api/games', json={
         'name': 'g', 'deployment_group_name': 'Staff Lab',
@@ -734,9 +804,9 @@ def test_cleanup_payload_keeps_provider_identity(portal, monkeypatch):
     payloads = []
     real_cleanup = vm_creation.cleanup_vms
 
-    def recording_cleanup(vm_list):
+    def recording_cleanup(vm_list, **checks):
         payloads.append([dict(vm) for vm in vm_list])
-        return real_cleanup(vm_list)
+        return real_cleanup(vm_list, **checks)
 
     monkeypatch.setattr(vm_creation, 'cleanup_vms', recording_cleanup)
     with registered_fake_backend('aws') as fake:
@@ -860,3 +930,206 @@ def test_admin_only_group_names_fail_closed():
                      dict(staff_lab(name='Quoted'), admin_only='false'),
                      dict(ordinary_lab(name='Off'), admin_only=False))
     assert admin_only_group_names(config) == frozenset({'Staff Lab', 'Quoted'})
+
+
+# Catches KOTH game creation answering 500 to a malformed body now that it
+# reads the catalog.
+@pytest.mark.parametrize('body', [
+    [],
+    {'name': 5, 'deployment_group_name': 'Arena'},
+    {'name': 'g', 'deployment_group_name': ['Arena']},
+    {'name': 'g', 'deployment_group_name': 'Arena', 'entry_vlan_tag': 550,
+     'internal_vlan_tag': 551, 'team_group_ids': 3},
+], ids=['list', 'numeric-name', 'list-group', 'scalar-teams'])
+def test_create_game_rejects_malformed_body(portal, body):
+    response = portal.client('admin').post('/koth/api/games', json=body)
+    assert response.status_code == 400, response.data
+    with portal.app.app_context():
+        assert KothGame.query.count() == 0
+
+
+# --- cleanup acts only on what this deploy provably owns -----------------------
+
+# Catches a deploy going ahead when the inventory cannot be read: a guest of
+# another lab with one of its names would only surface in its failure cleanup.
+def test_preflight_refuses_when_inventory_unreadable(portal):
+    portal.fake.cluster_error = RuntimeError('cluster unreachable')
+    status, body = _post(portal.client('member'), '/create',
+                         deployment_group='Ordinary Lab')
+    assert status == 503 and body['success'] is False, body
+    assert 'nothing was changed' in body['error']
+    portal.fake.cluster_error = None
+    assert portal.clones() == [] and portal.deletes() == []
+    with portal.app.app_context():
+        assert VMRecord.query.count() == 0
+
+
+def _sweep(portal, templates, **extra):
+    payload = []
+    with portal.app.app_context():
+        destroyed = vm_creation._cleanup_with_sweep(
+            [], templates=templates, owning_identifier='team-a',
+            owner_group_id=portal.ids['team-a'], attempted_vms=payload,
+            deployment_id='a' * 32, **extra)
+    return destroyed, sorted(vm['vmid'] for vm in payload)
+
+
+# Catches a failed deploy's name sweep taking a guest another deployment's
+# record tracks, while still sweeping a stray clone nobody tracks.
+def test_failure_sweep_never_takes_another_deployments_guest(portal):
+    staff_vmid = portal.add_record(
+        vmid=802, vm_name='group-team-a-entry', template_name='Staff Lab/entry',
+        created_by='admin', student_name='team-a', owner_group='team-a',
+        staff_managed=True)
+    before = portal.record(staff_vmid)
+    portal.fake.add_guest(803, 'group-team-a-web', node='node1')
+    destroyed, swept = _sweep(portal, [machine('entry', entry_point=True),
+                                       machine('web')])
+    assert swept == [803] and destroyed == {803}
+    assert portal.record(staff_vmid) == before
+    assert staff_vmid in portal.fake.guests and 803 not in portal.fake.guests
+
+
+# Catches a failed deploy rewriting another deployment's live record into a
+# promptly-expiring ordinary leftover.
+def test_failed_deploy_never_rewrites_another_deployments_record(portal):
+    staff_vmid = portal.staff_record()
+    before = portal.record(staff_vmid)
+    with portal.app.app_context():
+        vm_creation._persist_failed_deploy_leftovers(
+            [{'vmid': staff_vmid, 'node': 'node1', 'vm_type': 'qemu',
+              'vm_name': 'group-team-a-target', 'vm_display_name': 'target'}],
+            set(), deployment_group_name='Ordinary Lab',
+            owning_identifier='team-a', user_id=portal.ids['member'],
+            owner_group_id=portal.ids['team-a'], deployment_id='a' * 32)
+        record = VMRecord.query.filter_by(vmid=staff_vmid).one()
+        assert record.template_name == 'Staff Lab/target'
+    assert portal.record(staff_vmid) == before
+
+
+# Catches cleanup trusting the pre-flight's view: a record another deploy
+# committed for the guest before its lifecycle lock makes it that deploy's.
+def test_cleanup_revalidates_identity_under_lock(portal, monkeypatch):
+    two_machines = [machine('entry', entry_point=True), machine('web')]
+    portal.set_catalog(catalog(ordinary_lab(machines=two_machines)))
+    portal.fake.add_guest(830, 'group-team-a-entry', node='node1')
+    real_lock = vm_creation.vm_lifecycle_lock
+
+    @contextmanager
+    def lock_after_competitor(vmid):
+        if vmid == 830:
+            now = datetime.now()
+            with db.engine.begin() as conn:
+                conn.execute(VMRecord.__table__.insert().values(
+                    vmid=830, vm_name='group-team-a-entry', vm_type='qemu',
+                    node='node1', template_name='Staff Lab/entry',
+                    student_name='team-a', created_by_user_id=portal.ids['admin'],
+                    owner_group_id=portal.ids['team-a'], created_at=now,
+                    expires_at=now + timedelta(hours=1), destroyed=False,
+                    is_entry_point=True, backend='proxmox', staff_managed=True,
+                    deletion_retry_count=0, deletion_alert_sent=False))
+        with real_lock(vmid):
+            yield
+
+    monkeypatch.setattr(vm_creation, 'vm_lifecycle_lock', lock_after_competitor)
+    status, body = _post(portal.client('member'), '/create',
+                         deployment_group='Ordinary Lab')
+    assert (status, body) == (409, {'success': False, 'error': (
+        'Another lab already uses the machine name group-team-a-entry; '
+        'it was left untouched')})
+    assert 830 in portal.fake.guests
+    assert portal.clones() == [] and portal.deletes() == []
+    assert portal.record(830)['staff_managed'] is True
+
+
+def _write_survivor(path, **fields):
+    entry = {'vmid': 840, 'node': 'node1', 'vm_name': 'group-team-a-entry',
+             'vm_type': 'qemu', 'backend': 'proxmox', 'student_name': 'team-a',
+             'reason': 'tracking commit failed', **fields}
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write(json.dumps(entry) + '\n')
+
+
+# Catches a guest waiting in the failed-deploy fallback file being treated as
+# untracked: another lab's survivor is a conflict, the same lab's a straggler.
+@pytest.mark.parametrize('suffix', ['', '.importing'])
+def test_pending_survivor_entry_is_ownership_evidence(portal, suffix):
+    path = os.environ['UNTRACKED_SURVIVORS_FILE'] + suffix
+    portal.fake.add_guest(840, 'group-team-a-entry', node='node1')
+    _write_survivor(path, template_name='failed-deploy-leftover/Staff Lab/entry',
+                    owner_group_id=portal.ids['team-a'], staff_managed=True)
+    member = portal.client('member')
+    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
+    assert status == 409 and 'group-team-a-entry' in body['error'], body
+    _destroyed, swept = _sweep(portal, [machine('entry', entry_point=True)])
+    assert swept == []
+    assert 840 in portal.fake.guests
+    assert portal.clones() == [] and portal.deletes() == []
+
+    _write_survivor(path, template_name='failed-deploy-leftover/Ordinary Lab/entry',
+                    owner_group_id=portal.ids['team-a'])
+    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
+    assert body['success'] is True, body
+    assert 840 not in portal.fake.guests
+
+
+# Catches survivor files the portal cannot read being taken as "no survivors".
+def test_unreadable_survivor_files_fail_closed(portal):
+    os.makedirs(os.environ['UNTRACKED_SURVIVORS_FILE'])
+    portal.fake.add_guest(840, 'group-team-a-entry', node='node1')
+    status, body = _post(portal.client('member'), '/create',
+                         deployment_group='Ordinary Lab')
+    assert status == 503 and 'nothing was changed' in body['error'], body
+    _destroyed, swept = _sweep(portal, [machine('entry', entry_point=True)])
+    assert swept == []
+    assert 840 in portal.fake.guests
+    assert portal.clones() == [] and portal.deletes() == []
+
+
+# --- Extend and Destroy decide again under the lock ----------------------------
+
+def _lifecycle_lock_after(monkeypatch, change):
+    from app.routes import vm_lifecycle
+    real_lock = vm_lifecycle.vm_lifecycle_lock
+
+    @contextmanager
+    def lock(vmid):
+        with db.engine.begin() as conn:
+            change(conn)
+        with real_lock(vmid):
+            yield
+
+    monkeypatch.setattr(vm_lifecycle, 'vm_lifecycle_lock', lock)
+
+
+# Catches an admin demoted while the request waited still changing a staff lab.
+@pytest.mark.parametrize('url', ['/extend', '/destroy'])
+def test_admin_demoted_while_waiting_for_lock_is_refused(portal, monkeypatch, url):
+    vmid = portal.staff_record()
+    before = portal.record(vmid)
+    _lifecycle_lock_after(monkeypatch, lambda conn: conn.execute(
+        update(User.__table__).where(User.__table__.c.id == portal.ids['admin'])
+        .values(is_admin=False)))
+    status, body = _post(portal.client('admin'), url,
+                         **_lifecycle_form(portal, 'admin'))
+    assert status == 403 and body['success'] is False, body
+    assert portal.record(vmid) == before
+    assert vmid in portal.fake.guests and portal.deletes() == []
+
+
+# Catches a member moved to another group while the request waited still
+# changing the old group's lab.
+@pytest.mark.parametrize('url', ['/extend', '/destroy'])
+def test_member_moved_while_waiting_for_lock_is_refused(portal, monkeypatch, url):
+    vmid = portal.ordinary_record()
+    before = portal.record(vmid)
+    _lifecycle_lock_after(monkeypatch, lambda conn: conn.execute(
+        update(StudentGroupMember.__table__)
+        .where(StudentGroupMember.__table__.c.user_id == portal.ids['member'])
+        .values(group_id=portal.ids['team-b'])))
+    status, body = _post(portal.client('member'), url,
+                         **_lifecycle_form(portal, 'member', 'Ordinary Lab'))
+    assert (status, body) == (403, {'success': False, 'error': (
+        f'You can only {url[1:]} your own deployment groups')})
+    assert portal.record(vmid) == before
+    assert vmid in portal.fake.guests and portal.deletes() == []

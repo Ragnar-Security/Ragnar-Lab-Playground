@@ -222,7 +222,16 @@ def admin_page():
 @login_required
 @admin_required
 def create_game():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'the request body must be a JSON object'}), 400
+    for key in ('name', 'deployment_group_name'):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            return jsonify({'error': f'{key} must be a string'}), 400
+    if not isinstance(data.get('team_group_ids') or [], list):
+        return jsonify({'error': 'team_group_ids must be a list'}), 400
     name = (data.get('name') or '').strip()
     deployment_group_name = (data.get('deployment_group_name') or '').strip()
     try:

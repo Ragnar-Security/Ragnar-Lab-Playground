@@ -192,6 +192,54 @@ def _import(path, report):
     return report
 
 
+def pending_survivors():
+    """The survivor entries not yet imported, from both pending files.
+
+    A guest listed here belongs to the failed deploy that recorded it, even
+    though no VMRecord says so yet; a deploy that finds a guest by name must
+    treat it as owned, not as an untracked straggler. A line that does not
+    parse but still names a vmid or a guest name is returned with only
+    those, so it never matches anyone as its owner. Raises OSError when a
+    file exists but cannot be read: the caller cannot tell then whose the
+    guest is and must not touch it.
+    """
+    path = untracked_survivors_file()
+    importing = path + '.importing'
+    if not (os.path.exists(path) or os.path.exists(importing)):
+        return []
+    lines = []
+    # The append lock orders this read against recovery's hand-off from the
+    # pending file to the import file, so no line is missed in between. The
+    # import file is removed only after its rows committed.
+    with _appending(path):
+        for name in (importing, path):
+            try:
+                with open(name, 'rb') as handle:
+                    lines.extend(handle.read().splitlines())
+            except FileNotFoundError:
+                continue
+    entries = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            entries.append(_parse(line))
+            continue
+        except ValueError:
+            pass
+        try:
+            data = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        identity = {key: data[key] for key in ('vmid', 'vm_name')
+                    if key in data}
+        if identity:
+            entries.append(identity)
+    return entries
+
+
 @contextmanager
 def _appending(path):
     """Exclusive right to append to `path` or hand it over, across threads,

@@ -174,13 +174,14 @@ def get_group_mode(deployment_group):
 
 
 def is_admin_only(deployment_group) -> bool:
-    """True when the group carries any admin_only value but false.
+    """True when the group carries an admin_only key whose value is not false.
 
-    A malformed value ('yes', 1) is a catalog error, and until it is fixed
-    the group is treated as staff-only, so a typo never shows it to students.
+    A malformed value ('yes', 1, an empty `admin_only:`) is a catalog error,
+    and until it is fixed the group is treated as staff-only, so a typo never
+    shows it to students or lets it host a KOTH game.
     """
-    value = deployment_group.get('admin_only')
-    return value is not None and value is not False
+    return ('admin_only' in deployment_group
+            and deployment_group['admin_only'] is not False)
 
 
 def admin_only_group_names(config) -> FrozenSet[str]:
@@ -222,7 +223,9 @@ def admin_only_errors(config, deployment_group) -> List[str]:
     if not value:
         return []
     errors = []
-    if not get_group_mode(deployment_group):
+    # Literally true: /create routes on the truthiness of group_mode, and a
+    # quoted value must not decide where a staff lab lands.
+    if deployment_group.get('group_mode') is not True:
         errors.append(f"deployment_group {name!r}: admin_only: true requires "
                       "group_mode: true")
     if deployment_group.get('koth_mode'):
