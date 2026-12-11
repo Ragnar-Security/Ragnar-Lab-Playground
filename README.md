@@ -439,6 +439,59 @@ Admins can disable a student account via `PUT /admin/students/<id>` with `{"disa
 
 A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab on a group's behalf by naming its slug (`group_slug`). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
 
+#### Staff-only labs (`admin_only`)
+
+A group-mode lab with `admin_only: true` is deployed by staff, never by
+students. Students do not see it on the launch page, and a direct `/create`
+for it answers 403 "This lab is deployed by staff only." An admin deploys it
+from the launch page by choosing the student group; its machines land on
+that group's networks, as a group lab would.
+
+**What members see.** The group's members see the deployment on their
+dashboard, with its machines and time remaining, marked "Managed by staff".
+Extend and Destroy are not offered, and the server answers 403 "This lab is
+managed by staff." to anyone but an admin. Students outside the group do
+not see it. A staff-only lab does not take the group's own lab slot, so the
+members can still deploy their ordinary group lab beside it. An admin can
+run one live copy of a given staff-only lab per group.
+
+**The protection is on the deployment, not the catalog.** Each machine's
+record carries `staff_managed`, set when staff deploy it and never changed.
+Renaming the group in `templates.yaml`, removing `admin_only` or deleting
+the group leaves live deployments protected until an admin destroys them or
+they expire. The catalog key only decides who can see and deploy the lab.
+
+**Name rules.** The catalog check (the admin's template listing, and
+`/create`) refuses:
+- a value that is not `true` or `false` (`admin_only: "yes"`, or an empty
+  `admin_only:`); until it is fixed, the group is treated as staff-only;
+- `admin_only: true` without `group_mode: true` (literally `true`);
+- `admin_only` together with `koth_mode` (a KOTH game shows its lab and
+  boxes to every player; KOTH also refuses such a group);
+- a `/` in the display name;
+- a machine name that another group-mode lab also uses, because both would
+  deploy as `group-<slug>-<machine>` into the same group.
+
+A deploy never treats another lab's machine as its own. If a machine name it
+would create belongs to a different lab (its record, or a failed deploy's
+entry still waiting in the survivor fallback file), `/create` answers 409
+"Another lab already uses the machine name …" and destroys nothing. Ownership
+is checked again right before each destroy, and when the provider inventory
+or the survivor files cannot be read, `/create` refuses with 503 and changes
+nothing.
+
+**Rolling back to a release without `admin_only`** (1.1.0 ignores the key,
+so it would show these labs to students and let members destroy them):
+1. have an admin destroy every live staff-managed deployment, and make sure
+   no line in the failed-deploy fallback files (`UNTRACKED_SURVIVORS_FILE`,
+   by default under `data/`, and the same path with `.importing` appended)
+   carries `"staff_managed": true`: let the portal import such a line and
+   destroy the deployment, or destroy the guest by hand and remove the line;
+2. switch to a `templates.yaml` without the `admin_only` groups;
+3. stop the portal for the switch, then start the previous version;
+4. keep the migrated database and `data/`. Restore the pre-upgrade backup
+   only when a migration itself failed and nothing has been written since.
+
 ### Changing the VLAN layout
 
 The portal records the `VLAN_BANDS` its student pairs were numbered under (table `vlan_layout_record`) and refuses to start on a different value while any pair is stored. To change the layout between terms: set the new `VLAN_BANDS` in `.env` and `scripts/site.env`, run `scripts/accept_vlan_layout.py` as a dry run (it lists every student network that moves), then with `--apply` (it refuses while any VM is live; run both with the portal stopped, for example with `docker compose run --rm`), start the portal, then re-run `jumpbox_configure.sh --apply` on the jumpbox and `scripts/apply_headscale_policy.sh --apply` (without `--apply` it only prints a diff). The complete procedure, with the checks, is `docs/JUMPBOX.md`, "Address plan". The exported pairs are audited with `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`, which must print `ok`. On an upgrade from a release that had no recorded layout, seed it first with `scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`. The full rollout, with its checks and rollback, is `docs/INTERNAL_VLAN_ROLLOUT.md`.
