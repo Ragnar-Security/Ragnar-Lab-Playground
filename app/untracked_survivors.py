@@ -10,7 +10,8 @@ The fallback is an append-only JSON-lines file on persistent storage
 (`config.untracked_survivors_file()`, mode 0600). Each line describes one
 guest: vmid, node, name, type, owner, its backend identity (backend,
 provider id, deployment id, network slot; a line without them is a Proxmox
-guest), and the reason. It holds no credentials.
+guest), whether it belongs to a staff-managed lab (absent means it does not),
+and the reason. It holds no credentials.
 `recover_untracked_survivors()` runs at startup and on every
 expiry pass. It imports the lines as already-expired VMRecords once the
 database answers, and removes the file only after that commit.
@@ -76,6 +77,8 @@ def track_survivor(entry, expires_at, record=None):
     record.provider_id = entry.get('provider_id')
     record.deployment_id = entry.get('deployment_id')
     record.network_slot = entry.get('network_slot')
+    # Entries from before staff-managed labs existed are ordinary labs.
+    record.staff_managed = entry.get('staff_managed') is True
     record.destroyed = False
     record.destroyed_at = None
     record.deletion_retry_count = 0
@@ -278,6 +281,7 @@ def _parse(line):
                             'failed-deploy-leftover/unknown'),
         student_name=_text(data, 'student_name', 'unknown'),
         is_entry_point=data.get('is_entry_point') is True,
+        staff_managed=data.get('staff_managed') is True,
     )
     return entry
 

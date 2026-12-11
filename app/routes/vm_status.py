@@ -7,7 +7,7 @@ from flask import Blueprint, request, jsonify, session
 from datetime import datetime
 from ..auth import login_required
 from ..models import db, User, VMRecord
-from .utils import user_can_access_vm
+from .utils import user_can_view_vm
 
 # Create VM status blueprint
 vm_status_bp = Blueprint('vm_status', __name__)
@@ -30,7 +30,7 @@ def time_remaining():
     vm_record = VMRecord.query.filter_by(vmid=vmid, destroyed=False).first()
     if not vm_record:
         return jsonify({'success': False, 'error': f'VM {vm_id} not found'}), 404
-    if not user_can_access_vm(user, vm_record):
+    if not user_can_view_vm(user, vm_record):
         return jsonify({
             'success': False,
             'error': 'You do not have permission to view this VM',

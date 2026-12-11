@@ -13,7 +13,7 @@ from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
 from ..models import db, VMRecord, StudentGroupMember
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
-from .utils import user_can_access_vm
+from .utils import user_can_modify_vm, user_can_view_vm
 from sqlalchemy import or_
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 vm_lifecycle_bp = Blueprint('vm_lifecycle', __name__)
 
 DEPLOYMENT_SCOPES = ('', 'individual', 'group')
+
+STAFF_MANAGED_REFUSAL = 'This lab is managed by staff.'
 
 
 def _select_deployment(user, action):
@@ -105,9 +107,11 @@ def _select_deployment(user, action):
 
     if not user.is_admin:
         for vm_record in vm_records:
-            if not user_can_access_vm(user, vm_record):
+            if not user_can_view_vm(user, vm_record):
                 return refuse(f'You can only {action} your own deployment '
                               'groups', 403)
+            if not user_can_modify_vm(user, vm_record):
+                return refuse(STAFF_MANAGED_REFUSAL, 403)
 
     return vm_records, deployment_group_name, None
 

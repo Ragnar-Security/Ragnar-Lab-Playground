@@ -444,7 +444,9 @@ def test_list_managed_names_round_trip_to_the_portal_vm_name(aws_instance_backen
     [managed] = [r for r in backend.list_managed() if r.provider_id == launched.provider_id]
     assert managed.name == spec.vm_name
     assert named_instances(backend, 'test-aws-') == [
-        {'vmid': 700, 'node': 'us-east-1a', 'vm_type': 'aws', 'name': spec.vm_name}]
+        {'vmid': 700, 'node': 'us-east-1a', 'vm_type': 'aws', 'name': spec.vm_name,
+         'provider_id': launched.provider_id, 'network_slot': spec.network_slot,
+         'deployment_id': spec.deployment_id}]
 
 
 def test_set_expiry_raises_backend_error_when_ec2_cannot_find_instance(aws_instance_backend):

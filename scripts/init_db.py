@@ -91,6 +91,13 @@ def verify_schema():
                 print("   Run migration: docker exec proxmox-vm-automation python scripts/migrate_db.py")
                 print("   Or drop volume and recreate: docker compose down -v && docker compose up -d")
 
+            if 'staff_managed' in columns:
+                print("✓ Schema verified: vm_records.staff_managed exists")
+            else:
+                print("⚠️  WARNING: vm_records table missing staff_managed column")
+                print("   Run migration: docker compose run --rm vm-automation "
+                      "python scripts/migrate_add_staff_managed.py")
+
             # Migration: vm_name used to be UNIQUE, which blocked re-launching a lab
             # after a previous run left a (soft-deleted or otherwise stale) row behind.
             # Drop the unique constraint if present and replace with a plain index.
