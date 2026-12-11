@@ -1,0 +1,47 @@
+# Hand-written v1 equivalent of catalog_v2/; written independently of the expander.
+deployment_groups:
+  - display_name: Desktop Lab
+    description: Workstation reached over remote desktop.
+    enabled: true
+    group_mode: false
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    load_balancing:
+      enabled: true
+      cpu_threshold: 80.0
+      memory_threshold: 85.0
+    templates:
+      - name: workstation
+        type: qemu
+        cores: 4
+        memory: 6144
+        full_clone: true
+        connect:
+          protocol: rdp
+          port: 3389
+          username: student
+        entry_point: true
+        internal_nic: false
+        template_locations:
+          node1: 9101
+          node2: 9201
+        template_names:
+          node1: workstation-0000000-202701010000
+          node2: workstation-0000000-202701010000
+        storage_locations:
+          node1: fast-pool
+          node2: fast-pool
+  - display_name: Server Lab
+    description: One server; extend time falls back to the portal default.
+    enabled: true
+    uptime_minutes: 240
+    templates:
+      - name: server
+        type: qemu
+        cores: 2
+        memory: 1024
+        entry_point: true
+        template_locations:
+          node1: 9102
+        storage_locations:
+          node1: fast-pool

@@ -7,6 +7,7 @@ Supports both deployment groups (multiple VMs per assignment) and legacy single 
 import yaml
 import logging
 from collections.abc import Mapping
+from pathlib import Path
 from typing import FrozenSet, List
 from .backends import enabled_backends
 from .backends.base import BACKEND_AWS, BACKEND_GCP
@@ -25,10 +26,16 @@ def load_template_config():
 
     A missing or unreadable catalog is a deployment error, not an empty site:
     silently returning no groups made a bad bind mount look like a valid app.
+
+    `catalog_version` selects the format: absent or 1 returns the file as
+    parsed; 2 expands profiles, images and includes in memory into the same
+    structure, without contacting any provider.
     """
+    # Lazy: app.catalog imports TemplateConfigError from this module.
+    from .catalog.source import parse_root
     try:
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+            config = parse_root(catalog.read(), str(TEMPLATES_FILE))
         if config is None:
             raise TemplateConfigError(
                 f"Template catalog {TEMPLATES_FILE} is empty"
@@ -37,8 +44,29 @@ def load_template_config():
             raise TemplateConfigError(
                 f"Template catalog {TEMPLATES_FILE} must contain a YAML mapping"
             )
-        return config
     except (OSError, yaml.YAMLError) as exc:
+        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
+        logger.error(message)
+        raise TemplateConfigError(message) from exc
+    version = config.get('catalog_version', 1)
+    # type(): YAML true is a bool, which is an int; 2.0 is not a version.
+    if type(version) is not int or version not in (1, 2):
+        raise TemplateConfigError(
+            f"Template catalog {TEMPLATES_FILE}: catalog_version must be 1 or 2, "
+            f"got {version!r}")
+    if version == 1:
+        return config
+    return _expand_catalog(config)
+
+
+def _expand_catalog(root):
+    from .catalog.expand import expand_document
+    from .catalog.source import load_source
+    try:
+        source = load_source(Path(TEMPLATES_FILE), root)
+        return expand_document(source.root, dict(source.files), enabled=enabled_backends(),
+                               root_name=source.root_name)
+    except TemplateConfigError as exc:
         message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
         logger.error(message)
         raise TemplateConfigError(message) from exc
@@ -130,7 +158,7 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode', 'admin_only',
+    'group_mode', 'backend', 'koth_mode', 'admin_only', 'available',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node

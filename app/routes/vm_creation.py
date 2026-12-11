@@ -141,7 +141,7 @@ def build_koth_vm_name(game_id, template_name):
 
 def extract_template_config(template_config):
     """Extract and provide defaults for template configuration"""
-    return {
+    config = {
         'name': template_config.get('name', 'vm'),
         'type': template_config.get('type', 'lxc'),
         'memory': template_config.get('memory', 2048),
@@ -166,6 +166,11 @@ def extract_template_config(template_config):
         # every existing template uses.
         'connect': template_config.get('connect'),
     }
+    # The expected source template name per node, which the clone re-reads
+    # first. Only present when configured, so other templates are unchanged.
+    if 'template_names' in template_config:
+        config['template_names'] = template_config['template_names']
+    return config
 
 
 # ============================================================================

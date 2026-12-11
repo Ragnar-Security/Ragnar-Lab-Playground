@@ -3,9 +3,11 @@
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from app.backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX
+from app.backends.base import BACKEND_PROXMOX
 from app.backends.template_spec import backend_block
 from app.template_manager import TemplateConfigError
+
+from .images import CLOUD_IMAGE_KEYS, validate_image_entry
 
 DELETED = object()
 
@@ -14,7 +16,6 @@ _GROUPS = 'deployment_groups'
 _NAMED_MAPS = ('images', 'profiles', 'group_profiles')
 _FRAGMENT_KEYS = frozenset((*_NAMED_MAPS, _GROUPS))
 _CATALOG_KEYS = _FRAGMENT_KEYS | {'catalog_version', 'defaults', 'include', 'nodes'}
-_CLOUD_IMAGE_KEYS = {BACKEND_AWS: 'image_id', BACKEND_GCP: 'image', 'azure': 'image'}
 
 
 def _merge_layers(layers: Iterable[Mapping]) -> dict:
@@ -138,7 +139,7 @@ def fill_from_image(machine: dict, image: Mapping, *, candidates: Sequence[str],
         if backend == BACKEND_PROXMOX:
             _fill_proxmox(machine, image, nodes)
             continue
-        key = _CLOUD_IMAGE_KEYS.get(backend)
+        key = CLOUD_IMAGE_KEYS.get(backend)
         if key is None:
             continue
         registered = image.get(backend, {})
@@ -286,6 +287,11 @@ def expand_document(root: Mapping, files: Mapping[str, Mapping], *, enabled: Seq
     if 'include' in root and not files:
         raise TemplateConfigError(f'{root_name}: include requires preloaded catalog fragments')
     document, sources, owners = _merge_documents(root, files.items(), root_name=root_name)
+    image_errors = [f"{owners['images', name]}: {error}"
+                    for name, entry in document.get('images', {}).items()
+                    for error in validate_image_entry(name, entry, active_backends=enabled)]
+    if image_errors:
+        raise TemplateConfigError('; '.join(image_errors))
     defaults = document.get('defaults', {})
     if not isinstance(defaults, Mapping):
         raise TemplateConfigError(f"{root_name}: 'defaults' must be a mapping")

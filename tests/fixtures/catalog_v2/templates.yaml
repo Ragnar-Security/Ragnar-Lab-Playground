@@ -1,0 +1,38 @@
+# Synthetic catalog v2 fixture; catalog_v2_expected_v1.yaml is its hand-written v1 form.
+catalog_version: 2
+
+nodes:
+  node1:
+    storage: fast-pool
+  node2:
+    storage: fast-pool
+
+defaults:
+  uptime_minutes: 240
+  extend_time_minutes: 120
+
+profiles:
+  base-qemu:
+    type: qemu
+    cores: 2
+    memory: 2048
+    full_clone: true
+  desktop:
+    extends: base-qemu
+    cores: 4
+    memory: 6144
+    connect:
+      protocol: rdp
+      port: 3389
+      username: student
+
+group_profiles:
+  balanced:
+    load_balancing:
+      enabled: true
+      cpu_threshold: 80.0
+      memory_threshold: 85.0
+
+include:
+  - images.d/*.yaml
+  - catalog.d/*.yaml

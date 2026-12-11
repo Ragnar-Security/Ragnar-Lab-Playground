@@ -1,6 +1,7 @@
 """Read catalog fragments without leaving the root catalog directory."""
 
 import os
+import re
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ import yaml
 from yaml.composer import ComposerError
 from yaml.constructor import ConstructorError
 from yaml.events import AliasEvent, CollectionStartEvent
-from yaml.nodes import MappingNode, SequenceNode
+from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 from app.template_manager import TemplateConfigError
 
@@ -20,19 +21,46 @@ from .expand import _merge_documents, _validate_fragment
 
 _MAX_YAML_WEIGHT = 100_000
 _MERGE_TAG = 'tag:yaml.org,2002:merge'
+_INT_TAG = 'tag:yaml.org,2002:int'
+_STR_TAG = 'tag:yaml.org,2002:str'
+_LEADING_ZERO = re.compile(r'[-+]?0[0-9_]+')
 
 
 class StrictLoader(yaml.SafeLoader):
-    """Reject duplicate keys and bound YAML alias and merge expansion."""
+    """Version 2 catalog rules on top of SafeLoader.
 
-    def __init__(self, stream):
+    Duplicate keys are refused, alias and merge expansion is bounded, only
+    true and false are booleans, and integers with a leading zero or base-60
+    numbers are refused because YAML 1.1 reads them as octal or as minutes.
+    """
+
+    # None: decided from the document's own catalog_version (the root file).
+    strict = True
+
+    def __init__(self, stream, name=None):
         super().__init__(stream)
+        if name is not None:
+            self.name = name
         self._flattened = set()
         self._merge_pairs = 0
         self._active_anchors = set()
+        self._deferred = None
+
+    def compose_scalar_node(self, anchor):
+        event = self.peek_event()
+        node = super().compose_scalar_node(anchor)
+        # Only untagged plain scalars are read by YAML's implicit rules.
+        node.plain = event.tag is None and event.style is None
+        return node
 
     def compose_document(self):
         node = super().compose_document()
+        if self.strict is None:
+            self.strict = _declares_version_two(self, node)
+        if not self.strict:
+            return node
+        if self._deferred is not None:
+            raise self._deferred
         self._flattened.clear()
         self._merge_pairs = 0
         weights = {}
@@ -57,7 +85,12 @@ class StrictLoader(yaml.SafeLoader):
     def compose_node(self, parent, index):
         event = self.peek_event()
         if isinstance(event, AliasEvent) and event.anchor in self._active_anchors:
-            raise ComposerError(None, None, f'recursive alias {event.anchor!r}', event.start_mark)
+            error = ComposerError(None, None, f'recursive alias {event.anchor!r}', event.start_mark)
+            if self.strict:
+                raise error
+            # The version is not known yet; a version 1 file keeps PyYAML's behaviour.
+            self._deferred = self._deferred or error
+            return super().compose_node(parent, index)
         if (not isinstance(event, CollectionStartEvent) or event.anchor is None
                 or event.anchor in self._active_anchors):
             return super().compose_node(parent, index)
@@ -68,6 +101,9 @@ class StrictLoader(yaml.SafeLoader):
             self._active_anchors.remove(event.anchor)
 
     def flatten_mapping(self, node):
+        if not self.strict:
+            super().flatten_mapping(node)
+            return
         if node in self._flattened:
             return
         # Check explicit duplicates before PyYAML applies legal merge overrides.
@@ -104,6 +140,61 @@ class StrictLoader(yaml.SafeLoader):
             if duplicate:
                 raise ConstructorError('while constructing a mapping', node.start_mark,
                                        f'duplicate key {label!r}', key_node.start_mark)
+
+    def _ambiguous(self, node, reading):
+        raise ConstructorError(None, None,
+                               f'{node.value!r} would be read as {reading}; quote it if it is text, '
+                               'or write the number without a leading zero or colon',
+                               node.start_mark)
+
+    def construct_yaml_bool(self, node):
+        if self.strict and getattr(node, 'plain', False) and node.value.lower() not in ('true', 'false'):
+            return self.construct_scalar(node)
+        return super().construct_yaml_bool(node)
+
+    def construct_yaml_int(self, node):
+        if self.strict and getattr(node, 'plain', False):
+            if ':' in node.value:
+                self._ambiguous(node, 'a base-60 number')
+            if _LEADING_ZERO.fullmatch(node.value):
+                self._ambiguous(node, 'an octal number')
+        return super().construct_yaml_int(node)
+
+    def construct_yaml_float(self, node):
+        if self.strict and getattr(node, 'plain', False) and ':' in node.value:
+            self._ambiguous(node, 'a base-60 number')
+        return super().construct_yaml_float(node)
+
+
+StrictLoader.add_constructor('tag:yaml.org,2002:bool', StrictLoader.construct_yaml_bool)
+StrictLoader.add_constructor(_INT_TAG, StrictLoader.construct_yaml_int)
+StrictLoader.add_constructor('tag:yaml.org,2002:float', StrictLoader.construct_yaml_float)
+
+
+class _RootLoader(StrictLoader):
+    strict = None
+
+
+def _declares_version_two(loader, node) -> bool:
+    if not isinstance(node, MappingNode):
+        return False
+    for key, value in node.value:
+        if (isinstance(key, ScalarNode) and key.tag == _STR_TAG and key.value == 'catalog_version'
+                and isinstance(value, ScalarNode) and value.tag == _INT_TAG):
+            return yaml.SafeLoader.construct_yaml_int(loader, value) == 2
+    return False
+
+
+def parse_root(text: str, name: str):
+    """Parse the root catalog once; version 2 rules apply only to a version 2 file.
+
+    A file without catalog_version: 2 is read exactly as yaml.safe_load reads it.
+    """
+    loader = _RootLoader(text, name)
+    try:
+        return loader.get_single_data()
+    finally:
+        loader.dispose()
 
 
 @dataclass(frozen=True)
@@ -180,7 +271,11 @@ def _read_fragment(path: Path, name: str) -> Mapping:
         with open(path, encoding='utf-8', opener=_open_nonblocking) as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise TemplateConfigError(f'{name}: include target is not a regular file')
-            document = yaml.load(stream, Loader=StrictLoader)
+            loader = StrictLoader(stream, name)
+            try:
+                document = loader.get_single_data()
+            finally:
+                loader.dispose()
     except (OSError, ValueError, OverflowError, RecursionError, yaml.YAMLError) as exc:
         raise TemplateConfigError(f'{name}: unable to read catalog fragment: {exc}') from exc
     if not isinstance(document, Mapping):
