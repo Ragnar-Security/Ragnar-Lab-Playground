@@ -12,19 +12,47 @@ import yaml
 from yaml.composer import ComposerError
 from yaml.constructor import ConstructorError
 from yaml.events import AliasEvent, CollectionStartEvent
+from yaml.nodes import MappingNode, SequenceNode
 
 from app.template_manager import TemplateConfigError
 
 from .expand import _merge_documents, _validate_fragment
 
+_MAX_YAML_WEIGHT = 100_000
+_MERGE_TAG = 'tag:yaml.org,2002:merge'
+
 
 class StrictLoader(yaml.SafeLoader):
-    """Safe YAML loader that rejects repeated explicit mapping keys."""
+    """Reject duplicate keys and bound YAML alias and merge expansion."""
 
     def __init__(self, stream):
         super().__init__(stream)
-        self._checked_mappings = set()
+        self._flattened = set()
+        self._merge_pairs = 0
         self._active_anchors = set()
+
+    def compose_document(self):
+        node = super().compose_document()
+        self._flattened.clear()
+        self._merge_pairs = 0
+        weights = {}
+
+        def weight(child):
+            if child in weights:
+                return weights[child]
+            if isinstance(child, MappingNode):
+                size = 1 + sum(weight(key) + weight(value) for key, value in child.value)
+            elif isinstance(child, SequenceNode):
+                size = 1 + sum(weight(value) for value in child.value)
+            else:
+                return 1
+            if size > _MAX_YAML_WEIGHT:
+                raise ComposerError(None, None, 'YAML expanded node budget exceeded', child.start_mark)
+            weights[child] = size
+            return size
+
+        weight(node)
+        return node
 
     def compose_node(self, parent, index):
         event = self.peek_event()
@@ -40,29 +68,42 @@ class StrictLoader(yaml.SafeLoader):
             self._active_anchors.remove(event.anchor)
 
     def flatten_mapping(self, node):
-        # Check before flattening to distinguish duplicate keys from YAML merge overrides.
-        if node not in self._checked_mappings:
-            self._checked_mappings.add(node)
-            seen = set()
-            merge_key = object()
-            for key_node, _ in node.value:
-                if key_node.tag == 'tag:yaml.org,2002:merge':
-                    key = merge_key
-                    label = '<<'
-                elif key_node.tag == 'tag:yaml.org,2002:value':
-                    key = label = key_node.value
-                else:
-                    key = label = self.construct_object(key_node)
-                try:
-                    duplicate = key in seen
-                    seen.add(key)
-                except TypeError as exc:
-                    raise ConstructorError('while constructing a mapping', node.start_mark,
-                                           'found an unhashable key', key_node.start_mark) from exc
-                if duplicate:
-                    raise ConstructorError('while constructing a mapping', node.start_mark,
-                                           f'duplicate key {label!r}', key_node.start_mark)
+        if node in self._flattened:
+            return
+        # Check explicit duplicates before PyYAML applies legal merge overrides.
+        self._check_keys(node)
+        for key, value in node.value:
+            if key.tag != _MERGE_TAG:
+                continue
+            sources = value.value if isinstance(value, SequenceNode) else (value,)
+            for source in sources:
+                if isinstance(source, MappingNode):
+                    self.flatten_mapping(source)
+                    self._merge_pairs += len(source.value)
+                    if self._merge_pairs > _MAX_YAML_WEIGHT:
+                        raise ConstructorError(None, None, 'YAML merge pair budget exceeded', key.start_mark)
         super().flatten_mapping(node)
+        self._flattened.add(node)
+
+    def _check_keys(self, node):
+        seen = set()
+        merge_key = object()
+        for key_node, _ in node.value:
+            if key_node.tag == _MERGE_TAG:
+                key, label = merge_key, '<<'
+            elif key_node.tag == 'tag:yaml.org,2002:value':
+                key = label = key_node.value
+            else:
+                key = label = self.construct_object(key_node)
+            try:
+                duplicate = key in seen
+                seen.add(key)
+            except TypeError as exc:
+                raise ConstructorError('while constructing a mapping', node.start_mark,
+                                       'found an unhashable key', key_node.start_mark) from exc
+            if duplicate:
+                raise ConstructorError('while constructing a mapping', node.start_mark,
+                                       f'duplicate key {label!r}', key_node.start_mark)
 
 
 @dataclass(frozen=True)
@@ -98,7 +139,7 @@ def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
         if part == '**':
             visit(directory, prefix, index + 1, ancestors)
             for child in sorted(directory.iterdir(), key=lambda path: os.fsencode(path.name)):
-                if not child.is_dir():
+                if child.name.startswith('.') or not child.is_dir():
                     continue
                 relative = f'{prefix}/{child.name}' if prefix else child.name
                 resolved = _confined(child, root, relative)
@@ -106,8 +147,11 @@ def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
                     visit(resolved, relative, index, (*ancestors, resolved))
             return
         if any(char in part for char in '*?['):
-            children = sorted((child for child in directory.iterdir() if fnmatch(child.name, part)),
-                              key=lambda path: os.fsencode(path.name))
+            children = sorted(
+                (child for child in directory.iterdir()
+                 if (part.startswith('.') or not child.name.startswith('.')) and fnmatch(child.name, part)),
+                key=lambda path: os.fsencode(path.name),
+            )
         else:
             child = directory / part
             try:
@@ -127,9 +171,15 @@ def _matches(root: Path, parts: tuple[str, ...]) -> dict[str, Path]:
     return matches
 
 
+def _open_nonblocking(path, flags):
+    return os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))
+
+
 def _read_fragment(path: Path, name: str) -> Mapping:
     try:
-        with path.open(encoding='utf-8') as stream:
+        with open(path, encoding='utf-8', opener=_open_nonblocking) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise TemplateConfigError(f'{name}: include target is not a regular file')
             document = yaml.load(stream, Loader=StrictLoader)
     except (OSError, ValueError, OverflowError, RecursionError, yaml.YAMLError) as exc:
         raise TemplateConfigError(f'{name}: unable to read catalog fragment: {exc}') from exc
@@ -159,14 +209,14 @@ def load_source(root_path: Path, root_doc: Mapping) -> CatalogSource:
         parts = _pattern_parts(pattern, root_path)
         try:
             matches = _matches(root, parts)
+            matches = {name: path for name, path in matches.items() if path != root_file}
             if not matches:
-                raise TemplateConfigError(f'{root_path}: include pattern {pattern!r} matches no files')
+                raise TemplateConfigError(
+                    f'{root_path}: include pattern {pattern!r} matches no files (the root file is never included)')
             for name in sorted(matches, key=os.fsencode):
                 path = matches[name]
                 if path in seen:
                     continue
-                if path == root_file:
-                    raise TemplateConfigError(f'{root_path}: include matches the root catalog itself: {name}')
                 if not stat.S_ISREG(path.stat().st_mode):
                     raise TemplateConfigError(f'{name}: include target is not a regular file')
                 files.append((name, _read_fragment(path, name)))

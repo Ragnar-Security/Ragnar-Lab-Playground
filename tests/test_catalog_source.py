@@ -1,8 +1,13 @@
+import os
+import stat
 from pathlib import Path
+from time import perf_counter
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+from app.catalog import source as catalog_source
 from app.catalog.source import StrictLoader, load_source, merge_sources
 from app.template_manager import TemplateConfigError
 
@@ -42,13 +47,20 @@ def test_file_matched_twice_loads_once(tmp_path, monkeypatch):
     fragment = _file(tmp_path, 'parts/one.yaml', 'profiles: {small: {cores: 2}}\n').resolve()
     root = {'catalog_version': 2, 'include': ['parts/*.yaml', '**/one.yaml']}
     reads = []
-    original = Path.open
+    original_path_open = Path.open
+    original_os_open = os.open
 
     def observe_open(path, *args, **kwargs):
         reads.append(path)
-        return original(path, *args, **kwargs)
+        return original_path_open(path, *args, **kwargs)
+
+    def observe_os_open(path, *args, **kwargs):
+        if Path(path) == fragment:
+            reads.append(fragment)
+        return original_os_open(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'open', observe_open)
+    monkeypatch.setattr(os, 'open', observe_os_open)
     source = load_source(tmp_path / 'templates.yaml', root)
     assert source.files == (('parts/one.yaml', {'profiles': {'small': {'cores': 2}}}),)
     assert merge_sources(source)['profiles'] == {'small': {'cores': 2}}
@@ -94,6 +106,50 @@ def test_non_regular_match_refused(tmp_path):
         load_source(tmp_path / 'templates.yaml', {'include': ['*.yaml']})
 
 
+def test_opened_fragment_is_checked_before_reading(tmp_path, monkeypatch):
+    fragment = _file(tmp_path, 'fragment.yaml', '[').resolve()
+    actual_open, actual_fstat = os.open, os.fstat
+    opened = []
+
+    def track_open(path, flags, *args):
+        fd = actual_open(path, flags, *args)
+        if Path(path) == fragment:
+            assert flags & getattr(os, 'O_NONBLOCK', 0) == getattr(os, 'O_NONBLOCK', 0)
+            opened.append(fd)
+        return fd
+
+    def fifo_after_open(fd):
+        return SimpleNamespace(st_mode=stat.S_IFIFO) if fd in opened else actual_fstat(fd)
+
+    monkeypatch.setattr(os, 'open', track_open)
+    monkeypatch.setattr(os, 'fstat', fifo_after_open)
+    with pytest.raises(TemplateConfigError, match=r'fragment\.yaml.*regular file'):
+        load_source(tmp_path / 'templates.yaml', {'include': ['*.yaml']})
+
+
+def test_wildcards_skip_hidden_files_and_directories(tmp_path):
+    _file(tmp_path, '.lock.yaml', '[')
+    _file(tmp_path, '.cache/lock.yaml', '[')
+    _file(tmp_path, 'visible.yaml', 'profiles: {small: {cores: 2}}\n')
+    _file(tmp_path, '.explicit.yaml', 'profiles: {large: {cores: 4}}\n')
+    root = {'include': ['**/*.yaml', '.*explicit.yaml']}
+    source = load_source(tmp_path / 'templates.yaml', root)
+    assert merge_sources(source)['profiles'] == {'small': {'cores': 2}, 'large': {'cores': 4}}
+
+
+def test_glob_loads_matching_fragments_but_not_the_root(tmp_path):
+    root_path = _file(tmp_path, 'templates.yaml', '[')
+    _file(tmp_path, 'part.yaml', 'profiles: {small: {cores: 2}}\n')
+    source = load_source(root_path, {'include': ['**/*.yaml']})
+    assert source.files == (('part.yaml', {'profiles': {'small': {'cores': 2}}}),)
+
+
+def test_glob_matching_only_root_counts_as_zero_matches(tmp_path):
+    root_path = _file(tmp_path, 'templates.yaml', '[')
+    with pytest.raises(TemplateConfigError, match=r'\*\.yaml.*matches no files.*root'):
+        load_source(root_path, {'include': ['*.yaml']})
+
+
 def test_zero_match_pattern_is_an_error(tmp_path):
     _file(tmp_path, 'parts/one.yaml', 'profiles: {}\n')
     with pytest.raises(TemplateConfigError, match=r'(?i)templates\.yaml.*missing.*(no match|matches no)'):
@@ -128,6 +184,34 @@ def test_duplicate_yaml_anchor_refused_with_filename(tmp_path):
     _file(tmp_path, 'fragment.yaml', 'profiles: &same {base: &same {cores: 2}}\n')
     with pytest.raises(TemplateConfigError, match=r'(?is)fragment\.yaml.*duplicate anchor.*same'):
         load_source(tmp_path / 'templates.yaml', {'include': ['fragment.yaml']})
+
+
+@pytest.mark.parametrize('depth', [22, 30])
+@pytest.mark.parametrize('merge', [False, True], ids=['alias', 'merge'])
+def test_yaml_expansion_budget_names_file_quickly(tmp_path, depth, merge):
+    lines = ['profiles:', '  a0: &a0 {cores: 2}']
+    for index in range(1, depth + 1):
+        parent = f'*a{index - 1}'
+        content = f'<<: [{parent}, {parent}]' if merge else f'a: {parent}, b: {parent}'
+        lines.append(f'  a{index}: &a{index} {{{content}, key: {index}}}')
+    _file(tmp_path, 'too-large.yaml', '\n'.join(lines))
+    started = perf_counter()
+    with pytest.raises(TemplateConfigError, match=r'(?is)too-large\.yaml.*budget'):
+        load_source(tmp_path / 'templates.yaml', {'include': ['*.yaml']})
+    assert perf_counter() - started < 2
+
+
+def test_yaml_merge_pair_budget_precedes_flattening(tmp_path, monkeypatch):
+    # A chain of nested merge mappings has a small YAML tree but copies each
+    # inherited pair repeatedly as the mappings are flattened.
+    monkeypatch.setattr(catalog_source, '_MAX_YAML_WEIGHT', 250, raising=False)
+    pairs = ', '.join(f'k{index}: {index}' for index in range(30))
+    nested = '{' + pairs + '}'
+    for _ in range(10):
+        nested = '{<<: ' + nested + '}'
+    _file(tmp_path, 'too-many-pairs.yaml', f'profiles: {{large: {nested}}}\n')
+    with pytest.raises(TemplateConfigError, match=r'(?is)too-many-pairs\.yaml.*merge.*budget'):
+        load_source(tmp_path / 'templates.yaml', {'include': ['*.yaml']})
 
 
 @pytest.mark.parametrize('key', ['catalog_version', 'defaults', 'nodes', 'include', 'unrecognized'])
