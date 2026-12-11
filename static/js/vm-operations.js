@@ -371,12 +371,16 @@ function loadVMList() {
                                     ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
                                     : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
                                 }
-                                <button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
+                                ${group.read_only
+                                    // Staff manage this lab: the server refuses Extend and Destroy from this user.
+                                    ? '<span class="badge bg-secondary">Managed by staff</span>'
+                                    : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
                                     <i class="bi bi-clock"></i> Extend
                                 </button>
                                 <button class="btn btn-sm btn-danger destroy-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}">
                                     <i class="bi bi-trash"></i> Destroy
-                                </button>
+                                </button>`
+                                }
                             </div>
                         </div>
                         <div class="lab-card-body">

@@ -131,3 +131,30 @@ deployment_groups:
         template_locations:
           node1: 7104
           node2: 7204
+
+  # A staff-only lab (admin_only: true). Students never see it on the launch
+  # page and cannot deploy it; an admin deploys it onto one student group
+  # (the group picker on the launch page). The group's members see it on
+  # their dashboard read-only: only admins extend or destroy it, even after
+  # this entry is renamed, edited or removed. It needs group_mode: true,
+  # cannot be a koth_mode lab, has no '/' in its display name, and its
+  # machine names must differ from every other group-mode lab's. It does not
+  # take the group's slot for its own lab. VMIDs below are placeholders.
+  # - display_name: "staff-managed-example"
+  #   description: >
+  #     A target machine staff deploy onto a student group.
+  #   enabled: true
+  #   group_mode: true
+  #   admin_only: true
+  #   uptime_minutes: 240
+  #   extend_time_minutes: 120
+  #   templates:
+  #     - name: "assessment-target"
+  #       type: "qemu"
+  #       memory: 2048
+  #       cores: 2
+  #       entry_point: true
+  #       internal_nic: false
+  #       template_locations:
+  #         node1: 7105
+  #         node2: 7205

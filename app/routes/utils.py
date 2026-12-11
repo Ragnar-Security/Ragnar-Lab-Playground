@@ -10,7 +10,9 @@ import time
 from collections import OrderedDict
 from typing import Optional
 
-from ..models import db, User, StudentGroupMember
+from sqlalchemy import and_, or_
+
+from ..models import db, User, StudentGroupMember, VMRecord
 from ..proxmox_service import is_proxmox_not_found
 
 logger = logging.getLogger(__name__)
@@ -395,9 +397,9 @@ def _format_time_remaining(time_delta):
     return " ".join(parts)
 
 
-def user_can_access_vm(user, vm):
+def user_can_view_vm(user, vm):
     """
-    Return True if `user` may view/modify/destroy/extend `vm`.
+    Return True if `user` may see `vm`.
 
     Rules:
         - Admins: always True.
@@ -422,3 +424,39 @@ def user_can_access_vm(user, vm):
             game_id=vm.koth_game_id, student_group_id=membership.group_id
         ).first() is not None
     return vm.created_by_user_id == user.id
+
+
+def user_can_modify_vm(user, vm):
+    """Return True if `user` may extend or destroy `vm`.
+
+    A staff-managed deployment is shown to its group's members but changed
+    only by admins. The record's own bit decides, never the catalog, so
+    renaming or removing the catalog group leaves it protected.
+    """
+    return user_can_view_vm(user, vm) and (
+        bool(getattr(user, 'is_admin', False)) or not vm.staff_managed)
+
+
+def visible_vm_query(user, *, active):
+    """The VMRecord query of every deployment `user` may see.
+
+    Built from the same rules as user_can_view_vm: an admin sees every
+    record; anyone else sees their own individual records and the records of
+    the groups they belong to now. KOTH machines have their own page and are
+    left out for non-admins. `active` keeps only live records.
+    """
+    query = VMRecord.query
+    if active:
+        query = query.filter(VMRecord.destroyed == False)  # noqa: E712
+    if getattr(user, 'is_admin', False):
+        return query
+    own_individual = and_(VMRecord.owner_group_id.is_(None),
+                          VMRecord.created_by_user_id == user.id)
+    member_group_ids = [row.group_id for row in
+                        StudentGroupMember.query.filter_by(user_id=user.id).all()]
+    if member_group_ids:
+        query = query.filter(or_(
+            own_individual, VMRecord.owner_group_id.in_(member_group_ids)))
+    else:
+        query = query.filter(own_individual)
+    return query.filter(VMRecord.koth_game_id.is_(None))
