@@ -108,11 +108,12 @@ To run it nightly, install the units in `scripts/systemd/` and set
    `tar -xzf lab-playground-<new>-deploy.tar.gz --strip-components=1 -C /opt/lab-playground`.
 4. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
    `docker compose pull vm-automation`.
-5. Run the migrations the upgrade notes list from the new image, before it
-   starts serving:
+5. Stop the portal (`docker compose stop vm-automation`), then run the
+   migrations and commands the upgrade notes list, in their order, from the
+   new image, before it starts serving. Stop at the first one that fails:
 
    ```bash
-   docker compose run --rm vm-automation python scripts/<migration>.py
+   docker compose run --rm -T vm-automation python scripts/<migration>.py
    ```
 
 6. `docker compose up -d`, then check `/auth/health` reports the new version.

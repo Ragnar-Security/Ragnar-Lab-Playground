@@ -134,7 +134,7 @@ command -v python3 >/dev/null || die "python3 is required"
 # A layout left under the old name would silently fall back to the default
 # bands and renumber every lab network.
 [ -z "${JUMPBOX_VLAN_BANDS:-}" ] \
-    || die "JUMPBOX_VLAN_BANDS was renamed VLAN_BANDS; rename it in $SITE_ENV_FILE (the portal's .env uses the same name and value)"
+    || die "JUMPBOX_VLAN_BANDS was renamed VLAN_BANDS, which needs an internal band its old value lacks; delete it from $SITE_ENV_FILE and leave VLAN_BANDS unset for the default or set a layout with an internal band, the same as in the portal's .env"
 # A covering route such as 10.0.0.0/8 would land whole in every client's
 # route table and shadow a student's own route through a pivot host.
 [ -z "${JUMPBOX_TS_ROUTES:-}" ] \

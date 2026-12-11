@@ -180,7 +180,9 @@ def _backend_problems(env, check):
     for key in REMOVED_VLAN_SETTINGS:
         if (env.get(key) or '').strip():
             check(key, 'is no longer read; VLAN_BANDS defines every VLAN pool '
-                  '(rename JUMPBOX_VLAN_BANDS to VLAN_BANDS, express group pools as its bands)')
+                  '(delete it; a JUMPBOX_VLAN_BANDS value lacks the internal band '
+                  'VLAN_BANDS requires, so leave VLAN_BANDS unset for the default or '
+                  'set a layout with one; express group pools as its bands)')
     if not clouds:
         return
     mode = policy.vpn_mode(env.get('VPN_MODE'))

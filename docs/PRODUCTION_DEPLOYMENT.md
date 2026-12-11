@@ -429,7 +429,8 @@ running migrations or restarting:
 cp -p /root/backups/site-config-cutover/templates.yaml templates.yaml
 ```
 
-**3. Run every migration the release needs, before the new code starts.**
+**3. Run every migration the release needs, from the new image, before the
+new code starts.**
 Each one is idempotent, so a re-run is safe and reports what it skipped.
 Adding a column does not break the old code, so this order is correct.
 Skipping one is not safe: `db.create_all()` never adds columns to an existing
@@ -461,7 +462,10 @@ under, and seeds it. While student pairs are stored it needs that layout,
 start until it is seeded. On a database without student pairs it may run
 without one; the new code then records its configured layout on its first
 start. After that, startup refuses a changed layout while student pairs are
-stored (`docs/JUMPBOX.md`, "Address plan").
+stored (`docs/JUMPBOX.md`, "Address plan"). It runs after the schema
+migrations below, followed by `accept_vlan_layout.py`, which reads
+`vm_records` through the new code's model and so fails until
+`migrate_add_staff_managed.py` has added `vm_records.staff_managed`.
 
 `migrate_add_vm_backend.py` adds `backend`, `provider_id`, `deployment_id`
 and `network_slot` to `vm_records`, plus an index on `deployment_id`.
@@ -482,38 +486,67 @@ returns 500. **Run it between games.** The repair copies the table
 the copy ends. Measured on MySQL 8.0: 0.3 s for 2,000 rows, 0.6 s for 20,000,
 2.3 s for 200,000, 17 s for 1,000,000 (a 22-team game produces a few thousand).
 It refuses while a KOTH game is active (exit 2) unless given `--during-game`,
-and does nothing on a table that is already correct. Pre-check, which changes
-nothing and prints the row count and the change it would make:
+and does nothing on a table that is already correct.
+
+The migrations run in one-off containers of the **new** image
+(`docker compose run --rm`), so every script runs with the code it was
+written for. Never `exec` them in the running container: the old image lacks
+the new scripts, and a new script copied into it imports modules the old
+release does not have. Build the new image (a host running a released image
+pulls it instead), then stop the old portal:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec -T -w /app vm-automation \
+# A host that builds from the checkout has no COMPOSE_FILE in .env; a host
+# running a released image sets it there ("Running a released image").
+grep -q '^COMPOSE_FILE=' .env || export COMPOSE_FILE=docker-compose.prod.yml
+docker compose build vm-automation    # a released image: docker compose pull vm-automation
+docker compose stop vm-automation
+```
+
+Pre-check, which changes nothing and prints the row count and the change the
+KOTH index repair would make:
+
+```bash
+docker compose run --rm -T vm-automation \
   python scripts/migrate_koth_flag_submission_index.py --check
 ```
 
+Then run every migration. The subshell stops at the first one that fails;
+go on only after it prints `migrations: ok`. (Keep it a plain subshell:
+bash ignores `set -e` inside one that is followed by `&&` or `||`.)
+
 ```bash
-for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
-                 migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
-                 migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
-                 migrate_add_vm_backend.py migrate_add_protected_vlans.py \
-                 migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
-  docker compose -f docker-compose.prod.yml exec -T -w /app vm-automation \
-    python scripts/$migration
-done
+(
+  set -e
+  for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
+                   migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
+                   migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
+                   migrate_add_vm_backend.py migrate_add_protected_vlans.py \
+                   migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
+    docker compose run --rm -T vm-automation python scripts/$migration
+  done
+  echo "migrations: ok"
+)
 ```
 
-If the running image predates `scripts/` being copied into it, or predates
-the migration itself, the file is not there yet. Inject it for this one run:
+**Upgrading from a release before 2.0.0** (one that read
+`JUMPBOX_VLAN_BANDS`), seed the layout record with the pre-upgrade layout
+and dry-run the accept, which needs the migrations above. The pre-upgrade
+layout and the new `VLAN_BANDS` are described in
+`docs/INTERNAL_VLAN_ROLLOUT.md`, section 2:
 
 ```bash
-for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
-                 migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
-                 migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
-                 migrate_add_vm_backend.py migrate_add_protected_vlans.py \
-                 migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
-  docker cp scripts/$migration proxmox-vm-automation-prod:/tmp/$migration
-  docker compose -f docker-compose.prod.yml exec -T vm-automation python /tmp/$migration
-  docker compose -f docker-compose.prod.yml exec -T -u root vm-automation rm -f /tmp/$migration
-done
+docker compose run --rm -T vm-automation \
+  python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>' \
+  && docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py
+```
+
+The dry run lists every student network that moves and exits non-zero on a
+blocker. Any entry network in the list means the new `VLAN_BANDS` is wrong:
+stop and fix it. Otherwise record the new layout:
+
+```bash
+docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py --apply
 ```
 
 **4. Rebuild and restart.** Confirm that the target host has enough free
@@ -741,7 +774,9 @@ docker compose up -d
 curl -s https://lab.example.edu/auth/health   # "version": "X.Y.Z", "revision": "<commit>"
 ```
 
-A source build reports `"revision": null`. To upgrade or roll back, change
+A source build reports `"revision": null`. To upgrade, check out the new tag,
+change `LAB_PLAYGROUND_VERSION`, and follow the same steps again: step 3 pulls
+the new image and runs its migrations before it serves. To roll back, change
 `LAB_PLAYGROUND_VERSION`, then `docker compose pull vm-automation` and
 `docker compose up -d`.
 

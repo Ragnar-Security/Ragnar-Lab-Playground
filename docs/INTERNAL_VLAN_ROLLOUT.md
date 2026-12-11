@@ -1,7 +1,8 @@
 # Rolling out per-student internal VLANs
 
 This runbook upgrades a running site to the release that gives every student
-an internal VLAN of their own (`CHANGELOG.md`, "Unreleased"). Run it once, at
+an internal VLAN of their own, 2.0.0 (`CHANGELOG.md`, the 2.0.0 section's
+upgrade notes). Run it once, at
 a term changeover, in this order. It uses `docs/JUMPBOX.md`,
 `docs/TERM_CHANGEOVER.md` and `docs/STAGING.md`; every `<...>` value is a
 placeholder for your site's own.
@@ -193,44 +194,84 @@ All of these must hold before continuing:
 
 ## 2. Deploy the portal
 
+Every command below runs from the **new** image in a one-off container
+(`docker compose -f <PORTAL_COMPOSE> run --rm`), with the old portal stopped.
+Never `exec` them in the running portal: the old image lacks the new
+scripts, and a new script copied into it imports modules the old release
+does not have. Every step stops the rollout when it fails.
+
 1. **Record the pre-upgrade layout.** Before editing anything, note the
    layout the stored student pairs were numbered under: the value of
    `JUMPBOX_VLAN_BANDS` in the pre-upgrade `.env`, or, where it was unset,
    the pre-upgrade default
    `entry:100-200:0:0 group-entry:300-399:200:2 group-internal:400-500:300:4`.
-2. **Set the new layout.** Rename `JUMPBOX_VLAN_BANDS` to `VLAN_BANDS` in
-   `.env` and give it the release's layout, or remove the line to take the
-   default; delete any `GROUP_ENTRY_VLAN_*` / `GROUP_INTERNAL_VLAN_*` line.
-   Make the same change in `scripts/site.env`. Leave `LAB_BRIDGE` and
-   `VMID_RANGE` absent.
-3. **Migrate and seed.** With the portal stopped, run the release's
-   migrations (`docs/PRODUCTION_DEPLOYMENT.md` step 3). The layout
-   migration needs the pre-upgrade layout from step 1, and refuses without
-   it while student pairs are stored, and refuses a layout that does not
-   route every stored pair:
+   It seeds the layout record in step 5.
+2. **Set the new layout.** The old value cannot be kept under the new name:
+   `VLAN_BANDS` requires an `internal` band, which no `JUMPBOX_VLAN_BANDS`
+   value had, and the portal refuses to start without it. In `.env`, delete
+   `JUMPBOX_VLAN_BANDS` and any `GROUP_ENTRY_VLAN_*` /
+   `GROUP_INTERNAL_VLAN_*` line, then either leave `VLAN_BANDS` out to take
+   the default, or set it to a converted layout that adds an `internal` band
+   the size of `entry`, overlapping no other band (`docs/JUMPBOX.md`,
+   "Address plan"). Make exactly the same change in `scripts/site.env`.
+   Leave `LAB_BRIDGE` and `VMID_RANGE` absent.
+3. **Build or pull the new image, then stop the old portal.** The release's
+   image is built from the checkout (`docker compose -f <PORTAL_COMPOSE>
+   build vm-automation`) or, on a host running a released image, pulled
+   (`docker compose -f <PORTAL_COMPOSE> pull vm-automation`). End any KOTH
+   game (`/admin/koth`) while the old portal still runs: the KOTH index
+   repair in step 4 refuses, with exit 2, while one is active. Then
+   `docker compose -f <PORTAL_COMPOSE> stop vm-automation`.
+4. **Run every schema migration.** They come before the layout steps
+   because `accept_vlan_layout.py` reads `vm_records` through the new code's
+   model, which selects `vm_records.staff_managed`, and fails until
+   `migrate_add_staff_managed.py` has added it.
 
    ```bash
-   docker compose -f <PORTAL_COMPOSE> run --rm vm-automation \
-     python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout from step 1>'
+   (
+     set -e
+     for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
+                      migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
+                      migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
+                      migrate_add_vm_backend.py migrate_add_protected_vlans.py \
+                      migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
+       docker compose -f <PORTAL_COMPOSE> run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
    ```
 
-   The portal refuses to start while pairs are stored and no layout is
-   recorded, so this step cannot be skipped.
-4. **Accept the change.** The new layout differs from the recorded one, so
+   Go on only after `migrations: ok`. These are the same migrations as
+   `docs/PRODUCTION_DEPLOYMENT.md` step 3; each skips what is already
+   present.
+5. **Seed the layout record, then dry-run the accept.** The layout
+   migration needs the pre-upgrade layout from step 1. It refuses without
+   it while student pairs are stored, and refuses a layout that does not
+   route every stored pair. The portal refuses to start while pairs are
+   stored and no layout is recorded, so this step cannot be skipped:
+
+   ```bash
+   docker compose -f <PORTAL_COMPOSE> run --rm -T vm-automation \
+     python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout from step 1>' \
+     && docker compose -f <PORTAL_COMPOSE> run --rm -T vm-automation python scripts/accept_vlan_layout.py
+   ```
+
+   The dry run lists every student network that moves, and exits non-zero
+   on a blocker (a live VM record, or a stored pair outside the new bands).
+   With the default layouts on both sides it lists internal networks only:
+   internal VLAN 200 moves from `10.200.0.0/24` to `10.100.1.0/24`, and
+   201-299 move from `outside every band` to their first network. **Any
+   entry network in the list means the new `VLAN_BANDS` is wrong: stop and
+   fix it.**
+6. **Accept the change.** The new layout differs from the recorded one, so
    the portal refuses to start until it is accepted. No VM is live
    (section 1):
 
    ```bash
-   docker compose -f <PORTAL_COMPOSE> run --rm vm-automation python scripts/accept_vlan_layout.py
+   docker compose -f <PORTAL_COMPOSE> run --rm -T vm-automation python scripts/accept_vlan_layout.py --apply
    ```
 
-   The dry run lists every student network that moves. With the default
-   layouts on both sides it lists internal networks only: internal VLAN 200
-   moves from `10.200.0.0/24` to `10.100.1.0/24`, and 201-299 move from
-   `outside every band` to their first network. **Any entry network in the
-   list means the new `VLAN_BANDS` is wrong: stop and fix it.** Then run the
-   same command with `--apply`.
-5. Recreate `vm-automation`.
+7. Start the new portal: `docker compose -f <PORTAL_COMPOSE> up -d`.
 
 Verify: `docker exec <PORTAL_APP_CONTAINER> python
 scripts/export_network_slots.py | jq -r .config.vlan_bands` prints the band
@@ -686,8 +727,10 @@ this order, skipping any item whose section never ran.
 
    Decide whether to restore the SSH filter by hand before the next attempt.
 5. **Portal.** If section 2 ran, redeploy the previous release. It reads the
-   layout as `JUMPBOX_VLAN_BANDS`, so rename `VLAN_BANDS` back in `.env` and
-   in the previous release's `scripts/site.env`, with the old value.
+   layout as `JUMPBOX_VLAN_BANDS` and ignores `VLAN_BANDS`, so in `.env` and
+   in the previous release's `scripts/site.env` delete `VLAN_BANDS` and
+   restore `JUMPBOX_VLAN_BANDS` to the pre-upgrade layout recorded in
+   section 2, step 1 (leave it out where it was unset).
    Recreate `vm-automation`, and check that the export
    (`.config.jumpbox_vlan_bands` in that release) prints the old band
    string. If item 3 re-renders the policy from the previous release, do it

@@ -436,14 +436,38 @@ def _migration_loops(text):
     return re.findall(r"^[ ]*for migration in (.*?); do$", text, re.MULTILINE | re.DOTALL)
 
 
-def test_both_production_migration_loops_run_the_backend_migration():
+# Catches the production loop going back to `exec` in the running (old)
+# container, where a new script is missing or imports modules the old release
+# lacks, or carrying on past a failed migration (for instance a `set -e`
+# subshell followed by `&&`, where bash ignores the `set -e`).
+@pytest.mark.parametrize("failing, ran", [
+    (None, 10),
+    ("scripts/migrate_add_session_version.py", 2),
+])
+def test_production_migration_loop_runs_from_the_new_image_and_stops_on_failure(
+        tmp_path, failing, ran):
     text = (ROOT / "docs" / "PRODUCTION_DEPLOYMENT.md").read_text()
     loops = _migration_loops(text)
-    assert len(loops) == 2
-    for loop in loops:
-        assert "migrate_add_vm_backend.py" in loop.split()
+    assert len(loops) == 1
+    for name in ("migrate_add_vm_backend.py", "migrate_add_protected_vlans.py",
+                 "migrate_koth_flag_submission_index.py", "migrate_add_staff_managed.py"):
+        assert name in loops[0].split(), name
     assert "`migrate_add_vm_backend.py`" in text
     assert "CLOUD_BACKENDS.md" in text
+    block = re.search(r"^```bash\n((?:(?!```).)*?for migration in.*?)^```$",
+                      text, re.MULTILINE | re.DOTALL).group(1)
+    assert "exec" not in block and "docker cp" not in block
+    # Each call records its arguments; the one naming `failing` fails.
+    shim = ('docker() { echo "$*" >> calls; '
+            f'[ "${{@: -1}}" != "{failing}" ]; }}\n')
+    # Bytes, so no newline translation reaches bash.
+    result = subprocess.run(["bash"], input=(shim + block).encode(), cwd=tmp_path,
+                            capture_output=True)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert len(calls) == ran, calls
+    assert all(call.startswith("compose run --rm -T vm-automation python scripts/")
+               for call in calls), calls
+    assert (b"migrations: ok" in result.stdout) == (failing is None)
 
 
 def test_changelog_upgrade_notes_name_the_migration_and_new_settings():
