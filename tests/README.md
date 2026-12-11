@@ -19,9 +19,12 @@ uv run python -m pytest tests/ --ignore=tests/integration --cov=app --cov-report
 ```
 
 `./run-tests.sh` does the same through `uv` and writes `htmlcov/index.html`.
-Without `uv`: `pip install -r requirements.txt` and `python -m pytest tests/
---ignore=tests/integration`. The development container also works:
-`docker compose exec vm-automation python -m pytest tests/ --ignore=tests/integration`.
+The full suite needs the locked dev environment (`uv sync --dev`): it uses
+`moto`, `pytest-xdist` and the `uv` command itself, which neither
+`requirements.txt` nor the development container provides. Without `uv`, or in
+the container (`docker compose exec vm-automation python -m pytest tests/...`),
+run single files that need none of them. Live contract tests (`tests/live/`)
+skip under `-n`; run them serially as `tests/live/README.md` describes.
 
 Some tests exercise shell scripts and read the repository's documentation, so
 they need `bash`, `git` and, for a few, POSIX file modes. One test in

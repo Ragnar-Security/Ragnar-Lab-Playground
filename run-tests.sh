@@ -13,14 +13,13 @@ if ! command -v uv > /dev/null 2>&1; then
 fi
 
 echo "Preparing uv environment..."
-uv venv -q
-uv pip install -q -r requirements.txt pytest
+uv sync -q --frozen --dev
 
 echo "Running pytest..."
-uv run --no-sync python -m pytest \
+uv run --frozen python -m pytest \
     tests/ \
     --ignore=tests/integration \
-    -v \
+    -n auto \
     --cov=app \
     --cov-report=term-missing \
     --cov-report=html
