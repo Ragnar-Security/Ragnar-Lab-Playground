@@ -3,7 +3,7 @@
 This guide explains how to access and manage virtual machines in a Lab Playground deployment.
 
 ## Table of Contents
-1. [Getting Started with Tailscale](#getting-started-with-tailscale)
+1. [Getting Started: the portal and your VPN](#getting-started-the-portal-and-your-vpn)
 2. [Accessing the Jumpbox via SSH](#accessing-the-jumpbox-via-ssh)
 3. [Using the Web Portal](#using-the-web-portal)
 4. [Creating and Managing VMs](#creating-and-managing-vms)
@@ -11,49 +11,33 @@ This guide explains how to access and manage virtual machines in a Lab Playgroun
 
 ---
 
-## Getting Started with Tailscale
+## Getting Started: the portal and your VPN
 
-Tailscale provides secure VPN access to the lab environment.
+Open the web portal first (see "Using the Web Portal" below for the account).
+Its dashboard shows how your site connects students to the labs, and that
+decides whether you need anything installed:
 
-### Step 1: Install Tailscale
+- **Tailscale/Headscale** (the common case): the dashboard shows a command
+  with your personal pre-auth key. Install Tailscale from
+  https://tailscale.com/download (Windows and macOS installers, or
+  `curl -fsSL https://tailscale.com/install.sh | sh` on Linux), then run the
+  command exactly as shown. It looks like
+  `sudo tailscale up --login-server=https://vpn.example.edu --auth-key=<your key> --accept-routes`;
+  the login server is your site's, and the flag is omitted when the site uses
+  Tailscale's own sign-in. Verify that Tailscale reports `Connected`.
+- **Your instructor's own VPN** (AWS Client VPN, a campus VPN, a site-to-site
+  link): the dashboard names it and links the instructions. Follow those; do
+  not install Tailscale.
+- **No VPN**: if you are already on a network your instructor says reaches the
+  labs, the dashboard shows no VPN section.
 
-**Windows:**
-1. Download from: https://tailscale.com/download/windows
-2. Run the installer
-3. Follow the installation prompts
+### Verify the connection
 
-**macOS:**
-1. Download from: https://tailscale.com/download/mac
-2. Open the DMG and drag to Applications
-3. Launch Tailscale from Applications
-
-**Linux:**
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-```
-
-### Step 2: Connect to the Lab Network
-
-Follow the VPN command shown by your portal or provided by your instructor.
-For a private Headscale deployment it may look like:
-
-```bash
-tailscale up --login-server=https://vpn.example.edu
-```
-
-The hostname is deployment-specific. When the portal does not show a
-`--login-server` flag, use Tailscale's normal sign-in flow instead. Open the
-registration URL from your instructor and verify that Tailscale reports
-`Connected`.
-
-### Step 3: Verify Connection
-
-Once connected, your computer can reach your lab networks directly. Labs on
-the course's own servers use `10.x.x.x` addresses, and the lab jumpbox routes
-that traffic for you. Labs your instructor runs in a cloud (AWS or Google
-Cloud) use other private addresses (by default `172.20.x.x` or `172.21.x.x`),
-routed by a cloud router instead. You connect to both the same way: use the
-address the portal shows.
+Once connected, your computer can reach your lab networks. Labs on the
+course's own servers use `10.x.x.x` addresses, and the lab jumpbox routes that
+traffic. Labs your instructor runs in a cloud (AWS or Google Cloud) use other
+private addresses (by default `172.20.x.x` or `172.21.x.x`). Use the address
+the portal shows for your lab.
 
 ---
 
@@ -116,21 +100,19 @@ The web portal allows you to create and manage VMs through a browser interface.
 
 ### Step 1: Access the Portal
 
-1. Make sure Tailscale is connected
-2. Open your web browser
-3. Navigate to: `http://<portal-ip-address>` (provided by instructor)
-   - Or use the portal's Tailscale hostname if available
+1. Open your web browser
+2. Navigate to the portal address your instructor gave you (a production portal uses `https://`). If your instructor says the portal is only reachable over the VPN, connect to it first
 
 ### Step 2: Create an Account
 
 **First-time users:**
 1. Click "Register" on the login page
 2. Fill in the registration form:
-   - **Username:** Your course login ID (must match SSH username)
-   - **Email:** Your university email
-   - **Password:** Choose a secure password (can be different from SSH)
+   - **Login ID:** Your Canvas login ID (the same ID as your jumpbox username, if you have one)
+   - **Nine Digit UID:** Your university ID, as in the course roster
+   - **Password:** Choose a secure password, at least 8 characters (it can differ from any SSH password)
 3. Click "Register"
-4. Wait for instructor approval (you'll receive confirmation)
+4. There is no approval step: if your login ID and UID match the roster, the account exists at once and you can log in. If registration says your login ID is not found or the UID does not match, ask your instructor to check the roster entry.
 
 ### Step 3: Log In
 
@@ -161,7 +143,11 @@ The **My Labs** tab shows all your active deployment groups:
 - **Time remaining** before automatic expiration
 - **Extend** and **Destroy** buttons for each group
 
-Only the entry-point VM's IP is shown. Internal VMs within a deployment group communicate with each other automatically.
+Use the entry-point address to connect. Internal VMs within a deployment group communicate with each other automatically; the dashboard can also list their addresses.
+
+### Group labs
+
+If your instructor put you in a student group, the group labs your instructor has made available to you appear in the dropdown: one deployment is shared by the whole group, any member can extend or destroy it, and a group runs one at a time. Students who are in no group do not see group labs.
 
 ### Extending Lab Lifetime
 
@@ -202,8 +188,9 @@ ssh ubuntu@<entry-point-ip>
 
 ### Connecting with Remote Desktop
 
-When a deployment group provides a Windows VM, use the `.rdp` link in the
-Connect column and the credentials in that lab's description. Save work
+When a lab's template is set up for Remote Desktop and the VM has an address, the
+Connect column offers an `.rdp` link; use it with the credentials in that lab's
+description. Otherwise connect with the address in My Labs, as for any other VM. Save work
 outside the VM before it expires; destroying or expiring the lab deletes its
 local data.
 
@@ -232,11 +219,11 @@ local data.
 - Delete unused labs to free up resources for yourself and others
 
 ### Network Access
-- VMs are isolated on your personal VLAN (in a cloud lab, your personal private subnet)
-- Only you can access your VMs (plus instructor for support)
+- VMs are placed on your personal VLAN (in a cloud lab, your personal private subnet). On a site that uses the per-student Headscale policy, other students' VPN devices are not granted a route to it; sites that use another VPN or no VPN rely on that network's own rules, so ask your instructor what protects your lab
+- Instructors can reach your VMs for support
 - VMs in the same deployment group can communicate with each other
-- Entry point VMs on the course's own servers may have external access (depending on template)
-- Cloud-hosted labs have no internet access at all: everything the lab needs is already installed, and nothing can be downloaded inside it
+- On a correctly configured site labs have no internet access: the course's own lab router only forwards lab traffic back to the VPN, and cloud-hosted labs have no route out. Everything the lab needs is already installed, and nothing can be downloaded inside it
+- In a group lab (see below) your teammates share the lab's networks; on a Proxmox site that uses the Headscale policy, a King of the Hill game's or group's internal network is reachable only from a machine you already hold on its entry network (not enforced on every site)
 
 ### Best Practices
 1. **Monitor expiration times:** Check the My Labs tab regularly so you don't lose work to automatic deletion
@@ -254,9 +241,9 @@ local data.
 **Problem:** Tailscale won't connect or shows "No coordinator"
 
 **Solution:**
-1. Use the login server shown by the portal or provided by your instructor.
-2. If no `--login-server` flag is shown, use Tailscale's normal sign-in flow.
-3. Check that your registration URL is valid and contact the instructor for a replacement if it expired.
+1. Copy the command from the portal's dashboard exactly, including `--login-server` when it is shown.
+2. The pre-auth key in it can be revoked or replaced by your instructor (for example at a term changeover); reload the dashboard for the current one.
+3. If the dashboard shows another VPN or none, Tailscale is not what your site uses; follow the instructions it gives.
 
 ### Can't SSH to Jumpbox
 
@@ -269,14 +256,14 @@ local data.
 4. Try using the provided VPN address instead of the hostname.
 5. Check for typos in username
 
-### Password Changed But Can't Login
+### Forgot Your Portal Password
 
-**Problem:** You changed your password but it's not working
+**Problem:** You cannot log in to the web portal
 
 **Solution:**
 1. Make sure Caps Lock is off
-2. Try typing password in a text editor first to verify it
-3. Contact instructor to reset password
+2. Ask your instructor for a one-time reset link; it works once, expires (60 minutes by default) and signs you out everywhere when used. Some sites also allow a self-service reset with your login ID and UID on the login page
+3. A reset link replaces the password only; it does not change a jumpbox password
 
 ### Can't Access Web Portal
 
@@ -284,8 +271,8 @@ local data.
 
 **Solution:**
 1. Verify Tailscale is connected
-2. Make sure you're using HTTP (not HTTPS) unless instructed otherwise
-3. Try using the IP address instead of hostname
+2. Use exactly the address your instructor gave you, with its `http://` or `https://`
+3. Try the IP address instead of the hostname, if you were given one
 4. Clear browser cache and cookies
 5. Try a different browser
 
@@ -305,7 +292,7 @@ local data.
 
 **Solution:**
 1. Verify the lab is listed in the My Labs tab with a valid IP
-2. Make sure you are SSH'd into the jumpbox first
+2. Make sure Tailscale (or your instructor's VPN) is connected; you only need the jumpbox if you were given an account on it
 3. Use the IP address shown in the My Labs tab
 4. Some VMs take 1-2 minutes after creation to accept SSH connections
 5. Verify you are using the correct default credentials for that lab
@@ -356,9 +343,9 @@ If you still need help:
 
 ### Tailscale Login Server
 
-Use the portal's VPN instructions. A private deployment may use a URL such
-as `https://vpn.example.edu`; omit `--login-server` when no custom server is
-shown.
+Use the command in the portal's dashboard. A private deployment may use a URL
+such as `https://vpn.example.edu`; the flag is omitted when no custom server is
+configured.
 
 ### SSH to Jumpbox
 ```bash
@@ -372,9 +359,8 @@ when prompted.
 
 ### Web Portal
 ```
-http://<portal-address>
+<portal-address>   (provided by your instructor, https:// on a production portal)
 ```
-(Provided by instructor)
 
 ### VM Connection (from jumpbox)
 ```bash
@@ -398,8 +384,6 @@ Violations of security policies may result in:
 - Reporting to university administration
 
 ---
-
-**Last Updated:** April 2026
 
 **Questions?** Contact your course instructor.
 

@@ -48,10 +48,9 @@ Run these on the machine that will host it (it needs Docker with Compose v2 and 
 Proxmox API). Steps 1-4 use no real credentials; the real host and token appear only in steps 5-7.
 
 1. **A separate checkout of the release production runs**, so you test what students get. The two
-   example files this guide uses live on `main`, and a release tag cut before this guide merged
-   does not contain them (v1.0.0 does not), so read them out of `origin/main`. Once the guide has
-   merged, `main` is where they exist; before that, fetch the guide's branch
-   (`origin/docs/local-test-instance`) instead.
+   example files this guide uses exist in every tag from v1.1.0 on but not in v1.0.0, so the
+   commands below read them out of `origin/main`, which always has them. If production runs
+   v1.0.0, read them from `origin/main` as shown; the files are the same ones.
 
    ```bash
    git clone --branch vX.Y.Z https://github.com/Ragnar-Security/Ragnar-Lab-Playground.git lp-local
@@ -118,7 +117,19 @@ Proxmox API). Steps 1-4 use no real credentials; the real host and token appear 
    FIXED_NODE=<node>
    SMTP_SERVER=
    ALERT_WEBHOOK_URL=
+   VLAN_BANDS="entry:<test-vlan>-<test-vlan>:<test-vlan>:0 internal:<unused-vlan>-<unused-vlan>:<unused-vlan>:1 group-entry:<g1>-<g1>:<g1>:2 group-internal:<g2>-<g2>:<g2>:3"
    ```
+
+   `VLAN_BANDS` is required from the release that introduced it (README, "Environment"): the
+   portal refuses to start while a stored student pair lies outside the `entry` and `internal`
+   bands, so after step 8 gives the test login its pair, every restart would fail with the default
+   bands. Make the two bands exactly the pair you cleared in step 2. `<g1>` and `<g2>` are any two
+   other tags that production does not use (the portal requires all four bands, with no shared tag
+   or subnet). The offsets here only make each subnet valid and distinct (`10.0.0.0/24`,
+   `10.0.1.0/24`, `10.0.2.0/24`, `10.0.3.0/24`): this instance routes nothing. Use these bands
+   from the very first start; the portal records the layout when it first starts with no student
+   pair stored, and a later change needs `scripts/accept_vlan_layout.py`. Only an instance built
+   from a release older than `VLAN_BANDS` can leave the line out.
 
    Start it and prove the reaper is off, two ways. The container must hold the literal value, and the
    expiry loop's first pass (about 60 seconds after start) must log the disabled line:
@@ -195,12 +206,13 @@ Proxmox API). Steps 1-4 use no real credentials; the real host and token appear 
      SELECT 'users', login_id, entry_vlan_tag, internal_vlan_tag FROM users WHERE login_id='zz-playground-test';"
    ```
 
-   The final `SELECT` must show the pair on both rows. Production is untouched: this is the local
+   The final `SELECT` must show the pair on both rows. (The seeded test login has no pair until this
+   step: `init_db.py` creates it with NULL tags.) Production is untouched: this is the local
    database only.
 
 9. **Open it.** It listens on `127.0.0.1:5001` on its host. From another machine use a tunnel:
    `ssh -L 5001:127.0.0.1:5001 <host>`, then browse to http://localhost:5001 and log in as
-   `zz-playground-test` (or `localadmin`). Note the VMID and name of every VM you deploy; Teardown
+   `zz-playground-test` and deploy as that account: it is the one with the VLAN pair from step 8, and `/create` refuses an account without one (`localadmin` has none; use it only to inspect and clean up). Note the VMID and name of every VM you deploy; Teardown
    checks the cluster for them.
 
 ## Day-to-day

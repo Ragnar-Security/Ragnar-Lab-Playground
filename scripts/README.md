@@ -9,7 +9,7 @@ Utility scripts for database management, deployment, and system administration.
   python scripts/init_db.py
   ```
 
-- **migrate_db.py** - Run database migrations
+- **migrate_db.py** - Oldest schema changes; every later change has its own idempotent `migrate_<topic>.py` (see `docs/PRODUCTION_DEPLOYMENT.md`, step 3 of "Redeploy an Existing Production Host")
   ```bash
   python scripts/migrate_db.py
   ```
@@ -53,6 +53,17 @@ Utility scripts for database management, deployment, and system administration.
 - **Image builder** - moved to its own public repo,
   [`Ragnar-Security/lab-image-builder`](https://github.com/Ragnar-Security/lab-image-builder),
   which keeps a copy of `sync_template.sh` for its Proxmox backend
+
+## VLAN layout, Headscale and jumpbox tools
+
+- **accept_vlan_layout.py** - Record a changed `VLAN_BANDS` (dry run by default; `docs/INTERNAL_VLAN_ROLLOUT.md`, section 2)
+- **audit_vlan_pairs.py** - Check exported VLAN pairs: `export_network_slots.py | audit_vlan_pairs.py -` must print `ok`
+- **migrate_add_vlan_layout_record.py**, **migrate_add_protected_vlans.py** - Tables for the recorded layout and the protected VLANs
+- **apply_headscale_policy.sh**, **headscale_policy.py**, **record_protected_vlans.py** - Render and apply the per-student policy, then record the protected VLANs
+- **term_changeover.sh**, **headscale_term_changeover.sh** - Roster changeover (`docs/TERM_CHANGEOVER.md`)
+- **jumpbox_provision.sh**, **jumpbox_configure.sh**, **jumpbox_netgen.py**, **jumpbox_accounts.sh** - The lab router (`docs/JUMPBOX.md`)
+- **preflight_env.py** - Check `.env` against the production rules
+- **sync_template.sh** - Replicate a Proxmox template to another node
 
 ## Usage
 
