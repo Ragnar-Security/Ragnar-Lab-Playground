@@ -10,7 +10,9 @@ on:
       - 'LICENSE'
   # No paths-ignore here: "Unit Tests" and "Integration Tests" are required
   # status checks on main, and a skipped workflow never reports, which would
-  # leave docs-only pull requests blocked forever.
+  # leave docs-only pull requests blocked forever. The `changes` job below
+  # trims a docs-only pull request instead: a job skipped by its `if` still
+  # reports, as success.
   pull_request:
     branches: [main]
   # The release workflow runs this suite on the tagged commit before it
@@ -23,9 +25,43 @@ permissions:
   contents: read
 
 jobs:
+  # Docs-only means every changed file matches the push trigger's
+  # paths-ignore: a Markdown file, docs/, .gitignore or LICENSE. Only a pull
+  # request can be docs-only; a release run (workflow_call) always runs all.
+  changes:
+    name: Changed files
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify the change
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docs_only=false
+          if [ "$EVENT" = pull_request ]; then
+            files="$(git diff --name-only "$BASE...$HEAD")"
+            if [ -n "$files" ] && ! printf '%s\n' "$files" \
+                | grep -v -E '(\.md$|^docs/|^\.gitignore$|^LICENSE$)' > /dev/null; then
+              docs_only=true
+            fi
+            printf '%s\n' "$files"
+          fi
+          echo "docs_only=$docs_only"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest
+    needs: changes
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -57,13 +93,23 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --frozen --dev
 
+      # A docs-only change still runs the tests that read documentation
+      # (Markdown files, docs/, the README or the CHANGELOG), so a doc edit
+      # cannot break a docs-versus-code check unnoticed.
       - name: Run unit tests
         env:
           FLASK_ENV: testing
           PROXMOX_HOST: fake-host
           PROXMOX_PASSWORD: fake-password
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
         run: |
-          uv run --frozen python -m pytest tests/ --ignore=tests/integration -q --tb=short
+          if [ "$DOCS_ONLY" = true ]; then
+            mapfile -t targets < <(grep -l -e '\.md' -e 'docs/' -e 'README' -e 'CHANGELOG' tests/test_*.py)
+            echo "Docs-only change: running ${targets[*]}"
+          else
+            targets=(tests/ --ignore=tests/integration)
+          fi
+          uv run --frozen python -m pytest "${targets[@]}" -q --tb=short -n auto
 
   integration-tests:
     name: Integration Tests
@@ -71,6 +117,9 @@ jobs:
     # No `needs: unit-tests`: the two suites share nothing and run on separate
     # runners, so they run in parallel. Every gate (the required checks, the
     # Docker Hub job, release.yml's call of this workflow) waits for both.
+    # A docs-only pull request skips it: these flows read no documentation.
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
