@@ -258,6 +258,53 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         self.assertIsNone(db.session.get(KothBox, box_id),
                           "KothBox for ended KOTH game must be wiped")
 
+    def _ended_game_with_vm(self, destroyed):
+        from app.models import VMRecord, KothBox
+        from datetime import datetime, timedelta
+        game = KothGame(name='old', deployment_group_name='x',
+                        entry_vlan_tag=600, internal_vlan_tag=601,
+                        status='ended', is_active=False)
+        db.session.add(game); db.session.flush()
+        vm = VMRecord(
+            vmid=9998, vm_name='koth-old-box1', vm_type='qemu', node='pve',
+            template_name='x/box1', student_name='admin',
+            memory=2048, cores=2, storage=20,
+            koth_game_id=game.id, destroyed=destroyed,
+            destroyed_at=datetime.now() if destroyed else None,
+            expires_at=datetime.now() + timedelta(days=1),
+        )
+        db.session.add(vm); db.session.flush()
+        box = KothBox(game_id=game.id, vm_record_id=vm.id, name='box1',
+                      ips=['10.0.0.5'], services=[])
+        db.session.add(box); db.session.commit()
+        return game.id, vm.id, box.id
+
+    # Catches DELETE on an ended game returning 500 on MySQL: its destroyed
+    # VMRecord rows (and their KothBox rows) still reference the game, and
+    # neither FK has an ON DELETE action. Game history is not kept, as when
+    # a new game wipes the ended ones.
+    def test_delete_ended_game_removes_its_destroyed_vmrecords(self):
+        from app.models import VMRecord, KothBox
+        self._login(self.admin)
+        game_id, vm_id, box_id = self._ended_game_with_vm(destroyed=True)
+        r = self.client.delete(f'/koth/api/games/{game_id}')
+        self.assertEqual(r.status_code, 200, r.data)
+        db.session.expire_all()
+        self.assertIsNone(db.session.get(KothGame, game_id))
+        self.assertIsNone(db.session.get(VMRecord, vm_id))
+        self.assertIsNone(db.session.get(KothBox, box_id))
+
+    def test_delete_game_with_live_vms_is_a_conflict(self):
+        from app.models import VMRecord
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=False)
+        r = self.client.delete(f'/koth/api/games/{game_id}')
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertIn('cleanup-vms', r.get_json()['error'])
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(KothGame, game_id))
+        self.assertIsNotNone(db.session.get(VMRecord, vm_id))
+
     def test_refresh_box_ips_populates_from_guest_agent(self):
         # Regression: KothBox.ips starts empty (VMRecord.ip_address is None
         # at clone time, before the VM has booted/got DHCP). Without an

@@ -161,7 +161,15 @@ def _refresh_box_ips(game_id: int) -> int:
 
 
 def _wipe_ended_games() -> int:
-    """Hard-delete every `status='ended'` KothGame and ALL of its child rows.
+    """Hard-delete every `status='ended'` KothGame and ALL of its child rows
+    (`_delete_games`). Returns the number of games deleted."""
+    ended_ids = [g.id for g in KothGame.query.filter_by(status='ended').all()]
+    _delete_games(ended_ids)
+    return len(ended_ids)
+
+
+def _delete_games(game_ids) -> None:
+    """Hard-delete these KothGames and ALL of their child rows, then commit.
 
     Per project policy, KOTH game history is not preserved across games —
     the admin only ever sees the current game's scoreboard. So everything
@@ -177,13 +185,11 @@ def _wipe_ended_games() -> int:
 
     So we delete bottom-up: leaf rows first, then KothBox, then VMRecord,
     then the rest, finally KothGame.
-
-    Returns the number of games deleted.
     """
     from ..models import KothScoreSnapshot
-    ended_ids = [g.id for g in KothGame.query.filter_by(status='ended').all()]
+    ended_ids = list(game_ids)
     if not ended_ids:
-        return 0
+        return
     # 1. Leaf rows (depend on flags/teams/boxes via various ON DELETE actions
     # — safe to delete first regardless of those actions).
     KothScoreSnapshot.query.filter(KothScoreSnapshot.game_id.in_(ended_ids)).delete(synchronize_session=False)
@@ -201,7 +207,6 @@ def _wipe_ended_games() -> int:
     # 5. Finally the parent game rows.
     KothGame.query.filter(KothGame.id.in_(ended_ids)).delete(synchronize_session=False)
     db.session.commit()
-    return len(ended_ids)
 
 
 def _compute_ends_at(game) -> Optional[datetime]:
@@ -536,11 +541,12 @@ def delete_game(game_id):
     live = (VMRecord.query.filter_by(koth_game_id=game.id, destroyed=False).count())
     if live:
         return jsonify({
-            'error': (f'{live} KOTH VMs still alive; POST /koth/api/games/'
-                      f'{game.id}/cleanup-vms first')
-        }), 400
-    db.session.delete(game)
-    db.session.commit()
+            'error': (f'{live} KOTH VM(s) of this game are still live; POST '
+                      f'/koth/api/games/{game.id}/cleanup-vms first')
+        }), 409
+    # Its destroyed VMRecords go too: KOTH history is not kept (as when a new
+    # game wipes the ended ones), and their koth_game_id FK has no ON DELETE.
+    _delete_games([game.id])
     return jsonify({'ok': True})
 
 

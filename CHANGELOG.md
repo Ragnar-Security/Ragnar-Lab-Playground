@@ -46,6 +46,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   KOTH probe saw closed services until Headscale was restarted. The check now
   also covers the nodes holding a `JUMPBOX_TAILNET_STAFF_IPS` address and
   restarts Headscale once when one is missing, as it does for roster devices.
+- `DELETE /koth/api/games/<id>` on an ended game failed with HTTP 500 on
+  MySQL: the game's destroyed VM records still referenced it. Deleting a game
+  now removes those records with it, as creating a new game already does for
+  ended games (KOTH history is not kept). A game whose VMs are still live is
+  refused with 409, naming `/koth/api/games/<id>/cleanup-vms`.
 
 ## [2.0.0-rc.1] - 2026-12-11
 
