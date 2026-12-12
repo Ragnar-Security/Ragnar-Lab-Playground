@@ -6,9 +6,11 @@ name: Release
 # anywhere. docs/RELEASING.md is the maintainer checklist.
 #
 # Only a tag push publishes. v* tags are restricted to the release
-# maintainers by a ruleset, and every job that can write (image push,
-# attestations, the release) also waits for approval of the `release`
-# environment, which only v* tags may use. A vX.Y.Z-rc.N tag publishes a
+# maintainers by a ruleset. The jobs that push the image and sign the
+# attestations wait for approval of the `release` environment, which only
+# v* tags may use; one approval covers both. The GitHub Release job runs
+# only after both have succeeded, so that approval covers it too, and it
+# holds no secret beyond the workflow token. A vX.Y.Z-rc.N tag publishes a
 # prerelease. workflow_dispatch is always a dry run: every job it starts
 # holds contents: read only.
 
@@ -292,7 +294,9 @@ jobs:
     name: GitHub Release
     needs: [verify, publish-image, attest-bundle]
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    environment: release
+    # No environment: this job runs only after the approved publish-image and
+    # attest-bundle jobs succeed, so asking again would be a second click for
+    # the same release.
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

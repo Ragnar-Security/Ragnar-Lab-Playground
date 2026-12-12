@@ -25,10 +25,11 @@ Three controls stand between a commit and a published release:
 - **Tag pushes only.** Only a pushed `v*` tag publishes. Running the workflow
   by hand (Actions > Release > Run workflow) is always a dry run: every job
   it starts holds `contents: read` only, and the publishing jobs are skipped.
-- **The `release` environment.** Every job that can write (the image push,
-  both attestations, the GitHub Release) uses the `release` environment.
-  Only `v*` tags may deploy to it, and a member of
-  `lab-playground-maintainers` must approve each run.
+- **The `release` environment.** The jobs that push the image and sign the
+  attestations use the `release` environment. Only `v*` tags may deploy to
+  it, and a member of `lab-playground-maintainers` must approve each run.
+  The GitHub Release job runs only after both have succeeded, so the one
+  approval covers it; it holds only the workflow token's `contents: write`.
 
 **Residual risk.** Anyone with write access to the repository can still push
 a branch whose workflow asks for `packages: write` on `GITHUB_TOKEN` and
@@ -97,10 +98,10 @@ setting bumps the minor version; fixes bump the patch version.
    section without upgrade notes, and a commit that is not on `origin/main`.
    `test` reruns the whole CI workflow on the tag. Then the run stops at the
    `release` environment: open the run page, choose **Review deployments**,
-   tick `release` and approve. `Publish image` and `Attest bundle` wait
-   together; `GitHub Release` asks again once both have finished. Reject
-   instead if anything in the run looks wrong; nothing has been published
-   before the first approval.
+   tick `release` and approve. That one approval publishes the image, signs
+   both attestations and creates the GitHub Release. Reject instead if
+   anything in the run looks wrong; nothing is published before the
+   approval.
 
    Publishing runs queue behind each other, one at a time, so two tags
    pushed close together publish in order and never move the aliases at
@@ -152,4 +153,5 @@ Never move or reuse a published tag: operators and attestations refer to
 it. If the workflow failed or was rejected before anything was published,
 fix the cause on `main` and release the next patch version. If only the
 `GitHub Release` job failed (the image is already published), rerun the
-failed jobs from the workflow run page; the rerun asks for approval again.
+failed jobs from the workflow run page; it does not ask for approval again,
+because the image it announces was already approved and published.
