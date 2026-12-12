@@ -12,12 +12,15 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0-rc.3] - 2026-12-12
+
 ### Changed
 
 - Publishing a release takes one approval instead of two. The GitHub Release
   job no longer waits for the `release` environment itself: it runs only
   after the approved image and attestation jobs succeed, with nothing but
   the workflow token's `contents: write`.
+
 ### Fixed
 
 - `docs/INTERNAL_VLAN_ROLLOUT.md` listed `scripts/apply_headscale_policy.sh
@@ -96,6 +99,23 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - `scripts/README.md` gave the VLAN pair audit with bare script names, which
   do not run from the repository root; it now gives the full command the
   runbooks use.
+
+### Upgrade notes
+
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes below, as corrected
+  by 2.0.0-rc.2 and this release: run `scripts/apply_headscale_policy.sh
+  --preflight` after the portal upgrade, not before it.
+- **From 2.0.0-rc.1 or 2.0.0-rc.2:** no schema migration and no new
+  setting. Pull the new image and restart the portal.
+- **Term changeover:** run `scripts/term_changeover.sh` on a Linux
+  filesystem, from a git checkout of this release tag
+  (`docs/TERM_CHANGEOVER.md`). It now refuses to start under Git Bash,
+  MSYS or Cygwin, or with its data, backup or temporary directory on a
+  Windows-backed filesystem, because owner-only file modes are not enforced
+  there. Roster and key files from earlier runs may be world-readable:
+  `chmod 600` the local `data/students_merged.csv` and any
+  `students_with_keys.csv` on the Headscale host; the next changeover also
+  replaces them owner-only.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
