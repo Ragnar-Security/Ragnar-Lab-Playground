@@ -14,7 +14,12 @@
 # Always handled:
 #   - an LVM root that does not fill its volume group is grown into it
 #   - netplan: management NIC on DHCP, one vlan<N> gateway per lab VLAN
-#   - dnsmasq: DHCP and DNS forwarding on the lab VLANs only
+#   - dnsmasq: DHCP and DNS forwarding on the lab VLANs only. With
+#     LAB_FIXED_HOSTS, also the lab-hosts file (fixed lab addresses and lab
+#     DNS); an apply retires leases that block a fixed address and prints the
+#     lab network fingerprint the portal's activation needs. The complete
+#     dnsmasq configuration is tested before anything is installed, and a
+#     dnsmasq that does not come back restores the previous files and leases.
 #   - sysctl: loose reverse-path filtering (forwarding is the lab egress unit's)
 #   - lab egress: an nftables table (its own unit) that lets traffic routed
 #     from a lab VLAN leave only to tailscale0 or another VLAN, and drops
@@ -68,7 +73,8 @@ load_site_env "$SITE_ENV_FILE" HEADSCALE_URL JUMPBOX_ADMIN_USER JUMPBOX_MGMT_IF 
     JUMPBOX_NETPLAN_FILE JUMPBOX_DNSMASQ_FILE JUMPBOX_NETPLAN_TRY_TIMEOUT \
     JUMPBOX_TS_TAG JUMPBOX_TS_HOSTNAME JUMPBOX_TS_KEY_DIR \
     JUMPBOX_SSH_STAFF_IPS JUMPBOX_TAILNET_PROTECTION_FILE \
-    JUMPBOX_MONITORING_MIN_GB JUMPBOX_RITA_VERSION JUMPBOX_RITA_DATABASE
+    JUMPBOX_MONITORING_MIN_GB JUMPBOX_RITA_VERSION JUMPBOX_RITA_DATABASE \
+    LAB_FIXED_HOSTS
 
 # The key must not reach any child process's environment or argv.
 TS_KEY="${JUMPBOX_TS_AUTHKEY:-}"
@@ -79,6 +85,8 @@ R="${JUMPBOX_SYSROOT:-}"
 NETPLAN_FILE="${JUMPBOX_NETPLAN_FILE:-/etc/netplan/60-jumpbox-vlans.yaml}"
 DNSMASQ_FILE="${JUMPBOX_DNSMASQ_FILE:-/etc/dnsmasq.d/jumpbox.conf}"
 DNSMASQ_LIMITS_FILE=/etc/systemd/system/dnsmasq.service.d/60-jumpbox-limits.conf
+LAB_HOSTS_FILE=/etc/dnsmasq.d/jumpbox-lab-hosts.conf
+DNSMASQ_LEASES=/var/lib/misc/dnsmasq.leases
 SYSCTL_FILE=/etc/sysctl.d/90-jumpbox-router.conf
 SSHD_DROPIN=/etc/ssh/sshd_config.d/10-jumpbox-keys-only.conf
 SSH_NFT_FILE=/etc/nftables.d/jumpbox-ssh.nft
@@ -186,6 +194,124 @@ stage() {
     python3 "$NETGEN" diff --label "$target" "$live" "$staged"
 }
 changed() { case " $CHANGED " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# The lab-hosts file is thousands of lines, so its plan is a summary, and the
+# leases it would retire, instead of a diff. Without LAB_FIXED_HOSTS the file
+# is removed, leaving jumpbox.conf as the whole configuration.
+stage_lab_hosts() {
+    local live="$R$LAB_HOSTS_FILE" lines sum
+    if [ -z "${LAB_FIXED_HOSTS:-}" ]; then
+        if [ -e "$live" ]; then
+            CHANGED="$CHANGED $LAB_HOSTS_FILE"
+            say "removes:   $LAB_HOSTS_FILE (LAB_FIXED_HOSTS is unset)"
+        fi
+        return 0
+    fi
+    lines="$(wc -l < "$TMP/dnsmasq-lab-hosts" | tr -d ' ')"
+    sum="$(sha256sum "$TMP/dnsmasq-lab-hosts" | awk '{print $1}')"
+    if [ -f "$live" ] && cmp -s "$live" "$TMP/dnsmasq-lab-hosts" && [ -n "$(find "$live" -prune -perm 644)" ]; then
+        say "unchanged: $LAB_HOSTS_FILE (lines=$lines sha256=$sum)"
+    else
+        CHANGED="$CHANGED $LAB_HOSTS_FILE"
+        say "changes:   $LAB_HOSTS_FILE (mode 644) lines=$lines sha256=$sum"
+    fi
+    python3 "$NETGEN" lab-leases --bands "${VLAN_BANDS:-}" --fixed-hosts "$LAB_FIXED_HOSTS" \
+        --dhcp-start "${JUMPBOX_DHCP_START:-50}" "$R$DNSMASQ_LEASES" > "$TMP/retire"
+    if [ -s "$TMP/retire" ]; then
+        CHANGED="$CHANGED $DNSMASQ_LEASES"
+        while read -r address mac host; do
+            say "retires:   lease $address $mac $host (not a MAC of that fixed address)"
+        done < "$TMP/retire"
+    fi
+}
+
+# Test the whole configuration dnsmasq will load after this run: a copy of
+# /etc/dnsmasq.d holding every new file, read through a temporary main file.
+test_dnsmasq_candidate() {
+    local dir="$TMP/candidate/dnsmasq.d" main="$TMP/candidate/dnsmasq.conf" f
+    rm -rf "$TMP/candidate"
+    mkdir -p "$dir"
+    for f in "$R"/etc/dnsmasq.d/*; do
+        [ -f "$f" ] && cp -p "$f" "$dir/"
+    done
+    : > "$main"
+    case "$DNSMASQ_FILE" in
+        /etc/dnsmasq.d/*) cp "$TMP/dnsmasq" "$dir/$(basename "$DNSMASQ_FILE")" ;;
+        *) printf 'conf-file=%s\n' "$TMP/dnsmasq" >> "$main" ;;
+    esac
+    if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+        cp "$TMP/dnsmasq-lab-hosts" "$dir/$(basename "$LAB_HOSTS_FILE")"
+    else
+        rm -f "$dir/$(basename "$LAB_HOSTS_FILE")"
+    fi
+    printf 'conf-dir=%s,.dpkg-dist,.dpkg-old,.dpkg-new\n' "$dir" >> "$main"
+    dnsmasq --test --conf-file="$main"
+}
+
+# save_previous <target>: keep the live file (or its absence) for restore_previous.
+save_previous() {
+    local keep="$TMP/previous$1"
+    rm -f "$keep" "$keep.absent"
+    mkdir -p "$(dirname "$keep")"
+    if [ -f "$R$1" ]; then cp -p "$R$1" "$keep"; else : > "$keep.absent"; fi
+}
+restore_previous() {
+    local keep="$TMP/previous$1"
+    if [ -f "$keep" ]; then
+        cp -p "$keep" "$R$1"
+    elif [ -f "$keep.absent" ]; then
+        rm -f "$R$1"
+    fi
+}
+
+dnsmasq_changed() {
+    changed "$DNSMASQ_FILE" || changed "$LAB_HOSTS_FILE" || changed "$DNSMASQ_LEASES" \
+        || changed "$DNSMASQ_LIMITS_FILE" || changed "$NETPLAN_FILE"
+}
+
+dnsmasq_active() {
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        systemctl is-active --quiet dnsmasq && return 0
+        sleep 1
+    done
+    return 1
+}
+
+# Restart dnsmasq on the new files and require it to come back. With
+# LAB_FIXED_HOSTS it is stopped while the leases that block a fixed address
+# are removed. If it does not come back, the previous files and lease file
+# are restored and dnsmasq is restarted on them.
+restart_dnsmasq() {
+    run systemctl enable dnsmasq
+    if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+        run systemctl stop dnsmasq || true
+        save_previous "$DNSMASQ_LEASES"
+        if [ -f "$R$DNSMASQ_LEASES" ]; then
+            python3 "$NETGEN" lab-leases --retire --bands "${VLAN_BANDS:-}" \
+                --fixed-hosts "$LAB_FIXED_HOSTS" --dhcp-start "${JUMPBOX_DHCP_START:-50}" \
+                "$R$DNSMASQ_LEASES" > "$TMP/leases.kept"
+            # cat keeps the lease file's owner and mode.
+            cat "$TMP/leases.kept" > "$R$DNSMASQ_LEASES"
+        fi
+        run systemctl start dnsmasq || true
+    else
+        run systemctl restart dnsmasq || true
+    fi
+    if dnsmasq_active; then
+        return 0
+    fi
+    say "dnsmasq did not come back; restoring the previous configuration and leases"
+    run systemctl stop dnsmasq || true
+    restore_previous "$DNSMASQ_FILE"
+    restore_previous "$LAB_HOSTS_FILE"
+    restore_previous "$DNSMASQ_LEASES"
+    run systemctl restart dnsmasq || true
+    if dnsmasq_active; then
+        die "dnsmasq failed on the new configuration; the previous files and leases are restored and dnsmasq is running on them (journalctl -u dnsmasq)"
+    fi
+    die "dnsmasq failed on the new configuration and is still down after restoring the previous files and leases (journalctl -u dnsmasq)"
+}
 # install_file <target> <mode> <staged-file>: atomic replace.
 install_file() {
     local live="$R$1"
@@ -255,6 +381,12 @@ render_network() {
         --reservations "${JUMPBOX_DHCP_RESERVATIONS:-}" \
         --dhcp-start "${JUMPBOX_DHCP_START:-50}" --dhcp-end "${JUMPBOX_DHCP_END:-254}" \
         --lease "${JUMPBOX_DHCP_LEASE:-12h}" > "$TMP/dnsmasq"
+    if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+        python3 "$NETGEN" dnsmasq-lab-hosts "${bands[@]}" --fixed-hosts "$LAB_FIXED_HOSTS" \
+            --dhcp-start "${JUMPBOX_DHCP_START:-50}" \
+            --reservations "${JUMPBOX_DHCP_RESERVATIONS:-}" > "$TMP/dnsmasq-lab-hosts" \
+            || die "LAB_FIXED_HOSTS cannot be served (above); it must sit below the DHCP pool, and no JUMPBOX_DHCP_RESERVATIONS entry may take a fixed address or a lab MAC"
+    fi
     python3 "$NETGEN" sysctl > "$TMP/sysctl"
     python3 "$NETGEN" dnsmasq-limits > "$TMP/dnsmasq-limits"
 }
@@ -273,7 +405,7 @@ check_foreign_config() {
         fi
     done
     for f in "$R"/etc/dnsmasq.conf "$R"/etc/dnsmasq.d/*; do
-        [ -f "$f" ] && [ "$f" != "$R$DNSMASQ_FILE" ] || continue
+        [ -f "$f" ] && [ "$f" != "$R$DNSMASQ_FILE" ] && [ "$f" != "$R$LAB_HOSTS_FILE" ] || continue
         if grep -qE '^[[:space:]]*(dhcp-range|dhcp-host|interface|listen-address|bind-interfaces|except-interface)([[:space:]]*=|[[:space:]]*$)' "$f"; then
             block "${f#"$R"} already configures dnsmasq DHCP or listening. Move it aside (keep a copy), or set JUMPBOX_DNSMASQ_FILE=${f#"$R"} so this script owns it."
         fi
@@ -652,6 +784,7 @@ check_foreign_config
 plan_lab_egress
 stage "$SYSCTL_FILE" 644 "$TMP/sysctl"
 stage "$DNSMASQ_FILE" 644 "$TMP/dnsmasq"
+stage_lab_hosts
 stage "$DNSMASQ_LIMITS_FILE" 644 "$TMP/dnsmasq-limits"
 stage "$NETPLAN_FILE" 600 "$TMP/netplan"
 if changed "$NETPLAN_FILE" && [ "$NO_TRY" -eq 0 ] && [ "$APPLY" -eq 1 ] && [ ! -t 0 ]; then
@@ -675,8 +808,14 @@ if [ "$APPLY" -ne 1 ]; then
         if [ "$NO_TRY" -eq 1 ]; then run netplan apply; else run netplan try --timeout "$TRY_TIMEOUT"; fi
     fi
     changed "$DNSMASQ_LIMITS_FILE" && run systemctl daemon-reload
-    if changed "$DNSMASQ_FILE" || changed "$DNSMASQ_LIMITS_FILE" || changed "$NETPLAN_FILE"; then
-        run systemctl restart dnsmasq
+    if dnsmasq_changed; then
+        if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+            run systemctl stop dnsmasq
+            [ -s "$TMP/retire" ] && say "would remove $(wc -l < "$TMP/retire" | tr -d ' ') lease(s) from $DNSMASQ_LEASES (listed above)"
+            run systemctl start dnsmasq
+        else
+            run systemctl restart dnsmasq
+        fi
     fi
     [ "$DO_TS" -eq 1 ] && apply_tailscale
     if [ "$DO_SSH" -eq 1 ] && changed "$SSHD_DROPIN"; then run systemctl try-reload-or-restart ssh; fi
@@ -702,11 +841,23 @@ fi
 
 # The config goes in before the package: a stock dnsmasq first start listens
 # on every interface and can fail on port 53 next to systemd-resolved.
-if changed "$DNSMASQ_FILE"; then
+if changed "$DNSMASQ_FILE" || changed "$LAB_HOSTS_FILE"; then
     if command -v dnsmasq >/dev/null; then
-        dnsmasq --test --conf-file="$TMP/dnsmasq" || die "dnsmasq rejected the generated configuration"
+        test_dnsmasq_candidate || die "dnsmasq rejected the generated configuration; nothing of it was installed"
     fi
+    save_previous "$DNSMASQ_FILE"
+    save_previous "$LAB_HOSTS_FILE"
+fi
+if changed "$DNSMASQ_FILE"; then
     install_file "$DNSMASQ_FILE" 644 "$TMP/dnsmasq"
+fi
+if changed "$LAB_HOSTS_FILE"; then
+    if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+        install_file "$LAB_HOSTS_FILE" 644 "$TMP/dnsmasq-lab-hosts"
+    else
+        rm -f "$R$LAB_HOSTS_FILE"
+        say "removed:   $LAB_HOSTS_FILE"
+    fi
 fi
 # Before the package too: its first start may already see every VLAN.
 if changed "$DNSMASQ_LIMITS_FILE"; then
@@ -721,7 +872,7 @@ if [ -n "$missing" ]; then
     run apt-get update
     # shellcheck disable=SC2086 # the package list is meant to word-split
     run env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
-    dnsmasq --test --conf-file="$R$DNSMASQ_FILE" || die "dnsmasq rejected $DNSMASQ_FILE"
+    test_dnsmasq_candidate || die "dnsmasq rejected the installed configuration"
 fi
 
 if changed "$NETPLAN_FILE"; then
@@ -745,9 +896,11 @@ if changed "$NETPLAN_FILE"; then
     fi
 fi
 
-if changed "$DNSMASQ_FILE" || changed "$DNSMASQ_LIMITS_FILE" || changed "$NETPLAN_FILE"; then
-    run systemctl enable dnsmasq
-    run systemctl restart dnsmasq
+if dnsmasq_changed; then
+    restart_dnsmasq
+fi
+if [ -n "${LAB_FIXED_HOSTS:-}" ]; then
+    say "lab network fingerprint: $(sha256sum "$R$LAB_HOSTS_FILE" | awk '{print $1}')"
 fi
 
 [ "$DO_TS" -eq 1 ] && apply_tailscale
