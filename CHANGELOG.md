@@ -12,6 +12,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Added
+
+- Proxmox QEMU labs can reserve internal addresses (`address`), use a named
+  machine for DNS (`dns`), and start in dependency order (`start_after`
+  and `ready`). Ordered starts wait for confirmed Proxmox starts and for
+  guest-agent or TCP liveness checks; a failed or timed-out check cleans up
+  the deployment. See `docs/MULTI_MACHINE_LABS.md`.
+
 ### Security
 
 - The jumpbox scopes every DHCP range to its own VLAN interface
@@ -56,6 +64,16 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
     `dnsmasq` package with its start held by a temporary
     `/usr/sbin/policy-rc.d`, so dnsmasq never starts on an untested
     configuration.
+- **Fixed addresses and lab DNS are opt-in.** Set the same `LAB_FIXED_HOSTS`
+  in the jumpbox's `scripts/site.env` and the portal's `.env`. Apply the
+  jumpbox first, then record its fingerprint with
+  `scripts/accept_lab_network.py <sha256> --apply` from the new image using
+  a separate read-only Proxmox audit token. For TCP readiness, apply and
+  verify the staff-IP path without opening portal ports to lab guests.
+  Before rolling back to an older image, remove groups using these keys
+  from the catalog, drain deploys and stop the portal. Keep the additive
+  schema, activation row and jumpbox lab-hosts file for existing labs.
+  See `docs/MULTI_MACHINE_LABS.md` for the full procedure.
 
 ## [2.0.0-rc.1] - 2026-12-11
 

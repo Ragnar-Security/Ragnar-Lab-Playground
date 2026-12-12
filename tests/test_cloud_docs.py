@@ -198,6 +198,26 @@ def test_template_example_cloud_blocks_validate_once_that_backend_is_selected(ba
     assert validate_group_backends({**group, "backend": backend}, (backend,)) == []
 
 
+# ---- docs/MULTI_MACHINE_LABS.md ---------------------------------------------
+
+def test_multi_machine_doc_names_every_key_and_refusal():
+    path = ROOT / "docs" / "MULTI_MACHINE_LABS.md"
+    assert path.is_file(), "missing the multi-machine labs operator guide"
+    guide = path.read_text(encoding="utf-8")
+    keys = {"address", "dns", "start_after", "ready", "LAB_FIXED_HOSTS", "accept_lab_network.py"}
+    assert not {key for key in keys if f"`{key}`" not in guide}
+
+    refusals = " ".join(_section(guide, "## Refusals")).casefold()
+    required = {
+        "is not supported on lxc machines",
+        "cannot be used in a koth game",
+        "need the proxmox backend",
+        "is not in the internal or group-internal band",
+        "lab networks are not activated on this site",
+    }
+    assert not {message for message in required if message not in refusals}
+
+
 # ---- docs/CLOUD_BACKENDS.md ------------------------------------------------
 
 def test_cloud_runbook_contains_required_operator_sections_and_no_site_identity():

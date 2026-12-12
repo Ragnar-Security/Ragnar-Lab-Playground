@@ -480,9 +480,9 @@ allocation and every Proxmox group or KOTH deployment; the old code ignores it.
 
 `migrate_add_vm_lab_network.py` adds `lab_address` (indexed), `start_wave`
 and `ready_check` to `vm_records`, all nullable, and the
-`lab_network_activation` table. The new code reads them for every deploy and
-records them for labs that use fixed addresses, lab DNS or an ordered start;
-the old code ignores them, and its inserts leave them empty.
+`lab_network_activation` table. Run it even when `LAB_FIXED_HOSTS` is unset:
+the new code reads the schema for ordinary deployments too. The old code
+ignores the additions, and its inserts leave the new columns empty.
 
 `migrate_koth_flag_submission_index.py` repairs `koth_flag_submissions` where
 `db.create_all()` built its one-accept-per-team index as a plain
@@ -556,6 +556,30 @@ stop and fix it. Otherwise record the new layout:
 docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py --apply
 ```
 
+**If upgrading to multi-machine lab support**, update and apply the jumpbox
+with `jumpbox_configure.sh --apply` on every site with a jumpbox. This installs
+VLAN-scoped DHCP ranges. The apply tests the full candidate dnsmasq
+configuration before writing and restores the files and leases if dnsmasq
+does not return under a new PID.
+
+For fixed addresses or lab DNS, set `LAB_FIXED_HOSTS` in the jumpbox's
+`scripts/site.env` (for example `10-29`) before applying. Then set the same
+range in the portal's `.env` and dry-run, then apply,
+`scripts/accept_lab_network.py` with the printed fingerprint in a one-off
+container of the new image. Use a separate read-only token with `Sys.Audit`
+on `/` and `VM.Audit` on `/vms`; do not widen the portal token. See the
+[activation instructions](MULTI_MACHINE_LABS.md#upgrade-and-activation)
+for `docker compose run -e` and the audit variables.
+
+Keep the new catalog entries unavailable until activation (when needed) and
+the site checks pass. For TCP readiness, add the portal's tailnet IP to
+`JUMPBOX_TAILNET_STAFF_IPS` in `scripts/site.env`, apply the jumpbox, then
+apply and verify the Headscale policy once the portal is running. Verify a
+connection from inside the portal container to a listening port on a test
+guest's internal address and verify that guests cannot reach any TCP port
+on the portal's tailnet address. Follow the
+[TCP readiness network path](MULTI_MACHINE_LABS.md#tcp-readiness-network-path).
+
 **4. Rebuild and restart.** Confirm that the target host has enough free
 memory and CPU for the stack and the expected class load.
 
@@ -615,6 +639,23 @@ PY
 ```
 
 **6. Roll back** if any check fails.
+
+Before rolling back to a release without multi-machine lab support:
+
+1. **Disable:** remove groups using `address`, `dns`, `start_after` or `ready`
+   from the catalog on the running new image. `enabled: false` does not
+   prevent a direct launch on the old release.
+2. **Drain and fence:** prevent new deploys, wait until no VMID or admission
+   reservation rows remain, and stop `vm-automation`.
+3. **Switch:** use the recorded previous image digest (or previous commit
+   for a checkout that builds its own image).
+4. **Keep:** retain the database and `data/`, including the additive schema
+   and activation row. Keep the jumpbox's lab-hosts file while a live record
+   or pending survivor has `lab_address` or `start_wave`. Existing guests
+   keep their addressing and DNS. See
+   [Multi-machine labs: Rollback](MULTI_MACHINE_LABS.md#rollback).
+
+For a checkout that builds its own image, switch the code and rebuild:
 
 ```bash
 git checkout <rollback-commit>
