@@ -339,8 +339,16 @@ jumpbox_dry_run() {
 
 # The dry run's portal report: nothing to do when the portal already records
 # exactly the protected VLANs (read without changing them), so its group and
-# KOTH deployments start; otherwise both sets.
+# KOTH deployments start; otherwise both sets. The script runs from the
+# portal's image: one from an older release has no --show (it would read
+# empty stdin as the set to record and fail), so that portal is reported
+# unchecked, never as having nothing to do.
 portal_record_dry_run() {
+    if ! ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
+        "docker exec '$PORTAL_APP_CONTAINER' grep -q -e --show scripts/record_protected_vlans.py"; then
+        printf '  not checked: the protected VLANs the portal records. Its scripts/record_protected_vlans.py has no --show, so the portal runs an older release: upgrade the portal first, then run this dry run again.\n'
+        return 0
+    fi
     ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
         "docker exec '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py --show" \
         > "$TMP_DIR/recorded.json" \

@@ -362,7 +362,14 @@ def event(text):
         log.write(text + "\\n")
 def digest(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
-if args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args and "--show" in args:
+if args[:1] == ["exec"] and "grep" in args and "scripts/record_protected_vlans.py" in args:
+    # The probe for --show: an older portal image's script has none, and
+    # reads stdin even when given it.
+    event("probe protected vlans --show")
+    sys.exit(1 if os.environ.get("OLD_PORTAL") else 0)
+elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args and "--show" in args:
+    if os.environ.get("OLD_PORTAL"):
+        sys.exit("ERROR: Expecting value: line 1 column 1 (char 0)")
     event("read protected vlans")
     if os.path.exists(os.environ["RECORD_FILE"]):
         recorded = json.load(open(os.environ["RECORD_FILE"]))["vlans"]
@@ -990,6 +997,23 @@ def test_apply_dry_run_names_a_portal_record_that_differs(tmp_path, recorded, sh
             "--apply records it.") in result.stdout
     assert "nothing to do in the portal" not in result.stdout
     assert "record protected vlans" not in _log(env, "DOCKER_LOG").splitlines()[-3:]
+
+
+# Catches the dry run dying on a portal image whose record script has no
+# --show (2.0.0-rc.1 and older), before the jumpbox comparison, or reading
+# that portal as having nothing to do.
+def test_apply_dry_run_against_an_older_portal_reports_the_record_unchecked(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    env["OLD_PORTAL"] = "1"
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert ("  not checked: the protected VLANs the portal records. Its "
+            "scripts/record_protected_vlans.py has no --show, so the portal runs an older "
+            "release: upgrade the portal first, then run this dry run again.") in result.stdout
+    assert "nothing to do in the portal" not in result.stdout
+    assert "nothing to do on the jumpbox" in result.stdout
+    assert "Expecting value" not in result.stdout + result.stderr
 
 
 def _live_table_with(env, old, new):

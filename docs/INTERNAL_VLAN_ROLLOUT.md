@@ -475,7 +475,12 @@ check` never sees an identity that does not exist yet.
 
 **e. Policy.** `scripts/apply_headscale_policy.sh` (dry run): the diff
 removes nothing and adds exactly two rules, one with `"src": ["$S@"]` and
-one with `"dst": ["$S@:*"]`. Any other change means stop and go to 6i. Then
+one with `"dst": ["$S@:*"]`. Any other change means stop and go to 6i. The
+dry run reads the portal's recorded protected VLANs with the portal image's
+own `scripts/record_protected_vlans.py --show`, which is why the portal is
+upgraded (section 2) before any dry run of this release: against an older
+portal it prints `not checked: the protected VLANs the portal records` and
+never reports nothing to do there. Then
 run `--apply`; it must end with `verified: the jumpbox lists every roster
 device as a peer.` Then run the access check.
 

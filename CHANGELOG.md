@@ -69,6 +69,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   now needs only the group's pair, and a group without one is refused.
   Students still need their own pair in both modes. A missing pair is now
   answered with HTTP 409 instead of 200.
+- A dry run of `scripts/apply_headscale_policy.sh` against a portal still on
+  an earlier release stopped with a JSON error ("Could not read the protected
+  VLANs the portal records") before comparing the jumpbox: that portal's
+  `scripts/record_protected_vlans.py` has no `--show`. The dry run now
+  reports the portal's record as not checked, asks for the portal to be
+  upgraded first, and still compares the jumpbox.
 
 ### Upgrade notes
 
@@ -78,10 +84,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   that runs King of the Hill puts the portal host's tailnet user in the base
   Headscale policy's `group:staff` (`docs/KING_OF_THE_HILL.md`).
 - **From 2.0.0-rc.1:** no schema migration and no new setting. Pull the new
-  image and restart the portal. Then, on the host that runs the Headscale
-  steps, run `scripts/apply_headscale_policy.sh` (a dry run) with this
-  release's scripts: it should report nothing to do on the jumpbox and in
-  the portal's record. Run it with `--apply` if it names a difference, and
+  image and restart the portal first. Then, on the host that runs the
+  Headscale steps, run `scripts/apply_headscale_policy.sh` (a dry run) with
+  this release's scripts: it should report nothing to do on the jumpbox and
+  in the portal's record. It reads that record with the portal image's own
+  `scripts/record_protected_vlans.py --show`; against a portal not yet
+  upgraded it prints `not checked: the protected VLANs the portal records`
+  instead. Run it with `--apply` if it names a difference, and
   reinstall `scripts/headscale_peer_watchdog.sh` where the watchdog runs, so
   it also checks the `JUMPBOX_TAILNET_STAFF_IPS` nodes.
 - `/create` answers a missing VLAN pair with HTTP 409 instead of 200. The

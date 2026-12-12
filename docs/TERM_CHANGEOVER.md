@@ -296,7 +296,11 @@ It ends with `Changeover complete. Every stage has nothing to do.` With the
 proxmox backend that also needs stage 4 to report `nothing to do on the
 jumpbox` and `nothing to do in the portal` (the portal already records the
 protected VLANs, read without changing them); a jumpbox it could not compare
-(`JUMPBOX_SSH` unset) never counts as done.
+(`JUMPBOX_SSH` unset) never counts as done. The portal's record is read with
+the portal image's own `scripts/record_protected_vlans.py --show`, so upgrade
+the portal to this release before the dry run: against an older portal stage
+4 prints `not checked: the protected VLANs the portal records` and the
+changeover never reads complete.
 
 Do not use `--apply` unless the dry run reports expected changes.
 
