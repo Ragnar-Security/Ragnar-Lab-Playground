@@ -286,7 +286,9 @@ jumpbox itself: outside its forward hook and with no entry host at all. So
 while any VLAN is protected, `apply_headscale_policy.sh` refuses unless the
 jumpbox has the staff-only SSH filter (below), the filter admits no roster
 device, and nothing but `sshd`, `dnsmasq`, `tailscaled` and the host's own
-resolver listens on a non-loopback address. Turn on `--ssh-staff-only` before
+resolver listens on a non-loopback address (systemd, pid 1, may share an
+`sshd` listening socket: that is `ssh.socket` activation, the Ubuntu 24.04
+default). Turn on `--ssh-staff-only` before
 enabling group or KOTH labs, and never run a proxy or a student login service
 there. The portal then refuses Proxmox group and KOTH deployments until the
 apply script has recorded their internal VLANs (`scripts/record_protected_vlans.py`).
@@ -638,7 +640,9 @@ with no entry host. While any group or KOTH internal VLAN is protected,
 `apply_headscale_policy.sh` checks the jumpbox and refuses unless this filter
 is loaded, `JUMPBOX_SSH_STAFF_IPS` names no roster device, and no service other
 than `sshd`, `dnsmasq`, `tailscaled` and the host resolver listens on a
-non-loopback address. The portal refuses Proxmox group and KOTH deployments
+non-loopback address. With `ssh.socket` activation, `ss` lists systemd (pid
+1) beside `sshd` on each SSH socket; the check accepts that, and refuses
+systemd on any socket `sshd` does not share. The portal refuses Proxmox group and KOTH deployments
 until that apply has passed.
 
 **Ports.** The script collects every port sshd really listens on: the `port`
@@ -801,7 +805,7 @@ them in `scripts/site.env`.
 | Name | Where | What it is |
 |------|-------|------------|
 | `JUMPBOX_SYSROOT` | `jumpbox_configure.sh`, and the remote script `apply_headscale_policy.sh` sends | **Test hook.** A directory that prefixes every system path the script reads or writes (`/etc/...`), so the tests can run it against a scratch tree. Never set it on a real jumpbox. |
-| `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
+| `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`, and systemd as pid 1 only on a TCP socket it shares with `sshd`, as `ssh.socket` activation does). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
 | `JUMPBOX_FACTS_PY` | `apply_headscale_policy.sh` | Python source the script pipes to the jumpbox over SSH (`sudo -n python3 -`) to read its listeners, SSH filter and egress table. |
 | `HEADSCALE_MEMFD_RUNNER`, `HEADSCALE_SUMMARY_PY` | `term_changeover.sh` | Python snippets the script runs: one hands the roster to the Headscale host through an in-memory file instead of a path, the other summarises the Headscale users and roster. |
 

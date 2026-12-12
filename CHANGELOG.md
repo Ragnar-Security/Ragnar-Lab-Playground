@@ -20,6 +20,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   will set, checks the pre-upgrade pairs against it, and refuses a value that
   differs from a layout the export carries. The upgrade notes and
   `docs/INTERNAL_VLAN_ROLLOUT.md` give the command with `--bands`.
+- `scripts/apply_headscale_policy.sh` refused every Ubuntu 24.04 jumpbox once
+  any VLAN was protected ("systemd listens on 0.0.0.0:22"): 24.04
+  socket-activates sshd, so `ss` lists systemd (pid 1) beside `sshd` on the
+  SSH socket. The jumpbox check now accepts systemd as pid 1 on a TCP
+  listening socket it shares with `sshd`, and still refuses systemd on any
+  other socket.
 
 ## [2.0.0-rc.1] - 2026-12-11
 

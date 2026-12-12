@@ -862,6 +862,16 @@ def test_apply_dry_run_reports_the_protection_and_installs_nothing(tmp_path):
     ({"NO_SSH_FILTER": "1"}, "staff-only SSH"),
     ({"SSH_STAFF": "100.64.0.1"}, "100.64.0.1"),
     ({"SS_OUT": "tcp LISTEN 0 128 0.0.0.0:3128 0.0.0.0:* users:((\"squid\",pid=9,fd=3))"}, "squid"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"systemd\",pid=1,fd=58))"},
+     "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"systemd\",pid=1,fd=60))"},
+     "systemd listens on 0.0.0.0:8080"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1712,fd=7))"},
+     "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "udp UNCONN 0 0 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1,fd=58))"},
+     "systemd listens on 0.0.0.0:22"),
     ({"JUMPBOX_TAILNET_STAFF_IPS": "100.64.0.2"}, "JUMPBOX_TAILNET_STAFF_IPS"),
     ({"EGRESS_LIE": "1"}, "does not match"),
     ({"NFT_CHECK_FAIL": "1"}, "lab egress"),
@@ -875,6 +885,32 @@ def test_apply_refuses_an_unprotected_jumpbox_before_the_policy_changes(tmp_path
     assert not any(line.startswith("policy check") for line in docker)
     assert "reload headscale" not in docker and "record protected vlans" not in docker
     assert policy.read_text() == original and _backups(policy) == []
+
+
+# What `ss -Hlntup` prints on an Ubuntu 24.04 jumpbox: ssh.socket socket
+# activation, where pid 1 holds each SSH socket it handed to sshd.
+UBUNTU_2404_SS = "\n".join([
+    'tcp   LISTEN 0      4096         0.0.0.0:22        0.0.0.0:*    '
+    'users:(("sshd",pid=1040,fd=3),("systemd",pid=1,fd=58))',
+    'tcp   LISTEN 0      4096            [::]:22           [::]:*    '
+    'users:(("sshd",pid=1040,fd=4),("systemd",pid=1,fd=59))',
+    'udp   UNCONN 0      0          10.100.0.1:53        0.0.0.0:*    '
+    'users:(("dnsmasq",pid=911,fd=6))',
+    'udp   UNCONN 0      0       127.0.0.54:53        0.0.0.0:*    '
+    'users:(("systemd-resolve",pid=610,fd=19))',
+    'tcp   LISTEN 0      4096      100.64.0.3:41641     0.0.0.0:*    '
+    'users:(("tailscaled",pid=800,fd=21))',
+])
+
+
+# Catches the jumpbox check refusing the stock Ubuntu 24.04 sshd, which
+# systemd socket-activates: pid 1 is co-listed with sshd on each SSH socket.
+@pytest.mark.parametrize("args", [(), ("--apply",)])
+def test_apply_accepts_a_socket_activated_sshd(tmp_path, args):
+    env, _, _, _ = _policy_rig(tmp_path, SS_OUT=UBUNTU_2404_SS)
+    result = _apply_policy(env, *args)
+    assert result.returncode == 0, result.stderr
+    assert "proxy" not in result.stderr
 
 
 # Catches the staff-only requirement blocking a site with nothing protected

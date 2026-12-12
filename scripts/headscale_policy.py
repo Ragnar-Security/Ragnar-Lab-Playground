@@ -379,7 +379,10 @@ def protection(base_policy: Mapping[str, Any], slots: Mapping[str, Any], nodes: 
 
 # Processes that may listen on a jumpbox address other than loopback: sshd
 # (behind the staff-only filter), dnsmasq (DHCP and DNS for the lab VLANs),
-# tailscaled, and the resolver and DHCP client of the host itself.
+# tailscaled, and the resolver and DHCP client of the host itself. systemd
+# (pid 1) is allowed only beside sshd on a TCP listening socket: that is
+# ssh.socket activation (Ubuntu 24.04's default), where pid 1 keeps the
+# socket it handed to sshd, and nothing else listens there.
 JUMPBOX_LISTENERS = frozenset({"sshd", "dnsmasq", "tailscaled", "systemd-resolve",
                                "systemd-network"})
 
@@ -397,10 +400,13 @@ def _listener_problems(listing: str) -> List[str]:
                 continue
         except ValueError:
             pass
-        names = re.findall(r'\("([^"]+)"', line)
-        if not names:
+        processes = re.findall(r'\("([^"]+)"(?:,pid=(\d+))?', line)
+        if not processes:
             problems.append(f"an unidentified process listens on {local}")
-        problems += [f"{name} listens on {local}" for name in names if name not in JUMPBOX_LISTENERS]
+        activated = fields[:2] == ["tcp", "LISTEN"] and any(name == "sshd" for name, _ in processes)
+        problems += [f"{name} listens on {local}" for name, pid in processes
+                     if name not in JUMPBOX_LISTENERS
+                     and not (activated and name == "systemd" and pid == "1")]
     return problems
 
 
