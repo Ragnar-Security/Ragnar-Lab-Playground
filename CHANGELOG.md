@@ -93,9 +93,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the deploy bundle does not ship it. The runbook and
   `DEPLOY-FROM-RELEASE.md` now say: on an operator machine, from a git
   checkout of the release tag the portal runs, with the commands.
-- `scripts/README.md` gave the VLAN pair audit as
-  `export_network_slots.py | audit_vlan_pairs.py -`, which does not run from
-  the repository root; it now gives the full command the runbooks use.
+- `scripts/README.md` gave the VLAN pair audit with bare script names, which
+  do not run from the repository root; it now gives the full command the
+  runbooks use.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
