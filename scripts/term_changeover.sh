@@ -50,6 +50,7 @@ BUILD_MERGED="$SCRIPT_DIR/build_students_merged.py"
 PURGE_SQL="$SCRIPT_DIR/purge_roster.sql"
 APPLY_POLICY="$SCRIPT_DIR/apply_headscale_policy.sh"
 LOCAL_MERGED="$REPO_ROOT/data/students_merged.csv"
+LOCAL_BACKUP_ROOT="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || printf '%s/.git' "$REPO_ROOT")/term-changeover-backups"
 APPLY=0
 CANVAS=""
 TMP_DIR=""
@@ -215,6 +216,35 @@ check_host() {
         die "Reached $host, but $label did not answer.
   The host is up and your key works, so look at the service itself."
     fi
+}
+
+# Every path a later stage writes, created or checked before stage 1 changes
+# Headscale; --apply only, so a dry run writes nothing.
+# - data/ is not in git, so a fresh checkout has none: it is created with the
+#   mode the portal's own data/ has (docs/PRODUCTION_DEPLOYMENT.md, 755).
+# - The local roster backup lives in the checkout's git directory (in a
+#   linked worktree .git is a file, so it is resolved, not assumed).
+# - On the portal host, data/ must already exist and be writable: the running
+#   portal bind-mounts it, so a missing one is a wrong PORTAL_DIR, not
+#   something to create. Its backup directory is created as stage 2 and 3
+#   would create it.
+prepare_apply_paths() {
+    if [[ ! -d "$REPO_ROOT/data" ]]; then
+        mkdir -m 755 "$REPO_ROOT/data" \
+            || die "Could not create $REPO_ROOT/data for the local roster; nothing was changed."
+        printf '  created %s (mode 755, as the portal'"'"'s data/)\n' "$REPO_ROOT/data"
+    fi
+    [[ -w "$REPO_ROOT/data" ]] || die "$REPO_ROOT/data is not writable; nothing was changed."
+    mkdir -p "$LOCAL_BACKUP_ROOT" && [[ -w "$LOCAL_BACKUP_ROOT" ]] \
+        || die "Could not create $LOCAL_BACKUP_ROOT for the local roster backup; nothing was changed."
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+        test -d '$PORTAL_DIR/data'
+        test -w '$PORTAL_DIR/data'
+        umask 077
+        mkdir -p '$REMOTE_BACKUP_DIR'
+        chmod 700 '$REMOTE_BACKUP_DIR'
+        test -w '$REMOTE_BACKUP_DIR'" \
+        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount) and $REMOTE_BACKUP_DIR creatable; nothing was changed."
 }
 
 require_remote_access() {
@@ -385,7 +415,7 @@ replace_roster_files() {
     remote_hash="$(file_hash_portal)"
 
     if [[ "$local_hash" != "$DESIRED_HASH" ]]; then
-        local local_backup="$REPO_ROOT/.git/term-changeover-backups/$STAMP/students_merged.csv"
+        local local_backup="$LOCAL_BACKUP_ROOT/$STAMP/students_merged.csv"
         if [[ -f "$LOCAL_MERGED" ]]; then
             mkdir -p "$(dirname "$local_backup")"
             cp "$LOCAL_MERGED" "$local_backup"
@@ -487,6 +517,11 @@ if ((APPLY == 1)); then
     printf '%s\n\n' "$preflight_output"
 fi
 require_remote_access
+if ((APPLY == 1)); then
+    printf '[preflight] Paths the stages write\n'
+    prepare_apply_paths
+    printf '  ready: data/ and the backup directories exist and are writable.\n\n'
+fi
 
 read_headscale_summary
 helper_output="$(run_headscale_helper)" || die "The Headscale helper dry run failed."

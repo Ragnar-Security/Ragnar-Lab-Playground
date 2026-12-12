@@ -1710,22 +1710,35 @@ OUTGOING = {"keys": "olduser,olduser@example.edu,old-key\n", "local": "outgoing 
 
 
 def _changeover_with_local_hosts(tmp_path: Path, prior: str):
+    result, live, hs = _run_with_local_hosts(tmp_path, prior)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()
+             if line.strip().startswith(("backup: ", "absent-before: "))]
+    return lines, live, hs
+
+
+def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal_data=True,
+                          umask=None):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    (repo / "data").mkdir()
+    if local_data:
+        (repo / "data").mkdir()
     _copy_changeover_tools(repo)
     _executable(repo / "scripts" / "apply_headscale_policy.sh", POLICY_STAGE_STUB)
     hs, portal = tmp_path / "headscale-host", tmp_path / "portal-host"
     (hs / "headscale" / "data").mkdir(parents=True)
     (hs / "headscale" / "data" / "db.sqlite").write_text("outgoing-db\n")
     _executable(hs / "headscale_term_changeover.sh", "#!/bin/sh\n")
-    (portal / "data").mkdir(parents=True)
+    portal.mkdir(parents=True)
+    if portal_data:
+        (portal / "data").mkdir()
     (portal / "docker-compose.prod.yml").write_text("services: {}\n")
     live = {"keys": hs / "students_with_keys.csv", "local": repo / "data" / "students_merged.csv",
             "portal": portal / "data" / "students_merged.csv"}
     if prior == "present":
         for name, path in live.items():
-            path.write_text(OUTGOING[name])
+            if path.parent.exists():
+                path.write_text(OUTGOING[name])
     config = tmp_path / "site.env"
     config.write_text("\n".join([
         "PORTAL_HOST=portal-host", f"PORTAL_DIR={portal}", "PORTAL_COMPOSE=docker-compose.prod.yml",
@@ -1751,12 +1764,33 @@ def _changeover_with_local_hosts(tmp_path: Path, prior: str):
     env = _clean_env(tmp_path, PATH=f"{bin_dir}:{os.environ['PATH']}", SITE_ENV_FILE=str(config),
                      TERM_STATE=str(tmp_path / "state"), EVENT_LOG=str(tmp_path / "events.log"),
                      HS_DIR=str(hs))
-    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), "--apply", str(roster)],
-                            env=env, capture_output=True, text=True, timeout=120)
+    command = ["bash", str(repo / "scripts" / "term_changeover.sh"), "--apply", str(roster)]
+    if umask is not None:
+        command = ["bash", "-c", f'umask {umask:04o} && exec "$@"', "umask", *command]
+    result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    return result, live, hs
+
+
+# Catches stage 2 failing on a fresh checkout, which has no data/ directory
+# (it is not in git), after stage 1 has already replaced the Headscale keys.
+def test_term_changeover_creates_the_local_data_directory_before_stage_1(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent", local_data=False)
     assert result.returncode == 0, result.stdout + result.stderr
-    lines = [line.strip() for line in result.stdout.splitlines()
-             if line.strip().startswith(("backup: ", "absent-before: "))]
-    return lines, live, hs
+    assert live["local"].read_text() == live["portal"].read_text()
+    assert live["local"].parent.stat().st_mode & 0o777 == 0o755
+    assert result.stdout.index("created") < result.stdout.index("[1/4]")
+
+
+# Catches a portal host whose data/ directory is missing being found only in
+# stage 2, after the Headscale keys were replaced.
+def test_term_changeover_refuses_a_portal_without_data_before_stage_1(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent", portal_data=False)
+    assert result.returncode != 0
+    assert "nothing was changed" in result.stderr
+    assert f"{live['portal'].parent}" in result.stderr
+    assert "[1/4]" not in result.stdout
+    assert not (tmp_path / "state" / "hs-applied").exists()
+    assert not live["keys"].exists()
 
 
 # Catches a rollback that cannot tell "there was no file" from "here is the

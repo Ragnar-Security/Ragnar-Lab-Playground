@@ -36,6 +36,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   their executable bit, so running them as the docs show failed with
   "Permission denied", and the changeover's `test -x` on the Headscale helper
   failed on a checkout that kept the mode. They are executable now.
+- `scripts/term_changeover.sh --apply` on a fresh checkout, which has no
+  `data/` directory, failed in stage 2 after stage 1 had already replaced the
+  Headscale keys. Before stage 1 it now creates `data/` (mode 755, as the
+  portal's) and the local backup directory (also in a linked worktree, where
+  `.git` is a file), creates the portal host's backup directory, and refuses,
+  changing nothing, when the portal host has no writable `data/`.
 
 ## [2.0.0-rc.2] - 2026-12-12
 

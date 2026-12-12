@@ -104,7 +104,12 @@ proxmox backend enabled, it also checks that `JUMPBOX_SSH` is set, answers over 
 `"BackendState": "Running"` (`[preflight] ... ready: the jumpbox (<JUMPBOX_SSH>) answers and its
 Tailscale is Running.`); a cloud-only site prints `Proxmox jumpbox peer check skipped: proxmox
 backend not enabled.` A failed preflight ends the run with `The policy stage's preflight failed;
-nothing was changed.` before stage 1 runs a single command.
+nothing was changed.` before stage 1 runs a single command. It then prepares
+every path a later stage writes (`[preflight] Paths the stages write`): it
+creates the checkout's `data/` (mode `755`, as on the portal host) when a
+fresh checkout has none, creates the local backup directory and the portal
+host's `REMOTE_BACKUP_DIR`, and refuses, again with `nothing was changed`,
+when the portal host has no writable `<PORTAL_DIR>/data`.
 
 Run the dry command again after the apply command.
 
@@ -151,7 +156,9 @@ It also rejects keys that do not belong to the roster.
 
 The script verifies the row count and file hash.
 
-It backs up the local file under `.git/term-changeover-backups/`, and the
+It backs up the local file under `.git/term-changeover-backups/` (the
+checkout's git directory, which in a linked worktree lies under the main
+repository's `.git/worktrees/`), and the
 production file under `REMOTE_BACKUP_DIR`. Each prints `backup: <path>` (the
 production one with a `<portal-host>:` prefix), or `absent-before: <path>` when
 that file did not exist before.
