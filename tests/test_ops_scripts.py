@@ -434,6 +434,14 @@ SUDO_STUB = """#!/bin/bash
 [ "$1" = -n ] && shift
 exec "$@"
 """
+# `unshare --net`: the dry run loads the rendered table into a scratch network
+# namespace; NFT_SCRATCH tells the nft stub which ruleset it is in.
+UNSHARE_STUB = """#!/bin/bash
+[ "$1" = --net ] || { echo "unexpected unshare $*" >&2; exit 97; }
+shift
+[ -n "${UNSHARE_FAIL:-}" ] && { echo "unshare: Operation not permitted" >&2; exit 1; }
+NFT_SCRATCH=1 exec "$@"
+"""
 JUMPBOX_NFT_STUB = """#!/usr/bin/env python3
 import json, os, re, sys
 args = sys.argv[1:]
@@ -452,20 +460,59 @@ if args == ["-j", "list", "table", "inet", "jumpbox_ssh"]:
         {"set": {"name": "staff_v4", "type": "ipv4_addr", "elem": staff}},
         {"rule": {"chain": "input", "expr": [{"match": {"right": 22}}, {"counter": {}}, {"drop": None}]}}]}))
     sys.exit(0)
+scratch = os.environ.get("NFT_SCRATCH")
+scratch_file = os.environ["JUMPBOX_SYSROOT"] + "/scratch-netns.nft"
+if args == ["-f", "/dev/stdin"] and scratch:
+    if os.environ.get("NFT_SCRATCH_FAIL"):
+        sys.exit("Error: scratch load failed")
+    open(scratch_file, "w").write(sys.stdin.read())
+    sys.exit(0)
 if args == ["-j", "list", "table", "inet", "jumpbox_lab_egress"]:
-    event("jumpbox egress read-back")
-    text = open(os.environ["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft").read()
-    items = [{"table": {"family": "inet", "name": "jumpbox_lab_egress"}}]
+    # The loaded table: the installed file (or NFT_LIVE_FILE) on the host,
+    # the file just loaded inside a scratch network namespace. Handles and
+    # counter values differ between the two, as they do on a real host.
+    if scratch:
+        path = scratch_file
+    else:
+        event("jumpbox egress read-back")
+        path = os.environ.get("NFT_LIVE_FILE") or (
+            os.environ["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        sys.exit("Error: No such file or directory")
+    handle = iter(range(1 if scratch else 40, 1000))
+    items = [{"metainfo": {"version": "1.0.9"}},
+             {"table": {"family": "inet", "name": "jumpbox_lab_egress", "handle": next(handle)}}]
     for name, body in re.findall(r"set (\\w+) \\{(.*)\\}", text):
         m = re.search(r"elements = \\{(.*?)\\}", body)
         elem = [e.strip().strip('"') for e in m.group(1).split(",")] if m else []
-        if os.environ.get("EGRESS_LIE"):
+        if os.environ.get("EGRESS_LIE") and not scratch:
             elem = []
-        items.append({"set": {"name": name, "elem": elem}})
+        items.append({"set": {"family": "inet", "table": "jumpbox_lab_egress", "name": name,
+                              "handle": next(handle), "elem": elem}})
+    m = re.search(r"type (\\w+) hook (\\w+) priority (-?\\d+); policy (\\w+);", text)
+    if m:
+        items.append({"chain": {"family": "inet", "table": "jumpbox_lab_egress", "name": "forward",
+                                "handle": next(handle), "type": m.group(1), "hook": m.group(2),
+                                "prio": int(m.group(3)), "policy": m.group(4)}})
+    in_chain = False
     for line in text.splitlines():
-        if "@tailnet_internal" in line and line.strip().endswith("drop"):
-            items.append({"rule": {"chain": "forward", "expr": [
-                {"match": {"right": "@tailnet_internal"}}, {"counter": {}}, {"drop": None}]}})
+        line = line.strip()
+        if line.startswith("chain "):
+            in_chain = True
+            continue
+        if not in_chain or line.startswith("type ") or line in ("}", ""):
+            continue
+        expr = [{"text": line.replace(" counter", "")}]
+        if "@tailnet_internal" in line:
+            expr.append({"match": {"right": "@tailnet_internal"}})
+        if " counter" in line:
+            expr.append({"counter": {"packets": 0 if scratch else 7, "bytes": 0 if scratch else 588}})
+        if line.endswith("drop"):
+            expr.append({"drop": None})
+        items.append({"rule": {"family": "inet", "table": "jumpbox_lab_egress", "chain": "forward",
+                               "handle": next(handle), "expr": expr}})
     print(json.dumps({"nftables": items}))
     sys.exit(0)
 sys.exit("unexpected nft " + " ".join(args))
@@ -505,6 +552,7 @@ def _policy_rig(tmp_path: Path, **extra: str):
     _executable(bin_dir / "tailscale", TAILSCALE_STUB)
     _executable(bin_dir / "sudo", SUDO_STUB)
     _executable(bin_dir / "nft", JUMPBOX_NFT_STUB)
+    _executable(bin_dir / "unshare", UNSHARE_STUB)
     _executable(bin_dir / "ss", SS_STUB)
     _executable(bin_dir / "systemctl", JUMPBOX_SYSTEMCTL_STUB)
     (tmp_path / "jumpbox").mkdir()
@@ -914,6 +962,25 @@ def test_apply_dry_run_reports_nothing_to_do_on_a_matching_jumpbox(tmp_path):
     assert "would install" not in result.stdout
 
 
+def _live_table_with(env, old, new):
+    """Make the loaded table differ from the installed file, which still matches."""
+    installed = Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    live = installed.with_name("live.nft")
+    text = installed.read_text()
+    assert old in text
+    live.write_text(text.replace(old, new))
+    env["NFT_LIVE_FILE"] = str(live)
+
+
+# Catches the management-network block missing from the loaded table while
+# the sets and the two tailnet drops still match.
+def _live_table_without(env, rule):
+    installed = Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    kept = [line for line in installed.read_text().splitlines(keepends=True) if rule not in line]
+    _live_table_with(env, "", "")
+    Path(env["NFT_LIVE_FILE"]).write_text("".join(kept))
+
+
 @pytest.mark.parametrize("change, message", [
     (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
      .write_text("table inet jumpbox_lab_egress {}\n"),
@@ -921,6 +988,14 @@ def test_apply_dry_run_reports_nothing_to_do_on_a_matching_jumpbox(tmp_path):
     (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/egress-active").unlink(),
      "jumpbox-lab-egress.service is not active"),
     (lambda env: env.update(EGRESS_LIE="1"), "the loaded lab egress table"),
+    (lambda env: _live_table_without(env, "oifname != \"tailscale0\" counter drop"),
+     "the loaded lab egress table differs from the rendered one"),
+    (lambda env: _live_table_with(env, "priority -10;", "priority 0;"),
+     "the loaded lab egress table differs from the rendered one"),
+    (lambda env: env.update(UNSHARE_FAIL="1"),
+     "could not load the rendered lab egress table into a scratch network namespace"),
+    (lambda env: env.update(NFT_SCRATCH_FAIL="1"),
+     "could not load the rendered lab egress table into a scratch network namespace"),
 ])
 def test_apply_dry_run_names_what_differs_on_the_jumpbox(tmp_path, change, message):
     env, _, _, _ = _policy_rig(tmp_path)

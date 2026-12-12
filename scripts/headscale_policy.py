@@ -498,11 +498,34 @@ def jumpbox_install_differences(installed: Mapping[str, Any], rendered: Mapping[
     if installed.get("active") is not True:
         problems.append("jumpbox-lab-egress.service is not active")
     table = installed.get("table")
+    expected = installed.get("expected_table")
     if table is None:
         problems.append("the lab egress table is not loaded")
     else:
         problems += [f"the loaded lab egress table: {p}" for p in egress_mismatch(table, protection_data)]
+    if expected is None:
+        problems.append("could not load the rendered lab egress table into a scratch network "
+                        "namespace, so the loaded table was not compared with it")
+    elif table is not None and _table_structure(table) != _table_structure(expected):
+        problems.append("the loaded lab egress table differs from the rendered one (its chain, "
+                        "hook, priority, policy, sets or ordered rules)")
     return problems
+
+
+def _table_structure(listing: Any) -> List[Any]:
+    """An `nft -j list table` listing without what differs between two loads
+    of the same table: handles, counter values and the nft version record."""
+    def strip(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: (None if key == "counter" else strip(item))
+                    for key, item in value.items() if key != "handle"}
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
+    items = (listing or {}).get("nftables") if isinstance(listing, Mapping) else None
+    if not isinstance(items, list):
+        raise ValueError("an nft table listing must be {\"nftables\": [...]}")
+    return [strip(item) for item in items if not (isinstance(item, Mapping) and "metainfo" in item)]
 
 
 def _base_rules(base_acls: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:

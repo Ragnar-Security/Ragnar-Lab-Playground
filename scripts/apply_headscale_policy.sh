@@ -242,26 +242,35 @@ print(json.dumps({"ssh_table": json.loads(ssh) if ssh else None,
                   "listeners": out("ss", "-Hlntup")}))'
 
 # What a dry run compares with the rendered files, read the same way: the
-# installed files named in the arguments, whether the egress unit is active,
-# and the loaded lab egress table.
-JUMPBOX_INSTALLED_PY='import json, os, subprocess, sys
+# installed files named in the arguments after the first, whether the egress
+# unit is active, the loaded lab egress table, and the rendered table (the
+# first argument, base64) as the kernel lists it once loaded into a scratch
+# network namespace, so the two listings compare structure for structure.
+# The host's own ruleset is only read. A file that exists but cannot be read
+# fails the script.
+JUMPBOX_INSTALLED_PY='import base64, json, os, subprocess, sys
 root = os.environ.get("JUMPBOX_SYSROOT", "")
 def read(path):
     try:
         with open(root + path, encoding="utf-8", newline="") as handle:
             return handle.read()
-    except OSError:
+    except FileNotFoundError:
         return None
-def run(*args):
+def run(*args, stdin=None):
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=30)
+        return subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return None
+def listing(result):
+    return json.loads(result.stdout) if result and result.returncode == 0 else None
+rendered = base64.b64decode(sys.argv[1]).decode()
 active = run("systemctl", "is-active", "--quiet", "jumpbox-lab-egress.service")
 table = run("nft", "-j", "list", "table", "inet", "jumpbox_lab_egress")
-print(json.dumps({"files": {path: read(path) for path in sys.argv[1:]},
+scratch = run("unshare", "--net", "sh", "-c",
+              "nft -f /dev/stdin && nft -j list table inet jumpbox_lab_egress", stdin=rendered)
+print(json.dumps({"files": {path: read(path) for path in sys.argv[2:]},
                   "active": bool(active and active.returncode == 0),
-                  "table": json.loads(table.stdout) if table and table.returncode == 0 else None}))'
+                  "table": listing(table), "expected_table": listing(scratch)}))'
 
 # The files the protection stage installs on the jumpbox: rendered name, path.
 JUMPBOX_PROTECTION_FILES=("protection.json:/etc/jumpbox/tailnet-protection.json"
@@ -308,12 +317,13 @@ install_jumpbox_protection() {
 # the rendered ones, the egress unit is active and its loaded table holds the
 # protection; otherwise each difference.
 jumpbox_dry_run() {
-    local pair paths=() files=() differences
+    local pair paths=() files=() differences rendered
     for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
         paths+=("${pair#*:}")
         files+=("${pair#*:}=$TMP_DIR/${pair%%:*}")
     done
-    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 - ${paths[*]}" <<< "$JUMPBOX_INSTALLED_PY" \
+    rendered="$("$PYTHON" -c "$B64_PY" "$TMP_DIR/egress.nft")" || die "Could not encode the rendered lab egress table."
+    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 - $rendered ${paths[*]}" <<< "$JUMPBOX_INSTALLED_PY" \
         > "$TMP_DIR/jumpbox-installed.json" \
         || die "Could not read the jumpbox's installed protection as root ($JUMPBOX_SSH needs passwordless sudo)."
     differences="$("$PYTHON" "$POLICY_TOOL" jumpbox-diff "$TMP_DIR/jumpbox-installed.json" \
