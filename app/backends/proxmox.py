@@ -309,36 +309,48 @@ class ProxmoxBackend:
 
     START_TASK_SECONDS = 120
 
-    @_operation
     def start_new(self, ref: VMRef, *, deadline: float,
                   heartbeat: Callable[[], None]) -> None:
         """Start a guest create() left stopped and confirm it runs.
 
-        On a connection of its own, not the one the clone task used. The
-        start task must finish OK within min(120 s, the time left before
-        `deadline`, on lab_readiness.CLOCK), and a fresh status read must
-        say running; anything else raises StartOrderFailed(reason 'start'),
-        or 'deadline' when no time is left to start in. `heartbeat` raises
-        when the deploy's leases lapsed.
+        On a connection of its own, opened inside the same failure boundary
+        as the calls, so a refused login or an unreachable cluster is a
+        failed start too. The start task must finish OK within 120 s and a
+        fresh status read must say running, all before `deadline` (on
+        lab_readiness.CLOCK); under the gevent worker every call is bounded
+        by the time left. A start not confirmed raises StartOrderFailed with
+        reason 'start', one confirmed too late or cut off with 'deadline'.
+        `heartbeat` raises when the deploy's leases lapsed.
         """
+        from app.guest_agent import CallTimedOut, bounded
         from app.routes import vm_creation
 
-        remaining = deadline - lab_readiness.CLOCK.now()
+        clock = lab_readiness.CLOCK
+        remaining = deadline - clock.now()
         if remaining <= 0:
             raise StartOrderFailed(ref.vm_name, 'deadline')
         heartbeat()
         try:
-            upid = vm_creation.start_vm(self._api, ref.location, ref.vmid, ref.vm_type)
-            task = proxmox_service.wait_for_proxmox_task(
-                self._api, ref.location, upid,
-                timeout=max(1, int(min(self.START_TASK_SECONDS, remaining))), poll_interval=1)
-            running = (task['success']
-                       and self._endpoint(ref).status.current.get().get('status') == 'running')
+            with bounded(remaining), self.session():
+                upid = vm_creation.start_vm(self._api, ref.location, ref.vmid, ref.vm_type)
+                left = deadline - clock.now()
+                task = proxmox_service.wait_for_proxmox_task(
+                    self._api, ref.location, upid,
+                    timeout=max(1, int(min(self.START_TASK_SECONDS, left))), poll_interval=1)
+                running = (task['success']
+                           and self._endpoint(ref).status.current.get().get('status')
+                           == 'running')
+        except CallTimedOut:
+            logger.warning("Start of VM %s was cut off at the stage deadline", ref.vmid)
+            raise StartOrderFailed(ref.vm_name, 'deadline') from None
         except Exception as error:
             logger.warning("Start of VM %s was not confirmed: %s", ref.vmid, type(error).__name__)
             running = False
         if not running:
             raise StartOrderFailed(ref.vm_name, 'start')
+        if clock.now() > deadline:
+            logger.warning("Start of VM %s was confirmed after the stage deadline", ref.vmid)
+            raise StartOrderFailed(ref.vm_name, 'deadline')
 
     # Identity and destroy
 

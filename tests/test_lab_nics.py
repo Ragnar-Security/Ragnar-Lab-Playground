@@ -9,6 +9,7 @@ to a NIC string the clone already gets.
 
 import copy
 import importlib
+import threading
 from datetime import datetime
 
 import pytest
@@ -341,3 +342,150 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
     assert status == 409 and 'still being cleaned up' in body['error']
     assert len(portal.clones()) == clones
 
+
+
+# --- exclusive addresses while deploys and recovery run at once ----------------
+
+def _recover_in_another_thread(app):
+    from app.untracked_survivors import recover_untracked_survivors
+
+    def recover():
+        with app.app_context():
+            recover_untracked_survivors()
+    worker = threading.Thread(target=recover)
+    worker.start()
+    worker.join()
+
+
+# Catches an address slipping past both reads while recovery imports a
+# survivor: it leaves the pending file after the deploy read the records,
+# and reaches the records after the deploy began reading them.
+def test_survivor_recovered_during_the_address_check_still_refuses(
+        app, proxmox_portal, enabled, monkeypatch):
+    with app.app_context():
+        record_untracked_survivors([{
+            'vmid': 870, 'node': 'node-p', 'vm_name': 'student-old-dc', 'vm_type': 'qemu',
+            'template_name': 'failed-deploy-leftover/Old Lab/dc', 'student_name': 'old',
+            'lab_address': '10.101.1.10'}], reason='test')
+    real = vm_creation.pending_survivors
+
+    def recovered_just_before():
+        _recover_in_another_thread(app)
+        return real()
+
+    monkeypatch.setattr(vm_creation, 'pending_survivors', recovered_just_before)
+    with pytest.raises(vm_creation.LabAddressInUse, match='still being cleaned up'):
+        _deploy(app, [_qemu('dc', entry_point=True, address=10)])
+    assert _clones(proxmox_portal) == [] and _reservations(app) == 0
+
+
+# Catches two owners claiming one address on one network while neither has
+# committed: an admin moved a group's VLAN to the network another owner's
+# deploy is still cloning on, and that owner's lock does not cover it.
+def test_deploys_of_two_owners_on_one_network_are_serialized(app, proxmox_portal, enabled):
+    cloning, release = threading.Event(), threading.Event()
+    real_handle = proxmox_portal.handle
+
+    def handle(method, parts, kwargs):
+        if parts[-1:] == ('clone',) and not cloning.is_set():
+            cloning.set()
+            release.wait(10)
+        return real_handle(method, parts, kwargs)
+
+    proxmox_portal.handle = handle
+    outcome = {}
+
+    def first():
+        with app.app_context():
+            outcome['first'] = [record.vmid for record in deploy_bundle(
+                deployment_group_name='Lab', templates=[_qemu('dc', entry_point=True, address=10)],
+                owning_identifier='student-a', entry_vlan=ENTRY, internal_vlan=INTERNAL,
+                uptime_minutes=60, user_id=None)]
+
+    worker = threading.Thread(target=first)
+    worker.start()
+    try:
+        assert cloning.wait(10)
+        with app.app_context():
+            with pytest.raises(vm_creation.LabAddressInUse, match='in progress'):
+                deploy_bundle(
+                    deployment_group_name='Lab', templates=[_qemu('dc', entry_point=True,
+                                                                  address=10)],
+                    owning_identifier='student-b', entry_vlan=102, internal_vlan=INTERNAL,
+                    uptime_minutes=60, user_id=None)
+    finally:
+        release.set()
+        worker.join()
+    assert len(outcome['first']) == 1 and len(_clones(proxmox_portal)) == 1
+    with app.app_context():
+        with pytest.raises(vm_creation.LabAddressInUse, match='already uses 10.101.1.10'):
+            deploy_bundle(
+                deployment_group_name='Lab', templates=[_qemu('dc', entry_point=True, address=10)],
+                owning_identifier='student-b', entry_vlan=102, internal_vlan=INTERNAL,
+                uptime_minutes=60, user_id=None)
+
+
+# --- failed deploys say nothing of the database and never pass as deployed -----
+
+# Catches the durable fallback re-raising the database error, whose text
+# carries the SQL and the lab's addresses, and holding the bundle's VMID
+# lease although the survivors are tracked.
+def test_failed_tracking_commit_reports_fixed_text_and_releases_the_bundle_lease(
+        portal, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from app.untracked_survivors import pending_survivors
+
+    monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
+    _activate(portal.app)
+    portal.set_catalog(catalog(_directory_lab()))
+    portal.fake.fail_delete = _Everything()
+    real_commit = db.session.commit
+
+    def commit():
+        if any(isinstance(row, VMRecord) for row in db.session.new):
+            raise OperationalError(
+                f"INSERT INTO vm_records (lab_address) VALUES ('{GROUP_INTERNAL_ADDRESS}')",
+                {'lab_address': GROUP_INTERNAL_ADDRESS}, Exception('server has gone away'))
+        return real_commit()
+
+    monkeypatch.setattr(db.session, 'commit', commit)
+    status, body = _create(portal)
+    monkeypatch.setattr(db.session, 'commit', real_commit)
+    assert body['success'] is False
+    assert GROUP_INTERNAL_ADDRESS not in body['error']
+    assert 'INSERT' not in body['error'] and 'vm_records' not in body['error']
+    assert _reservations(portal.app) == 0
+    with portal.app.app_context():
+        assert sorted(entry.get('lab_address') or '' for entry in pending_survivors()) == [
+            '', GROUP_INTERNAL_ADDRESS]
+
+
+# Catches a retry reporting a failed lab as deployed: every deletion of the
+# failed deploy failed, so a cleanup row tracks each of its machine names. A
+# staff lab's own-slot check does not count cleanup rows, so only the
+# pre-flight stands between the retry and "already deployed".
+def test_retry_after_every_deletion_failed_is_not_already_deployed(portal, monkeypatch):
+    monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
+    _activate(portal.app)
+    srv = dict(machine('srv', entry_point=True), address=10)
+    portal.set_catalog(catalog(staff_lab(machines=[srv, machine('ws')])))
+    portal.fake.fail_delete = _Everything()
+    real_log = vm_creation.log_vm_to_database
+    calls = []
+
+    def log_fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError('records refused')
+        return real_log(*args, **kwargs)
+
+    monkeypatch.setattr(vm_creation, 'log_vm_to_database', log_fails_once)
+    status, body = _create(portal, 'Staff Lab')
+    assert body['success'] is False
+    with portal.app.app_context():
+        rows = VMRecord.query.filter_by(destroyed=False).all()
+        assert len(rows) == 2
+        assert all(row.template_name.startswith(vm_creation.FAILED_DEPLOY_MARKER) for row in rows)
+    status, body = _create(portal, 'Staff Lab')
+    assert body['success'] is False and not body.get('already_deployed')

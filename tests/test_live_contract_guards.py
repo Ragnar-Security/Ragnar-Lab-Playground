@@ -7,6 +7,7 @@ Proxmox double, so CI proves the safety logic without a cluster.
 
 from datetime import datetime, timedelta
 import itertools
+import json
 
 import pytest
 from proxmoxer.core import ResourceException
@@ -36,10 +37,42 @@ def _missing(node, vmid):
         f"Configuration file 'nodes/{node}/qemu-server/{vmid}.conf' does not exist")
 
 
+class _FakeResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.content = json.dumps(body).encode()
+
+
+class _FakeSession:
+    """The HTTP session proxmoxer keeps in a resource's `_store`, for code
+    that calls the session itself (the guest agent transport). Answers what
+    the double's handle() answers: a ResourceException as its status."""
+
+    def __init__(self, api):
+        self._api = api
+
+    def request(self, method, url, **kwargs):
+        self._api.session_requests.append((method, url, kwargs))
+        parts = tuple(url[len(_FAKE_BASE):].split('/'))
+        try:
+            body = self._api.handle(method, parts, {})
+        except ResourceException as error:
+            return _FakeResponse(error.status_code, {'data': None})
+        return _FakeResponse(200, {'data': body})
+
+
+_FAKE_BASE = 'https://fake.invalid/api2/json/'
+
+
 class _Path:
     def __init__(self, api, parts):
         self._api = api
         self._parts = parts
+
+    @property
+    def _store(self):
+        return {'base_url': _FAKE_BASE + '/'.join(self._parts),
+                'session': _FakeSession(self._api)}
 
     def __getattr__(self, name):
         if name.startswith('__'):
@@ -104,6 +137,8 @@ class FakeProxmox(_Path):
         self.on_start = None
         self.ping_answers = {}
         self.agent_down = set()
+        # Requests made through a resource's session (method, url, kwargs).
+        self.session_requests = []
         self._upids = itertools.count(1)
 
     def add_guest(self, vmid, name, node='node1', template=0, status='stopped',

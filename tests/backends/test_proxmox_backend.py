@@ -657,3 +657,63 @@ def test_start_new_refuses_an_unconfirmed_start(monkeypatch, failure):
     assert error.value.reason == ('deadline' if failure == 'deadline' else 'start')
     if failure == 'deadline':
         assert fresh.calls == []
+
+
+# Catches a failed connection (a refused password, an unreachable cluster)
+# escaping start_new as a raw error that skips the ordered stage's cleanup
+# and carries the provider's text.
+def test_start_new_failed_connection_is_a_failed_start(monkeypatch):
+    from app.lab_readiness import CLOCK, StartOrderFailed
+
+    backend, ref, _held, _fresh = _start_case(monkeypatch)
+
+    def refused():
+        raise ConnectionError('canary-auth-text')
+
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', refused)
+    with pytest.raises(StartOrderFailed) as error:
+        backend.start_new(ref, deadline=CLOCK.now() + 120, heartbeat=lambda: None)
+    assert error.value.reason == 'start' and 'canary' not in str(error.value)
+
+
+# Catches a call that stalls past the stage's end holding the deploy: under
+# the gevent worker every provider call of the start is bounded by the time
+# left, not by proxmoxer's own timeout.
+def test_start_new_stalled_call_ends_at_the_deadline(monkeypatch):
+    import time
+
+    import gevent
+
+    from app import guest_agent
+    from app.lab_readiness import CLOCK, StartOrderFailed
+
+    backend, ref, _held, fresh = _start_case(monkeypatch)
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', lambda: fresh)
+    monkeypatch.setattr(guest_agent, '_socket_patched', lambda: True)
+    fresh.on_start = lambda vmid: gevent.sleep(5)
+    began = time.monotonic()
+    with pytest.raises(StartOrderFailed) as error:
+        backend.start_new(ref, deadline=CLOCK.now() + 0.2, heartbeat=lambda: None)
+    assert error.value.reason == 'deadline' and time.monotonic() - began < 2
+
+
+# Catches a start confirmed only after the deadline counting as started.
+def test_start_new_rejects_a_confirmation_after_the_deadline(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import lab_readiness
+    from app.lab_readiness import StartOrderFailed
+
+    backend, ref, _held, fresh = _start_case(monkeypatch)
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', lambda: fresh)
+    now = [1000.0]
+    monkeypatch.setattr(lab_readiness, 'CLOCK', SimpleNamespace(
+        now=lambda: now[0], sleep=lambda seconds: None))
+
+    def slow(vmid):
+        now[0] += 30
+    fresh.on_start = slow
+    with pytest.raises(StartOrderFailed) as error:
+        backend.start_new(ref, deadline=1020.0, heartbeat=lambda: None)
+    assert error.value.reason == 'deadline'
+    assert fresh.guests[700]['status'] == 'running'
