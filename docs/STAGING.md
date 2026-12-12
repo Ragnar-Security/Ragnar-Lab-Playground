@@ -588,8 +588,16 @@ Preparation, once per staging rebuild:
      policy alone stops them. The jumpbox's own drop for VLAN 260 is proven only as in step 5: a
      hand-edited grant of `10.160.1.0/24:*` to `zz-b@` gives `zz-b` the route, `nc` still fails, and
      the counter rises; then run section 6's `--apply` again.
-   - Through a tunnel whose agent runs on the entry box, as in step 6, the internal box answers on
-     port 22 and `ip route get` names the tunnel interface.
+   - **The pivot needs a listening agent.** The policy grants the players the arena's entry network
+     but gives the arena no rule back to their devices, so step 6's agent, which connects out to the
+     player, cannot reach `zz-a`. Run the agent in bind (listening) mode on the entry box and connect
+     to it from `zz-a` (with ligolo-ng: the agent with `-bind 0.0.0.0:11601`, then
+     `connect_agent --ip <entry box's entry addr>:11601` in the proxy). The entry box takes a DHCP
+     default route on both NICs, and its replies to the tailnet that leave by the internal NIC are
+     dropped, so first pin that route on the box: `ip route replace <tailnet prefix, 100.64.0.0/10 by
+     default> via 10.160.2.1 dev <entry NIC>`. Start the tunnel and, in `zz-a`,
+     `ip route add 10.160.1.0/24 dev <tunnel interface>`: `ip route get <internal box addr>` names the
+     tunnel interface, and the internal box answers on port 22. Remove the route and stop the tunnel.
    - The portal's KOTH service probes reach every box: the admin map and `/koth/api/_diag` show
      both boxes' port 22 `open`.
    End the game, destroy it, and run section 6's `--apply`; `tailnet_internal` no longer lists
