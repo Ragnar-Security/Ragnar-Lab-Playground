@@ -140,14 +140,18 @@ The Proxmox bridge must carry these VLANs (`bridge-vlan-aware yes`, with
 
 ### Fixed lab addresses
 
+See [Multi-machine labs](MULTI_MACHINE_LABS.md) for catalog keys, ordered
+starts, the TCP readiness network path, and upgrade and rollback order.
+
 `LAB_FIXED_HOSTS` (empty by default, which turns this off) names the host
 numbers a lab machine may fix on its lab's internal network, for example
 `10-29`. Set it to the same value in `scripts/site.env` and in the portal's
 `.env`, as with `VLAN_BANDS`. It must sit below the DHCP pool
 (`JUMPBOX_DHCP_START`, 50 by default), so a fixed address is never handed out
 dynamically. With it set, `jumpbox_configure.sh` writes a second file,
-`/etc/dnsmasq.d/jumpbox-lab-hosts.conf`; `jumpbox.conf` does not change.
-Without it, that file is removed.
+`/etc/dnsmasq.d/jumpbox-lab-hosts.conf`; it does not change the pools in
+`jumpbox.conf`, whose ranges are VLAN-scoped on every site. Without it, the
+lab-hosts file is removed.
 
 **MAC families.** The portal sets the MAC of a lab machine's NIC from three
 families, all locally administered unicast with second octet `4c`. No other
@@ -252,10 +256,11 @@ It also reads the whole cluster, and refuses while:
 - any guest or template NIC, in its running or its pending configuration,
   uses a lab MAC.
 
-Changing `VLAN_BANDS` or
-`LAB_FIXED_HOSTS` on either side requires both steps again. Never change the
-jumpbox side alone: lab machines would then get pool addresses, and a lab
-with a fixed address but no readiness check would come up on the wrong one.
+Changing `VLAN_BANDS` or `LAB_FIXED_HOSTS` on either side requires both steps
+again, after destroying any guests that still use a lab-family MAC. Never
+change the jumpbox side alone: lab machines would then get pool addresses,
+and a lab with a fixed address but no readiness check could come up on the
+wrong one.
 
 **Moving from a `static_mac` reservation.** An infinite lease left by the old
 reservation would keep its address from the new one, which is why an apply

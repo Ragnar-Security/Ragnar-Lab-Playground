@@ -129,20 +129,67 @@ checkout of the same release tag as this portal, as
    on every deploy, and `scripts/init_db.py` names it at startup while they
    are missing.
 
-6. `docker compose up -d`, then check `/auth/health` reports the new version.
+6. When crossing the release that adds multi-machine labs, use the jumpbox
+   and policy tools from the release tag in the repository. The deploy
+   bundle does not include the full toolset. Update and reapply the jumpbox
+   on every site that has one,
+   even with `LAB_FIXED_HOSTS` unset. This installs VLAN-scoped DHCP ranges.
+   The apply tests the complete candidate dnsmasq configuration before writing
+   and restores the files and leases if dnsmasq does not return under a new PID.
+   For fixed addresses or lab DNS, set `LAB_FIXED_HOSTS` (for example
+   `10-29`) in the jumpbox's `scripts/site.env` before applying. Set the same
+   value in the portal's `.env` **after** applying the jumpbox. With the
+   three audit variables exported for a separate read-only token (`Sys.Audit`
+   on `/`, `VM.Audit` on `/vms`), dry-run activation against the printed
+   fingerprint, then repeat with `--apply`. Do not widen the portal token.
 
-To roll back, set `LAB_PLAYGROUND_VERSION` to the previous version and run
-`docker compose up -d`. Restore the database backup only when the upgrade
-notes say the migrations cannot be undone by a code rollback alone. **A
-rollback from 2.0.0 to 1.1.0 needs more than the version:** follow
+   ```bash
+   docker compose run --rm -e PROXMOX_AUDIT_USER -e PROXMOX_AUDIT_TOKEN_ID \
+     -e PROXMOX_AUDIT_TOKEN_SECRET vm-automation \
+     python scripts/accept_lab_network.py '<sha256>'
+   ```
+
+7. `docker compose up -d`, then check `/auth/health` reports the new
+   version. Before adding labs that use TCP readiness, add the portal's
+   tailnet IP to `JUMPBOX_TAILNET_STAFF_IPS` in `scripts/site.env`, apply
+   the jumpbox and apply and verify the Headscale policy. Confirm a
+   connection from inside the portal container to a test guest's internal
+   listening port, and confirm guests cannot reach the portal's tailnet
+   TCP ports. See `docs/MULTI_MACHINE_LABS.md` in the repository at the
+   release tag for the complete procedure.
+
+### Rollback
+
+Before rolling back to a version without multi-machine labs:
+
+1. **Disable:** remove every group using `address`, `dns`, `start_after`
+   or `ready` from the catalog on the running new image. Setting
+   `enabled: false` is not enough to prevent direct launch on an older image.
+2. **Drain and fence:** prevent new deploys, wait for VMID and admission
+   reservations to clear, then stop the portal (`docker compose stop vm-automation`).
+3. **Switch:** set `LAB_PLAYGROUND_VERSION` to the previous image pinned by
+   tag and digest (see section 2), then run `docker compose up -d`.
+4. **Keep:** retain the database and `data/`, including the additive schema
+   and activation row. Keep the jumpbox's lab-hosts file while a live record
+   or pending survivor has `lab_address` or `start_wave`, so running guests
+   retain their fixed addresses and DNS.
+
+For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
+and run `docker compose up -d`. Restore the database backup only when the
+upgrade notes say the migrations cannot be undone by a code rollback alone.
+
+**A rollback from 2.0.0 to 1.1.0 needs more than the version:** follow
 `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5, in the repository. It
 drains the staff-only (`admin_only`) labs and switches to a catalog without
 `admin_only` groups first, keeps the database (no restore) and `data/`, and
 restores `JUMPBOX_VLAN_BANDS` in `.env` and in the operator checkout's
-`scripts/site.env`. A version
-without cloud backends (v1.0.0) ignores the backend columns but never destroys
-a cloud machine, and sets a cloud line in the failed-deploy survivor files
-aside as corrupt. A cloud guest left by a failed deploy during a database
+`scripts/site.env`.
+
+If the rollback target also predates cloud support, check the cloud state
+**before switching**. A version without cloud backends (v1.0.0) ignores the
+backend columns but never destroys a cloud machine, and sets a cloud line
+in the failed-deploy survivor files aside as corrupt. A cloud guest left
+by a failed deploy during a database
 outage can exist only in those files, with no record. Roll back to such a
 version only when **both** hold: no live cloud record, and no cloud line in
 `data/untracked-survivors.jsonl` or `.importing`. Run the two checks in step
