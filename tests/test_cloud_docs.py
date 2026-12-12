@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from app import lab_network
 from app.backends.template_spec import backend_block, validate_group_backends
+from app.routes import vm_creation
 from app.template_manager import validate_template_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,15 +209,18 @@ def test_multi_machine_doc_names_every_key_and_refusal():
     keys = {"address", "dns", "start_after", "ready", "LAB_FIXED_HOSTS", "accept_lab_network.py"}
     assert not {key for key in keys if f"`{key}`" not in guide}
 
-    refusals = " ".join(_section(guide, "## Refusals")).casefold()
+    refusals = " ".join(" ".join(_section(guide, "## Refusals")).split()).casefold()
     required = {
-        "is not supported on lxc machines",
+        "is not supported on LXC machines",
         "cannot be used in a koth game",
         "need the proxmox backend",
         "is not in the internal or group-internal band",
-        "lab networks are not activated on this site",
+        lab_network.NOT_ACTIVATED,
+        vm_creation.LAB_NETWORK_BUSY,
+        vm_creation.LAB_ADDRESS_TAKEN.format(address="<address>"),
+        vm_creation.LAB_ADDRESS_CLEANUP,
     }
-    assert not {message for message in required if message not in refusals}
+    assert not {message for message in required if message.casefold() not in refusals}
 
 
 # ---- docs/CLOUD_BACKENDS.md ------------------------------------------------
