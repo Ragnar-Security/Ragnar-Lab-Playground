@@ -583,7 +583,11 @@ Preparation, once per staging rebuild:
      `group-entry`, `10.<360-200>.2.0/24`) and not `10.160.1.0/24` (its internal network: VLAN 260
      is in `internal`, `10.<260-100>.1.0/24`); the rendered policy names `10.160.1.0/24` nowhere.
    - From each client, the entry box's entry address answers on port 22; the internal box and the
-     entry box's internal address do not, and the `tailnet_internal` drop counter rises.
+     entry box's internal address do not. The clients have no route to `10.160.1.0/24` (above), so
+     these probes never reach the jumpbox and the `tailnet_internal` drop counter does not move: the
+     policy alone stops them. The jumpbox's own drop for VLAN 260 is proven only as in step 5: a
+     hand-edited grant of `10.160.1.0/24:*` to `zz-b@` gives `zz-b` the route, `nc` still fails, and
+     the counter rises; then run section 6's `--apply` again.
    - Through a tunnel whose agent runs on the entry box, as in step 6, the internal box answers on
      port 22 and `ip route get` names the tunnel interface.
    - The portal's KOTH service probes reach every box: the admin map and `/koth/api/_diag` show
