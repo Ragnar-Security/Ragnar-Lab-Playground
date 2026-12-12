@@ -950,6 +950,9 @@ def test_apply_dry_run_names_what_differs_on_the_jumpbox(tmp_path, change, messa
     ({"SS_OUT": "udp UNCONN 0 0 0.0.0.0:22 0.0.0.0:* "
                 "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1,fd=58))"},
      "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1,fd=58),(\"dnsmasq\",pid=911,fd=9))"},
+     "dnsmasq listens on 0.0.0.0:22"),
     ({"JUMPBOX_TAILNET_STAFF_IPS": "100.64.0.2"}, "JUMPBOX_TAILNET_STAFF_IPS"),
     ({"EGRESS_LIE": "1"}, "does not match"),
     ({"NFT_CHECK_FAIL": "1"}, "lab egress"),
