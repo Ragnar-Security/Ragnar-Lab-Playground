@@ -535,7 +535,9 @@ Preparation, once per staging rebuild:
     `koth_mode` groups) with an entry box (`entry_point: true`, two NICs) and an internal box
     (plain), each with a `koth_services` entry for port 22.
 - In the admin Groups tab, create the group `zz-team` with members `zz-a` and `zz-b`. With the
-  default bands it takes VLANs 300/400: entry `10.100.2.0/24`, internal `10.100.4.0/24`.
+  default bands, as the only group, it takes VLANs 300/400: entry `10.100.2.0/24`
+  (`10.<300-200>.2.0/24`), internal `10.100.4.0/24` (`10.<400-300>.4.0/24`). Every address below
+  assumes that; if it takes other tags, derive its networks the same way.
 - Routes (section 4, step 4) are the per-VLAN list: `headscale nodes list-routes` shows the staging
   jumpbox with 401 approved and served routes, and no `10.0.0.0/8`.
 
@@ -577,8 +579,9 @@ Preparation, once per staging rebuild:
    the `internal` band), with `zz-team` playing. Deploy: the portal refuses, naming VLAN 260. Run
    section 6's `--apply`: the protection lists `[260, 400]`, and `tailnet_internal` on the jumpbox
    holds `vlan260` and `vlan400`. Deploy again; it starts.
-   - Both clients' table 52 gains `10.160.0.0/24` (the arena's entry) and not `10.160.1.0/24`; the
-     rendered policy names `10.160.1.0/24` nowhere.
+   - Both clients' table 52 gains `10.160.2.0/24` (the arena's entry: VLAN 360 is in
+     `group-entry`, `10.<360-200>.2.0/24`) and not `10.160.1.0/24` (its internal network: VLAN 260
+     is in `internal`, `10.<260-100>.1.0/24`); the rendered policy names `10.160.1.0/24` nowhere.
    - From each client, the entry box's entry address answers on port 22; the internal box and the
      entry box's internal address do not, and the `tailnet_internal` drop counter rises.
    - Through a tunnel whose agent runs on the entry box, as in step 6, the internal box answers on
