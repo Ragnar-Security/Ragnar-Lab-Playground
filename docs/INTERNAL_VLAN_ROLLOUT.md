@@ -155,14 +155,27 @@ All of these must hold before continuing:
   - If the roster fills the `entry` band, no pair is free. Stop and choose:
     skip section 6 (the staging pass then stands alone), or run it before
     seeding the full roster.
-- **VLAN pair audit:** `docker exec <PORTAL_APP_CONTAINER> python
-  scripts/export_network_slots.py > slots.json && python3
-  scripts/audit_vlan_pairs.py slots.json` prints `ok`. On any problem, stop
-  before any rollout change. Fix the offending rows: remove them, or renumber
-  them to free pairs, with the audit's output naming each one. Then run the
-  audit again; it must print `ok`. If the rows cannot be corrected, stop and
-  escalate. There is no purge-first path: `term_changeover.sh` cannot stop
-  before its policy stage.
+- **VLAN pair audit, against the layout this upgrade sets.** The pre-upgrade
+  portal exports no `VLAN_BANDS` (it has only `JUMPBOX_VLAN_BANDS`, which
+  lacks the `internal` band), so the audit takes the new layout as
+  `--bands`. First decide the `VLAN_BANDS` value section 2, step 2 will set:
+  the new default, or your converted layout. Put it in the shell, then run
+  the audit from the new release's checkout:
+
+  ```bash
+  NEW_VLAN_BANDS='entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4'
+  docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py > slots.json \
+    && python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" slots.json
+  ```
+
+  (That value is the default; replace it with your converted layout if you
+  set one.) It must print `ok`. Without `--bands` it refuses the pre-upgrade
+  export with exit 2. On any problem, stop before any rollout change. Fix
+  the offending rows: remove them, or renumber them to free pairs, with the
+  audit's output naming each one. Then run the audit again; it must print
+  `ok`. If the rows cannot be corrected, stop and escalate. There is no
+  purge-first path: `term_changeover.sh` cannot stop before its policy
+  stage. Keep `NEW_VLAN_BANDS` for section 2, step 2.
 - **Lab subnets clear of the management side.** On the jumpbox, with
   `jumpbox_netgen.py` copied to `jumpbox/`:
 
@@ -213,7 +226,9 @@ does not have. Every step stops the rollout when it fails.
    `GROUP_INTERNAL_VLAN_*` line, then either leave `VLAN_BANDS` out to take
    the default, or set it to a converted layout that adds an `internal` band
    the size of `entry`, overlapping no other band (`docs/JUMPBOX.md`,
-   "Address plan"). Make exactly the same change in `scripts/site.env`.
+   "Address plan"). Either way it is the `NEW_VLAN_BANDS` value the pair
+   audit in section 1 passed; a different value needs that audit again.
+   Make exactly the same change in `scripts/site.env`.
    Leave `LAB_BRIDGE` and `VMID_RANGE` absent.
 3. **Build or pull the new image, then stop the old portal.** The release's
    image is built from the checkout (`docker compose -f <PORTAL_COMPOSE>

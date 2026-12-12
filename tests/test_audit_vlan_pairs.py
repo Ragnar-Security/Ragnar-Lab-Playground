@@ -57,6 +57,73 @@ def test_cli_exits_nonzero_and_names_each_problem(tmp_path):
     assert result.returncode == 1 and "zed" in result.stdout
 
 
+NEW_DEFAULT = "entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4"
+
+# What a 1.1.0 portal's scripts/export_network_slots.py prints (git show
+# v1.1.0:scripts/export_network_slots.py): its config names the jumpbox's
+# bands under jumpbox_vlan_bands and has no vlan_bands.
+EXPORT_1_1_0 = {
+    "config": {
+        "enabled_backends": ["proxmox"],
+        "aws_lab_cidr": "172.20.0.0/16",
+        "gcp_lab_cidr": "172.21.0.0/16",
+        "jumpbox_vlan_bands": "entry:100-200:0:0 group-entry:300-399:200:2 group-internal:400-500:300:4",
+    },
+    "users": [_user("alice", 100, 200), _user("bob", 101, 201), _user("carol", 102, 202)],
+    "groups": [{"slug": "red", "members": ["alice", "bob"], "entry_vlan": 300, "internal_vlan": 400}],
+    "koth": [{"game_id": 3, "entry_vlan": 301, "internal_vlan": 401}],
+}
+
+
+def _cli(*args, stdin=None):
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "audit_vlan_pairs.py"), *args],
+                          input=stdin, capture_output=True, text=True, timeout=30)
+
+
+# Catches the upgrade precondition being impossible: the pre-upgrade export
+# has no VLAN_BANDS, so the layout the upgrade sets must be given.
+def test_a_1_1_0_export_passes_against_the_layout_the_upgrade_sets():
+    assert audit(EXPORT_1_1_0, bands=NEW_DEFAULT) == []
+    result = _cli("--bands", NEW_DEFAULT, "-", stdin=json.dumps(EXPORT_1_1_0))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("ok: 3 users, 1 groups, 1 KOTH games")
+
+
+def test_a_1_1_0_export_without_bands_is_refused_naming_the_option():
+    with pytest.raises(ValueError, match="--bands"):
+        audit(EXPORT_1_1_0)
+    result = _cli("-", stdin=json.dumps(EXPORT_1_1_0))
+    assert result.returncode == 2 and "--bands" in result.stderr
+
+
+# Catches a 1.1.0 pair past the 100th student passing a layout that has
+# no room for it.
+def test_a_1_1_0_export_is_judged_by_the_given_layout():
+    slots = dict(EXPORT_1_1_0, users=[_user("alice", 100, 200), _user("zed", 200, 300)])
+    problems = audit(slots, bands=NEW_DEFAULT)
+    assert any("zed" in p and "200/300" in p for p in problems)
+
+
+# Catches the old JUMPBOX_VLAN_BANDS value given where the new layout belongs.
+def test_bands_are_checked_with_the_portals_parser():
+    with pytest.raises(ValueError, match="--bands.*internal"):
+        audit(EXPORT_1_1_0, bands=EXPORT_1_1_0["config"]["jumpbox_vlan_bands"])
+
+
+# Catches --bands silently overriding the layout the export was numbered under.
+def test_bands_that_differ_from_the_exported_layout_are_refused():
+    other = NEW_DEFAULT.replace("group-internal:400-500", "group-internal:400-499")
+    with pytest.raises(ValueError, match="differs"):
+        audit(_slots([_user("alice", 100, 200)]), bands=other)
+    result = _cli("--bands", other, "-", stdin=json.dumps(_slots([_user("alice", 100, 200)])))
+    assert result.returncode == 2 and "differs" in result.stderr
+
+
+def test_bands_equal_to_the_exported_layout_are_accepted():
+    reordered = " ".join(reversed(_slots()["config"]["vlan_bands"].split()))
+    assert audit(_slots([_user("alice", 100, 200)]), bands=reordered) == []
+
+
 # Catches the audit judging pairs by a different layout than the allocator's.
 def test_audit_accepts_every_pair_the_allocator_numbers():
     from app.config import VLAN_BANDS

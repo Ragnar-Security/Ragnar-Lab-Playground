@@ -3,21 +3,33 @@
 
 Reads the output of scripts/export_network_slots.py (a file, or "-" for
 stdin) and reports every user whose pair is not in the entry band of the
-exported VLAN_BANDS with internal = entry + (internal.first - entry.first),
-and every VLAN tag held by more than one owner across users, groups and KOTH
-games. Prints each problem and exits 1, or prints a one-line summary and
-exits 0. Standard library only: it runs on the operator's workstation.
+layout with internal = entry + (internal.first - entry.first), and every
+VLAN tag held by more than one owner across users, groups and KOTH games.
+Prints each problem and exits 1, or prints a one-line summary and exits 0.
+Exits 2 when the layout is missing, invalid or contradicts the export.
+Standard library only: it runs on the operator's workstation.
+
+The layout is the export's VLAN_BANDS:
 
     docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py \\
         | python3 scripts/audit_vlan_pairs.py -
+
+A portal from before VLAN_BANDS (1.1.0) exports no layout, so before an
+upgrade --bands gives the VLAN_BANDS value the upgrade will set; the pairs
+are checked against the layout the upgraded portal will accept. --bands
+must agree with an export that carries a layout.
+
+    docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py \\
+        | python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" -
 """
 
+import argparse
 import importlib.util
 import json
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, List, Mapping
+from typing import Any, List, Mapping, Optional
 
 
 def _load_network_slots():
@@ -34,13 +46,29 @@ def _load_network_slots():
     return module
 
 
-def audit(slots: Mapping[str, Any]) -> List[str]:
-    """Return the sorted problem lines for one export_network_slots.py export."""
-    spec = (slots.get("config") or {}).get("vlan_bands")
-    if not isinstance(spec, str):
-        raise ValueError("the export has no config.vlan_bands; export it with a portal "
-                         "that sets VLAN_BANDS")
-    layout = _load_network_slots().parse_vlan_layout(spec)
+def _layout(slots: Mapping[str, Any], bands: Optional[str]):
+    parse = _load_network_slots().parse_vlan_layout
+    exported = (slots.get("config") or {}).get("vlan_bands")
+    if bands is None:
+        if not isinstance(exported, str):
+            raise ValueError("the export has no config.vlan_bands (a portal from before "
+                             "VLAN_BANDS exports none); give the VLAN_BANDS value the upgrade "
+                             "sets with --bands '<VLAN_BANDS value>'")
+        return parse(exported)
+    try:
+        layout = parse(bands)
+    except ValueError as error:
+        raise ValueError(f"--bands: {error}") from None
+    if isinstance(exported, str) and parse(exported).canonical != layout.canonical:
+        raise ValueError(f"--bands {layout.canonical!r} differs from the export's "
+                         f"config.vlan_bands {exported!r}")
+    return layout
+
+
+def audit(slots: Mapping[str, Any], bands: Optional[str] = None) -> List[str]:
+    """Return the sorted problem lines for one export_network_slots.py export,
+    judged by `bands` (a VLAN_BANDS value) or else the exported layout."""
+    layout = _layout(slots, bands)
     entry_band, offset = layout.entry, layout.pair_offset
 
     problems: List[str] = []
@@ -71,16 +99,18 @@ def audit(slots: Mapping[str, Any]) -> List[str]:
 
 
 def main(argv: List[str]) -> int:
-    if len(argv) != 2:
-        print("usage: audit_vlan_pairs.py SLOTS.json|-", file=sys.stderr)
-        return 2
-    if argv[1] == "-":
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--bands", help="the VLAN_BANDS value to judge the pairs by; required "
+                        "for an export without config.vlan_bands")
+    parser.add_argument("slots", metavar="SLOTS.json|-")
+    args = parser.parse_args(argv[1:])
+    if args.slots == "-":
         slots = json.load(sys.stdin)
     else:
-        with open(argv[1], "r", encoding="utf-8") as handle:
+        with open(args.slots, "r", encoding="utf-8") as handle:
             slots = json.load(handle)
     try:
-        problems = audit(slots)
+        problems = audit(slots, args.bands)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

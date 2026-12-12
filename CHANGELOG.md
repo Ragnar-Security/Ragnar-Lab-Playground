@@ -12,6 +12,15 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Fixed
+
+- The upgrade's VLAN pair audit could never pass on a 1.1.0 portal: its
+  export has no `VLAN_BANDS`, and `scripts/audit_vlan_pairs.py` refused it.
+  The audit now takes `--bands '<VLAN_BANDS value>'`, the layout the upgrade
+  will set, checks the pre-upgrade pairs against it, and refuses a value that
+  differs from a layout the export carries. The upgrade notes and
+  `docs/INTERNAL_VLAN_ROLLOUT.md` give the command with `--bands`.
+
 ## [2.0.0-rc.1] - 2026-12-11
 
 ### Added
@@ -324,8 +333,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   operator runbook, with every check and the rollback, is
   `docs/INTERNAL_VLAN_ROLLOUT.md`; it uses `docs/JUMPBOX.md` and
   `docs/TERM_CHANGEOVER.md`. In outline:
-  1. **Preconditions.** Before deploying, run
-     `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`.
+  1. **Preconditions.** Before deploying, set `NEW_VLAN_BANDS=` to the
+     `VLAN_BANDS` value the upgrade will set (the new default below, or your
+     converted layout) and run, from the new release's checkout,
+     `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" -`.
+     The pre-upgrade export has no `VLAN_BANDS`, so the audit checks its
+     pairs against that layout and refuses to run without `--bands`.
      It must print `ok`; fix any offending rows first. Set `JUMPBOX_SSH` in
      production's `scripts/site.env` (Proxmox sites), and make sure the
      operator machine can SSH to the jumpbox and run `tailscale status --json`
