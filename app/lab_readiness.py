@@ -53,35 +53,42 @@ class ReadyCheck:
                 timeout = int(part[2:])
             else:
                 raise ValueError(f'not a ready check: {text!r}')
-        check, errors = parse_ready({'agent': agent, 'tcp': list(tcp),
-                                     'timeout_seconds': timeout})
-        if errors or timeout is None:
+        if timeout is None:
+            raise ValueError(f'not a ready check: {text!r}')
+        value = {'timeout_seconds': timeout}
+        if agent:
+            value['agent'] = True
+        if tcp:
+            value['tcp'] = list(tcp)
+        check, errors = parse_ready(value)
+        if errors:
             raise ValueError(f'not a ready check: {text!r}')
         return check
 
 
 def parse_ready(value) -> Tuple[Optional[ReadyCheck], List[str]]:
-    """The catalog's `ready:` value as a ReadyCheck, or None and the reasons."""
+    """The catalog's `ready:` value as a ReadyCheck, or None and the reasons.
+    A key that is present must be well formed; only an absent key takes its
+    default (no agent check, no ports, 600 s)."""
     if not isinstance(value, dict):
         return None, ['ready must be a mapping with agent: true and/or tcp: [ports]']
     errors = [f'unknown ready key {key!r}' for key in value if key not in _KEYS]
     agent = value.get('agent', False)
     if not isinstance(agent, bool):
         errors.append('ready.agent must be true or false')
-    tcp = value.get('tcp') or []
-    if not isinstance(tcp, list) or not all(_port(port) for port in tcp):
-        errors.append('ready.tcp must be a list of TCP port numbers 1-65535')
+    tcp = value.get('tcp', [])
+    if 'tcp' in value and (not isinstance(tcp, list) or not tcp
+                           or not all(_port(port) for port in tcp)):
+        errors.append(f'ready.tcp must list 1-{MAX_TCP_PORTS} TCP port numbers 1-65535')
         tcp = []
     elif len(tcp) > MAX_TCP_PORTS:
         errors.append(f'ready.tcp lists {len(tcp)} ports; at most {MAX_TCP_PORTS}')
     else:
         errors.extend(f'ready.tcp lists port {port} twice'
                       for port in sorted({p for p in tcp if tcp.count(p) > 1}))
-    timeout = value.get('timeout_seconds')
-    if timeout is None:
-        timeout = DEFAULT_TIMEOUT_SECONDS
-    elif (not isinstance(timeout, int) or isinstance(timeout, bool)
-          or not MIN_TIMEOUT_SECONDS <= timeout <= MAX_TIMEOUT_SECONDS):
+    timeout = value.get('timeout_seconds', DEFAULT_TIMEOUT_SECONDS)
+    if (not isinstance(timeout, int) or isinstance(timeout, bool)
+            or not MIN_TIMEOUT_SECONDS <= timeout <= MAX_TIMEOUT_SECONDS):
         errors.append(f'ready.timeout_seconds must be an integer '
                       f'{MIN_TIMEOUT_SECONDS}-{MAX_TIMEOUT_SECONDS}')
     if agent is not True and not tcp:
