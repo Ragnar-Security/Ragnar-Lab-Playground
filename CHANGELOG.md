@@ -31,6 +31,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the jumpbox adoption. That section installs an empty protection, so the
   table then holds only the two vlan rules; the runbook now says so and checks
   the drops and staff sets after the protection apply in section 9.
+- `scripts/term_changeover.sh`, `scripts/headscale_term_changeover.sh`,
+  `scripts/sync_template.sh` and `setup-production.sh` were committed without
+  their executable bit, so running them as the docs show failed with
+  "Permission denied", and the changeover's `test -x` on the Headscale helper
+  failed on a checkout that kept the mode. They are executable now.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
