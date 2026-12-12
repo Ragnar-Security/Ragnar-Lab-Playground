@@ -31,7 +31,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   table", even on a jumpbox that already had them. It now compares the
   installed files, the egress unit and the loaded table with the rendered
   ones, reports nothing to do on the jumpbox when they match, and names each
-  difference otherwise.
+  difference otherwise. `scripts/term_changeover.sh` reports `Changeover
+  complete. Every stage has nothing to do.` only when the jumpbox also has
+  nothing to do.
 - The KOTH setup in `docs/STAGING.md`, `docs/JUMPBOX.md`,
   `docs/INTERNAL_VLAN_ROLLOUT.md` and `docs/KING_OF_THE_HILL.md` exempted
   the portal host from the jumpbox's internal-VLAN drop but never had the

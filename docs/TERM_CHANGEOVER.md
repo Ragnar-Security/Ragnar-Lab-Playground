@@ -292,7 +292,10 @@ It reports no roster file replacements.
 
 It reports zero whitelist deletions and zero whitelist seeds.
 
-It ends with `Changeover complete. Every stage has nothing to do.`
+It ends with `Changeover complete. Every stage has nothing to do.` With the
+proxmox backend that also needs stage 4 to report `nothing to do on the
+jumpbox`; a jumpbox it could not compare (`JUMPBOX_SSH` unset) never counts as
+done.
 
 Do not use `--apply` unless the dry run reports expected changes.
 

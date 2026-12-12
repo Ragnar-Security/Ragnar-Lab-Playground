@@ -52,6 +52,13 @@ POLICY_INPUTS = ["HEADSCALE_BASE_POLICY", "HEADSCALE_POLICY_FILE", "POLICY_VIEW"
                  "HEADSCALE_WATCHDOG_STATE", "HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL"]
 # term_changeover.sh reads this exact line from the policy stage's dry run.
 POLICY_FILE_CURRENT = "  nothing to do: the policy file Headscale serves matches the rendered one."
+# ...and, when its jumpbox stage ran, these lines of the same dry run.
+JUMPBOX_PROTECTION = '  jumpbox protection: {"staff_ips": [], "vlans": [400]}'
+JUMPBOX_CURRENT = ("  nothing to do on the jumpbox: its protection file, lab egress table and unit "
+                   "match the rendered ones, and the loaded table holds the protection.")
+JUMPBOX_STALE = ("  jumpbox: jumpbox-lab-egress.service is not active\n"
+                 "  would install the protection file and the lab egress table on the jumpbox, "
+                 "then verify them.")
 
 
 def _copy_changeover_tools(repo: Path) -> None:
@@ -1156,7 +1163,8 @@ POLICY_STAGE_STUB = f"""#!/usr/bin/env bash
 printf 'STAGE INPUTS base=%s file=%s\\n' "${{HEADSCALE_BASE_POLICY-unset}}" \\
     "${{HEADSCALE_POLICY_FILE-unset}}" >> "$EVENT_LOG"
 printf 'POLICY [%s] SITE_ENV_FILE=%s\\n' "$*" "$SITE_ENV_FILE" >> "$EVENT_LOG"
-printf 'Headscale policy: stub\\n{POLICY_FILE_CURRENT}\\n'
+printf 'Headscale policy: stub\\n%s{POLICY_FILE_CURRENT}\\n' "${{JUMPBOX_STAGE_OUT:+$JUMPBOX_STAGE_OUT
+}}"
 """
 
 
@@ -1247,6 +1255,27 @@ def test_term_changeover_dry_run_of_a_finished_changeover_reports_complete(tmp_p
 
     assert result.returncode == 0, result.stderr
     assert "Changeover complete. Every stage has nothing to do." in result.stdout
+
+
+# Catches a finished-looking changeover while the jumpbox still lacks the
+# protection the policy stage would install, or was never compared.
+@pytest.mark.parametrize("jumpbox, complete", [
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}", True),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_STALE}", False),
+    (f"{JUMPBOX_PROTECTION}\n  not checked: the jumpbox (JUMPBOX_SSH is unset).", False),
+])
+def test_term_changeover_is_complete_only_when_the_jumpbox_has_nothing_to_do(
+        tmp_path, jumpbox, complete):
+    repo, env, config, roster = _term_rig(tmp_path)
+    (Path(env["TERM_STATE"]) / "seeded").touch()
+    env["JUMPBOX_STAGE_OUT"] = jumpbox
+    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                            env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert POLICY_FILE_CURRENT in result.stdout.splitlines()
+    assert ("Changeover complete. Every stage has nothing to do." in result.stdout) is complete
+    assert ("No changes were made" in result.stdout) is not complete
 
 
 # Catches the policy being applied from the outgoing roster, before the purge and reseed.
