@@ -12,6 +12,36 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Security
+
+- The jumpbox scopes every DHCP range to its own VLAN interface
+  (`dhcp-range=tag:vlan<N>,...` in `/etc/dnsmasq.d/jumpbox.conf`). Before, a
+  guest could send the subnet-selection option (DHCP option 118) for another
+  VLAN's subnet and lease an address from that VLAN's pool. Fixed
+  reservations were not affected.
+
+### Upgrade notes
+
+- **Re-run `jumpbox_configure.sh --apply` on the jumpbox**, on every site, to
+  install the scoped DHCP ranges above. The dry run shows every `dhcp-range`
+  line gaining its `tag:vlan<N>`.
+- **`jumpbox_configure.sh --apply` handles dnsmasq differently on every
+  site**, whether or not fixed lab addresses are used:
+  - it tests everything the dnsmasq service loads with the service's own
+    options (`/etc/dnsmasq.conf` and its includes, `CONFIG_DIR` and
+    `DNSMASQ_OPTS` from `/etc/default/dnsmasq`) before writing anything. A
+    configuration that dnsmasq rejects, or that the service would not read,
+    now stops the apply where it used to be installed;
+  - it restarts dnsmasq as a stop and a start, and requires a new dnsmasq
+    process within 10 seconds. If that fails, it restores the dnsmasq files,
+    the unit drop-in, the netplan file and the lease file it changed, applies
+    the old network again, starts the previous dnsmasq, and exits with an
+    error;
+  - on a jumpbox without dnsmasq it installs `dnsmasq-base` first, and the
+    `dnsmasq` package with its start held by a temporary
+    `/usr/sbin/policy-rc.d`, so dnsmasq never starts on an untested
+    configuration.
+
 ## [2.0.0-rc.1] - 2026-12-11
 
 ### Added

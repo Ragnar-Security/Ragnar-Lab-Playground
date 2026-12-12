@@ -32,7 +32,9 @@ import difflib
 import hashlib
 import ipaddress
 import json
+import os
 import re
+import shlex
 import sys
 
 DEFAULT_BANDS = (
@@ -68,12 +70,11 @@ LAB_MAC_MARK = 0x4c
 INTERNAL_BANDS = ("internal", "group-internal")
 ENTRY_BANDS = ("entry", "group-entry")
 LAB_HOSTS_FILE = "/etc/dnsmasq.d/jumpbox-lab-hosts.conf"
-# Whether the entry NIC of a machine in a lab with lab DNS gets a reply that
-# carries no DNS server at all, so its queries for the lab's private names
-# leave only through the internal NIC. Off until clients are measured to
-# configure no server from such a reply; while off, the entry NIC keeps the
-# jumpbox as its DNS server.
-EMPTY_ENTRY_DNS = False
+# The entry NIC of a machine in a lab with lab DNS gets a reply that carries
+# no DNS server at all, so its queries for the lab's private names leave only
+# through the internal NIC. Measured on Ubuntu 24.04 and Windows Server 2022:
+# neither configures a server from such a reply, on first boot or on renewal.
+EMPTY_ENTRY_DNS = True
 _MAX_VMID = 2 ** 24
 
 
@@ -226,7 +227,10 @@ def render_dnsmasq(mgmt_if, bands, upstreams, reservations=(), start=DEFAULT_DHC
         held = [(mac, name, host) for b, mac, name, host in parsed if b == band.name]
         for tag in band.tags():
             first, last = dhcp_pool(tag, bands, start, end)
-            lines.append(f"dhcp-range={first},{last},255.255.255.0,{lease}")
+            # Scoped to the interface the request arrived on: without the tag a
+            # client could ask for another VLAN's subnet (option 118) and get an
+            # address from that VLAN's pool.
+            lines.append(f"dhcp-range=tag:vlan{tag},{first},{last},255.255.255.0,{lease}")
             prefix = _prefix(tag, bands)
             for mac, name, host in held:
                 lines.append(f"dhcp-host={mac},{name},{prefix}.{host},infinite")
@@ -313,8 +317,9 @@ def render_lab_hosts(bands, fixed_hosts, *, empty_entry_dns):
     """The lab-hosts dnsmasq file: fixed reservations and per-machine lab DNS.
 
     Every option and reservation carries tag:vlan<T>, the tag dnsmasq sets from
-    the interface a request arrived on, so a MAC copied from another VLAN
-    selects nothing there. DHCP selects configuration; it does not
+    the interface a request arrived on. A MAC copied from another VLAN can at
+    most select a lab DNS setting of the VLAN it arrives on, never the other
+    VLAN's reservation or DNS address. DHCP selects configuration; it does not
     authenticate, and machines sharing one VLAN are one trust zone.
     """
     internal = _band_tags(bands, INTERNAL_BANDS)
@@ -398,6 +403,138 @@ def retire_foreign_leases(lease_text, bands, fixed_hosts):
     index = _fixed_address_index(bands)
     return "".join(line for line in lease_text.splitlines(keepends=True)
                    if not _foreign_lease(line, index, fixed_hosts))
+
+
+# The drop-in directory the Ubuntu dnsmasq package's /etc/default/dnsmasq sets
+# (CONFIG_DIR), used while that file does not exist yet.
+PACKAGE_CONFIG_DIR = "/etc/dnsmasq.d,.dpkg-dist,.dpkg-old,.dpkg-new"
+DEFAULT_MAIN_CONF = "/etc/dnsmasq.conf"
+_CONF_LINE = re.compile(r"^(\s*)(conf-file|conf-dir)(\s*=\s*)(.*?)\s*$")
+
+
+class _Candidate:
+    """A staged copy of everything dnsmasq loads as configuration, with the
+    managed files replaced by their new content (or left out when removed).
+
+    Paths in the configuration are absolute; `root` prefixes them for reading
+    (a test sysroot, empty on a jumpbox) and each file is copied to the same
+    path under `stage`, with its conf-file and conf-dir lines pointing there.
+    """
+
+    def __init__(self, root, stage, replace):
+        self.root, self.stage, self.replace = root, stage, replace
+        self.loaded = set()
+        self.seen = set()
+
+    def _staged(self, path):
+        return self.stage + os.path.normpath(path)
+
+    def _text(self, path):
+        if path in self.replace:
+            source = self.replace[path]
+            if source is None:
+                return None
+        else:
+            source = self.root + path
+        try:
+            with open(source, encoding="utf-8", errors="surrogateescape") as fh:
+                return fh.read()
+        except OSError as exc:
+            raise ValueError(f"cannot read {path}, which the dnsmasq configuration includes: "
+                             f"{exc.strerror}") from None
+
+    def file(self, path):
+        """Stage one configuration file; return its staged path."""
+        path = os.path.normpath(path)
+        staged = self._staged(path)
+        if path in self.seen:
+            return staged
+        self.seen.add(path)
+        text = self._text(path)
+        if text is None:
+            raise ValueError(f"{path} is included by the configuration but is being removed")
+        self.loaded.add(path)
+        os.makedirs(os.path.dirname(staged), exist_ok=True)
+        with open(staged, "w", encoding="utf-8", errors="surrogateescape") as fh:
+            fh.write("".join(self._line(line) for line in text.splitlines(keepends=True)))
+        return staged
+
+    def _line(self, line):
+        match = _CONF_LINE.match(line)
+        if not match or not match.group(4).startswith("/"):
+            return line
+        indent, key, eq, value = match.groups()
+        staged = self.file(value) if key == "conf-file" else self.directory(value)
+        return f"{indent}{key}{eq}{staged}\n"
+
+    def directory(self, spec):
+        """Stage a conf-dir (path plus dnsmasq's own extension filters)."""
+        path, _, filters = spec.partition(",")
+        path = os.path.normpath(path)
+        staged = self._staged(path)
+        os.makedirs(staged, exist_ok=True)
+        names = set()
+        live = self.root + path
+        if os.path.isdir(live):
+            names = {n for n in os.listdir(live) if os.path.isfile(os.path.join(live, n))}
+        for target, source in self.replace.items():
+            if os.path.dirname(target) == path:
+                if source is None:
+                    names.discard(os.path.basename(target))
+                else:
+                    names.add(os.path.basename(target))
+        keep = [f[1:] for f in filters.split(",") if f.startswith("*")] if filters else []
+        skip = [f for f in filters.split(",") if f and not f.startswith("*")] if filters else []
+        for name in sorted(names):
+            if (name.startswith(".") or name.endswith("~")
+                    or (keep and not any(name.endswith(k) for k in keep))
+                    or any(name.endswith(k) for k in skip)):
+                continue
+            self.file(os.path.join(path, name))
+        return staged + (f",{filters}" if filters else "")
+
+
+def dnsmasq_candidate(root, stage, config_dir, opts, replace):
+    """The arguments for `dnsmasq --test` that load what the Ubuntu dnsmasq
+    service would load after this apply: the main file (DNSMASQ_OPTS'
+    --conf-file, else /etc/dnsmasq.conf), CONFIG_DIR passed as -7, every
+    conf-file and conf-dir they name, and DNSMASQ_OPTS, with `replace`
+    (path -> new content file, or None for a removed file) substituted.
+    `config_dir` None means /etc/default/dnsmasq does not exist yet: the
+    package's value. Refuses when a managed file that will exist is not
+    loaded at all."""
+    if config_dir is None:
+        config_dir = PACKAGE_CONFIG_DIR
+    rest, main, dirs = [], DEFAULT_MAIN_CONF, [d for d in [config_dir] if d]
+    words = iter(shlex.split(opts or ""))
+    for word in words:
+        if word.startswith("--conf-file="):
+            main = word.split("=", 1)[1]
+        elif word == "-C":
+            main = next(words, "")
+        elif word.startswith("--conf-dir="):
+            dirs.append(word.split("=", 1)[1])
+        elif word == "-7":
+            dirs.append(next(words, ""))
+        else:
+            rest.append(word)
+    candidate = _Candidate(root, stage, replace)
+    if main in replace or os.path.exists(root + main):
+        args = [f"--conf-file={candidate.file(main)}"]
+    else:
+        # dnsmasq skips a missing default main file; an empty one is the same.
+        empty = os.path.join(stage, "empty.conf")
+        os.makedirs(stage, exist_ok=True)
+        open(empty, "w").close()
+        args = [f"--conf-file={empty}"]
+    args += [f"--conf-dir={candidate.directory(spec)}" for spec in dirs]
+    unread = sorted(path for path, source in replace.items()
+                    if source is not None and path not in candidate.loaded)
+    if unread:
+        raise ValueError(f"the dnsmasq service would not read {', '.join(unread)}; "
+                         "check CONFIG_DIR in /etc/default/dnsmasq")
+    # The package's service always adds --local-service.
+    return args + rest + ["--local-service"]
 
 
 def render_sysctl():
@@ -796,7 +933,7 @@ def main(argv=None):
         "netplan", "dnsmasq", "dnsmasq-limits", "sysctl", "zeek-node", "zeek-networks", "vlans",
         "ssh-filter", "ssh-filter-unit", "isolate-vlans", "isolate-vlans-unit", "lab-egress",
         "lab-egress-unit", "staff-has", "ssh-source", "routes", "diff", "dnsmasq-lab-hosts",
-        "lab-leases"])
+        "lab-leases", "dnsmasq-candidate"])
     parser.add_argument("--bands", default=DEFAULT_BANDS)
     parser.add_argument("--mgmt-if")
     parser.add_argument("--trunk-if")
@@ -814,6 +951,13 @@ def main(argv=None):
     parser.add_argument("--fixed-hosts", default="", help="dnsmasq-lab-hosts, lab-leases: LAB_FIXED_HOSTS")
     parser.add_argument("--retire", action="store_true",
                         help="lab-leases: print the lease file without the foreign leases")
+    parser.add_argument("--root", default="", help="dnsmasq-candidate: prefix for reading paths")
+    parser.add_argument("--stage", help="dnsmasq-candidate: empty directory for the staged copy")
+    parser.add_argument("--config-dir", help="dnsmasq-candidate: the service's CONFIG_DIR "
+                        "(omitted: the package's, for a dnsmasq not installed yet)")
+    parser.add_argument("--opts", default="", help="dnsmasq-candidate: the service's DNSMASQ_OPTS")
+    parser.add_argument("--replace", action="append", default=[],
+                        help="dnsmasq-candidate: PATH=NEWFILE, or PATH= for a removed file")
     parser.add_argument("--label", help="diff: path shown in the header")
     parser.add_argument("files", nargs="*", help="diff: CURRENT GENERATED")
     # Callers put options between WHAT and the files (`diff --label L CUR GEN`).
@@ -834,7 +978,14 @@ def main(argv=None):
                 generated = fh.read()
             sys.stdout.write(unified_diff(args.label or current_path, current, generated))
             return 0
-        if args.what == "sysctl":
+        if args.what == "dnsmasq-candidate":
+            replace = {}
+            for item in args.replace:
+                path, _, source = item.partition("=")
+                replace[os.path.normpath(path)] = source or None
+            out = "".join(f"{arg}\n" for arg in dnsmasq_candidate(
+                args.root, args.stage, args.config_dir, args.opts, replace))
+        elif args.what == "sysctl":
             out = render_sysctl()
         elif args.what == "dnsmasq-limits":
             out = render_dnsmasq_limits()
