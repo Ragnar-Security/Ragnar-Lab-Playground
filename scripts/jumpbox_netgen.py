@@ -29,6 +29,7 @@ Ubuntu jumpbox.
 
 import argparse
 import difflib
+import hashlib
 import ipaddress
 import json
 import re
@@ -50,6 +51,30 @@ _IFNAME = re.compile(r"^[A-Za-z0-9_.-]{1,15}$")
 _MAC = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 _HOSTNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 _LEASE = re.compile(r"^([0-9]+[smhdw]?|infinite)$")
+
+# Fixed lab addresses and lab DNS (docs/JUMPBOX.md, "Fixed lab addresses").
+# The portal writes MACs from three families onto lab NICs; the jumpbox
+# serves a static file keyed by them, so nothing is synchronized at runtime.
+# Every family is locally administered unicast with second octet 0x4c:
+#   fixed   02:4c:DD:TH:TL:HH  a machine with a fixed host number HH on the
+#                              internal VLAN TH:TL; DD is the lab's DNS host or 00
+#   member  06:4c:DD:V2:V1:V0  a machine without one in a lab with lab DNS;
+#                              V2:V1:V0 is its VMID, unique on the cluster
+#   entry   0a:4c:00:V2:V1:V0  the entry NIC of such a machine
+LAB_MAC_FIXED = 0x02
+LAB_MAC_MEMBER = 0x06
+LAB_MAC_ENTRY = 0x0a
+LAB_MAC_MARK = 0x4c
+INTERNAL_BANDS = ("internal", "group-internal")
+ENTRY_BANDS = ("entry", "group-entry")
+LAB_HOSTS_FILE = "/etc/dnsmasq.d/jumpbox-lab-hosts.conf"
+# Whether the entry NIC of a machine in a lab with lab DNS gets a reply that
+# carries no DNS server at all, so its queries for the lab's private names
+# leave only through the internal NIC. Off until clients are measured to
+# configure no server from such a reply; while off, the entry NIC keeps the
+# jumpbox as its DNS server.
+EMPTY_ENTRY_DNS = False
+_MAX_VMID = 2 ** 24
 
 
 class Band:
@@ -206,6 +231,173 @@ def render_dnsmasq(mgmt_if, bands, upstreams, reservations=(), start=DEFAULT_DHC
             for mac, name, host in held:
                 lines.append(f"dhcp-host={mac},{name},{prefix}.{host},infinite")
     return "\n".join(lines) + "\n"
+
+
+def parse_fixed_hosts(spec, *, dhcp_start=None):
+    """LAB_FIXED_HOSTS ("A-B") as a range of host numbers; empty means off.
+
+    Fixed hosts sit below the DHCP pool, so a fixed address is never handed
+    out dynamically.
+    """
+    spec = (spec or "").strip()
+    if not spec:
+        return None
+    match = re.fullmatch(r"(\d{1,3})-(\d{1,3})", spec)
+    if not match:
+        raise ValueError(f"LAB_FIXED_HOSTS {spec!r} must look like 10-29")
+    first, last = int(match.group(1)), int(match.group(2))
+    if not 2 <= first <= last <= 253:
+        raise ValueError(f"LAB_FIXED_HOSTS {spec!r} must satisfy 2 <= first <= last <= 253")
+    if dhcp_start is not None and last >= dhcp_start:
+        raise ValueError(
+            f"LAB_FIXED_HOSTS {spec!r} reaches the DHCP pool, which starts at .{dhcp_start}")
+    return range(first, last + 1)
+
+
+def _range_text(hosts):
+    return f"{hosts.start}-{hosts.stop - 1}"
+
+
+def _octet(value, what, low=0, high=255):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{what} {value!r} must satisfy {low} <= {what} <= {high}")
+    return value
+
+
+def _mac(first, *octets):
+    return ":".join(f"{o:02x}" for o in (first, LAB_MAC_MARK) + octets)
+
+
+def _vmid_octets(vmid):
+    if isinstance(vmid, bool) or not isinstance(vmid, int) or not 1 <= vmid < _MAX_VMID:
+        raise ValueError(f"VMID {vmid!r} does not fit a lab MAC (1 <= VMID < {_MAX_VMID})")
+    return (vmid >> 16) & 0xff, (vmid >> 8) & 0xff, vmid & 0xff
+
+
+def fixed_mac(tag, host, dns_host=0):
+    """The MAC of a machine with fixed host number `host` on internal VLAN `tag`."""
+    _vlan_tag(tag)
+    return _mac(LAB_MAC_FIXED, _octet(dns_host, "dns host"), tag >> 8, tag & 0xff,
+                _octet(host, "host", 2, 253))
+
+
+def fixed_aliases(tag, host, fixed_hosts):
+    """Every MAC that may hold the fixed address: no lab DNS first, then each DNS host."""
+    return [fixed_mac(tag, host, 0)] + [fixed_mac(tag, host, dns) for dns in fixed_hosts]
+
+
+def member_mac(vmid, dns_host):
+    return _mac(LAB_MAC_MEMBER, _octet(dns_host, "dns host", 2, 253), *_vmid_octets(vmid))
+
+
+def entry_mac(vmid):
+    return _mac(LAB_MAC_ENTRY, 0, *_vmid_octets(vmid))
+
+
+def is_lab_mac(mac):
+    """True for a MAC in one of the three lab families, in any case."""
+    parts = (mac or "").lower().split(":")
+    return (len(parts) == 6 and parts[1] == f"{LAB_MAC_MARK:02x}"
+            and parts[0] in {f"{f:02x}" for f in (LAB_MAC_FIXED, LAB_MAC_MEMBER, LAB_MAC_ENTRY)})
+
+
+def host_address(tag, bands, host):
+    return f"{_prefix(tag, bands)}.{host}"
+
+
+def _band_tags(bands, names):
+    return [tag for band in bands if band.name in names for tag in band.tags()]
+
+
+def render_lab_hosts(bands, fixed_hosts, *, empty_entry_dns):
+    """The lab-hosts dnsmasq file: fixed reservations and per-machine lab DNS.
+
+    Every option and reservation carries tag:vlan<T>, the tag dnsmasq sets from
+    the interface a request arrived on, so a MAC copied from another VLAN
+    selects nothing there. DHCP selects configuration; it does not
+    authenticate, and machines sharing one VLAN are one trust zone.
+    """
+    internal = _band_tags(bands, INTERNAL_BANDS)
+    lines = [
+        f"# {HEADER}",
+        f"# Fixed lab addresses LAB_FIXED_HOSTS={_range_text(fixed_hosts)} and lab DNS.",
+        "# One reservation per address lists every MAC that may hold it, so the",
+        "# address is reusable at once after a redeploy; id:* ignores the client",
+        "# identifier, which a fresh clone changes.",
+    ]
+    for tag in internal:
+        for host in fixed_hosts:
+            aliases = ",".join(fixed_aliases(tag, host, fixed_hosts))
+            lines.append(f"dhcp-host={aliases},id:*,tag:vlan{tag},"
+                         f"{host_address(tag, bands, host)},infinite")
+    lines.append("# Lab DNS: the DNS byte of a lab MAC names the lab's DNS server.")
+    for dns in fixed_hosts:
+        for family in (LAB_MAC_FIXED, LAB_MAC_MEMBER):
+            lines.append(f"dhcp-mac=set:lab-dns-{dns},{family:02x}:{LAB_MAC_MARK:02x}:{dns:02x}:*:*:*")
+    for tag in internal:
+        for dns in fixed_hosts:
+            lines.append(f"dhcp-option=tag:vlan{tag},tag:lab-dns-{dns},option:dns-server,"
+                         f"{host_address(tag, bands, dns)}")
+    if empty_entry_dns:
+        lines.append("# The entry NIC of a lab DNS machine gets no DNS server at all.")
+        lines.append(f"dhcp-mac=set:lab-entry,{LAB_MAC_ENTRY:02x}:{LAB_MAC_MARK:02x}:*:*:*:*")
+        for tag in _band_tags(bands, ENTRY_BANDS):
+            lines.append(f"dhcp-option=tag:vlan{tag},tag:lab-entry,option:dns-server")
+    return "\n".join(lines) + "\n"
+
+
+def lab_hosts_fingerprint(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_reservations(bands, fixed_hosts, reservations):
+    """Refuse a band reservation that would take a fixed address or a lab MAC."""
+    for spec in reservations:
+        band_name, mac, name, host = _reservation(spec, bands)
+        if band_name in INTERNAL_BANDS and host in fixed_hosts:
+            raise ValueError(
+                f"reservation {name} host {host} on band {band_name} is inside "
+                f"LAB_FIXED_HOSTS {_range_text(fixed_hosts)}")
+        if is_lab_mac(mac):
+            raise ValueError(
+                f"reservation {name} uses {mac}, a lab network MAC "
+                "(02:4c, 06:4c and 0a:4c are reserved while LAB_FIXED_HOSTS is set)")
+
+
+def _fixed_address_index(bands):
+    """Map each internal VLAN's address prefix to its tag."""
+    return {_prefix(tag, bands): tag for tag in _band_tags(bands, INTERNAL_BANDS)}
+
+
+def _foreign_lease(line, index, fixed_hosts):
+    """(address, MAC, hostname) when this lease line holds a fixed address
+    for a MAC that is not one of that address's aliases, else None."""
+    fields = line.split()
+    if len(fields) < 4 or fields[0] == "duid":
+        return None
+    mac, address, hostname = fields[1].lower(), fields[2], fields[3]
+    prefix, _, host = address.rpartition(".")
+    if prefix not in index or not host.isdigit() or int(host) not in fixed_hosts:
+        return None
+    if mac in fixed_aliases(index[prefix], int(host), fixed_hosts):
+        return None
+    return address, mac, hostname
+
+
+def foreign_fixed_leases(lease_text, bands, fixed_hosts):
+    """Leases on fixed addresses held by a MAC that is not an alias of that
+    address, such as one left by a retired band reservation. dnsmasq offers
+    such an address to nobody until the lease is gone."""
+    index = _fixed_address_index(bands)
+    found = (_foreign_lease(line, index, fixed_hosts) for line in lease_text.splitlines())
+    return [lease for lease in found if lease]
+
+
+def retire_foreign_leases(lease_text, bands, fixed_hosts):
+    """The lease file without the leases foreign_fixed_leases reports."""
+    index = _fixed_address_index(bands)
+    return "".join(line for line in lease_text.splitlines(keepends=True)
+                   if not _foreign_lease(line, index, fixed_hosts))
 
 
 def render_sysctl():
@@ -603,7 +795,8 @@ def main(argv=None):
     parser.add_argument("what", choices=[
         "netplan", "dnsmasq", "dnsmasq-limits", "sysctl", "zeek-node", "zeek-networks", "vlans",
         "ssh-filter", "ssh-filter-unit", "isolate-vlans", "isolate-vlans-unit", "lab-egress",
-        "lab-egress-unit", "staff-has", "ssh-source", "routes", "diff"])
+        "lab-egress-unit", "staff-has", "ssh-source", "routes", "diff", "dnsmasq-lab-hosts",
+        "lab-leases"])
     parser.add_argument("--bands", default=DEFAULT_BANDS)
     parser.add_argument("--mgmt-if")
     parser.add_argument("--trunk-if")
@@ -618,6 +811,9 @@ def main(argv=None):
     parser.add_argument("--ports", default="", help="ssh-filter: comma/space separated, default 22")
     parser.add_argument("--nft-file")
     parser.add_argument("--allow-vlans", default="", help="isolate-vlans: tags/ranges exempt from the drop")
+    parser.add_argument("--fixed-hosts", default="", help="dnsmasq-lab-hosts, lab-leases: LAB_FIXED_HOSTS")
+    parser.add_argument("--retire", action="store_true",
+                        help="lab-leases: print the lease file without the foreign leases")
     parser.add_argument("--label", help="diff: path shown in the header")
     parser.add_argument("files", nargs="*", help="diff: CURRENT GENERATED")
     # Callers put options between WHAT and the files (`diff --label L CUR GEN`).
@@ -681,6 +877,25 @@ def main(argv=None):
                 out = render_lab_egress(*parse_protection(text))
             elif args.what == "netplan":
                 out = render_netplan(args.mgmt_if, args.trunk_if, bands)
+            elif args.what in ("dnsmasq-lab-hosts", "lab-leases"):
+                fixed_hosts = parse_fixed_hosts(args.fixed_hosts, dhcp_start=args.dhcp_start)
+                if fixed_hosts is None:
+                    raise ValueError(f"{args.what} needs --fixed-hosts")
+                if args.what == "dnsmasq-lab-hosts":
+                    check_reservations(bands, fixed_hosts, _split(args.reservations, r"\s+"))
+                    out = render_lab_hosts(bands, fixed_hosts, empty_entry_dns=EMPTY_ENTRY_DNS)
+                else:
+                    # A missing lease file holds no lease.
+                    try:
+                        with open(args.files[0], encoding="utf-8") as fh:
+                            text = fh.read()
+                    except (IndexError, FileNotFoundError):
+                        text = ""
+                    if args.retire:
+                        out = retire_foreign_leases(text, bands, fixed_hosts)
+                    else:
+                        out = "".join(f"{a} {m} {h}\n"
+                                      for a, m, h in foreign_fixed_leases(text, bands, fixed_hosts))
             else:
                 out = render_dnsmasq(
                     args.mgmt_if, bands, _split(args.upstream), _split(args.reservations, r"\s+"),

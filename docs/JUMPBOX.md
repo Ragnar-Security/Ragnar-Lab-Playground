@@ -131,8 +131,105 @@ network:
 JUMPBOX_DHCP_RESERVATIONS="group-internal=02:00:00:00:00:01,dc,10"
 ```
 
+Such a reservation works only on `net0`, gives every clone in the band the
+same MAC, and holds its address with an infinite lease. Labs of several
+machines use fixed lab addresses instead.
+
 The Proxmox bridge must carry these VLANs (`bridge-vlan-aware yes`, with
 `bridge-vids` including every tag in `VLAN_BANDS`, 100–500 by default), and so must the switch ports between nodes.
+
+### Fixed lab addresses
+
+`LAB_FIXED_HOSTS` (empty by default, which turns this off) names the host
+numbers a lab machine may fix on its lab's internal network, for example
+`10-29`. Set it to the same value in `scripts/site.env` and in the portal's
+`.env`, as with `VLAN_BANDS`. It must sit below the DHCP pool
+(`JUMPBOX_DHCP_START`, 50 by default), so a fixed address is never handed out
+dynamically. With it set, `jumpbox_configure.sh` writes a second file,
+`/etc/dnsmasq.d/jumpbox-lab-hosts.conf`; `jumpbox.conf` does not change.
+Without it, that file is removed.
+
+**MAC families.** The portal sets the MAC of a lab machine's NIC from three
+families, all locally administered unicast with second octet `4c`. No other
+MAC may use them while the setting is on:
+
+| Family | MAC | Used for |
+|---|---|---|
+| fixed | `02:4c:DD:TH:TL:HH` | a machine with a fixed host number `HH` on internal VLAN `TH:TL` |
+| member | `06:4c:DD:V2:V1:V0` | a machine without one in a lab with lab DNS; `V2:V1:V0` is its VMID |
+| entry | `0a:4c:00:V2:V1:V0` | the entry NIC of such a machine |
+
+`DD` is the host number of the lab's DNS server, or `00` without lab DNS.
+
+**Reservations.** For every VLAN of the `internal` and `group-internal` bands
+and every host `H` in the range, the file holds one reservation:
+
+```
+dhcp-host=02:4c:00:TH:TL:HH,02:4c:0a:TH:TL:HH,...,id:*,tag:vlanT,10.x.y.H,infinite
+```
+
+It lists every MAC that may hold that address: `DD = 00` and each `DD` in the
+range. dnsmasq hands an address still leased to one listed MAC to another
+listed MAC at once, so a redeployed lab gets its addresses on its first
+request, even when the old guest never released them or the new one sends a
+different client identifier (`id:*` ignores it).
+
+**Lab DNS.** A lab that names a DNS server gives each of its machines a MAC
+whose `DD` byte is that server's host number. For every internal VLAN and DNS
+host `D`, the file sets `dhcp-option=tag:vlanT,tag:lab-dns-D,option:dns-server,10.x.y.D`.
+A lab without lab DNS, and every ordinary machine, still gets the jumpbox as
+its DNS server.
+
+**One trust zone per VLAN.** DHCP selects configuration; it does not
+authenticate. Every reservation and option carries the tag of the VLAN it
+serves (`tag:vlanT`, set from the interface the request arrived on), so a MAC
+copied from another VLAN selects nothing there. A guest can still copy the MAC
+of another machine on its own VLAN and take that machine's reservation or DNS
+setting. Machines that share a VLAN (two labs of one owner, a staff lab beside
+a group's own) are therefore one trust zone; workloads that need isolation
+from each other need separate VLANs.
+
+**Existing reservations.** With the setting on, `jumpbox_configure.sh` refuses
+a `JUMPBOX_DHCP_RESERVATIONS` entry on the `internal` or `group-internal` band
+whose host number is in the range, and any entry whose MAC is in a lab family.
+
+**Size.** With the default bands and `10-29`, the file has about 8,100 lines
+(about 2 MB): 4,020 reservations of 21 MACs each, 40 DNS tags and 4,020 DNS
+options. A wider range grows it fast; `2-49` would be about 9 MB.
+
+**What an apply does.** The dry run prints the file's line count and SHA-256
+instead of a diff, and lists every lease it would retire. `--apply` then:
+
+1. tests the complete candidate configuration with `dnsmasq --test`: a copy of
+   `/etc/dnsmasq.d` holding every new file, read through a temporary main
+   file. Nothing is installed if it fails;
+2. installs the file (mode 0644), or removes it when the setting is empty;
+3. stops dnsmasq, removes from `/var/lib/misc/dnsmasq.leases` every lease on a
+   fixed address whose MAC is not one of that address's MACs, and starts
+   dnsmasq again;
+4. requires `systemctl is-active dnsmasq` within 10 seconds. If dnsmasq does
+   not come back, it restores the previous files and lease file, restarts
+   dnsmasq on them and exits with an error;
+5. prints `lab network fingerprint: <sha256>`, the SHA-256 of the installed
+   file.
+
+**Activation.** The portal refuses fixed addresses and lab DNS until it has
+recorded that fingerprint: it renders the same file from its own `VLAN_BANDS`
+and `LAB_FIXED_HOSTS` and accepts only a matching one. Apply the jumpbox
+first, then set the portal's `.env`, then activate. Changing `VLAN_BANDS` or
+`LAB_FIXED_HOSTS` on either side requires both steps again. Never change the
+jumpbox side alone: lab machines would then get pool addresses, and a lab
+with a fixed address but no readiness check would come up on the wrong one.
+
+**Moving from a `static_mac` reservation.** An infinite lease left by the old
+reservation would keep its address from the new one, which is why an apply
+retires such leases. In order:
+
+1. destroy every lab that uses the old reservation;
+2. give its machines `address: <host>` in the catalog and remove `static_mac`;
+3. remove the reservation from `JUMPBOX_DHCP_RESERVATIONS`;
+4. set `LAB_FIXED_HOSTS` and run `jumpbox_configure.sh --apply`;
+5. activate in the portal.
 
 ## 1. Create the VM
 

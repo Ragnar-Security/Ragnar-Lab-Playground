@@ -10,6 +10,7 @@ import json
 import os
 import pty
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -1656,6 +1657,365 @@ def test_lock_stale_locks_only_accounts_that_never_logged_in_and_records_them_fo
     as_alice = _run(ACCOUNTS, ["lock-stale"], env)
     assert as_alice.returncode == 0, as_alice.stdout + as_alice.stderr
     assert "alice" not in as_alice.stdout and "dave" in as_alice.stdout
+
+
+# --- fixed lab addresses and lab DNS -------------------------------------------
+
+LAB_HOSTS = "etc/dnsmasq.d/jumpbox-lab-hosts.conf"
+LEASES = "var/lib/misc/dnsmasq.leases"
+ORIGIN_MAIN_DNSMASQ = ROOT / "tests" / "fixtures" / "jumpbox" / "dnsmasq-origin-main.conf"
+ORIGIN_MAIN_SITE = (
+    'JUMPBOX_DNS_UPSTREAM="192.0.2.53 198.51.100.53"\n'
+    'JUMPBOX_DHCP_RESERVATIONS="group-internal=02:00:00:00:00:01,dc,10"\n'
+)
+_LAB_MAC_PATTERN = re.compile(r"(?<![0-9a-f:*])[0-9a-f*]{1,2}(?::[0-9a-f*]{1,2}){5}(?![0-9a-f:*])")
+
+
+def _lab_hosts(fixed="10-29", empty_entry_dns=False):
+    ng = _netgen()
+    bands = ng.parse_bands(ng.DEFAULT_BANDS)
+    return ng, bands, ng.render_lab_hosts(bands, ng.parse_fixed_hosts(fixed, dhcp_start=50),
+                                          empty_entry_dns=empty_entry_dns)
+
+
+def _lab_env(tmp_path: Path, fixed="10-29", site_extra=""):
+    extra = (f"LAB_FIXED_HOSTS={fixed}\n" if fixed else "") + site_extra
+    return _configure_env(tmp_path, site_extra=extra)
+
+
+# Catches an enabled site changing the main DHCP file every site already
+# serves: the lab lines live in their own file, so jumpbox.conf stays exactly
+# what main renders, with the setting off and with it on.
+@pytest.mark.parametrize("fixed", ["", "20-29"])
+def test_render_dnsmasq_byte_identical_to_origin_main(tmp_path, fixed):
+    ng = _netgen()
+    expected = ORIGIN_MAIN_DNSMASQ.read_text()
+    rendered = ng.render_dnsmasq("ens18", ng.parse_bands(ng.DEFAULT_BANDS),
+                                 ["192.0.2.53", "198.51.100.53"],
+                                 ["group-internal=02:00:00:00:00:01,dc,10"])
+    assert rendered == expected
+    env, sysroot = _lab_env(tmp_path, fixed, ORIGIN_MAIN_SITE)
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (sysroot / DNSMASQ).read_text() == expected
+    assert (sysroot / LAB_HOSTS).exists() == bool(fixed)
+
+
+def test_lab_mac_layouts():
+    ng = _netgen()
+    assert ng.fixed_mac(242, 10, 10) == "02:4c:0a:00:f2:0a"
+    assert ng.fixed_mac(400, 20) == "02:4c:00:01:90:14"
+    assert ng.member_mac(70123, 10) == "06:4c:0a:01:11:eb"
+    assert ng.entry_mac(70123) == "0a:4c:00:01:11:eb"
+    for mac in (ng.fixed_mac(4094, 253, 253), ng.member_mac(2 ** 24 - 1, 2), ng.entry_mac(1)):
+        first = int(mac.split(":")[0], 16)
+        # Locally administered (bit 1) unicast (bit 0 clear), lower-case colon form.
+        assert first & 0b10 and not first & 0b1
+        assert mac == mac.lower() and ng.is_lab_mac(mac) and ng.is_lab_mac(mac.upper())
+    for other in ("bc:24:11:00:00:01", "02:00:00:00:00:01", "4c:02:00:00:00:01", "02:4c:00:00:00"):
+        assert not ng.is_lab_mac(other)
+
+
+@pytest.mark.parametrize("vmid", [0, 2 ** 24, -1, True])
+def test_member_mac_refuses_vmid_out_of_range(vmid):
+    ng = _netgen()
+    with pytest.raises(ValueError):
+        ng.member_mac(vmid, 10)
+    with pytest.raises(ValueError):
+        ng.entry_mac(vmid)
+
+
+def test_fixed_hosts_must_sit_below_pool():
+    ng = _netgen()
+    assert ng.parse_fixed_hosts("", dhcp_start=50) is None
+    assert ng.parse_fixed_hosts("10-29", dhcp_start=50) == range(10, 30)
+    assert ng.parse_fixed_hosts("10-252", dhcp_start=None) == range(10, 253)
+    for bad, start in (("10-50", 50), ("1-9", 50), ("10-254", None), ("29-10", 50),
+                       ("10", 50), ("10-29,40", 50), ("a-b", 50)):
+        with pytest.raises(ValueError):
+            ng.parse_fixed_hosts(bad, dhcp_start=start)
+
+
+# Catches a reservation that strands its address: dnsmasq reassigns an address
+# only to a MAC the reservation lists exactly, so every alias must be there,
+# with no wildcard, the client identifier ignored, and its own VLAN's tag.
+def test_reservation_lists_every_alias_exactly_with_id_star_and_vlan_tag():
+    ng, bands, text = _lab_hosts()
+    line = next(l for l in text.splitlines()
+                if l.startswith("dhcp-host=") and ",10.142.1.10," in l)
+    fields = line[len("dhcp-host="):].split(",")
+    macs = [f for f in fields if re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", f)]
+    expected = ["02:4c:00:00:f2:0a"] + [f"02:4c:{d:02x}:00:f2:0a" for d in range(10, 30)]
+    assert macs == expected and len(macs) == 21
+    assert fields[len(macs):] == ["id:*", "tag:vlan242", "10.142.1.10", "infinite"]
+    assert "*" not in "".join(macs)
+
+
+@pytest.mark.parametrize("empty_entry_dns", [False, True])
+def test_lab_hosts_counts(empty_entry_dns):
+    ng, bands, text = _lab_hosts(empty_entry_dns=empty_entry_dns)
+    lines = text.splitlines()
+    assert sum(l.startswith("dhcp-host=") for l in lines) == 4020
+    assert sum(l.startswith("dhcp-mac=set:lab-dns-") for l in lines) == 40
+    assert sum(l.startswith("dhcp-option=") and "tag:lab-dns-" in l for l in lines) == 4020
+    entry_macs = sum(l.startswith("dhcp-mac=set:lab-entry,") for l in lines)
+    entry_options = sum(l.startswith("dhcp-option=") and "tag:lab-entry" in l for l in lines)
+    assert (entry_macs, entry_options) == ((1, 200) if empty_entry_dns else (0, 0))
+
+
+def test_every_option_carries_its_vlan_tag():
+    ng, bands, text = _lab_hosts(empty_entry_dns=True)
+    internal = set(ng._band_tags(bands, ng.INTERNAL_BANDS))
+    entry = set(ng._band_tags(bands, ng.ENTRY_BANDS))
+    for line in text.splitlines():
+        if not line.startswith(("dhcp-option=", "dhcp-host=")):
+            continue
+        tags = [int(t) for t in re.findall(r"\btag:vlan(\d+)\b", line)]
+        assert len(tags) == 1, line
+        if "tag:lab-entry" in line:
+            assert tags[0] in entry and line.endswith("option:dns-server"), line
+        else:
+            assert tags[0] in internal, line
+            if line.startswith("dhcp-option="):
+                dns = int(re.search(r"tag:lab-dns-(\d+)", line).group(1))
+                assert line.endswith(f",{ng.host_address(tags[0], bands, dns)}"), line
+
+
+# Catches a lab line that would select an ordinary guest: every MAC and MAC
+# pattern in the file is in a lab family, so a Proxmox bc:24:11 MAC matches nothing.
+def test_ordinary_macs_match_no_lab_line():
+    ng, bands, text = _lab_hosts(empty_entry_dns=True)
+    macs = [m for l in text.splitlines() if not l.startswith("#") for m in _LAB_MAC_PATTERN.findall(l)]
+    assert len(macs) > 4020 * 21
+    for mac in macs:
+        assert mac[:5] in ("02:4c", "06:4c", "0a:4c"), mac
+        assert not fnmatch.fnmatch("bc:24:11:00:f2:0a", mac)
+
+
+def test_lab_hosts_addresses_match_host_address():
+    ng, bands, text = _lab_hosts()
+    seen = 0
+    for line in text.splitlines():
+        if not line.startswith("dhcp-host="):
+            continue
+        fields = line[len("dhcp-host="):].split(",")
+        octets = fields[0].split(":")
+        tag, host = int(octets[3] + octets[4], 16), int(octets[5], 16)
+        assert f"tag:vlan{tag}" in fields
+        assert fields[-2] == ng.host_address(tag, bands, host)
+        seen += 1
+    assert seen == 4020
+
+
+def test_reservation_inside_fixed_range_refused():
+    ng = _netgen()
+    bands = ng.parse_bands(ng.DEFAULT_BANDS)
+    fixed = ng.parse_fixed_hosts("10-29", dhcp_start=50)
+    with pytest.raises(ValueError, match="reservation dc host 10 on band group-internal is inside LAB_FIXED_HOSTS 10-29"):
+        ng.check_reservations(bands, fixed, ["group-internal=02:00:00:00:00:01,dc,10"])
+    # Outside the range, or on an entry band, the reservation stays.
+    ng.check_reservations(bands, fixed, ["group-internal=02:00:00:00:00:01,dc,30",
+                                         "entry=02:00:00:00:00:02,gw,10"])
+
+
+def test_reservation_with_lab_mac_refused_only_when_enabled(tmp_path):
+    ng = _netgen()
+    bands = ng.parse_bands(ng.DEFAULT_BANDS)
+    with pytest.raises(ValueError, match="lab network MAC"):
+        ng.check_reservations(bands, range(10, 30), ["entry=06:4C:0a:01:11:eb,ws,40"])
+    site = 'JUMPBOX_DHCP_RESERVATIONS="entry=06:4c:0a:01:11:eb,ws,40"\n'
+    env, sysroot = _lab_env(tmp_path / "off", "", site)
+    assert _run(CONFIGURE, ["--apply", "--no-try"], env).returncode == 0
+    env, sysroot = _lab_env(tmp_path / "on", "10-29", site)
+    before = _tree(sysroot)
+    refused = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert refused.returncode != 0 and "lab network MAC" in refused.stderr
+    assert _tree(sysroot) == before
+    assert _mutations(_calls(tmp_path / "on")) == []
+
+
+# Catches a legacy infinite lease keeping a fixed address from the new
+# reservation: only a lease on a fixed address whose MAC is not one of that
+# address's aliases is removed, with dnsmasq stopped around the edit.
+def test_apply_retires_foreign_leases_on_fixed_addresses(tmp_path):
+    ng = _netgen()
+    legacy = "0 02:00:00:00:00:01 10.100.4.10 dc *\n"
+    alias = f"1999999999 {ng.fixed_mac(400, 11, 10)} 10.100.4.11 srv 01:02\n"
+    pool = "1999999999 bc:24:11:00:00:01 10.100.4.60 ws *\n"
+    env, sysroot = _lab_env(tmp_path)
+    (sysroot / LEASES).parent.mkdir(parents=True)
+    (sysroot / LEASES).write_text(legacy + alias + pool)
+
+    dry = _run(CONFIGURE, [], env)
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    retired = [l for l in dry.stdout.splitlines() if l.startswith("retires:")]
+    assert retired == ["retires:   lease 10.100.4.10 02:00:00:00:00:01 dc (not a MAC of that fixed address)"]
+    assert (sysroot / LEASES).read_text() == legacy + alias + pool
+    assert re.search(rf"changes:   /{LAB_HOSTS} \(mode 644\) lines=\d+ sha256=[0-9a-f]{{64}}", dry.stdout)
+    assert "+dhcp-host=02:4c" not in dry.stdout  # a summary, not a diff
+
+    applied = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (sysroot / LEASES).read_text() == alias + pool
+    calls = _calls(tmp_path).splitlines()
+    assert calls.index("systemctl stop dnsmasq") < calls.index("systemctl start dnsmasq")
+
+    converged = _tree(sysroot)
+    (tmp_path / "calls.log").unlink()
+    again = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert _tree(sysroot) == converged
+    assert _mutations(_calls(tmp_path)) == []
+
+
+def test_lab_hosts_file_absent_when_unset(tmp_path):
+    env, sysroot = _lab_env(tmp_path, "")
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (sysroot / LAB_HOSTS).exists()
+    assert "jumpbox-lab-hosts" not in result.stdout
+    assert "lab network fingerprint" not in result.stdout
+
+
+def test_configure_removes_lab_hosts_when_unset(tmp_path):
+    env, sysroot = _lab_env(tmp_path)
+    assert _run(CONFIGURE, ["--apply", "--no-try"], env).returncode == 0
+    assert (sysroot / LAB_HOSTS).exists()
+    (tmp_path / "site.env").write_text(SITE)
+    (tmp_path / "calls.log").unlink()
+    dry = _run(CONFIGURE, [], env)
+    assert f"removes:   /{LAB_HOSTS}" in dry.stdout and (sysroot / LAB_HOSTS).exists()
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (sysroot / LAB_HOSTS).exists()
+    assert "systemctl restart dnsmasq" in _calls(tmp_path)
+
+
+def test_foreign_config_check_exempts_lab_hosts_file(tmp_path):
+    env, sysroot = _lab_env(tmp_path)
+    (sysroot / LAB_HOSTS).parent.mkdir(parents=True)
+    (sysroot / LAB_HOSTS).write_text("dhcp-host=02:4c:00:00:f2:0a,id:*,tag:vlan242,10.142.1.10,infinite\n")
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (sysroot / LAB_HOSTS).read_text() == _lab_hosts()[2]
+    # Any other file holding DHCP keys is still refused.
+    (sysroot / "etc/dnsmasq.d/other.conf").write_text("dhcp-host=02:00:00:00:00:09,x,10.100.0.9\n")
+    refused = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert refused.returncode != 0 and "other.conf" in refused.stderr
+
+
+# A fake dnsmasq: `--test --conf-file=F` copies the conf-dir F names, and
+# whether the live lab-hosts file existed then, into $DNSMASQ_SEEN.
+FAKE_DNSMASQ = LOG_CALL + (
+    'case "$1 $2" in\n'
+    '  "--test --conf-file="*)\n'
+    '    main="${2#--conf-file=}"\n'
+    '    dir="$(sed -n "s/^conf-dir=\\([^,]*\\).*/\\1/p" "$main")"\n'
+    '    mkdir -p "$DNSMASQ_SEEN" && cp "$dir"/* "$DNSMASQ_SEEN"/\n'
+    '    [ -e "$JUMPBOX_SYSROOT/etc/dnsmasq.d/jumpbox-lab-hosts.conf" ] && touch "$DNSMASQ_SEEN/.live-existed"\n'
+    '    exit "${DNSMASQ_TEST_STATUS:-0}" ;;\n'
+    'esac\n'
+)
+
+
+def test_full_candidate_config_tested_before_install(tmp_path):
+    env, sysroot = _lab_env(tmp_path)
+    _tool(tmp_path / "bin", "dnsmasq", FAKE_DNSMASQ)
+    env["DNSMASQ_SEEN"] = str(tmp_path / "seen")
+    (sysroot / "etc/dnsmasq.d").mkdir(parents=True)
+    (sysroot / "etc/dnsmasq.d/extra.conf").write_text("log-dhcp\n")
+
+    env["DNSMASQ_TEST_STATUS"] = "1"
+    refused = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert refused.returncode != 0 and "dnsmasq rejected" in refused.stderr
+    assert not (sysroot / DNSMASQ).exists() and not (sysroot / LAB_HOSTS).exists()
+    assert not (tmp_path / "seen" / ".live-existed").exists()
+    assert "dnsmasq" not in " ".join(c for c in _mutations(_calls(tmp_path)) if c.startswith("systemctl"))
+
+    del env["DNSMASQ_TEST_STATUS"]
+    shutil.rmtree(tmp_path / "seen")
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    seen = tmp_path / "seen"
+    # Tested before the lab-hosts file was installed.
+    assert not (seen / ".live-existed").exists()
+    assert sorted(p.name for p in seen.iterdir()) == ["extra.conf", "jumpbox-lab-hosts.conf", "jumpbox.conf"]
+    assert (seen / "jumpbox.conf").read_text() == (sysroot / DNSMASQ).read_text()
+    assert (seen / "jumpbox-lab-hosts.conf").read_text() == (sysroot / LAB_HOSTS).read_text()
+    calls = _calls(tmp_path).splitlines()
+    assert next(i for i, c in enumerate(calls) if c.startswith("dnsmasq --test")) < calls.index("systemctl start dnsmasq")
+
+
+# Catches a bad file taking DHCP down for every lab: dnsmasq that does not come
+# back gets the previous files and lease file back, and is restarted on them.
+def test_restart_failure_restores_previous_files_and_service(tmp_path):
+    env, sysroot = _lab_env(tmp_path, "")
+    assert _run(CONFIGURE, ["--apply", "--no-try"], env).returncode == 0
+    (sysroot / LEASES).parent.mkdir(parents=True)
+    leases = "0 02:00:00:00:00:01 10.100.4.10 dc *\n1999999999 bc:24:11:00:00:01 10.100.4.60 ws *\n"
+    (sysroot / LEASES).write_text(leases)
+    before = _tree(sysroot)
+    (tmp_path / "site.env").write_text(SITE + "LAB_FIXED_HOSTS=10-29\n")
+    bin_dir = tmp_path / "bin"
+    # dnsmasq stays down while the lab-hosts file is installed.
+    _tool(bin_dir, "systemctl", LOG_CALL + 'case "$*" in\n' + EGRESS_SYSTEMCTL_CASES
+          + '  "is-active --quiet dnsmasq") [ ! -e "$JUMPBOX_SYSROOT/etc/dnsmasq.d/jumpbox-lab-hosts.conf" ] || exit 3 ;;\n'
+          + 'esac\nexit 0\n')
+    _tool(bin_dir, "sleep", "exit 0\n")
+    (tmp_path / "calls.log").unlink()
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode != 0
+    assert "previous files and leases are restored" in result.stderr
+    assert _tree(sysroot) == before
+    calls = _calls(tmp_path).splitlines()
+    assert calls.index("systemctl start dnsmasq") < calls.index("systemctl restart dnsmasq")
+    assert "lab network fingerprint" not in result.stdout
+
+
+def test_apply_prints_fingerprint_matching_render(tmp_path):
+    ng, bands, text = _lab_hosts()
+    env, sysroot = _lab_env(tmp_path)
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"lab network fingerprint: {ng.lab_hosts_fingerprint(text)}" in result.stdout.splitlines()
+    assert (sysroot / LAB_HOSTS).read_text() == text
+    assert stat.S_IMODE((sysroot / LAB_HOSTS).stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(not shutil.which("dnsmasq"), reason="dnsmasq is not installed")
+@pytest.mark.parametrize("empty_entry_dns", [False, True])
+def test_rendered_lab_hosts_pass_dnsmasq_test(tmp_path, empty_entry_dns):
+    ng, bands, text = _lab_hosts(empty_entry_dns=empty_entry_dns)
+    conf_dir = tmp_path / "dnsmasq.d"
+    conf_dir.mkdir()
+    (conf_dir / "jumpbox-lab-hosts.conf").write_text(text)
+    main = tmp_path / "dnsmasq.conf"
+    main.write_text(f"conf-dir={conf_dir}\n")
+
+    def dnsmasq_test(reservation):
+        (conf_dir / "jumpbox.conf").write_text(ng.render_dnsmasq(
+            "ens18", bands, ["192.0.2.53"], [reservation]))
+        return subprocess.run([shutil.which("dnsmasq"), "--test", f"--conf-file={main}"],
+                              capture_output=True, text=True, timeout=120)
+
+    result = dnsmasq_test("group-internal=02:00:00:00:00:01,dc,30")
+    assert result.returncode == 0, result.stdout + result.stderr
+    # dnsmasq itself refuses the band reservation check_reservations refuses.
+    assert dnsmasq_test("group-internal=02:00:00:00:00:01,dc,10").returncode != 0
+
+
+def test_netgen_cli_lists_and_retires_foreign_leases(tmp_path):
+    leases = tmp_path / "leases"
+    leases.write_text("0 02:00:00:00:00:01 10.100.4.10 dc *\n1 bc:24:11:00:00:01 10.100.4.60 ws *\n")
+    listed = subprocess.run(["python3", str(NETGEN), "lab-leases", "--fixed-hosts", "10-29", str(leases)],
+                            capture_output=True, text=True)
+    assert listed.stdout == "10.100.4.10 02:00:00:00:00:01 dc\n"
+    kept = subprocess.run(["python3", str(NETGEN), "lab-leases", "--retire", "--fixed-hosts", "10-29",
+                           str(leases)], capture_output=True, text=True)
+    assert kept.stdout == "1 bc:24:11:00:00:01 10.100.4.60 ws *\n"
+    refused = subprocess.run(["python3", str(NETGEN), "dnsmasq-lab-hosts", "--fixed-hosts", "10-60"],
+                             capture_output=True, text=True)
+    assert refused.returncode == 2 and "DHCP pool" in refused.stderr
 
 
 # --- repo hygiene -------------------------------------------------------------
