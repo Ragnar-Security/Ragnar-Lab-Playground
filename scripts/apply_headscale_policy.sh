@@ -19,7 +19,7 @@ done
 
 HEADSCALE_BASE_POLICY="${HEADSCALE_BASE_POLICY:-config/headscale-acl.json}"
 HEADSCALE_POLICY_FILE="${HEADSCALE_POLICY_FILE:-/etc/headscale/acl.json}"
-# Seconds to wait for the jumpbox to list every roster device after a reload.
+# Seconds to wait for the jumpbox to list every roster and staff device after a reload.
 JUMPBOX_PEER_WAIT="${JUMPBOX_PEER_WAIT:-60}"
 [[ "$JUMPBOX_PEER_WAIT" =~ ^[0-9]+$ ]] \
     || { printf 'ERROR: JUMPBOX_PEER_WAIT must be a number of seconds\n' >&2; exit 1; }
@@ -376,15 +376,16 @@ verify_jumpbox_peers() {
     fi
     fetch_nodes > "$TMP_DIR/nodes.json" || die "Could not list Headscale's nodes."
     if ! wait_for_peers; then
-        printf '  the jumpbox does not list these roster devices as peers; restarting Headscale once:\n'
+        printf '  the jumpbox does not list these devices as peers; restarting Headscale once:\n'
         sed 's/^/    /' <<< "$missing"
         restart_headscale
         wait_for_peers || die "After one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list" \
-            "these roster devices as peers, so their students cannot reach their labs:" \
+            "these devices as peers, so they cannot reach their labs:" \
             "${missing//$'\n'/; }." \
             "Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
     fi
     printf '  verified: the jumpbox lists every roster device as a peer.\n'
+    ! has_staff_peers || printf '  verified: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer.\n'
 }
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/headscale-policy.XXXXXX")"

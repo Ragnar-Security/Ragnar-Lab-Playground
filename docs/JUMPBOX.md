@@ -499,12 +499,16 @@ jumpbox then routes for nobody, and no student reaches any lab, until Headscale
 restarts. `scripts/apply_headscale_policy.sh --apply` checks for this after
 every reload. A reconnect can happen at any time, though: a jumpbox reboot,
 a Tailscale upgrade, or a network blip. `scripts/headscale_peer_watchdog.sh`
-runs the same check on a timer and never writes or reloads the policy:
+runs the same check on a timer and never writes or reloads the policy.
+The check covers every roster device and every node holding a
+`JUMPBOX_TAILNET_STAFF_IPS` address: the portal host was once left out of the
+jumpbox's peers the same way (staging), and its KOTH probes then saw every
+service closed.
 
-- If every roster device is a peer of the jumpbox, it logs `ok` and exits 0.
+- If every one of those devices is a peer of the jumpbox, it logs `ok` and exits 0.
 - If the jumpbox's Tailscale is not `Running`, it logs that and exits 1
   without touching Headscale, since a restart cannot fix it.
-- If roster devices are missing, it restarts Headscale once and checks again.
+- If devices are missing, it restarts Headscale once and checks again.
   It restarts at most once per `HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL`
   seconds (default 1800). Within that interval a still-missing device only
   logs an error and exits 1, so a fault that a restart cannot fix never turns

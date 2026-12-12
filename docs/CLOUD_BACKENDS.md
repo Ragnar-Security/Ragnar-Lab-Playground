@@ -1047,9 +1047,10 @@ new one atomically, signals Headscale (`SIGHUP`) to reload it, and reads it
 back; only if the read-back differs does it restart the headscale service
 once, and it fails if it still differs. Last, it checks the jumpbox over SSH
 (`JUMPBOX_SSH`, `tailscale status --json`): every roster device Headscale
-knows must be one of its peers, because a device that is not cannot reach
-any lab. Headscale v0.27.1 has reloaded a policy and left the jumpbox with
-no peers at all. The script waits up to `JUMPBOX_PEER_WAIT` seconds,
+knows, and every node holding a `JUMPBOX_TAILNET_STAFF_IPS` address, must be
+one of its peers, because a device that is not cannot reach any lab.
+Headscale v0.27.1 has reloaded a policy and left the jumpbox with no peers at
+all. The script waits up to `JUMPBOX_PEER_WAIT` seconds,
 restarts Headscale once if a device is still missing, and fails, naming the
 devices, if one is missing after that. Without the proxmox backend there is no
 jumpbox: the check is skipped, and says so (`Proxmox jumpbox peer check

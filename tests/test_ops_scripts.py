@@ -409,6 +409,8 @@ else:
 """
 # `tailscale status --json` on the jumpbox. PEERS: "present" lists every node,
 # "after-restart" only once Headscale has restarted, "never" none of them.
+# PEERS_HIDDEN: addresses left out until Headscale has restarted (for good
+# with PEERS_HIDDEN_FOREVER).
 TAILSCALE_STUB = """#!/usr/bin/env python3
 import json, os, sys
 assert sys.argv[1:] == ["status", "--json"], sys.argv
@@ -417,6 +419,9 @@ with open(os.environ["DOCKER_LOG"], "a") as log:
 mode = os.environ.get("PEERS", "present")
 shown = mode == "present" or (mode == "after-restart" and os.path.exists(os.environ["RESTART_MARK"]))
 nodes = json.load(open(os.environ["NODES_FILE"])) if shown else []
+if os.environ.get("PEERS_HIDDEN_FOREVER") or not os.path.exists(os.environ["RESTART_MARK"]):
+    hidden = set(os.environ.get("PEERS_HIDDEN", "").split(","))
+    nodes = [n for n in nodes if not hidden & set(n["ip_addresses"])]
 print(json.dumps({"BackendState": os.environ.get("TS_BACKEND", "Running"),
                   "Peer": {f"nodekey:{n['id']}": {"TailscaleIPs": n["ip_addresses"]} for n in nodes}}))
 """
@@ -735,6 +740,38 @@ def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_peers(tmp_p
     again = _apply_policy(env, "--apply")
     assert again.returncode == 0, again.stderr
     assert _log(env, "DOCKER_LOG").splitlines().count("restart headscale") == 2
+
+
+PORTAL_NODE = {"id": 3, "given_name": "portal-host", "user": {"name": "portal"},
+               "ip_addresses": ["100.64.0.9"], "expiry": {"seconds": -62135596800}}
+
+
+def _with_portal_node(env):
+    Path(env["NODES_FILE"]).write_text(json.dumps(POLICY_NODES + [PORTAL_NODE]))
+    env["JUMPBOX_TAILNET_STAFF_IPS"] = "100.64.0.9"
+    env["PEERS_HIDDEN"] = "100.64.0.9"
+
+
+# Catches the portal host missing from the jumpbox's peers (Headscale v0.27.1
+# stale map, measured on staging) passing the check: its KOTH probes reach no box.
+def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_a_staff_device(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    _with_portal_node(env)
+    result = _apply_policy(env, "--apply")
+    assert result.returncode == 0, result.stderr
+    assert "portal-host (portal)" in result.stdout
+    assert _log(env, "DOCKER_LOG").splitlines().count("restart headscale") == 1
+    assert "verified: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer." \
+        in result.stdout
+
+
+def test_apply_policy_fails_when_a_staff_device_stays_missing(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    _with_portal_node(env)
+    env["PEERS_HIDDEN_FOREVER"] = "1"
+    result = _apply_policy(env, "--apply")
+    assert result.returncode != 0
+    assert "portal-host (portal)" in result.stderr
 
 
 def test_apply_policy_fails_closed_when_peers_are_still_missing_after_one_restart(tmp_path):
@@ -1057,6 +1094,15 @@ def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
     assert "alice-laptop (alice)" in result.stdout
     assert "recovered: the jumpbox lists every roster device as a peer after one Headscale restart" in result.stdout
     assert policy.read_text() == original
+
+
+def test_watchdog_restarts_headscale_once_for_a_missing_staff_device(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path)
+    _with_portal_node(env)
+    result = _watchdog(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _restarts(env) == 1
+    assert "portal-host (portal)" in result.stdout
 
 
 # Catches a restart loop: a jumpbox Headscale cannot fix must page someone,

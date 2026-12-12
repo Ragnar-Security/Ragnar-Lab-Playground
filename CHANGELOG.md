@@ -40,6 +40,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   Headscale policy grant it the lab networks, so its service probes reached
   no box. The portal host's tailnet user now goes in the base policy's
   `group:staff`, and the staging runbook checks that grant before the probes.
+- The jumpbox peer check in `scripts/apply_headscale_policy.sh --apply` and
+  `scripts/headscale_peer_watchdog.sh` covered roster devices only. On
+  Headscale 0.27.1 the jumpbox once never listed the portal host, so every
+  KOTH probe saw closed services until Headscale was restarted. The check now
+  also covers the nodes holding a `JUMPBOX_TAILNET_STAFF_IPS` address and
+  restarts Headscale once when one is missing, as it does for roster devices.
 
 ## [2.0.0-rc.1] - 2026-12-11
 

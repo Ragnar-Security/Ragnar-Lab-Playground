@@ -474,6 +474,19 @@ def test_missing_peers_ignores_non_roster_and_expired_nodes():
     assert missing_peers(nodes[:2], SLOTS, _status()) == []
 
 
+# Catches the portal host (a JUMPBOX_TAILNET_STAFF_IPS node) missing from the
+# jumpbox's peers going unnoticed: measured on staging with v0.27.1, every
+# KOTH probe then saw closed services until Headscale was restarted.
+def test_missing_peers_names_a_staff_device_the_jumpbox_does_not_list():
+    peers = _status("100.64.0.1", "100.64.0.2")
+    assert missing_peers(NODES, SLOTS, peers) == []
+    assert missing_peers(NODES, SLOTS, peers, staff_ips=["100.64.0.4"]) == ["prof (instructor)"]
+    assert missing_peers(NODES, SLOTS, _status("100.64.0.1", "100.64.0.2", "100.64.0.4"),
+                         staff_ips=["100.64.0.4"]) == []
+    with pytest.raises(ValueError, match="JUMPBOX_TAILNET_STAFF_IPS"):
+        missing_peers(NODES, SLOTS, peers, staff_ips=["100.64.0.0/24"])
+
+
 def test_missing_peers_refuses_malformed_input():
     with pytest.raises(ValueError):
         missing_peers({"nodes": NODES}, SLOTS, _status())
@@ -488,6 +501,10 @@ def test_cli_missing_peers_prints_one_device_per_line(tmp_path):
         paths[name].write_text(json.dumps(value))
     result = _cli("missing-peers", str(paths["nodes"]), str(paths["slots"]), str(paths["status"]))
     assert (result.returncode, result.stdout) == (0, "alice-laptop (alice)\n")
+    result = _cli("missing-peers", str(paths["nodes"]), str(paths["slots"]), str(paths["status"]),
+                  "--staff-ips", "100.64.0.4, 100.64.0.3")
+    assert (result.returncode, result.stdout) == (
+        0, "alice-laptop (alice)\njumpbox (term-infrastructure)\nprof (instructor)\n")
 
 
 # ---- individual mode is unchanged ------------------------------------------
