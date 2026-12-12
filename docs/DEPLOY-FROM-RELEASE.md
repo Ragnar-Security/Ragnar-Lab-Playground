@@ -123,15 +123,20 @@ To run it nightly, install the units in `scripts/systemd/` and set
 
 6. When crossing the release that adds multi-machine labs, use the jumpbox
    and policy tools from the release tag in the repository. The deploy
-   bundle does not include the full toolset. Update and reapply the jumpbox
-   on every site that has one,
-   even with `LAB_FIXED_HOSTS` unset. This installs VLAN-scoped DHCP ranges.
-   The apply tests the complete candidate dnsmasq configuration before writing
-   and restores the files and leases if dnsmasq does not return under a new PID.
-   For fixed addresses or lab DNS, set `LAB_FIXED_HOSTS` (for example
-   `10-29`) in the jumpbox's `scripts/site.env` before applying. Set the same
-   value in the portal's `.env` **after** applying the jumpbox. With the
-   three audit variables exported for a separate read-only token (`Sys.Audit`
+   bundle does not include the full toolset. Before applying the updated
+   jumpbox, set `LAB_FIXED_HOSTS` in `scripts/site.env` if using fixed
+   addresses or lab DNS (for example `10-29`) and dry-run first. If the dry
+   run lists leases to retire or an internal `JUMPBOX_DHCP_RESERVATIONS`
+   entry uses a host in the range, follow "Moving from a `static_mac`
+   reservation" in `docs/MULTI_MACHINE_LABS.md` at the release tag: destroy
+   the affected labs before applying.
+
+   Run `jumpbox_configure.sh --apply` on every jumpbox to install VLAN-scoped
+   DHCP ranges. The apply tests the complete candidate dnsmasq configuration
+   before writing and restores the files and leases if dnsmasq does not
+   return under a new PID. If enabling fixed addresses, set the same value
+   in the portal's `.env` **after** applying the jumpbox. With the three
+   audit variables exported for a separate read-only token (`Sys.Audit`
    on `/`, `VM.Audit` on `/vms`), dry-run activation against the printed
    fingerprint, then repeat with `--apply`. Do not widen the portal token.
 
@@ -143,7 +148,8 @@ To run it nightly, install the units in `scripts/systemd/` and set
 
 7. `docker compose up -d`, then check `/auth/health` reports the new
    version. Before adding labs that use TCP readiness, add the portal's
-   tailnet IP to `JUMPBOX_TAILNET_STAFF_IPS` in `scripts/site.env`, apply
+   tailnet IP to `JUMPBOX_TAILNET_STAFF_IPS` in `scripts/site.env`. Run
+   `scripts/apply_headscale_policy.sh --apply` to install the staff IP on
    the jumpbox and apply and verify the Headscale policy. Confirm a
    connection from inside the portal container to a test guest's internal
    listening port, and confirm guests cannot reach the portal's tailnet
@@ -157,14 +163,31 @@ Before rolling back to a version without multi-machine labs:
 1. **Disable:** remove every group using `address`, `dns`, `start_after`
    or `ready` from the catalog on the running new image. Setting
    `enabled: false` is not enough to prevent direct launch on an older image.
-2. **Drain and fence:** prevent new deploys, wait for VMID and admission
-   reservations to clear, then stop the portal (`docker compose stop vm-automation`).
-3. **Switch:** set `LAB_PLAYGROUND_VERSION` to the previous image pinned by
-   tag and digest (see section 2), then run `docker compose up -d`.
+2. **Drain and fence:** block new launch requests at the ingress, including
+   admin launches, without interrupting in-flight requests. Wait for those
+   deploys to finish and both database counts below to be zero, then stop
+   the portal (`docker compose stop vm-automation`).
+
+   ```sql
+   SELECT COUNT(*) FROM vmid_reservations;
+   SELECT COUNT(*) FROM node_memory_reservations;
+   ```
+
+3. **Switch:** record the counts and check the files in step 4. Then set
+   `LAB_PLAYGROUND_VERSION` to the previous image pinned by tag and digest
+   (see section 2) and run `docker compose up -d`.
 4. **Keep:** retain the database and `data/`, including the additive schema
-   and activation row. Keep the jumpbox's lab-hosts file while a live record
-   or pending survivor has `lab_address` or `start_wave`, so running guests
-   retain their fixed addresses and DNS.
+   and activation row. Leave the jumpbox on the new scripts; an older
+   `jumpbox_configure.sh --apply` reinstates untagged DHCP ranges. Keep the
+   lab-hosts file if the count below is nonzero or if
+   `grep -c '"lab_address"' <file>` finds entries in either pending survivor
+   file (`data/untracked-survivors.jsonl` or `data/untracked-survivors.jsonl.importing`).
+   An unreadable file is not a zero count.
+
+   ```sql
+   SELECT COUNT(*) FROM vm_records
+   WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
+   ```
 
 For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
 and run `docker compose up -d`. Restore the database backup only when the

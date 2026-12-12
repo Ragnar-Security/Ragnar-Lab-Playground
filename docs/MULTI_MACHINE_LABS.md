@@ -51,7 +51,8 @@ deployment_groups:
   itself, to use that server for DNS on its internal NIC.
 - `start_after` is a machine key listing dependencies by their `name` in the
   same group. Put `ready` on each dependency, not on the machine waiting for
-  it. A well-formed `ready` on a machine no other machine names is ignored.
+  it. A `ready` declaration on a machine nobody names is still validated,
+  but the portal does not run the check.
 
 ## Readiness and startup
 
@@ -60,9 +61,10 @@ deployment_groups:
 that machine. `timeout_seconds` is an integer from 30 through 900; it defaults
 to 600 seconds.
 
-- **Guest agent:** enable the QEMU guest agent in the template, install and
-  start it in the guest, and grant the portal `VM.GuestAgent.Audit` on its
-  guests. The agent must answer `ping`. If the machine has an `address`, the
+- **Guest agent:** enable the QEMU guest agent in the template and install
+  and start it in the guest. On Proxmox VE 9, `VM.GuestAgent.Audit` on the
+  portal's guests was verified for both `agent/ping` and
+  `agent/network-get-interfaces`. If the machine has an `address`, the
   same check must see that IPv4 address on the NIC with its assigned lab MAC;
   getting a pool address instead is reported as `address`. An agent that is
   not running yet is retried; an unusable response (for example, permission
@@ -121,10 +123,11 @@ address is reusable on the new guest's first request even if the old guest
 never sent DHCPRELEASE or the new guest uses a different alias or identifier.
 
 For lab DNS the jumpbox selects the DNS server using both the machine's MAC
-and the receiving VLAN. A dual-homed lab DNS machine receives **no DNS
-server** on its entry NIC (DHCP option 6 is omitted). Ordinary machines and
-labs without `dns` still receive the jumpbox's DNS. The feature does not
-advertise a DNS search domain.
+and the receiving VLAN. A dual-homed lab DNS machine uses an entry MAC of
+the form `0a:4c:00:V2:V1:V0`, where `V2:V1:V0` is its VMID as three hex
+bytes, most significant first. It receives **no DNS server** on that NIC
+(DHCP option 6 is omitted). Ordinary machines and labs without `dns` still
+receive the jumpbox's DNS. The feature does not advertise a DNS search domain.
 
 **One trust zone per VLAN.** DHCP is not authentication: machines on the
 same VLAN are not isolated by a reservation or a DNS setting. Put workloads
@@ -155,10 +158,14 @@ Retire old infinite leases in this order:
    or ordered starts**. It adds `lab_address`, `start_wave`, `ready_check`
    and the `lab_network_activation` table. See the
    [production upgrade instructions](PRODUCTION_DEPLOYMENT.md#redeploy-an-existing-production-host).
-2. On every site with a jumpbox, update its scripts and run
-   `jumpbox_configure.sh --apply` to install the VLAN-scoped DHCP pools.
-   For fixed addresses or lab DNS, set `LAB_FIXED_HOSTS` in `scripts/site.env`
-   before applying and save the printed `lab network fingerprint: <sha256>`.
+2. On every site with a jumpbox, update its scripts. For fixed addresses
+   or lab DNS, set `LAB_FIXED_HOSTS` in `scripts/site.env` and dry-run first.
+   If the dry run lists any lease it would retire, or a
+   `JUMPBOX_DHCP_RESERVATIONS` entry uses a host in the new fixed range on
+   an internal band, follow [the lease migration order](#moving-from-a-static_mac-reservation):
+   destroy the old labs before applying.
+   Run `jumpbox_configure.sh --apply` to install the VLAN-scoped DHCP pools.
+   If enabling fixed addresses, save the printed `lab network fingerprint: <sha256>`.
    The apply tests the full candidate dnsmasq configuration (main file,
    includes and conf-dir) before writing. If dnsmasq does not return under a
    new PID, it restores the previous files and leases. See
@@ -197,10 +204,11 @@ portal activation in that order. For a layout change also follow
 drain and destroy labs with family MACs: stopping those guests leaves their
 NICs configured. Recreate the portal with its updated `.env`. The portal
 compares its render to the recorded fingerprint; it does **not** inspect the
-running jumpbox on deploy. Never change the jumpbox alone. Use a readiness
-check on at least one fixed-address dependency (and on each fixed address
-whose assignment must be checked): without one, a stale jumpbox can leave a
-lab running on pool addresses.
+running jumpbox on deploy. Never change the jumpbox alone. Make at least one
+fixed-address machine a dependency with `ready`. Only machines named in
+`start_after` are checked. An unordered lab has no checks, and an ordered
+lab's final wave has none; those machines can come up on pool addresses
+without a readiness check of their own if the jumpbox is stale.
 
 ### TCP readiness network path
 
@@ -209,12 +217,13 @@ lab VLANs. Keep all isolation and management-egress rules in place:
 
 1. Add the portal's exact tailnet IP to `JUMPBOX_TAILNET_STAFF_IPS` in
    `scripts/site.env`, not a subnet or a roster device address.
-2. Apply `jumpbox_configure.sh --apply` on the jumpbox.
-3. Run `scripts/apply_headscale_policy.sh --apply` with the site's settings.
-   Verify that a dry run reports the loaded policy matches the render, or
+2. With the portal running, run `scripts/apply_headscale_policy.sh --apply`
+   with the site's settings. It verifies that the staff IP belongs to a live,
+   non-roster node, installs the jumpbox protection file and lab egress table,
+   then applies the Headscale policy.
+3. Verify that a dry run reports the loaded policy matches the render, or
    that `scripts/headscale_policy.py diff` on the current and desired
-   policies prints nothing. The policy apply reads network data from the
-   running portal.
+   policies prints nothing.
 4. From **inside the portal container**, connect to a known listening port
    at a test guest's **internal** address. A successful connection from the
    Docker host alone does not prove the container has the route. For example,
@@ -237,7 +246,7 @@ check fails.
 
 | Situation | What the portal reports |
 |---|---|
-| An LXC machine uses a machine key or receives group `dns` | `is not supported on LXC machines` |
+| An LXC machine (including a machine with no `type`) uses a machine key or receives group `dns` | `is not supported on LXC machines` |
 | A King of the Hill (KOTH) group or game uses any of these keys | `address, dns, start_after and ready cannot be used in a koth game` |
 | The group resolves to AWS or Google Cloud instead of Proxmox | `lab networks (address, dns, start_after, ready) need the proxmox backend, not <backend>` |
 | Fixed address or lab DNS requested outside the served bands (including an explicit group VLAN outside them) | `internal VLAN <tag> is not in the internal or group-internal band, where the jumpbox serves fixed addresses and lab DNS` |
@@ -246,11 +255,14 @@ check fails.
 With `LAB_FIXED_HOSTS` unset, the catalog rejects `address` or `dns` with a
 message naming that setting. It also refuses out-of-range or duplicate host
 numbers, a non-integer `address`, unknown DNS machine names or a DNS server
-without `address`. A machine with `entry_point: true` and `internal_nic: false`
-cannot use a fixed address or participate in lab DNS. Machine names must be
-distinct, and `start_after` must not name an unknown machine, the same
-machine twice, or itself, and cannot contain a cycle. Each named machine
-needs a valid `ready` check.
+without `address`. If a machine has `entry_point: true` and
+`internal_nic: false`, the whole group is refused when it uses `dns` or when
+that machine declares `address`. Machine names must be distinct, and
+`start_after` must not name an unknown machine, the same machine twice, or
+itself, and cannot contain a cycle. Each named machine needs a valid `ready`
+check. Even when no machine waits on a `ready` declaration, it is subject
+to the LXC, KOTH, cloud and distinct-name rules and `ready.tcp` still needs
+`address`.
 
 A catalog `static_mac` cannot share `net0` with a generated lab MAC: do not
 use it for any machine in a `dns` lab or on an addressed machine without an
@@ -291,13 +303,35 @@ Before switching to a release that predates multi-machine labs:
 
 1. **Disable.** While still on the new image, remove groups using these keys
    from the catalog. `enabled: false` alone is not sufficient; an older
-   release can still receive a direct launch request. Prevent new deploys
-   while draining.
-2. **Drain and fence.** Wait until no deployment is in flight and the VMID
-   and admission reservation rows are gone. Stop the portal container.
-3. **Switch.** Start the previous image at its recorded digest.
+   release can still receive a direct launch request. Block new launch
+   requests at the ingress, including admin launches, while letting
+   in-flight requests finish.
+2. **Drain and fence.** In the portal database, wait for both counts below
+   to be zero and for in-flight deployments to finish. Then stop the portal
+   container (`docker compose stop vm-automation`).
+
+   ```sql
+   SELECT COUNT(*) FROM vmid_reservations;
+   SELECT COUNT(*) FROM node_memory_reservations;
+   ```
+
+3. **Switch.** Record the counts and check the pending files in step 4
+   before starting the previous image at its recorded digest.
 4. **Keep.** Keep the database and `data/`, including the additive schema
-   and the activation row. Keep the jumpbox's lab-hosts file while any live
-   record or pending survivor has `lab_address` or `start_wave`. Do not
-   restore the database just to undo this migration. Running guests keep
-   their NIC MACs, fixed addresses and DNS as long as the jumpbox serves them.
+   and the activation row. Do not restore the database just to undo this
+   migration. Leave the jumpbox on the new scripts; an older
+   `jumpbox_configure.sh --apply` reinstates untagged DHCP ranges. Keep
+   the lab-hosts file while any live record or pending survivor still
+   needs it. Running guests keep their NIC MACs, fixed addresses and DNS
+   as long as the jumpbox serves them.
+
+   ```sql
+   SELECT COUNT(*) FROM vm_records
+   WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
+   ```
+
+   Also inspect the two pending survivor files (`data/untracked-survivors.jsonl`
+   and `data/untracked-survivors.jsonl.importing`). If either exists, use
+   `grep -c '"lab_address"' <file>` to count fixed-address survivors.
+   A nonzero count in the database or either file means keep the file;
+   an unreadable file is not a zero count.

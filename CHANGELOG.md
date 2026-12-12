@@ -47,7 +47,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 - **Re-run `jumpbox_configure.sh --apply` on the jumpbox**, on every site, to
   install the scoped DHCP ranges above. The dry run shows every `dhcp-range`
-  line gaining its `tag:vlan<N>`.
+  line gaining its `tag:vlan<N>`. If setting a fixed range, follow the
+  lease migration instructions below before applying.
 - **`jumpbox_configure.sh --apply` handles dnsmasq differently on every
   site**, whether or not fixed lab addresses are used:
   - it tests everything the dnsmasq service loads with the service's own
@@ -65,15 +66,22 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
     `/usr/sbin/policy-rc.d`, so dnsmasq never starts on an untested
     configuration.
 - **Fixed addresses and lab DNS are opt-in.** Set the same `LAB_FIXED_HOSTS`
-  in the jumpbox's `scripts/site.env` and the portal's `.env`. Apply the
-  jumpbox first, then record its fingerprint with
-  `scripts/accept_lab_network.py <sha256> --apply` from the new image using
-  a separate read-only Proxmox audit token. For TCP readiness, apply and
-  verify the staff-IP path without opening portal ports to lab guests.
-  Before rolling back to an older image, remove groups using these keys
-  from the catalog, drain deploys and stop the portal. Keep the additive
+  in the jumpbox's `scripts/site.env` and the portal's `.env`. Before applying
+  a fixed range, check the dry run for leases it would retire and check
+  `JUMPBOX_DHCP_RESERVATIONS` for hosts in that range on internal bands.
+  Follow the `static_mac` migration in [Multi-machine labs](docs/MULTI_MACHINE_LABS.md#moving-from-a-static_mac-reservation)
+  and destroy the affected labs before applying. Apply the jumpbox first,
+  then record its fingerprint with `scripts/accept_lab_network.py <sha256>
+  --apply` from the new image using a separate read-only Proxmox audit token.
+- **Readiness.** On Proxmox VE 9, `VM.GuestAgent.Audit` was verified for
+  both `agent/ping` and `agent/network-get-interfaces`. For TCP readiness,
+  install the staff IP through `scripts/apply_headscale_policy.sh --apply`
+  and verify reachability without opening portal ports to guests.
+- **Rollback.** Remove groups using these keys from the catalog, drain
+  deploys and stop the portal before switching images. Keep the additive
   schema, activation row and jumpbox lab-hosts file for existing labs.
-  See `docs/MULTI_MACHINE_LABS.md` for the full procedure.
+  Keep the new jumpbox scripts: an older `jumpbox_configure.sh --apply`
+  reinstates untagged DHCP ranges. See `docs/MULTI_MACHINE_LABS.md`.
 
 ## [2.0.0-rc.1] - 2026-12-11
 
