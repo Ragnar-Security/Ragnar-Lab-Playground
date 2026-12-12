@@ -10,7 +10,8 @@
 # Source it; it defines functions only. The caller sets SSH_OPTIONS, PYTHON,
 # POLICY_TOOL (scripts/headscale_policy.py), TMP_DIR, PORTAL_HOST,
 # PORTAL_APP_CONTAINER, HEADSCALE_HOST, HEADSCALE_DIR, JUMPBOX_PEER_WAIT and,
-# on a Proxmox site, JUMPBOX_SSH, and defines die().
+# on a Proxmox site, JUMPBOX_SSH and optionally JUMPBOX_TAILNET_STAFF_IPS, and
+# defines die().
 
 fetch_slots() {
     ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
@@ -55,12 +56,20 @@ print(json.load(open(sys.argv[1])).get("BackendState") or "unknown")' "$TMP_DIR/
         || die "The jumpbox's tailscale status is not JSON."
 }
 
-# Prints the roster devices the jumpbox does not list as peers, one per line.
+# Prints the roster devices, and the JUMPBOX_TAILNET_STAFF_IPS nodes (the
+# portal host's KOTH probes), the jumpbox does not list as peers, one per line.
 # Needs $TMP_DIR/nodes.json (fetch_nodes) and $TMP_DIR/slots.json (fetch_slots).
 missing_peers() {
     read_jumpbox_status
     "$PYTHON" "$POLICY_TOOL" missing-peers "$TMP_DIR/nodes.json" "$TMP_DIR/slots.json" \
-        "$TMP_DIR/jumpbox-status.json" || die "Could not compare the jumpbox's peers with Headscale's nodes."
+        "$TMP_DIR/jumpbox-status.json" --staff-ips "${JUMPBOX_TAILNET_STAFF_IPS:-}" \
+        || die "Could not compare the jumpbox's peers with Headscale's nodes."
+}
+
+# Whether the peer check also covers JUMPBOX_TAILNET_STAFF_IPS nodes.
+has_staff_peers() {
+    local staff="${JUMPBOX_TAILNET_STAFF_IPS:-}"
+    [[ -n "${staff//[[:space:],]/}" ]]
 }
 
 # Polls for up to JUMPBOX_PEER_WAIT seconds; leaves the last result in $missing.

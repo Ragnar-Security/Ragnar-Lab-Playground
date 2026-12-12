@@ -208,12 +208,16 @@ Start from the release's example configuration (`config-example.yaml` at the `v0
 - the default DERP map (the example's `derp.urls`).
 
 The staging base policy is a copy of `config/headscale-acl.example.json` with `tag:jumpbox` owned
-by `staging-infra@` and no staff members. It is kept in the operator's notes, never in the repo.
+by `staging-infra@` and `group:staff` holding only `staging-portal@`, the portal host's tailnet user.
+The staff rule is what grants the portal host the lab networks its KOTH probes reach ("Group and
+KOTH internal networks", section 7); no person is a staff member. It is kept in the operator's
+notes, never in the repo.
 Copy it to `config/acl.json`, because Headscale in file mode refuses to start without the file. Then:
 
 ```bash
 docker compose up -d
 docker compose exec -T headscale headscale users create staging-infra
+docker compose exec -T headscale headscale users create staging-portal
 docker compose exec -T headscale headscale users create zz-a
 docker compose exec -T headscale headscale users create zz-b
 docker compose exec -T headscale headscale users list
@@ -519,9 +523,11 @@ Preparation, once per staging rebuild:
 - The staging jumpbox has the staff-only SSH filter (section 4, step 5), no student account and no
   proxy service. Its `/etc/jumpbox/tailnet-protection.json` exists (section 4 writes
   `{"vlans": [], "staff_ips": []}` before the first `jumpbox_configure.sh --apply`).
-- The staging portal host joins the staging Headscale as a node of a non-roster user, so its KOTH
-  service probes reach the boxes over the tailnet. The staging `site.env` sets
-  `JUMPBOX_TAILNET_STAFF_IPS` to that node's address and nothing else.
+- The staging portal host joins the staging Headscale with `--accept-routes` as a node of
+  `staging-portal`, the non-roster user section 3's base policy puts in `group:staff`, so its KOTH
+  service probes reach the boxes over the tailnet. Two layers must both admit it: the policy's staff
+  rule grants it the lab networks, and the jumpbox exempts it from the internal-VLAN drop. The
+  staging `site.env` sets `JUMPBOX_TAILNET_STAFF_IPS` to that node's address and nothing else.
 - `templates.yaml` gains two groups, both on `<STAGING_TEMPLATE_VMID>`:
   - `staging-two-machine-group`: the same two entries as `staging-two-machine`, with
     `group_mode: true`;
@@ -529,7 +535,9 @@ Preparation, once per staging rebuild:
     `koth_mode` groups) with an entry box (`entry_point: true`, two NICs) and an internal box
     (plain), each with a `koth_services` entry for port 22.
 - In the admin Groups tab, create the group `zz-team` with members `zz-a` and `zz-b`. With the
-  default bands it takes VLANs 300/400: entry `10.100.2.0/24`, internal `10.100.4.0/24`.
+  default bands, as the only group, it takes VLANs 300/400: entry `10.100.2.0/24`
+  (`10.<300-200>.2.0/24`), internal `10.100.4.0/24` (`10.<400-300>.4.0/24`). Every address below
+  assumes that; if it takes other tags, derive its networks the same way.
 - Routes (section 4, step 4) are the per-VLAN list: `headscale nodes list-routes` shows the staging
   jumpbox with 401 approved and served routes, and no `10.0.0.0/8`.
 
@@ -538,7 +546,17 @@ Preparation, once per staging rebuild:
    prints `jumpbox protection: {"staff_ips": ["<portal node>"], "vlans": [400]}`, verifies the lab
    egress table, then the policy and the peers, and ends with `recorded the protected VLANs in the
    portal.`. On the jumpbox, `sudo nft list set inet jumpbox_lab_egress tailnet_internal` lists
-   `vlan400` only.
+   `vlan400` only. Check the portal host's grant before any KOTH probe (step 7), in two parts:
+   - **The policy file** (in file mode `headscale policy get` returns the file, not what Headscale
+     enforces): on the VPN VM, `docker compose exec -T headscale headscale policy get | python3 -c
+     'import json, sys; print(json.load(sys.stdin)["groups"]["group:staff"])'` prints
+     `['staging-portal@']`.
+   - **The effective grant:** on the portal host, where its Tailscale runs, `ip route show table 52 | grep -c
+     '^10\.100\.4\.0/24'` prints `1`. Only the staff rule gives a tailnet node the group's internal
+     network; a student's table 52 never lists it (step 2).
+
+   Either check failing means the probes cannot reach a box: fix the base policy, run `--apply`
+   again, and repeat both.
 2. **Routes on the clients.** `docker exec zz-a ip route show table 52 | grep '^10\.'` lists exactly
    `10.100.0.0/24`, `10.100.1.0/24` (A's own) and `10.100.2.0/24` (the group's entry), and for
    `zz-b` `10.101.0.0/24`, `10.101.1.0/24` and `10.100.2.0/24`. Neither lists `10.100.4.0/24`.
@@ -548,7 +566,8 @@ Preparation, once per staging rebuild:
    `nc -w3 <addr> 22 </dev/null` succeed against the group `srv01`'s entry address, and fail against
    its internal address and against the group `dc01`. `docker exec zz-a ip route get <dc01 addr>`
    does not name `tailscale0`. On an Active Directory pair, also `nc -w3 -z <dc01 addr> 88` and
-   `445` from the VPN: both must fail.
+   `445` from the VPN: both must fail. From the portal host, which the staff rule and the jumpbox
+   exemption both admit, `nc -w3 <dc01 addr> 22 </dev/null` succeeds.
 5. **The jumpbox layer on its own.** Simulate a policy mistake with a hand-edited policy (the
    render refuses such a base rule): copy the applied file, add a rule granting `zz-b@`
    `10.100.4.0/24:*`, and on the VPN VM check it (`docker compose exec -T headscale headscale policy
@@ -568,12 +587,25 @@ Preparation, once per staging rebuild:
    the `internal` band), with `zz-team` playing. Deploy: the portal refuses, naming VLAN 260. Run
    section 6's `--apply`: the protection lists `[260, 400]`, and `tailnet_internal` on the jumpbox
    holds `vlan260` and `vlan400`. Deploy again; it starts.
-   - Both clients' table 52 gains `10.160.0.0/24` (the arena's entry) and not `10.160.1.0/24`; the
-     rendered policy names `10.160.1.0/24` nowhere.
+   - Both clients' table 52 gains `10.160.2.0/24` (the arena's entry: VLAN 360 is in
+     `group-entry`, `10.<360-200>.2.0/24`) and not `10.160.1.0/24` (its internal network: VLAN 260
+     is in `internal`, `10.<260-100>.1.0/24`); the rendered policy names `10.160.1.0/24` nowhere.
    - From each client, the entry box's entry address answers on port 22; the internal box and the
-     entry box's internal address do not, and the `tailnet_internal` drop counter rises.
-   - Through a tunnel whose agent runs on the entry box, as in step 6, the internal box answers on
-     port 22 and `ip route get` names the tunnel interface.
+     entry box's internal address do not. The clients have no route to `10.160.1.0/24` (above), so
+     these probes never reach the jumpbox and the `tailnet_internal` drop counter does not move: the
+     policy alone stops them. The jumpbox's own drop for VLAN 260 is proven only as in step 5: a
+     hand-edited grant of `10.160.1.0/24:*` to `zz-b@` gives `zz-b` the route, `nc` still fails, and
+     the counter rises; then run section 6's `--apply` again.
+   - **The pivot needs a listening agent.** The policy grants the players the arena's entry network
+     but gives the arena no rule back to their devices, so step 6's agent, which connects out to the
+     player, cannot reach `zz-a`. Run the agent in bind (listening) mode on the entry box and connect
+     to it from `zz-a` (with ligolo-ng: the agent with `-bind 0.0.0.0:11601`, then
+     `connect_agent --ip <entry box's entry addr>:11601` in the proxy). The entry box takes a DHCP
+     default route on both NICs, and its replies to the tailnet that leave by the internal NIC are
+     dropped, so first pin that route on the box: `ip route replace <tailnet prefix, 100.64.0.0/10 by
+     default> via 10.160.2.1 dev <entry NIC>`. Start the tunnel and, in `zz-a`,
+     `ip route add 10.160.1.0/24 dev <tunnel interface>`: `ip route get <internal box addr>` names the
+     tunnel interface, and the internal box answers on port 22. Remove the route and stop the tunnel.
    - The portal's KOTH service probes reach every box: the admin map and `/koth/api/_diag` show
      both boxes' port 22 `open`.
    End the game, destroy it, and run section 6's `--apply`; `tailnet_internal` no longer lists

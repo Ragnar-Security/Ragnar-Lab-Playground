@@ -57,7 +57,7 @@ Utility scripts for database management, deployment, and system administration.
 ## VLAN layout, Headscale and jumpbox tools
 
 - **accept_vlan_layout.py** - Record a changed `VLAN_BANDS` (dry run by default; `docs/INTERNAL_VLAN_ROLLOUT.md`, section 2)
-- **audit_vlan_pairs.py** - Check exported VLAN pairs: `export_network_slots.py | audit_vlan_pairs.py -` must print `ok`
+- **audit_vlan_pairs.py** - Check exported VLAN pairs: `export_network_slots.py | audit_vlan_pairs.py -` must print `ok`; before an upgrade from a portal without `VLAN_BANDS`, add `--bands '<new VLAN_BANDS value>'`
 - **migrate_add_vlan_layout_record.py**, **migrate_add_protected_vlans.py** - Tables for the recorded layout and the protected VLANs
 - **apply_headscale_policy.sh**, **headscale_policy.py**, **record_protected_vlans.py** - Render and apply the per-student policy, then record the protected VLANs
 - **term_changeover.sh**, **headscale_term_changeover.sh** - Roster changeover (`docs/TERM_CHANGEOVER.md`)

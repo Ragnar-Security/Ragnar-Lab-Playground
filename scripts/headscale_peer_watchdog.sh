@@ -8,7 +8,9 @@
 #
 # Runs the peer check apply_headscale_policy.sh --apply runs (headscale_peers.sh)
 # and never writes or reloads the policy:
-#   - every roster device is a jumpbox peer: log "ok", exit 0;
+#   - every roster device, and every node holding a JUMPBOX_TAILNET_STAFF_IPS
+#     address (the portal host's KOTH probes), is a jumpbox peer: log "ok",
+#     exit 0;
 #   - the jumpbox's Tailscale is not Running: log it, exit 1, no restart (a
 #     Headscale restart cannot fix the jumpbox);
 #   - devices are missing: restart Headscale once, check again, exit 0 if they
@@ -21,7 +23,8 @@
 #
 # Settings come from scripts/site.env, as for apply_headscale_policy.sh:
 # PORTAL_HOST, PORTAL_APP_CONTAINER, HEADSCALE_HOST, HEADSCALE_DIR, JUMPBOX_SSH,
-# JUMPBOX_PEER_WAIT (default 60), and optionally HEADSCALE_WATCHDOG_STATE (the
+# JUMPBOX_PEER_WAIT (default 60), JUMPBOX_TAILNET_STAFF_IPS, and optionally
+# HEADSCALE_WATCHDOG_STATE (the
 # file holding the last restart time, default
 # ${XDG_STATE_HOME:-~/.local/state}/headscale-peer-watchdog/last-restart).
 # Run it from a systemd timer every 5 minutes (docs/JUMPBOX.md, "Headscale peer
@@ -36,7 +39,7 @@ source "$SCRIPT_DIR/headscale_peers.sh"
 SITE_ENV_FILE="${SITE_ENV_FILE:-$SCRIPT_DIR/site.env}"
 load_site_env "$SITE_ENV_FILE" \
     PORTAL_HOST PORTAL_APP_CONTAINER HEADSCALE_HOST HEADSCALE_DIR JUMPBOX_SSH JUMPBOX_PEER_WAIT \
-    HEADSCALE_WATCHDOG_STATE HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL
+    JUMPBOX_TAILNET_STAFF_IPS HEADSCALE_WATCHDOG_STATE HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL
 for name in PORTAL_HOST PORTAL_APP_CONTAINER HEADSCALE_HOST HEADSCALE_DIR; do
     require_site_var "$name"
 done
@@ -89,12 +92,13 @@ missing=""
 if wait_for_peers; then
     rm -f -- "$STATE_FILE"
     log "ok: the jumpbox lists every roster device as a peer."
+    ! has_staff_peers || log "ok: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer."
     exit 0
 fi
 state="$(jumpbox_backend_state)"
 [[ "$state" == Running ]] \
     || die "the jumpbox's Tailscale ($JUMPBOX_SSH) is $state; not restarting Headscale, which cannot fix that. No student can reach a lab until it is Running."
-log "the jumpbox does not list these roster devices as peers:"
+log "the jumpbox does not list these devices as peers:"
 sed 's/^/    /' <<< "$missing"
 
 now="$(date +%s)"
@@ -109,6 +113,7 @@ log "restarting Headscale once."
 restart_headscale
 if wait_for_peers; then
     log "recovered: the jumpbox lists every roster device as a peer after one Headscale restart."
+    ! has_staff_peers || log "recovered: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer."
     exit 0
 fi
-die "after one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list these roster devices as peers: ${missing//$'\n'/; }. Students cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
+die "after one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list these devices as peers: ${missing//$'\n'/; }. They cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."

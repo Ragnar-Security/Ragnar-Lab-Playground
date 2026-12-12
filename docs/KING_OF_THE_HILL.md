@@ -346,7 +346,7 @@ The KOTH VMs sit on the admin-supplied entry/internal VLANs (2–4094, not insid
 On Proxmox the isolation is enforced, not left to your router:
 
 - The per-student Headscale policy (`scripts/apply_headscale_policy.sh`) grants a non-ended game's **entry** network to the roster and never its internal network. The jumpbox drops tailnet traffic to and from the internal VLAN, except for the single staff addresses in `JUMPBOX_TAILNET_STAFF_IPS`. Players reach the internal network by **pivoting through a box they hold on the entry network**.
-- The portal host reaches the boxes over the tailnet, so its tailnet address is one of the `JUMPBOX_TAILNET_STAFF_IPS` when KOTH runs (`docs/INTERNAL_VLAN_ROLLOUT.md`, section 9, step 2).
+- The portal host reaches the boxes over the tailnet, so when KOTH runs its tailnet address is one of the `JUMPBOX_TAILNET_STAFF_IPS`, and its tailnet user (a dedicated non-roster user such as `portal@`) is in the base policy's `group:staff`, which grants it the lab networks; the exemption alone does not (`docs/INTERNAL_VLAN_ROLLOUT.md`, section 9, step 2).
 - `--apply` records the protected VLANs in the portal (`protected_vlans`, `scripts/record_protected_vlans.py`). A deploy is refused with HTTP 409 until the game's internal VLAN is recorded and its entry VLAN is not, and creating a game with an entry VLAN that is still protected is refused. **Re-run `apply_headscale_policy.sh --apply` after creating a game and before deploying it, and after ending one.** Setup and rollback are in `docs/INTERNAL_VLAN_ROLLOUT.md`, section 9; the acceptance test is in `docs/STAGING.md`, section 7.
 - This is not yet enforced on the cloud backends or through another VPN; KOTH is Proxmox-only anyway.
 

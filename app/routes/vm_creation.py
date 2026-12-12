@@ -1554,11 +1554,16 @@ def create_vm():
         if backend_errors:
             return jsonify({'success': False, 'error': '; '.join(backend_errors)})
         backend_name = resolve_group_backend(deployment_group)
+        group_mode = get_group_mode(deployment_group)
 
-        if backend_name == BACKEND_PROXMOX:
+        # An individual deploy lands on the requester's own pair. An admin's
+        # group deploy lands on the named group's pair, checked below, so a
+        # staff account needs none of its own. A student needs one in group
+        # mode too: every roster student has a pair.
+        if backend_name == BACKEND_PROXMOX and not (group_mode and user.is_admin):
             valid, error = validate_user_vlans(user)
             if not valid:
-                return jsonify({'success': False, 'error': error})
+                return jsonify({'success': False, 'error': error}), 409
             logger.info(f"User {user.login_id}: entry_vlan={user.entry_vlan_tag}, internal_vlan={user.internal_vlan_tag}")
 
         templates = deployment_group.get('templates', [])
@@ -1572,7 +1577,6 @@ def create_vm():
         # identifiers. This part only finds the target, so the deploy lock
         # can be named; every slot, duplicate and conflict check runs under
         # the lock, on rows read after it.
-        group_mode = get_group_mode(deployment_group)
         was_admin = bool(user.is_admin)
 
         if group_mode:
@@ -1597,6 +1601,11 @@ def create_vm():
             owning_identifier = group.name
             owner_group_id = group.id
             if backend_name == BACKEND_PROXMOX:
+                if entry_vlan is None or internal_vlan is None:
+                    return jsonify({
+                        'success': False,
+                        'error': (f"Group {group.name!r} has no VLAN pair assigned. "
+                                  f"Please contact an administrator.")}), 409
                 # The members reach the group's internal network only through
                 # its entry host, once the jumpbox and the policy enforce it.
                 refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)

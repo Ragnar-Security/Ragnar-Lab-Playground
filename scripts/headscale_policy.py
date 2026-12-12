@@ -3,10 +3,11 @@
 
     headscale_policy.py render BASE_POLICY.json SLOTS.json   # desired policy
     headscale_policy.py diff CURRENT.json DESIRED.json       # unified diff
-    headscale_policy.py missing-peers NODES.json SLOTS.json STATUS.json
+    headscale_policy.py missing-peers NODES.json SLOTS.json STATUS.json [--staff-ips LIST]
     headscale_policy.py protection BASE_POLICY.json SLOTS.json NODES.json [--staff-ips LIST]
     headscale_policy.py jumpbox-check FACTS.json NODES.json SLOTS.json PROTECTION.json
     headscale_policy.py verify-egress LIVE.json PROTECTION.json
+    headscale_policy.py jumpbox-diff INSTALLED.json PROTECTION.json PATH=RENDERED_FILE...
 
 BASE_POLICY is the operator's policy file (config/headscale-acl.json): every
 section and every ACL rule is kept, except the blanket rule whose src is
@@ -28,8 +29,9 @@ get no reverse rule: a box any player has rooted must not reach every player's
 devices.
 
 missing-peers reads `headscale nodes list -o json`, the slots export and
-`tailscale status --json` from the jumpbox, and prints each roster device the
-jumpbox does not list as a peer, one per line (nothing when all are there).
+`tailscale status --json` from the jumpbox, and prints each roster device, and
+each node holding a --staff-ips address (JUMPBOX_TAILNET_STAFF_IPS), the jumpbox
+does not list as a peer, one per line (nothing when all are there).
 
 protection prints what the jumpbox must enforce, as JSON: `vlans`, every
 group's and non-ended KOTH game's internal tag, and `staff_ips`, the
@@ -41,6 +43,10 @@ VLAN is protected, unless the jumpbox has the staff-only SSH filter (admitting
 no roster device) and no listener a student could use as a proxy.
 verify-egress fails unless the lab egress table the jumpbox loaded
 (`nft -j list table inet jumpbox_lab_egress`) holds exactly the protection.
+jumpbox-diff reads what the jumpbox has installed (its files at each PATH,
+whether jumpbox-lab-egress.service is active, and the loaded table) and
+prints each way it differs from the rendered files and the protection, one
+per line (nothing when an install would change nothing).
 
 Standard library only: this runs on the operator's workstation.
 """
@@ -56,7 +62,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Set, Tuple
+from typing import Any, Dict, List, Mapping, Sequence, Set, Tuple
 
 
 def _load_network_slots():
@@ -342,6 +348,18 @@ def _live_nodes(nodes: Any) -> List[Mapping[str, Any]]:
     return [n for n in nodes if not 0 < ((n.get("expiry") or {}).get("seconds") or 0) <= now]
 
 
+def _staff_addresses(staff_ips: Sequence[str]) -> List[str]:
+    """JUMPBOX_TAILNET_STAFF_IPS entries as normalised single addresses."""
+    addresses = []
+    for raw in staff_ips:
+        try:
+            addresses.append(str(ipaddress.ip_address(raw.strip())))
+        except ValueError:
+            raise ValueError(f"JUMPBOX_TAILNET_STAFF_IPS: {raw!r} is not a single IPv4 or "
+                             "IPv6 address") from None
+    return addresses
+
+
 def protection(base_policy: Mapping[str, Any], slots: Mapping[str, Any], nodes: Any,
                staff_ips: List[str]) -> Dict[str, List[Any]]:
     """What the jumpbox must enforce, verified against Headscale's node list.
@@ -362,12 +380,7 @@ def protection(base_policy: Mapping[str, Any], slots: Mapping[str, Any], nodes: 
             str(ipaddress.ip_address(ip)) for ip in node.get("ip_addresses") or [])
     _refuse_protected_base_rules(base_policy, assigned, bands, roster_ips)
     staff = set()
-    for raw in staff_ips:
-        try:
-            address = str(ipaddress.ip_address(raw.strip()))
-        except ValueError:
-            raise ValueError(f"JUMPBOX_TAILNET_STAFF_IPS: {raw!r} is not a single IPv4 or "
-                             "IPv6 address") from None
+    for address in _staff_addresses(staff_ips):
         if address in roster_ips or address not in other_ips:
             raise ValueError(f"JUMPBOX_TAILNET_STAFF_IPS: {address} is not the address of a "
                              "live non-roster node (a staff device or the portal host)")
@@ -379,7 +392,10 @@ def protection(base_policy: Mapping[str, Any], slots: Mapping[str, Any], nodes: 
 
 # Processes that may listen on a jumpbox address other than loopback: sshd
 # (behind the staff-only filter), dnsmasq (DHCP and DNS for the lab VLANs),
-# tailscaled, and the resolver and DHCP client of the host itself.
+# tailscaled, and the resolver and DHCP client of the host itself. systemd
+# (pid 1) is allowed only beside sshd on a TCP listening socket: that is
+# ssh.socket activation (Ubuntu 24.04's default), where pid 1 keeps the
+# socket it handed to sshd. Such a socket may have no other owner at all.
 JUMPBOX_LISTENERS = frozenset({"sshd", "dnsmasq", "tailscaled", "systemd-resolve",
                                "systemd-network"})
 
@@ -397,10 +413,18 @@ def _listener_problems(listing: str) -> List[str]:
                 continue
         except ValueError:
             pass
-        names = re.findall(r'\("([^"]+)"', line)
-        if not names:
+        processes = re.findall(r'\("([^"]+)"(?:,pid=(\d+))?', line)
+        if not processes:
             problems.append(f"an unidentified process listens on {local}")
-        problems += [f"{name} listens on {local}" for name in names if name not in JUMPBOX_LISTENERS]
+        activated = (fields[:2] == ["tcp", "LISTEN"]
+                     and any(name == "sshd" for name, _ in processes)
+                     and ("systemd", "1") in processes)
+        if activated:
+            problems += [f"{name} listens on {local}" for name, pid in processes
+                         if name != "sshd" and (name, pid) != ("systemd", "1")]
+        else:
+            problems += [f"{name} listens on {local}" for name, _ in processes
+                         if name not in JUMPBOX_LISTENERS]
     return problems
 
 
@@ -457,6 +481,51 @@ def egress_mismatch(live: Any, protection_data: Mapping[str, Any]) -> List[str]:
     if vlans and drops != 2:
         problems.append(f"{drops} tailnet_internal drop rule(s) loaded, expected 2")
     return problems
+
+
+def jumpbox_install_differences(installed: Mapping[str, Any], rendered: Mapping[str, str],
+                                protection_data: Mapping[str, Any]) -> List[str]:
+    """What the jumpbox lacks against a fresh install: each rendered file
+    (path -> text) absent or different, an inactive egress unit, and a loaded
+    lab egress table that does not hold the protection. Empty when it matches."""
+    files = installed.get("files") or {}
+    problems = []
+    for path, text in rendered.items():
+        if files.get(path) is None:
+            problems.append(f"{path} is not installed")
+        elif files[path] != text:
+            problems.append(f"{path} differs from the rendered one")
+    if installed.get("active") is not True:
+        problems.append("jumpbox-lab-egress.service is not active")
+    table = installed.get("table")
+    expected = installed.get("expected_table")
+    if table is None:
+        problems.append("the lab egress table is not loaded")
+    else:
+        problems += [f"the loaded lab egress table: {p}" for p in egress_mismatch(table, protection_data)]
+    if expected is None:
+        problems.append("could not load the rendered lab egress table into a scratch network "
+                        "namespace, so the loaded table was not compared with it")
+    elif table is not None and _table_structure(table) != _table_structure(expected):
+        problems.append("the loaded lab egress table differs from the rendered one (its chain, "
+                        "hook, priority, policy, sets or ordered rules)")
+    return problems
+
+
+def _table_structure(listing: Any) -> List[Any]:
+    """An `nft -j list table` listing without what differs between two loads
+    of the same table: handles, counter values and the nft version record."""
+    def strip(value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {key: (None if key == "counter" else strip(item))
+                    for key, item in value.items() if key != "handle"}
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
+    items = (listing or {}).get("nftables") if isinstance(listing, Mapping) else None
+    if not isinstance(items, list):
+        raise ValueError("an nft table listing must be {\"nftables\": [...]}")
+    return [strip(item) for item in items if not (isinstance(item, Mapping) and "metainfo" in item)]
 
 
 def _base_rules(base_acls: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -516,16 +585,22 @@ def _load(path: str) -> Any:
         raise ValueError(f"{path}: {exc}") from None
 
 
-def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any) -> List[str]:
-    """Roster devices Headscale knows that the jumpbox does not list as peers.
+def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any,
+                  staff_ips: Sequence[str] = ()) -> List[str]:
+    """Roster devices Headscale knows that the jumpbox does not list as peers,
+    and the nodes holding a `staff_ips` address (JUMPBOX_TAILNET_STAFF_IPS: the
+    portal host's KOTH probes, staff reaching internal networks).
 
     The policy grants each roster login routes the jumpbox serves, so every
     device of a roster login must be a peer of the jumpbox; a device that is
     not cannot reach any lab. Headscale v0.27.1 left the jumpbox with no peers
     once after a policy reload and once after the jumpbox reconnected (staging,
     2026-11-18). Offline devices stay in a netmap and count; expired ones are no
-    one's peer and are skipped, as are staff and infrastructure devices, which
-    the roster does not name. A jumpbox whose backend is not Running keeps its
+    one's peer and are skipped, as are staff and infrastructure devices that
+    neither the roster nor `staff_ips` names. The portal host was left out of
+    the jumpbox's peers the same way (staging, 2026-12-11), and its KOTH probes
+    saw every service closed. A staff address no live node holds counts as
+    missing too. A jumpbox whose backend is not Running keeps its
     last netmap's peers in the status, so then every device counts as missing.
     """
     if not isinstance(nodes, list) or not all(isinstance(n, Mapping) for n in nodes):
@@ -533,24 +608,31 @@ def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any) -> List[str
     if not isinstance(status, Mapping):
         raise ValueError("the jumpbox status must be a JSON object")
     roster = {normalize_login(user.get("login")) for user in _list(slots, "users")}
+    staff = set(_staff_addresses(staff_ips))
     peer_ips: Set[str] = set()
     if status.get("BackendState") == "Running":
         for peer in (status.get("Peer") or {}).values():
-            peer_ips.update(peer.get("TailscaleIPs") or [])
+            peer_ips.update(str(ipaddress.ip_address(ip)) for ip in peer.get("TailscaleIPs") or [])
     now = time.time()
     missing = []
+    resolved: Set[str] = set()
     for node in nodes:
         user = (node.get("user") or {}).get("name") or ""
+        addresses = {str(ipaddress.ip_address(ip)) for ip in node.get("ip_addresses") or []}
         try:
-            if normalize_login(user) not in roster:
-                continue
+            on_roster = normalize_login(user) in roster
         except ValueError:
+            on_roster = False
+        if not on_roster and not addresses & staff:
             continue
         expiry = (node.get("expiry") or {}).get("seconds") or 0
         if 0 < expiry <= now:
             continue
-        if not set(node.get("ip_addresses") or []) & peer_ips:
+        resolved |= addresses & staff
+        if not addresses & peer_ips:
             missing.append(f"{node.get('given_name') or node.get('name')} ({user})")
+    missing += [f"JUMPBOX_TAILNET_STAFF_IPS {address} (no live node holds it)"
+                for address in staff - resolved]
     return sorted(missing)
 
 
@@ -564,10 +646,12 @@ def main(argv=None) -> int:
     diff_cmd.add_argument("current")
     diff_cmd.add_argument("desired")
     peers_cmd = commands.add_parser("missing-peers",
-                                    help="print roster devices the jumpbox lacks as peers")
+                                    help="print roster and staff devices the jumpbox lacks as peers")
     peers_cmd.add_argument("nodes")
     peers_cmd.add_argument("slots")
     peers_cmd.add_argument("status")
+    peers_cmd.add_argument("--staff-ips", default="",
+                           help="JUMPBOX_TAILNET_STAFF_IPS: comma/space separated")
     protection_cmd = commands.add_parser(
         "protection", help="print the jumpbox's protected VLANs and staff exemptions as JSON")
     protection_cmd.add_argument("base_policy")
@@ -583,14 +667,20 @@ def main(argv=None) -> int:
         "verify-egress", help="fail unless the loaded lab egress table matches the protection")
     verify_cmd.add_argument("live")
     verify_cmd.add_argument("protection")
+    diff_cmd = commands.add_parser(
+        "jumpbox-diff", help="print what the jumpbox's installed protection lacks, one per line")
+    diff_cmd.add_argument("installed")
+    diff_cmd.add_argument("protection")
+    diff_cmd.add_argument("files", nargs="+", metavar="INSTALLED_PATH=RENDERED_FILE")
     args = parser.parse_args(argv)
     try:
         if args.command == "render":
             slots = _load(args.slots)
             output = canonical(render(_load(args.base_policy), slots, *policy_inputs(slots)))
         elif args.command == "missing-peers":
+            staff = [s for s in re.split(r"[\s,]+", args.staff_ips) if s]
             output = "".join(f"{device}\n" for device in missing_peers(
-                _load(args.nodes), _load(args.slots), _load(args.status)))
+                _load(args.nodes), _load(args.slots), _load(args.status), staff))
         elif args.command in ("jumpbox-check", "verify-egress"):
             data = _load(args.protection)
             problems = (jumpbox_problems(_load(args.facts), _load(args.nodes), _load(args.slots), data)
@@ -598,6 +688,14 @@ def main(argv=None) -> int:
             if problems:
                 raise ValueError("; ".join(problems))
             output = ""
+        elif args.command == "jumpbox-diff":
+            rendered = {}
+            for pair in args.files:
+                path, _, local = pair.partition("=")
+                with open(local, encoding="utf-8", newline="") as handle:
+                    rendered[path] = handle.read()
+            output = "".join(f"{p}\n" for p in jumpbox_install_differences(
+                _load(args.installed), rendered, _load(args.protection)))
         elif args.command == "protection":
             staff = [s for s in re.split(r"[\s,]+", args.staff_ips) if s]
             output = json.dumps(protection(_load(args.base_policy), _load(args.slots),

@@ -92,6 +92,18 @@ def test_record_script_reads_the_protection_json_and_reports_it(app, monkeypatch
         assert _tags() == [400, 450]
 
 
+# Catches the dry run's read of the recorded set changing it.
+def test_record_script_shows_the_recorded_set_without_changing_it(app, monkeypatch, capsys):
+    monkeypatch.setattr(record_protected_vlans, "create_app", lambda **_: app)
+    with app.app_context():
+        network_protection.record([450, 400])
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"vlans": [], "staff_ips": []})))
+    assert record_protected_vlans.main(["--show"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"vlans": [400, 450]}
+    with app.app_context():
+        assert _tags() == [400, 450]
+
+
 def test_migration_creates_the_table_once(tmp_path):
     url = f"sqlite:///{tmp_path / 'db.sqlite'}"
     migrate_add_protected_vlans.run_migration(url)

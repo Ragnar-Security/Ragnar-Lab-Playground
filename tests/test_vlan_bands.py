@@ -233,7 +233,7 @@ def test_a_custom_layout_drives_the_export_and_the_audit(app, custom):
 
 def test_the_audit_refuses_an_export_without_bands():
     from scripts.audit_vlan_pairs import audit
-    with pytest.raises(ValueError, match="vlan_bands"):
+    with pytest.raises(ValueError, match="vlan_bands.*--bands"):
         audit({"config": {}, "users": [], "groups": [], "koth": []})
 
 

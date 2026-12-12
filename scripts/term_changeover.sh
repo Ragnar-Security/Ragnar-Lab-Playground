@@ -563,6 +563,14 @@ printf '%s\n' "$policy_output"
 POLICY_CURRENT=0
 [[ "$policy_output" != *"nothing to do: the policy file Headscale serves matches the rendered one."* ]] \
     || POLICY_CURRENT=1
+# With the proxmox backend the stage also derives the jumpbox's protection;
+# then the jumpbox and the portal's recorded set must have nothing to do too
+# (an unchecked jumpbox does not).
+if [[ "$policy_output" == *$'\n  jumpbox protection: '* ]] \
+   && [[ "$policy_output" != *$'\n  nothing to do on the jumpbox: '* \
+         || "$policy_output" != *$'\n  nothing to do in the portal: '* ]]; then
+    POLICY_CURRENT=0
+fi
 
 printf '\n'
 if ((APPLY == 0)); then

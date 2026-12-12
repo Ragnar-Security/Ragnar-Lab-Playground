@@ -52,6 +52,15 @@ POLICY_INPUTS = ["HEADSCALE_BASE_POLICY", "HEADSCALE_POLICY_FILE", "POLICY_VIEW"
                  "HEADSCALE_WATCHDOG_STATE", "HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL"]
 # term_changeover.sh reads this exact line from the policy stage's dry run.
 POLICY_FILE_CURRENT = "  nothing to do: the policy file Headscale serves matches the rendered one."
+# ...and, when its jumpbox stage ran, these lines of the same dry run.
+JUMPBOX_PROTECTION = '  jumpbox protection: {"staff_ips": [], "vlans": [400]}'
+JUMPBOX_CURRENT = ("  nothing to do on the jumpbox: its protection file, lab egress table and unit "
+                   "match the rendered ones, and the loaded table holds the protection.")
+PORTAL_CURRENT = "  nothing to do in the portal: it records protected VLAN(s) 400."
+PORTAL_STALE = "  portal: it records protected VLAN(s) none; the protection is 400. --apply records it."
+JUMPBOX_STALE = ("  jumpbox: jumpbox-lab-egress.service is not active\n"
+                 "  would install the protection file and the lab egress table on the jumpbox, "
+                 "then verify them.")
 
 
 def _copy_changeover_tools(repo: Path) -> None:
@@ -353,7 +362,21 @@ def event(text):
         log.write(text + "\\n")
 def digest(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
-if args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
+if args[:1] == ["exec"] and "grep" in args and "scripts/record_protected_vlans.py" in args:
+    # The probe for --show: an older portal image's script has none, and
+    # reads stdin even when given it.
+    event("probe protected vlans --show")
+    sys.exit(1 if os.environ.get("OLD_PORTAL") else 0)
+elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args and "--show" in args:
+    if os.environ.get("OLD_PORTAL"):
+        sys.exit("ERROR: Expecting value: line 1 column 1 (char 0)")
+    event("read protected vlans")
+    if os.path.exists(os.environ["RECORD_FILE"]):
+        recorded = json.load(open(os.environ["RECORD_FILE"]))["vlans"]
+    else:
+        recorded = []
+    print(json.dumps({"vlans": sorted(recorded)}))
+elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
     event("record protected vlans")
     if os.environ.get("RECORD_FAIL"):
         sys.exit("cannot record")
@@ -402,6 +425,8 @@ else:
 """
 # `tailscale status --json` on the jumpbox. PEERS: "present" lists every node,
 # "after-restart" only once Headscale has restarted, "never" none of them.
+# PEERS_HIDDEN: addresses left out until Headscale has restarted (for good
+# with PEERS_HIDDEN_FOREVER).
 TAILSCALE_STUB = """#!/usr/bin/env python3
 import json, os, sys
 assert sys.argv[1:] == ["status", "--json"], sys.argv
@@ -410,6 +435,9 @@ with open(os.environ["DOCKER_LOG"], "a") as log:
 mode = os.environ.get("PEERS", "present")
 shown = mode == "present" or (mode == "after-restart" and os.path.exists(os.environ["RESTART_MARK"]))
 nodes = json.load(open(os.environ["NODES_FILE"])) if shown else []
+if os.environ.get("PEERS_HIDDEN_FOREVER") or not os.path.exists(os.environ["RESTART_MARK"]):
+    hidden = set(os.environ.get("PEERS_HIDDEN", "").split(","))
+    nodes = [n for n in nodes if not hidden & set(n["ip_addresses"])]
 print(json.dumps({"BackendState": os.environ.get("TS_BACKEND", "Running"),
                   "Peer": {f"nodekey:{n['id']}": {"TailscaleIPs": n["ip_addresses"]} for n in nodes}}))
 """
@@ -421,6 +449,14 @@ print(json.dumps({"BackendState": os.environ.get("TS_BACKEND", "Running"),
 SUDO_STUB = """#!/bin/bash
 [ "$1" = -n ] && shift
 exec "$@"
+"""
+# `unshare --net`: the dry run loads the rendered table into a scratch network
+# namespace; NFT_SCRATCH tells the nft stub which ruleset it is in.
+UNSHARE_STUB = """#!/bin/bash
+[ "$1" = --net ] || { echo "unexpected unshare $*" >&2; exit 97; }
+shift
+[ -n "${UNSHARE_FAIL:-}" ] && { echo "unshare: Operation not permitted" >&2; exit 1; }
+NFT_SCRATCH=1 exec "$@"
 """
 JUMPBOX_NFT_STUB = """#!/usr/bin/env python3
 import json, os, re, sys
@@ -440,20 +476,59 @@ if args == ["-j", "list", "table", "inet", "jumpbox_ssh"]:
         {"set": {"name": "staff_v4", "type": "ipv4_addr", "elem": staff}},
         {"rule": {"chain": "input", "expr": [{"match": {"right": 22}}, {"counter": {}}, {"drop": None}]}}]}))
     sys.exit(0)
+scratch = os.environ.get("NFT_SCRATCH")
+scratch_file = os.environ["JUMPBOX_SYSROOT"] + "/scratch-netns.nft"
+if args == ["-f", "/dev/stdin"] and scratch:
+    if os.environ.get("NFT_SCRATCH_FAIL"):
+        sys.exit("Error: scratch load failed")
+    open(scratch_file, "w").write(sys.stdin.read())
+    sys.exit(0)
 if args == ["-j", "list", "table", "inet", "jumpbox_lab_egress"]:
-    event("jumpbox egress read-back")
-    text = open(os.environ["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft").read()
-    items = [{"table": {"family": "inet", "name": "jumpbox_lab_egress"}}]
+    # The loaded table: the installed file (or NFT_LIVE_FILE) on the host,
+    # the file just loaded inside a scratch network namespace. Handles and
+    # counter values differ between the two, as they do on a real host.
+    if scratch:
+        path = scratch_file
+    else:
+        event("jumpbox egress read-back")
+        path = os.environ.get("NFT_LIVE_FILE") or (
+            os.environ["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    try:
+        text = open(path).read()
+    except FileNotFoundError:
+        sys.exit("Error: No such file or directory")
+    handle = iter(range(1 if scratch else 40, 1000))
+    items = [{"metainfo": {"version": "1.0.9"}},
+             {"table": {"family": "inet", "name": "jumpbox_lab_egress", "handle": next(handle)}}]
     for name, body in re.findall(r"set (\\w+) \\{(.*)\\}", text):
         m = re.search(r"elements = \\{(.*?)\\}", body)
         elem = [e.strip().strip('"') for e in m.group(1).split(",")] if m else []
-        if os.environ.get("EGRESS_LIE"):
+        if os.environ.get("EGRESS_LIE") and not scratch:
             elem = []
-        items.append({"set": {"name": name, "elem": elem}})
+        items.append({"set": {"family": "inet", "table": "jumpbox_lab_egress", "name": name,
+                              "handle": next(handle), "elem": elem}})
+    m = re.search(r"type (\\w+) hook (\\w+) priority (-?\\d+); policy (\\w+);", text)
+    if m:
+        items.append({"chain": {"family": "inet", "table": "jumpbox_lab_egress", "name": "forward",
+                                "handle": next(handle), "type": m.group(1), "hook": m.group(2),
+                                "prio": int(m.group(3)), "policy": m.group(4)}})
+    in_chain = False
     for line in text.splitlines():
-        if "@tailnet_internal" in line and line.strip().endswith("drop"):
-            items.append({"rule": {"chain": "forward", "expr": [
-                {"match": {"right": "@tailnet_internal"}}, {"counter": {}}, {"drop": None}]}})
+        line = line.strip()
+        if line.startswith("chain "):
+            in_chain = True
+            continue
+        if not in_chain or line.startswith("type ") or line in ("}", ""):
+            continue
+        expr = [{"text": line.replace(" counter", "")}]
+        if "@tailnet_internal" in line:
+            expr.append({"match": {"right": "@tailnet_internal"}})
+        if " counter" in line:
+            expr.append({"counter": {"packets": 0 if scratch else 7, "bytes": 0 if scratch else 588}})
+        if line.endswith("drop"):
+            expr.append({"drop": None})
+        items.append({"rule": {"family": "inet", "table": "jumpbox_lab_egress", "chain": "forward",
+                               "handle": next(handle), "expr": expr}})
     print(json.dumps({"nftables": items}))
     sys.exit(0)
 sys.exit("unexpected nft " + " ".join(args))
@@ -493,6 +568,7 @@ def _policy_rig(tmp_path: Path, **extra: str):
     _executable(bin_dir / "tailscale", TAILSCALE_STUB)
     _executable(bin_dir / "sudo", SUDO_STUB)
     _executable(bin_dir / "nft", JUMPBOX_NFT_STUB)
+    _executable(bin_dir / "unshare", UNSHARE_STUB)
     _executable(bin_dir / "ss", SS_STUB)
     _executable(bin_dir / "systemctl", JUMPBOX_SYSTEMCTL_STUB)
     (tmp_path / "jumpbox").mkdir()
@@ -730,6 +806,38 @@ def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_peers(tmp_p
     assert _log(env, "DOCKER_LOG").splitlines().count("restart headscale") == 2
 
 
+PORTAL_NODE = {"id": 3, "given_name": "portal-host", "user": {"name": "portal"},
+               "ip_addresses": ["100.64.0.9"], "expiry": {"seconds": -62135596800}}
+
+
+def _with_portal_node(env):
+    Path(env["NODES_FILE"]).write_text(json.dumps(POLICY_NODES + [PORTAL_NODE]))
+    env["JUMPBOX_TAILNET_STAFF_IPS"] = "100.64.0.9"
+    env["PEERS_HIDDEN"] = "100.64.0.9"
+
+
+# Catches the portal host missing from the jumpbox's peers (Headscale v0.27.1
+# stale map, measured on staging) passing the check: its KOTH probes reach no box.
+def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_a_staff_device(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    _with_portal_node(env)
+    result = _apply_policy(env, "--apply")
+    assert result.returncode == 0, result.stderr
+    assert "portal-host (portal)" in result.stdout
+    assert _log(env, "DOCKER_LOG").splitlines().count("restart headscale") == 1
+    assert "verified: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer." \
+        in result.stdout
+
+
+def test_apply_policy_fails_when_a_staff_device_stays_missing(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    _with_portal_node(env)
+    env["PEERS_HIDDEN_FOREVER"] = "1"
+    result = _apply_policy(env, "--apply")
+    assert result.returncode != 0
+    assert "portal-host (portal)" in result.stderr
+
+
 def test_apply_policy_fails_closed_when_peers_are_still_missing_after_one_restart(tmp_path):
     env, _, _, _ = _policy_rig(tmp_path, PEERS="never")
     result = _apply_policy(env, "--apply")
@@ -849,10 +957,109 @@ def test_apply_dry_run_reports_the_protection_and_installs_nothing(tmp_path):
     assert result.returncode == 0, result.stderr
     assert 'jumpbox protection: {"staff_ips": [], "vlans": [400]}' in result.stdout
     assert "would install the protection file and the lab egress table" in result.stdout
+    assert "/etc/jumpbox/tailnet-protection.json is not installed" in result.stdout
+    assert "jumpbox-lab-egress.service is not active" in result.stdout
     assert _jumpbox_file(env, "/etc/jumpbox/tailnet-protection.json") is None
     assert not Path(env["RECORD_FILE"]).exists()
-    assert "jumpbox systemctl" not in _log(env, "DOCKER_LOG")
+    systemctl = [line for line in _log(env, "DOCKER_LOG").splitlines()
+                 if line.startswith("jumpbox systemctl")]
+    assert all(line.startswith("jumpbox systemctl is-active") for line in systemctl), systemctl
     assert policy.read_text() == original
+
+
+# Catches a dry run that cannot tell an up-to-date jumpbox from one that
+# needs the install, so a repeat run never reads "nothing to do".
+def test_apply_dry_run_reports_nothing_to_do_on_a_matching_jumpbox(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert "nothing to do on the jumpbox" in result.stdout
+    assert "would install" not in result.stdout
+    assert "  nothing to do in the portal: it records protected VLAN(s) 400." in result.stdout
+
+
+# Catches an apply that stopped after the jumpbox and the policy but before
+# the portal recorded the set reading as finished: the portal still refuses
+# the group and KOTH deployments.
+@pytest.mark.parametrize("recorded, shown", [(None, "none"), ([400, 401], "400, 401")])
+def test_apply_dry_run_names_a_portal_record_that_differs(tmp_path, recorded, shown):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    record = Path(env["RECORD_FILE"])
+    if recorded is None:
+        record.unlink()
+    else:
+        record.write_text(json.dumps({"vlans": recorded, "staff_ips": []}))
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert (f"  portal: it records protected VLAN(s) {shown}; the protection is 400. "
+            "--apply records it.") in result.stdout
+    assert "nothing to do in the portal" not in result.stdout
+    assert "record protected vlans" not in _log(env, "DOCKER_LOG").splitlines()[-3:]
+
+
+# Catches the dry run dying on a portal image whose record script has no
+# --show (2.0.0-rc.1 and older), before the jumpbox comparison, or reading
+# that portal as having nothing to do.
+def test_apply_dry_run_against_an_older_portal_reports_the_record_unchecked(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    env["OLD_PORTAL"] = "1"
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert ("  not checked: the protected VLANs the portal records. Its "
+            "scripts/record_protected_vlans.py has no --show, so the portal runs an older "
+            "release: upgrade the portal first, then run this dry run again.") in result.stdout
+    assert "nothing to do in the portal" not in result.stdout
+    assert "nothing to do on the jumpbox" in result.stdout
+    assert "Expecting value" not in result.stdout + result.stderr
+
+
+def _live_table_with(env, old, new):
+    """Make the loaded table differ from the installed file, which still matches."""
+    installed = Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    live = installed.with_name("live.nft")
+    text = installed.read_text()
+    assert old in text
+    live.write_text(text.replace(old, new))
+    env["NFT_LIVE_FILE"] = str(live)
+
+
+# Catches the management-network block missing from the loaded table while
+# the sets and the two tailnet drops still match.
+def _live_table_without(env, rule):
+    installed = Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+    kept = [line for line in installed.read_text().splitlines(keepends=True) if rule not in line]
+    _live_table_with(env, "", "")
+    Path(env["NFT_LIVE_FILE"]).write_text("".join(kept))
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+     .write_text("table inet jumpbox_lab_egress {}\n"),
+     "/etc/nftables.d/jumpbox-lab-egress.nft differs from the rendered one"),
+    (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/egress-active").unlink(),
+     "jumpbox-lab-egress.service is not active"),
+    (lambda env: env.update(EGRESS_LIE="1"), "the loaded lab egress table"),
+    (lambda env: _live_table_without(env, "oifname != \"tailscale0\" counter drop"),
+     "the loaded lab egress table differs from the rendered one"),
+    (lambda env: _live_table_with(env, "priority -10;", "priority 0;"),
+     "the loaded lab egress table differs from the rendered one"),
+    (lambda env: env.update(UNSHARE_FAIL="1"),
+     "could not load the rendered lab egress table into a scratch network namespace"),
+    (lambda env: env.update(NFT_SCRATCH_FAIL="1"),
+     "could not load the rendered lab egress table into a scratch network namespace"),
+])
+def test_apply_dry_run_names_what_differs_on_the_jumpbox(tmp_path, change, message):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    change(env)
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stdout
+    assert "would install the protection file and the lab egress table" in result.stdout
+    assert "nothing to do on the jumpbox" not in result.stdout
 
 
 # Catches protected group or KOTH access being enabled on a jumpbox a student
@@ -862,6 +1069,19 @@ def test_apply_dry_run_reports_the_protection_and_installs_nothing(tmp_path):
     ({"NO_SSH_FILTER": "1"}, "staff-only SSH"),
     ({"SSH_STAFF": "100.64.0.1"}, "100.64.0.1"),
     ({"SS_OUT": "tcp LISTEN 0 128 0.0.0.0:3128 0.0.0.0:* users:((\"squid\",pid=9,fd=3))"}, "squid"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:((\"systemd\",pid=1,fd=58))"},
+     "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:8080 0.0.0.0:* users:((\"systemd\",pid=1,fd=60))"},
+     "systemd listens on 0.0.0.0:8080"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1712,fd=7))"},
+     "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "udp UNCONN 0 0 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1,fd=58))"},
+     "systemd listens on 0.0.0.0:22"),
+    ({"SS_OUT": "tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* "
+                "users:((\"sshd\",pid=1040,fd=3),(\"systemd\",pid=1,fd=58),(\"dnsmasq\",pid=911,fd=9))"},
+     "dnsmasq listens on 0.0.0.0:22"),
     ({"JUMPBOX_TAILNET_STAFF_IPS": "100.64.0.2"}, "JUMPBOX_TAILNET_STAFF_IPS"),
     ({"EGRESS_LIE": "1"}, "does not match"),
     ({"NFT_CHECK_FAIL": "1"}, "lab egress"),
@@ -875,6 +1095,32 @@ def test_apply_refuses_an_unprotected_jumpbox_before_the_policy_changes(tmp_path
     assert not any(line.startswith("policy check") for line in docker)
     assert "reload headscale" not in docker and "record protected vlans" not in docker
     assert policy.read_text() == original and _backups(policy) == []
+
+
+# What `ss -Hlntup` prints on an Ubuntu 24.04 jumpbox: ssh.socket socket
+# activation, where pid 1 holds each SSH socket it handed to sshd.
+UBUNTU_2404_SS = "\n".join([
+    'tcp   LISTEN 0      4096         0.0.0.0:22        0.0.0.0:*    '
+    'users:(("sshd",pid=1040,fd=3),("systemd",pid=1,fd=58))',
+    'tcp   LISTEN 0      4096            [::]:22           [::]:*    '
+    'users:(("sshd",pid=1040,fd=4),("systemd",pid=1,fd=59))',
+    'udp   UNCONN 0      0          10.100.0.1:53        0.0.0.0:*    '
+    'users:(("dnsmasq",pid=911,fd=6))',
+    'udp   UNCONN 0      0       127.0.0.54:53        0.0.0.0:*    '
+    'users:(("systemd-resolve",pid=610,fd=19))',
+    'tcp   LISTEN 0      4096      100.64.0.3:41641     0.0.0.0:*    '
+    'users:(("tailscaled",pid=800,fd=21))',
+])
+
+
+# Catches the jumpbox check refusing the stock Ubuntu 24.04 sshd, which
+# systemd socket-activates: pid 1 is co-listed with sshd on each SSH socket.
+@pytest.mark.parametrize("args", [(), ("--apply",)])
+def test_apply_accepts_a_socket_activated_sshd(tmp_path, args):
+    env, _, _, _ = _policy_rig(tmp_path, SS_OUT=UBUNTU_2404_SS)
+    result = _apply_policy(env, *args)
+    assert result.returncode == 0, result.stderr
+    assert "proxy" not in result.stderr
 
 
 # Catches the staff-only requirement blocking a site with nothing protected
@@ -982,6 +1228,24 @@ def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
     assert policy.read_text() == original
 
 
+def test_watchdog_fails_after_one_restart_for_a_staff_address_without_a_node(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path, JUMPBOX_TAILNET_STAFF_IPS="100.64.0.9")
+    result = _watchdog(env)
+    assert result.returncode != 0
+    assert _restarts(env) == 1
+    assert "100.64.0.9 (no live node holds it)" in result.stdout + result.stderr
+    assert "ok:" not in result.stdout
+
+
+def test_watchdog_restarts_headscale_once_for_a_missing_staff_device(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path)
+    _with_portal_node(env)
+    result = _watchdog(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _restarts(env) == 1
+    assert "portal-host (portal)" in result.stdout
+
+
 # Catches a restart loop: a jumpbox Headscale cannot fix must page someone,
 # not restart Headscale (and drop every student's session) every five minutes.
 def test_watchdog_fails_loudly_and_restarts_at_most_once_per_interval(tmp_path):
@@ -1086,7 +1350,8 @@ POLICY_STAGE_STUB = f"""#!/usr/bin/env bash
 printf 'STAGE INPUTS base=%s file=%s\\n' "${{HEADSCALE_BASE_POLICY-unset}}" \\
     "${{HEADSCALE_POLICY_FILE-unset}}" >> "$EVENT_LOG"
 printf 'POLICY [%s] SITE_ENV_FILE=%s\\n' "$*" "$SITE_ENV_FILE" >> "$EVENT_LOG"
-printf 'Headscale policy: stub\\n{POLICY_FILE_CURRENT}\\n'
+printf 'Headscale policy: stub\\n%s{POLICY_FILE_CURRENT}\\n' "${{JUMPBOX_STAGE_OUT:+$JUMPBOX_STAGE_OUT
+}}"
 """
 
 
@@ -1177,6 +1442,29 @@ def test_term_changeover_dry_run_of_a_finished_changeover_reports_complete(tmp_p
 
     assert result.returncode == 0, result.stderr
     assert "Changeover complete. Every stage has nothing to do." in result.stdout
+
+
+# Catches a finished-looking changeover while the jumpbox still lacks the
+# protection the policy stage would install, or was never compared.
+@pytest.mark.parametrize("jumpbox, complete", [
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}\n{PORTAL_CURRENT}", True),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}", False),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}\n{PORTAL_STALE}", False),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_STALE}\n{PORTAL_CURRENT}", False),
+    (f"{JUMPBOX_PROTECTION}\n  not checked: the jumpbox (JUMPBOX_SSH is unset).", False),
+])
+def test_term_changeover_is_complete_only_when_the_jumpbox_has_nothing_to_do(
+        tmp_path, jumpbox, complete):
+    repo, env, config, roster = _term_rig(tmp_path)
+    (Path(env["TERM_STATE"]) / "seeded").touch()
+    env["JUMPBOX_STAGE_OUT"] = jumpbox
+    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                            env=env, capture_output=True, text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert POLICY_FILE_CURRENT in result.stdout.splitlines()
+    assert ("Changeover complete. Every stage has nothing to do." in result.stdout) is complete
+    assert ("No changes were made" in result.stdout) is not complete
 
 
 # Catches the policy being applied from the outgoing roster, before the purge and reseed.

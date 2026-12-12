@@ -400,6 +400,20 @@ def test_rollout_runbook_is_linked_and_carries_no_site_identity():
     assert "docs/INTERNAL_VLAN_ROLLOUT.md" in (ROOT / "docs" / "TERM_CHANGEOVER.md").read_text()
 
 
+# Catches the upgrade's VLAN pair audit precondition being given without
+# the layout it must be checked against: a pre-upgrade portal's export has
+# no VLAN_BANDS, so the audit refuses it without --bands. TERM_CHANGEOVER.md
+# and the README audit an upgraded portal, whose export carries its layout.
+@pytest.mark.parametrize("doc", [ROLLOUT, ROOT / "CHANGELOG.md"])
+def test_upgrade_pair_audit_names_the_new_layout(doc):
+    text = " ".join(doc.read_text().split())
+    commands = re.findall(r"python3 scripts/audit_vlan_pairs\.py[^`]*", text)
+    assert commands
+    for command in commands:
+        assert '--bands "$NEW_VLAN_BANDS"' in command, command
+    assert "NEW_VLAN_BANDS=" in text
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 

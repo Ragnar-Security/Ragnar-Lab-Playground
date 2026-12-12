@@ -12,6 +12,94 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0-rc.2] - 2026-12-12
+
+### Fixed
+
+- The upgrade's VLAN pair audit could never pass on a 1.1.0 portal: its
+  export has no `VLAN_BANDS`, and `scripts/audit_vlan_pairs.py` refused it.
+  The audit now takes `--bands '<VLAN_BANDS value>'`, the layout the upgrade
+  will set, checks the pre-upgrade pairs against it, and refuses a value that
+  differs from a layout the export carries. The upgrade notes and
+  `docs/INTERNAL_VLAN_ROLLOUT.md` give the command with `--bands`.
+- `scripts/apply_headscale_policy.sh` refused every Ubuntu 24.04 jumpbox once
+  any VLAN was protected ("systemd listens on 0.0.0.0:22"): 24.04
+  socket-activates sshd, so `ss` lists systemd (pid 1) beside `sshd` on the
+  SSH socket. The jumpbox check now accepts systemd as pid 1 on a TCP
+  listening socket it shares with `sshd` and no other process, and still
+  refuses systemd on any other socket.
+- A dry run of `scripts/apply_headscale_policy.sh` with `JUMPBOX_SSH` set
+  always said it "would install the protection file and the lab egress
+  table", even on a jumpbox that already had them. It now compares the
+  installed files, the egress unit and the loaded table with the rendered
+  ones, reports nothing to do on the jumpbox when they match, and names each
+  difference otherwise. It also reads, without changing it, the set of
+  protected VLANs the portal records (`scripts/record_protected_vlans.py
+  --show`) and compares it with the protection. `scripts/term_changeover.sh`
+  reports `Changeover complete. Every stage has nothing to do.` only when the
+  jumpbox and the portal's record also have nothing to do.
+- The KOTH setup in `docs/STAGING.md`, `docs/JUMPBOX.md`,
+  `docs/INTERNAL_VLAN_ROLLOUT.md` and `docs/KING_OF_THE_HILL.md` exempted
+  the portal host from the jumpbox's internal-VLAN drop but never had the
+  Headscale policy grant it the lab networks, so its service probes reached
+  no box. The portal host's tailnet user now goes in the base policy's
+  `group:staff`, and the staging runbook checks that grant before the probes.
+- The jumpbox peer check in `scripts/apply_headscale_policy.sh --apply` and
+  `scripts/headscale_peer_watchdog.sh` covered roster devices only. On
+  Headscale 0.27.1 the jumpbox once never listed the portal host, so every
+  KOTH probe saw closed services until Headscale was restarted. The check now
+  also covers the nodes holding a `JUMPBOX_TAILNET_STAFF_IPS` address and
+  restarts Headscale once when one is missing, as it does for roster devices.
+- `DELETE /koth/api/games/<id>` on an ended game failed with HTTP 500 on
+  MySQL: the game's destroyed VM records still referenced it. Creating a new
+  game wiped every ended game unconditionally, including one whose VMs were
+  still being torn down or had failed to tear down, which dropped the records
+  of live guests. Both now go through one guarded deletion, under the game's
+  lock and on rows read after it: a draft or ended game is deleted with its
+  destroyed VM records (KOTH history is not kept) only when every VM record
+  of it is marked destroyed, no pending survivor entry names one of its
+  guests, and no deploy, end or cleanup of it is running. Otherwise DELETE
+  answers 409 with the reason, and creating a new game keeps that ended game
+  and refuses its VLANs. An ended game also keeps its VLANs for every other
+  allocation until its VM records are all marked destroyed.
+- An admin without a VLAN pair of their own (the seeded admin, or any staff
+  account not on the roster) could not deploy a group-mode or staff-only lab
+  onto a group: `/create` required the requester's own pair on every Proxmox
+  deploy, although a group deploy uses the group's. An admin's group deploy
+  now needs only the group's pair, and a group without one is refused.
+  Students still need their own pair in both modes. A missing pair is now
+  answered with HTTP 409 instead of 200.
+- A dry run of `scripts/apply_headscale_policy.sh` against a portal still on
+  an earlier release stopped with a JSON error ("Could not read the protected
+  VLANs the portal records") before comparing the jumpbox: that portal's
+  `scripts/record_protected_vlans.py` has no `--show`. The dry run now
+  reports the portal's record as not checked, asks for the portal to be
+  upgraded first, and still compares the jumpbox.
+
+### Upgrade notes
+
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes below, which this
+  release corrects in place. The pre-upgrade VLAN pair audit now runs with
+  `--bands "$NEW_VLAN_BANDS"`, the layout you are about to set, and a site
+  that runs King of the Hill puts the portal host's tailnet user in the base
+  Headscale policy's `group:staff` (`docs/KING_OF_THE_HILL.md`).
+- **From 2.0.0-rc.1:** no schema migration and no new setting. Pull the new
+  image and restart the portal first. Then, on the host that runs the
+  Headscale steps, run `scripts/apply_headscale_policy.sh` (a dry run) with
+  this release's scripts: it should report nothing to do on the jumpbox and
+  in the portal's record. It reads that record with the portal image's own
+  `scripts/record_protected_vlans.py --show`; against a portal not yet
+  upgraded it prints `not checked: the protected VLANs the portal records`
+  instead. Run it with `--apply` if it names a difference, and
+  reinstall `scripts/headscale_peer_watchdog.sh` where the watchdog runs, so
+  it also checks the `JUMPBOX_TAILNET_STAFF_IPS` nodes.
+- `/create` answers a missing VLAN pair with HTTP 409 instead of 200. The
+  portal's own pages handle both; a script that checked only the status code
+  now sees the refusal.
+- An ended King of the Hill game whose VM records are not all marked
+  destroyed now keeps its VLANs, and deleting it answers 409 until its
+  cleanup has finished (`cleanup-vms`).
+
 ## [2.0.0-rc.1] - 2026-12-11
 
 ### Added
@@ -324,8 +412,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   operator runbook, with every check and the rollback, is
   `docs/INTERNAL_VLAN_ROLLOUT.md`; it uses `docs/JUMPBOX.md` and
   `docs/TERM_CHANGEOVER.md`. In outline:
-  1. **Preconditions.** Before deploying, run
-     `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`.
+  1. **Preconditions.** Before deploying, set `NEW_VLAN_BANDS=` to the
+     `VLAN_BANDS` value the upgrade will set (the new default below, or your
+     converted layout) and run, from the new release's checkout,
+     `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" -`.
+     The pre-upgrade export has no `VLAN_BANDS`, so the audit checks its
+     pairs against that layout and refuses to run without `--bands`.
      It must print `ok`; fix any offending rows first. Set `JUMPBOX_SSH` in
      production's `scripts/site.env` (Proxmox sites), and make sure the
      operator machine can SSH to the jumpbox and run `tailscale status --json`
