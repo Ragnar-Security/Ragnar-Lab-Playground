@@ -56,6 +56,8 @@ POLICY_FILE_CURRENT = "  nothing to do: the policy file Headscale serves matches
 JUMPBOX_PROTECTION = '  jumpbox protection: {"staff_ips": [], "vlans": [400]}'
 JUMPBOX_CURRENT = ("  nothing to do on the jumpbox: its protection file, lab egress table and unit "
                    "match the rendered ones, and the loaded table holds the protection.")
+PORTAL_CURRENT = "  nothing to do in the portal: it records protected VLAN(s) 400."
+PORTAL_STALE = "  portal: it records protected VLAN(s) none; the protection is 400. --apply records it."
 JUMPBOX_STALE = ("  jumpbox: jumpbox-lab-egress.service is not active\n"
                  "  would install the protection file and the lab egress table on the jumpbox, "
                  "then verify them.")
@@ -360,7 +362,14 @@ def event(text):
         log.write(text + "\\n")
 def digest(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
-if args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
+if args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args and "--show" in args:
+    event("read protected vlans")
+    if os.path.exists(os.environ["RECORD_FILE"]):
+        recorded = json.load(open(os.environ["RECORD_FILE"]))["vlans"]
+    else:
+        recorded = []
+    print(json.dumps({"vlans": sorted(recorded)}))
+elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
     event("record protected vlans")
     if os.environ.get("RECORD_FAIL"):
         sys.exit("cannot record")
@@ -960,6 +969,27 @@ def test_apply_dry_run_reports_nothing_to_do_on_a_matching_jumpbox(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "nothing to do on the jumpbox" in result.stdout
     assert "would install" not in result.stdout
+    assert "  nothing to do in the portal: it records protected VLAN(s) 400." in result.stdout
+
+
+# Catches an apply that stopped after the jumpbox and the policy but before
+# the portal recorded the set reading as finished: the portal still refuses
+# the group and KOTH deployments.
+@pytest.mark.parametrize("recorded, shown", [(None, "none"), ([400, 401], "400, 401")])
+def test_apply_dry_run_names_a_portal_record_that_differs(tmp_path, recorded, shown):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    record = Path(env["RECORD_FILE"])
+    if recorded is None:
+        record.unlink()
+    else:
+        record.write_text(json.dumps({"vlans": recorded, "staff_ips": []}))
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert (f"  portal: it records protected VLAN(s) {shown}; the protection is 400. "
+            "--apply records it.") in result.stdout
+    assert "nothing to do in the portal" not in result.stdout
+    assert "record protected vlans" not in _log(env, "DOCKER_LOG").splitlines()[-3:]
 
 
 def _live_table_with(env, old, new):
@@ -1393,8 +1423,10 @@ def test_term_changeover_dry_run_of_a_finished_changeover_reports_complete(tmp_p
 # Catches a finished-looking changeover while the jumpbox still lacks the
 # protection the policy stage would install, or was never compared.
 @pytest.mark.parametrize("jumpbox, complete", [
-    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}", True),
-    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_STALE}", False),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}\n{PORTAL_CURRENT}", True),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}", False),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_CURRENT}\n{PORTAL_STALE}", False),
+    (f"{JUMPBOX_PROTECTION}\n{JUMPBOX_STALE}\n{PORTAL_CURRENT}", False),
     (f"{JUMPBOX_PROTECTION}\n  not checked: the jumpbox (JUMPBOX_SSH is unset).", False),
 ])
 def test_term_changeover_is_complete_only_when_the_jumpbox_has_nothing_to_do(

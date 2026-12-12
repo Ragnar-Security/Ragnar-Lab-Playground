@@ -294,8 +294,9 @@ It reports zero whitelist deletions and zero whitelist seeds.
 
 It ends with `Changeover complete. Every stage has nothing to do.` With the
 proxmox backend that also needs stage 4 to report `nothing to do on the
-jumpbox`; a jumpbox it could not compare (`JUMPBOX_SSH` unset) never counts as
-done.
+jumpbox` and `nothing to do in the portal` (the portal already records the
+protected VLANs, read without changing them); a jumpbox it could not compare
+(`JUMPBOX_SSH` unset) never counts as done.
 
 Do not use `--apply` unless the dry run reports expected changes.
 

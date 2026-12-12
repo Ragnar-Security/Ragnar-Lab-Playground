@@ -337,6 +337,26 @@ jumpbox_dry_run() {
     printf '  would install the protection file and the lab egress table on the jumpbox, then verify them.\n'
 }
 
+# The dry run's portal report: nothing to do when the portal already records
+# exactly the protected VLANs (read without changing them), so its group and
+# KOTH deployments start; otherwise both sets.
+portal_record_dry_run() {
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
+        "docker exec '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py --show" \
+        > "$TMP_DIR/recorded.json" \
+        || die "Could not read the protected VLANs the portal records."
+    "$PYTHON" -c 'import json, sys
+fmt = lambda tags: ", ".join(map(str, sorted(set(tags)))) or "none"
+recorded = json.load(open(sys.argv[1]))["vlans"]
+wanted = json.load(open(sys.argv[2]))["vlans"]
+if sorted(set(recorded)) == sorted(set(wanted)):
+    print(f"  nothing to do in the portal: it records protected VLAN(s) {fmt(wanted)}.")
+else:
+    print(f"  portal: it records protected VLAN(s) {fmt(recorded)}; the protection is {fmt(wanted)}. --apply records it.")' \
+        "$TMP_DIR/recorded.json" "$TMP_DIR/protection.json" \
+        || die "Could not compare the portal's protected VLANs with the protection."
+}
+
 # The jumpbox stage: what it must enforce, whether it may, and (with --apply)
 # installing and verifying it. Runs before the policy changes.
 protection_stage() {
@@ -345,6 +365,7 @@ protection_stage() {
         "$TMP_DIR/nodes.json" --staff-ips "${JUMPBOX_TAILNET_STAFF_IPS:-}" > "$TMP_DIR/protection.json" \
         || die "Could not derive the jumpbox's protection (above)."
     printf '  jumpbox protection: %s\n' "$(cat "$TMP_DIR/protection.json")"
+    ((APPLY)) || portal_record_dry_run
     if [[ -z "${JUMPBOX_SSH:-}" ]]; then
         printf '  not checked: the jumpbox (JUMPBOX_SSH is unset).\n'
         return 0
