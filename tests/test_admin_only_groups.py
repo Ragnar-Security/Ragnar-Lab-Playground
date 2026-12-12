@@ -227,6 +227,65 @@ def test_listing_shows_admin_only_to_admin(portal):
         'Ordinary Lab', 'Staff Lab', 'Solo Lab'}
 
 
+VLANS_NOT_ASSIGNED = 'VLANs not assigned. Please contact an administrator.'
+
+
+def _clear_vlans(portal, login=None, group=None):
+    with portal.app.app_context():
+        if login is not None:
+            row = db.session.get(User, portal.ids[login])
+        else:
+            row = db.session.get(StudentGroup, portal.ids[group])
+        row.entry_vlan_tag = None
+        row.internal_vlan_tag = None
+        db.session.commit()
+
+
+# Catches a group deploy requiring the admin's own VLAN pair, which it never
+# uses: the seeded admin and any non-roster staff account have none, and
+# could deploy no staff-only lab at all.
+@pytest.mark.parametrize('lab', ['Staff Lab', 'Ordinary Lab'])
+def test_admin_without_a_vlan_pair_deploys_onto_a_group(portal, lab):
+    _clear_vlans(portal, login='admin')
+    status, body = _post(portal.client('admin'), '/create',
+                         deployment_group=lab, group_slug='team-a')
+    assert status == 200 and body['success'] is True, body
+    with portal.app.app_context():
+        [record] = VMRecord.query.all()
+        assert record.owner_group_id == portal.ids['team-a']
+        vmid = record.vmid
+    assert 'tag=300' in portal.fake.guests[vmid]['config']['net0']
+
+
+# Catches an individual deploy, which lands on the requester's own pair,
+# going ahead without one.
+def test_admin_without_a_vlan_pair_cannot_deploy_an_individual_lab(portal):
+    _clear_vlans(portal, login='admin')
+    status, body = _post(portal.client('admin'), '/create', deployment_group='Solo Lab')
+    assert (status, body) == (409, {'success': False, 'error': VLANS_NOT_ASSIGNED})
+    assert portal.clones() == []
+
+
+# Catches the relaxed check reaching students: a member without a pair is
+# still refused, in group mode as in individual mode.
+@pytest.mark.parametrize('lab', ['Ordinary Lab', 'Solo Lab'])
+def test_student_without_a_vlan_pair_is_still_refused(portal, lab):
+    _clear_vlans(portal, login='member')
+    status, body = _post(portal.client('member'), '/create', deployment_group=lab)
+    assert (status, body) == (409, {'success': False, 'error': VLANS_NOT_ASSIGNED})
+    assert portal.clones() == []
+
+
+# Catches a group deploy going ahead on a group with no VLAN pair.
+def test_group_without_a_vlan_pair_is_refused(portal):
+    _clear_vlans(portal, group='team-a')
+    status, body = _post(portal.client('admin'), '/create',
+                         deployment_group='Staff Lab', group_slug='team-a')
+    assert status == 409 and body['success'] is False
+    assert "Group 'team-a' has no VLAN pair" in body['error']
+    assert portal.clones() == []
+
+
 # Catches a member deploying a staff-only lab while their group slot is empty.
 def test_student_create_denied_with_empty_slot(portal):
     status, body = _post(portal.client('member'), '/create',

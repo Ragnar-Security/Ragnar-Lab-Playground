@@ -51,6 +51,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   now removes those records with it, as creating a new game already does for
   ended games (KOTH history is not kept). A game whose VMs are still live is
   refused with 409, naming `/koth/api/games/<id>/cleanup-vms`.
+- An admin without a VLAN pair of their own (the seeded admin, or any staff
+  account not on the roster) could not deploy a group-mode or staff-only lab
+  onto a group: `/create` required the requester's own pair on every Proxmox
+  deploy, although a group deploy uses the group's. An admin's group deploy
+  now needs only the group's pair, and a group without one is refused.
+  Students still need their own pair in both modes. A missing pair is now
+  answered with HTTP 409 instead of 200.
 
 ## [2.0.0-rc.1] - 2026-12-11
 
