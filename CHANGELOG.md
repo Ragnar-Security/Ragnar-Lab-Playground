@@ -12,6 +12,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0-rc.2] - 2026-12-12
+
 ### Fixed
 
 - The upgrade's VLAN pair audit could never pass on a 1.1.0 portal: its
@@ -67,6 +69,27 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   now needs only the group's pair, and a group without one is refused.
   Students still need their own pair in both modes. A missing pair is now
   answered with HTTP 409 instead of 200.
+
+### Upgrade notes
+
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes below, which this
+  release corrects in place. The pre-upgrade VLAN pair audit now runs with
+  `--bands "$NEW_VLAN_BANDS"`, the layout you are about to set, and a site
+  that runs King of the Hill puts the portal host's tailnet user in the base
+  Headscale policy's `group:staff` (`docs/KING_OF_THE_HILL.md`).
+- **From 2.0.0-rc.1:** no schema migration and no new setting. Pull the new
+  image and restart the portal. Then, on the host that runs the Headscale
+  steps, run `scripts/apply_headscale_policy.sh` (a dry run) with this
+  release's scripts: it should report nothing to do on the jumpbox and in
+  the portal's record. Run it with `--apply` if it names a difference, and
+  reinstall `scripts/headscale_peer_watchdog.sh` where the watchdog runs, so
+  it also checks the `JUMPBOX_TAILNET_STAFF_IPS` nodes.
+- `/create` answers a missing VLAN pair with HTTP 409 instead of 200. The
+  portal's own pages handle both; a script that checked only the status code
+  now sees the refusal.
+- An ended King of the Hill game whose VM records are not all marked
+  destroyed now keeps its VLANs, and deleting it answers 409 until its
+  cleanup has finished (`cleanup-vms`).
 
 ## [2.0.0-rc.1] - 2026-12-11
 
