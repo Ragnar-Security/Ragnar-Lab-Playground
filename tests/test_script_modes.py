@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 # A command that runs a repository file directly: optional sudo and VAR=value
@@ -139,17 +141,24 @@ def test_the_roster_converter_writes_owner_only(tmp_path):
 
 
 # `docker compose exec -T headscale headscale ...` for the Headscale helper.
+# Each call is logged to DOCKER_LOG; KEY_FAIL names a login whose key fails.
 HEADSCALE_DOCKER_STUB = """#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 args = sys.argv[6:]  # after: compose exec -T headscale headscale
+with open(os.environ["DOCKER_LOG"], "a") as log:
+    log.write(" ".join(args) + "\\n")
+ids = {"alice": 11, "bob": 12}
 if args[:2] == ["users", "list"]:
     print(json.dumps([{"id": 1, "name": "keep-user"}, {"id": 2, "name": "olduser"}]))
 elif args[:2] == ["nodes", "list"]:
     print("[]")
 elif args[:2] == ["users", "create"]:
-    print(json.dumps({"id": 10}))
+    print(json.dumps({"id": ids[args[2]]}))
 elif args[:2] == ["preauthkeys", "create"]:
-    print("new-key")
+    uid = int(args[args.index("--user") + 1])
+    if ids.get(os.environ.get("KEY_FAIL", "")) == uid:
+        sys.exit(1)
+    print(f"key-{uid}")
 """
 # The jq filters headscale_term_changeover.sh runs, on JSON from the stub above.
 JQ_STUB = """#!/usr/bin/env python3
@@ -184,25 +193,70 @@ print("\\n".join(out))
 """
 
 
-# Catches the Headscale helper writing the key file readable by other
-# accounts, including over one an older run left world-readable.
-def test_the_headscale_helper_writes_the_key_file_owner_only(tmp_path):
+def _helper(tmp_path, *, key_fail="", writable=True):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (("docker", HEADSCALE_DOCKER_STUB), ("jq", JQ_STUB)):
         (bin_dir / name).write_text(body)
         (bin_dir / name).chmod(0o755)
-    (tmp_path / "roster.csv").write_text("Student,SIS User ID,SIS Login ID\nA,100000001,alice\n")
-    keys = tmp_path / "students_with_keys.csv"
+    work = tmp_path / "headscale"
+    work.mkdir()
+    roster = tmp_path / "roster.csv"
+    roster.write_text("Student,SIS User ID,SIS Login ID\nA,100000001,alice\nB,100000002,bob\n")
+    keys = work / "students_with_keys.csv"
     keys.write_text("olduser,olduser@example.edu,old-key\n")
     keys.chmod(0o664)
+    # Another name for the same inode: what an account sharing the old,
+    # group-writable file would still see after the run.
+    other = tmp_path / "other-view.csv"
+    os.link(keys, other)
+    if not writable:
+        work.chmod(0o555)
+    log = tmp_path / "docker.log"
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HEADSCALE_KEEP_USER="keep-user",
-               HEADSCALE_STAFF="staff-one", EMAIL_DOMAIN="example.edu", KEY_DAYS="45d")
-    result = _under_umask_002("bash", str(ROOT / "scripts" / "headscale_term_changeover.sh"),
-                              str(tmp_path / "roster.csv"), "--apply", cwd=tmp_path, env=env)
+               HEADSCALE_STAFF="staff-one", EMAIL_DOMAIN="example.edu", KEY_DAYS="45d",
+               DOCKER_LOG=str(log), KEY_FAIL=key_fail)
+    try:
+        result = _under_umask_002("bash", str(ROOT / "scripts" / "headscale_term_changeover.sh"),
+                                  str(roster), "--apply", cwd=work, env=env)
+    finally:
+        work.chmod(0o755)
+    calls = log.read_text().splitlines() if log.exists() else []
+    return result, keys, other, calls, work
+
+
+# Catches the Headscale helper writing keys into the live file in place: a
+# group-writable file another account shares kept its mode and received the
+# new keys, and the umask decided the mode of a new one.
+def test_the_headscale_helper_replaces_the_key_file_owner_only(tmp_path):
+    result, keys, other, _, work = _helper(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert keys.read_text() == "alice,alice@example.edu,new-key\n"
+    assert keys.read_text() == ("alice,alice@example.edu,key-11\n"
+                                "bob,bob@example.edu,key-12\n")
     assert stat.S_IMODE(keys.stat().st_mode) == 0o600
+    assert other.read_text() == "olduser,olduser@example.edu,old-key\n"
+    assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
+
+
+# Catches a partial key file replacing the live one when a key cannot be made.
+def test_the_headscale_helper_stops_on_a_key_failure_and_keeps_the_live_file(tmp_path):
+    result, keys, _, _, work = _helper(tmp_path, key_fail="bob")
+    assert result.returncode != 0
+    assert "bob" in result.stdout + result.stderr
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+    assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
+
+
+# Catches the helper removing last term's users before it knows it can write
+# the new key file.
+def test_the_headscale_helper_removes_nobody_when_it_cannot_stage_the_key_file(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root writes into a read-only directory")
+    result, keys, _, calls, _ = _helper(tmp_path, writable=False)
+    assert result.returncode != 0
+    assert not [call for call in calls if call.startswith(("users destroy", "nodes delete",
+                                                            "users create", "preauthkeys"))]
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
 
 
 # Catches a script the runbooks run directly, or one a script checks with

@@ -143,6 +143,19 @@ if [ "$APPLY" -eq 0 ]; then
   exit 0
 fi
 
+# --- stage the new key file ------------------------------------------------
+# A new 0600 file (mktemp creates it exclusively, whatever the umask) in this
+# directory, made before anything is removed: if it cannot be made, nobody
+# is removed. It replaces the live file by a rename only once every key is
+# in it, so the live file is never truncated or written in place.
+STAGED="$(mktemp "./.students_with_keys.XXXXXXXXXX")" \
+  || { echo "REFUSING: cannot create a private key file in $(pwd); nothing was changed." >&2; exit 1; }
+trap 'rm -f -- "$STAGED"' EXIT
+fail() {
+  echo "FAILED: $*. The live $OUT is unchanged; fix this and re-run --apply, which is safe to repeat." >&2
+  exit 1
+}
+
 # --- remove the previous term ---------------------------------------------
 # headscale refuses to destroy a user that still owns nodes:
 #   Cannot destroy user: user not empty: node(s) found
@@ -168,8 +181,6 @@ for entry in "${DOOMED[@]}"; do
 done
 
 # --- create the new term ---------------------------------------------------
-: > "$OUT"
-chmod 600 "$OUT"
 created=0
 for login in "${LOGINS[@]}"; do
   uid="$(H users create "$login" --email "${login}@${EMAIL_DOMAIN}" -o json 2>/dev/null | jq -r '.id')"
@@ -177,13 +188,16 @@ for login in "${LOGINS[@]}"; do
     uid="$(H users list -o json 2>/dev/null | jq -r --arg n "$login" '.[] | select(.name==$n) | .id')"
   fi
   if [ -z "$uid" ] || [ "$uid" = "null" ]; then
-    echo "  FAILED to create $login"; continue
+    fail "could not create the user $login"
   fi
   key="$(H preauthkeys create --user "$uid" --reusable --expiration "$KEY_DAYS" 2>/dev/null | tr -d '\r' | tail -1)"
-  if [ -z "$key" ]; then echo "  FAILED to key $login"; continue; fi
-  echo "${login},${login}@${EMAIL_DOMAIN},${key}" >> "$OUT"
+  [ -n "$key" ] || fail "could not create a pre-auth key for $login"
+  printf '%s,%s@%s,%s\n' "$login" "$login" "$EMAIL_DOMAIN" "$key" >> "$STAGED" \
+    || fail "could not write the key for $login"
   created=$((created+1))
 done
+mv -f -- "$STAGED" "$OUT" || fail "could not move the new key file into place"
+trap - EXIT
 
 echo
 echo "created $created of ${#LOGINS[@]} students; keys in $(pwd)/$OUT"

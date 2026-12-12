@@ -59,6 +59,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   container log. The seed now reports only the error class, without chaining
   the driver exception, and the production and development database engines
   hide bound parameters in every error.
+- `scripts/headscale_term_changeover.sh --apply` truncated the live
+  `students_with_keys.csv` and appended the new keys to it in place, so a
+  file another account could write kept its old permissions and received the
+  keys, and a failed user or key left a partial file. It now stages the keys
+  in a new 0600 file created before any user is removed, stops at the first
+  failure with the live file unchanged, and renames the complete file over it.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
