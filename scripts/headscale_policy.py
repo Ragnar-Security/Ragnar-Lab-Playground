@@ -576,7 +576,8 @@ def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any,
     one's peer and are skipped, as are staff and infrastructure devices that
     neither the roster nor `staff_ips` names. The portal host was left out of
     the jumpbox's peers the same way (staging, 2026-12-11), and its KOTH probes
-    saw every service closed. A jumpbox whose backend is not Running keeps its
+    saw every service closed. A staff address no live node holds counts as
+    missing too. A jumpbox whose backend is not Running keeps its
     last netmap's peers in the status, so then every device counts as missing.
     """
     if not isinstance(nodes, list) or not all(isinstance(n, Mapping) for n in nodes):
@@ -591,6 +592,7 @@ def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any,
             peer_ips.update(str(ipaddress.ip_address(ip)) for ip in peer.get("TailscaleIPs") or [])
     now = time.time()
     missing = []
+    resolved: Set[str] = set()
     for node in nodes:
         user = (node.get("user") or {}).get("name") or ""
         addresses = {str(ipaddress.ip_address(ip)) for ip in node.get("ip_addresses") or []}
@@ -603,8 +605,11 @@ def missing_peers(nodes: Any, slots: Mapping[str, Any], status: Any,
         expiry = (node.get("expiry") or {}).get("seconds") or 0
         if 0 < expiry <= now:
             continue
+        resolved |= addresses & staff
         if not addresses & peer_ips:
             missing.append(f"{node.get('given_name') or node.get('name')} ({user})")
+    missing += [f"JUMPBOX_TAILNET_STAFF_IPS {address} (no live node holds it)"
+                for address in staff - resolved]
     return sorted(missing)
 
 

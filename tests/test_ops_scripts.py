@@ -1099,6 +1099,15 @@ def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
     assert policy.read_text() == original
 
 
+def test_watchdog_fails_after_one_restart_for_a_staff_address_without_a_node(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path, JUMPBOX_TAILNET_STAFF_IPS="100.64.0.9")
+    result = _watchdog(env)
+    assert result.returncode != 0
+    assert _restarts(env) == 1
+    assert "100.64.0.9 (no live node holds it)" in result.stdout + result.stderr
+    assert "ok:" not in result.stdout
+
+
 def test_watchdog_restarts_headscale_once_for_a_missing_staff_device(tmp_path):
     env, _, _ = _watchdog_rig(tmp_path)
     _with_portal_node(env)

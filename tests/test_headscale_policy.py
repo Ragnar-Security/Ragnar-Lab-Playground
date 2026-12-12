@@ -487,6 +487,18 @@ def test_missing_peers_names_a_staff_device_the_jumpbox_does_not_list():
         missing_peers(NODES, SLOTS, peers, staff_ips=["100.64.0.0/24"])
 
 
+# Catches a configured staff address with no live node passing the check:
+# no node to iterate meant no missing entry, and the watchdog logged ok.
+def test_missing_peers_counts_an_unresolved_staff_address_as_missing():
+    peers = _status("100.64.0.1", "100.64.0.2", "100.64.0.4")
+    assert missing_peers(NODES, SLOTS, peers, staff_ips=["100.64.0.77"]) == [
+        "JUMPBOX_TAILNET_STAFF_IPS 100.64.0.77 (no live node holds it)"]
+    expired = NODES + [_node("old-portal", "portal", "100.64.0.78", expiry=1_000_000_000)]
+    assert missing_peers(expired, SLOTS, _status("100.64.0.1", "100.64.0.2", "100.64.0.78"),
+                         staff_ips=["100.64.0.78"]) == [
+        "JUMPBOX_TAILNET_STAFF_IPS 100.64.0.78 (no live node holds it)"]
+
+
 def test_missing_peers_refuses_malformed_input():
     with pytest.raises(ValueError):
         missing_peers({"nodes": NODES}, SLOTS, _status())
