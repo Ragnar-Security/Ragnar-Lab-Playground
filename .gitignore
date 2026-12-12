@@ -37,6 +37,18 @@ config/headscale-acl.json
 # Generated jumpbox initial passwords (explicit, in case the rule above is loosened).
 jumpbox-credentials*.csv
 !tests/**/*.csv
+# Temporary, partial and restore copies of those files that an interrupted
+# run can leave: the changeover's private staging directory, the merge
+# tool's and converter's rename sources, the Headscale helper's staging
+# file, the documented rollback's staging file, and the names older versions
+# used (.restoring, students_merged.csv.<stamp>.tmp).
+data/.changeover/
+.students_merged-*.tmp
+.roster-*.tmp
+.students_with_keys.*
+.undo.*
+*.restoring
+students_merged.csv.*
 
 # Local SQLite files and Flask instance data.
 *.db

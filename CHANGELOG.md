@@ -85,6 +85,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   it now refuses those, and creates and removes a probe file in every
   staging and backup directory on each host, including a group-1000 probe on
   the portal host.
+- `.gitignore` excluded the roster and key files but not the temporary,
+  partial and restore copies an interrupted run leaves (`.tmp`, `.restoring`
+  and staging files). It now excludes the changeover's `data/.changeover/`
+  and every such name the roster tools use, old and new.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
