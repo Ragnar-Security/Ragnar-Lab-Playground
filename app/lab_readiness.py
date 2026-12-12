@@ -134,23 +134,33 @@ class StartOrderFailed(Exception):
         super().__init__(text)
 
 
-def _round(check: ReadyCheck, *, proxmox, node: str, vmid: int, address: Optional[str],
-           lab_mac: Optional[str], deadline: float, now) -> Optional[str]:
-    """One check round: None when every part passes, else the first failure."""
-    try:
-        if check.agent:
+def _round(check: ReadyCheck, *, connect: Callable[[], object], node: str, vmid: int,
+           address: Optional[str], lab_mac: Optional[str], deadline: float,
+           now) -> Optional[str]:
+    """One check round: None when every part passes, else the first failure.
+
+    Only an agent check opens a provider connection, inside the time left;
+    a connection that cannot be opened fails the wait at once, like an agent
+    answer that cannot become ready."""
+    if check.agent:
+        try:
             with bounded(deadline - now()):
-                if not agent_ping(proxmox, node, vmid):
+                try:
+                    proxmox = connect()
+                except Exception as error:
+                    logger.info("No provider connection for the agent of VM %s (%s)",
+                                vmid, type(error).__name__)
+                    raise AgentUnavailable() from None
+                if not agent_ping(proxmox, node, vmid, timeout=deadline - now()):
                     return 'guest agent'
-            if address is not None:
-                with bounded(deadline - now()):
-                    pairs = agent_interfaces(proxmox, node, vmid)
-                if pairs is None:
-                    return 'guest agent'
-                if (lab_mac, address) not in pairs:
-                    return 'address'
-    except CallTimedOut:
-        return 'guest agent'
+                if address is not None:
+                    pairs = agent_interfaces(proxmox, node, vmid, timeout=deadline - now())
+                    if pairs is None:
+                        return 'guest agent'
+                    if (lab_mac, address) not in pairs:
+                        return 'address'
+        except CallTimedOut:
+            return 'guest agent'
     for port in check.tcp:
         timeout = min(TCP_CONNECT_SECONDS, max(0.0, deadline - now()))
         if timeout <= 0 or koth_scanner.probe_port(address, port, timeout) != 'open':
@@ -158,13 +168,15 @@ def _round(check: ReadyCheck, *, proxmox, node: str, vmid: int, address: Optiona
     return None
 
 
-def wait_ready(check: ReadyCheck, *, machine: str, proxmox, node: str, vmid: int,
+def wait_ready(check: ReadyCheck, *, machine: str, connect: Callable[[], object], node: str,
+               vmid: int,
                address: Optional[str], lab_mac: Optional[str], deadline: float,
                keeper_check: Callable[[], None], sleep=None, now=None) -> ReadyResult:
     """Poll the check every POLL_SECONDS until it passes or `deadline` (on
     `now`'s clock) passes. A pass seen after the deadline does not count.
     `keeper_check` runs before every round and fails the wait with 'lease'.
-    An agent answer that cannot become ready fails at once."""
+    `connect` opens a provider connection, for agent checks only. An agent
+    answer that cannot become ready fails at once."""
     sleep = sleep or CLOCK.sleep
     now = now or CLOCK.now
     reason = 'deadline'
@@ -178,7 +190,7 @@ def wait_ready(check: ReadyCheck, *, machine: str, proxmox, node: str, vmid: int
                         machine, vmid, reason)
             return ReadyResult(False, reason)
         try:
-            failure = _round(check, proxmox=proxmox, node=node, vmid=vmid, address=address,
+            failure = _round(check, connect=connect, node=node, vmid=vmid, address=address,
                              lab_mac=lab_mac, deadline=deadline, now=now)
         except AgentUnavailable:
             logger.info("Machine %s (VM %s): the guest agent cannot become ready", machine, vmid)

@@ -397,3 +397,111 @@ def test_records_carry_wave_and_ready_check_through_the_ordered_start(app, lab, 
     records = lab.deploy(app, [dc(ready=TCP_389), member()])
     assert (records['dc'].ready_check, records['m'].ready_check) == ('tcp=389;t=60', None)
     assert (records['dc'].start_wave, records['m'].start_wave) == (0, 1)
+
+
+# --- the ordered stage fails closed whatever goes wrong ------------------------
+
+# Catches an error the stage did not expect (a refused connection, a bug)
+# leaving every clone and its leases behind with no cleanup.
+def test_unexpected_start_error_cleans_up_every_clone(app, lab, enabled, monkeypatch):
+    from app.backends.proxmox import ProxmoxBackend
+
+    def broken(self, ref, *, deadline, heartbeat):
+        raise RuntimeError('canary-provider-text')
+
+    monkeypatch.setattr(ProxmoxBackend, 'start_new', broken)
+    with pytest.raises(DeployFailed) as error:
+        lab.deploy(app, [dc(ready=TCP_389), member()])
+    assert 'canary' not in str(error.value)
+    assert _live(app) == 0 and _guests(lab.api) == []
+    with app.app_context():
+        assert VMIDReservation.query.count() == 0
+
+
+def test_lease_keeper_setup_failure_cleans_up_every_clone(app, lab, enabled, monkeypatch):
+    def broken(self, *args, **kwargs):
+        raise RuntimeError('canary-keeper')
+
+    monkeypatch.setattr(vm_creation._BundleLeaseKeeper, '__init__', broken)
+    with pytest.raises(DeployFailed) as error:
+        lab.deploy(app, [dc(ready=TCP_389), member()])
+    assert 'canary' not in str(error.value)
+    assert lab.starts() == [] and _live(app) == 0 and _guests(lab.api) == []
+
+
+# Catches the last wave's start confirmed after the stage ended still
+# committing the lab.
+def test_final_wave_start_confirmed_late_commits_nothing(app, lab, enabled, clock):
+    lab.open_port(389)
+    started = lab.api.on_start
+
+    def late(vmid):
+        started(vmid)
+        if lab.name(vmid) == 'm':
+            clock.now += lab_order.LAB_START_STAGE_SECONDS + 1
+    lab.api.on_start = late
+    with pytest.raises(DeployFailed, match=r'machine m failed to start \(deadline\)'):
+        lab.deploy(app, [dc(ready=TCP_389), member()])
+    assert _live(app) == 0 and _guests(lab.api) == []
+
+
+# Catches a TCP-only check opening a provider connection, which no deadline
+# bounds, for a check that never uses one.
+def test_tcp_only_readiness_opens_no_provider_connection(app, lab, enabled, monkeypatch):
+    from app.backends.proxmox import ProxmoxBackend
+
+    lab.open_port(389)
+    opened = []
+    real = ProxmoxBackend.connect
+    monkeypatch.setattr(ProxmoxBackend, 'connect',
+                        lambda self: opened.append(list(lab.starts())) or real(self))
+    lab.deploy(app, [dc(ready=TCP_389), member()])
+    assert [starts for starts in opened if starts] == []
+
+
+# Catches a renewal that raises stopping the keeper without counting as a
+# lost lease, so the lab commits on reservations nobody renewed.
+def test_renewal_exception_is_a_lost_lease(app, lab, enabled, clock, monkeypatch):
+    real = vm_creation.renew_vmid_reservation
+    raised = []
+
+    def renew(reservation_id):
+        if lab.starts() and not raised:
+            raised.append(reservation_id)
+            raise RuntimeError('database gone')
+        return real(reservation_id)
+
+    monkeypatch.setattr(vm_creation, 'renew_vmid_reservation', renew)
+    monkeypatch.setattr(vm_creation, 'RESERVATION_HEARTBEAT_SECONDS', 0.01)
+    clock.real_sleep = 0.01
+    lab.open_port(389, at=60)
+    with pytest.raises(DeployFailed, match='reservations'):
+        lab.deploy(app, [dc(ready={'tcp': [389], 'timeout_seconds': 120}), member()])
+    assert 'm' not in lab.starts() and _live(app) == 0 and _guests(lab.api) == []
+
+
+# Catches a lease lost after the last readiness check but before the
+# records commit.
+def test_lease_lost_between_staging_records_and_commit_commits_nothing(
+        app, lab, enabled, monkeypatch):
+    keepers = []
+
+    class Recording(vm_creation._BundleLeaseKeeper):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            keepers.append(self)
+
+    real_log = vm_creation.log_vm_to_database
+
+    def log_then_lapse(*args, **kwargs):
+        record = real_log(*args, **kwargs)
+        monkeypatch.setattr(vm_creation, 'renew_vmid_reservation', lambda rid: False)
+        keepers[0]._renew()
+        return record
+
+    monkeypatch.setattr(vm_creation, '_BundleLeaseKeeper', Recording)
+    monkeypatch.setattr(vm_creation, 'log_vm_to_database', log_then_lapse)
+    lab.open_port(389)
+    with pytest.raises(DeployFailed, match='reservations'):
+        lab.deploy(app, [dc(ready=TCP_389), member()])
+    assert _live(app) == 0 and _guests(lab.api) == []
