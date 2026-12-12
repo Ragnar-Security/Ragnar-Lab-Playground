@@ -414,6 +414,35 @@ def test_upgrade_pair_audit_names_the_new_layout(doc):
     assert "NEW_VLAN_BANDS=" in text
 
 
+# Catches the policy preflight required before the portal upgrade: it renders
+# the policy from the portal's export, and a 1.1.0 export has no
+# config.vlan_bands, so on the upgrade path it can only pass afterwards.
+def test_policy_preflight_is_checked_after_the_portal_upgrade():
+    text = ROLLOUT.read_text()
+    preconditions = "\n".join(_section(text, "## 1. Preconditions and pre-change records"))
+    deploy = " ".join("\n".join(_section(text, "## 2. Deploy the portal")).split())
+    assert "preflight passed" not in preconditions
+    assert "apply_headscale_policy.sh --preflight" in deploy and "preflight passed" in deploy
+    notes = " ".join((ROOT / "CHANGELOG.md").read_text().split())
+    precondition = notes[notes.index("1. **Preconditions.**"):notes.index("2. **Deploy the portal**")]
+    assert "--preflight" not in precondition
+    deploy_step = notes[notes.index("2. **Deploy the portal**"):notes.index("3. **Adopt the jumpbox.**")]
+    assert "apply_headscale_policy.sh --preflight" in deploy_step
+
+
+# Catches section 3 expecting the tailnet_internal drops and staff sets:
+# section 3 installs an empty protection, so the table then holds only the
+# two vlan rules; they arrive with section 9's apply.
+def test_rollout_checks_the_tailnet_drops_only_after_the_protection_apply():
+    text = ROLLOUT.read_text()
+    adopt = " ".join("\n".join(_section(text, "## 3. Adopt the jumpbox")).split())
+    isolate = " ".join("\n".join(_section(
+        text, "## 9. Group and KOTH internal-network isolation (Proxmox)")).split())
+    assert "two `tailnet_internal` drops" not in adopt and "`tailnet_staff_v4`" not in adopt
+    assert 'oifname != "tailscale0" counter drop' in adopt and "no set" in adopt
+    assert "`tailnet_internal`" in isolate and "`tailnet_staff_v4`" in isolate
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 
