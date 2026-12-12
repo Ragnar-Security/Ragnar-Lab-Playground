@@ -28,8 +28,16 @@ Three controls stand between a commit and a published release:
 - **The `release` environment.** The jobs that push the image and sign the
   attestations use the `release` environment. Only `v*` tags may deploy to
   it, and a member of `lab-playground-maintainers` must approve each run.
-  The GitHub Release job runs only after both have succeeded, so the one
-  approval covers it; it holds only the workflow token's `contents: write`.
+  Both reach the approval at the same moment, and the GitHub Release job
+  runs only after both have succeeded, so one approval covers the release.
+  That job holds only the workflow token's `contents: write`, reads no
+  environment secret or variable, and records no deployment of its own.
+
+These controls govern what this workflow publishes. Anyone with write
+access can still create a GitHub Release by hand for an existing tag; the
+tag ruleset protects the tag, not the Release object, which is why the
+verification commands below check the attestations rather than the Release
+page.
 
 **Residual risk.** Anyone with write access to the repository can still push
 a branch whose workflow asks for `packages: write` on `GITHUB_TOKEN` and
@@ -98,8 +106,9 @@ setting bumps the minor version; fixes bump the patch version.
    section without upgrade notes, and a commit that is not on `origin/main`.
    `test` reruns the whole CI workflow on the tag. Then the run stops at the
    `release` environment: open the run page, choose **Review deployments**,
-   tick `release` and approve. That one approval publishes the image, signs
-   both attestations and creates the GitHub Release. Reject instead if
+   tick `release` and approve. `Publish image` and `Attest bundle` wait
+   together; that one approval publishes the image, signs both attestations
+   and creates the GitHub Release. Reject instead if
    anything in the run looks wrong; nothing is published before the
    approval.
 

@@ -153,7 +153,9 @@ jobs:
 
   publish-image:
     name: Publish image
-    needs: [verify, test]
+    # It also waits for the bundle, so it reaches the approval at the same
+    # moment as attest-bundle and one approval covers both.
+    needs: [verify, test, bundle]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     environment: release
     runs-on: ubuntu-latest

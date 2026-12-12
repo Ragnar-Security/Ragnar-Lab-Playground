@@ -26,10 +26,7 @@ WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.yml'))
 RELEASE = REPO / '.github' / 'workflows' / 'release.yml'
 SIGNER = ('--signer-workflow '
           'Ragnar-Security/Ragnar-Lab-Playground/.github/workflows/release.yml')
-WRITE_SCOPES = {'packages', 'id-token', 'attestations', 'contents', 'actions',
-                'deployments', 'pull-requests', 'issues', 'statuses',
-                'artifact-metadata'}
-TAG_PUSH_ONLY = ("github.event_name == 'push'", "github.ref_type == 'tag'")
+TAG_PUSH_ONLY = "github.event_name == 'push' && github.ref_type == 'tag'"
 
 
 def _load(path):
@@ -83,6 +80,18 @@ def test_workflow_defaults_to_no_permissions():
     assert _load(RELEASE)['permissions'] == {}
 
 
+def _tag_push_only(job):
+    """The job's condition is exactly the tag-push condition, so a status
+    function such as always() cannot remove the implicit success() check."""
+    return ' '.join(str(job.get('if', '')).split()) == TAG_PUSH_ONLY
+
+
+def _writes(job_id, job):
+    permissions = job.get('permissions', {})
+    assert isinstance(permissions, dict), (job_id, permissions)
+    return {scope for scope, level in permissions.items() if level == 'write'}
+
+
 def _environment(job):
     environment = job.get('environment')
     if isinstance(environment, dict):
@@ -104,15 +113,11 @@ def test_privileged_jobs_run_only_for_tag_pushes_after_release_approval():
     jobs = _load(RELEASE)['jobs']
     privileged = []
     for job_id, job in jobs.items():
-        permissions = job.get('permissions', {})
-        writes = {scope for scope, level in permissions.items()
-                  if level == 'write' and scope in WRITE_SCOPES}
+        writes = _writes(job_id, job)
         if not writes:
             continue
         privileged.append(job_id)
-        condition = job.get('if', '')
-        for clause in TAG_PUSH_ONLY:
-            assert clause in condition, (job_id, condition)
+        assert _tag_push_only(job), (job_id, job.get('if'))
         if _environment(job) == 'release':
             continue
         # A job outside the environment must need every job that pushes or
@@ -127,11 +132,36 @@ def test_privileged_jobs_run_only_for_tag_pushes_after_release_approval():
     assert _environment(jobs['attest-bundle']) == 'release'
 
 
+def _upstream(jobs, job_id):
+    """Every job job_id waits for, directly or through another job."""
+    seen = set()
+    todo = list(_needs(jobs[job_id]))
+    while todo:
+        other = todo.pop()
+        if other not in seen:
+            seen.add(other)
+            todo.extend(_needs(jobs[other]))
+    return seen
+
+
+def test_approved_jobs_reach_the_approval_together():
+    """One approval covers every job in the environment only if they all
+    become pending at the same moment: the same upstream jobs, none of them
+    in the environment."""
+    jobs = _load(RELEASE)['jobs']
+    approved = sorted(job_id for job_id, job in jobs.items()
+                      if _environment(job) == 'release')
+    upstreams = {job_id: _upstream(jobs, job_id) for job_id in approved}
+    first = upstreams[approved[0]]
+    for job_id in approved:
+        assert upstreams[job_id] == first, (job_id, upstreams)
+        assert not upstreams[job_id] & set(approved), job_id
+
+
 def test_dry_run_jobs_hold_read_only_permissions():
     jobs = _load(RELEASE)['jobs']
     for job_id, job in jobs.items():
-        condition = job.get('if', '')
-        if job.get('environment') or all(c in condition for c in TAG_PUSH_ONLY):
+        if _tag_push_only(job):
             continue
         assert job.get('permissions') == {'contents': 'read'}, job_id
 
