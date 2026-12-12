@@ -591,3 +591,69 @@ def test_admission_renew_and_release_round_trip_a_reservation_row(
         assert case.backend.renew_admission('reservation-a') is False
         assert case.backend.release_admission('reservation-a') is False
         assert case.backend.release_admission(None) is False
+
+
+# --- start_new: the confirmed start of an ordered lab --------------------------
+
+def _start_case(monkeypatch):
+    from app.backends.base import BACKEND_PROXMOX, VMRef
+    from app.backends.proxmox import ProxmoxBackend
+    from tests.test_live_contract_guards import FakeProxmox
+
+    held, fresh = FakeProxmox(), FakeProxmox()
+    fresh.add_guest(700, 'lab-vm', node='n1')
+    connections = iter([held, fresh])
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', lambda: next(connections))
+    ref = VMRef(vmid=700, vm_name='lab-vm', vm_type='qemu', location='n1',
+                backend=BACKEND_PROXMOX)
+    return ProxmoxBackend(), ref, held, fresh
+
+
+# Catches the ordered start riding on the connection a clone task pinned in
+# another worker, or counting a start Proxmox never confirmed.
+def test_start_new_uses_its_own_session(monkeypatch):
+    import threading
+
+    from app.lab_readiness import CLOCK
+
+    backend, ref, held, fresh = _start_case(monkeypatch)
+    pinned, release = threading.Event(), threading.Event()
+
+    def create_worker():
+        with backend.session():
+            pinned.set()
+            release.wait(5)
+
+    worker = threading.Thread(target=create_worker)
+    worker.start()
+    pinned.wait(5)
+    try:
+        beats = []
+        backend.start_new(ref, deadline=CLOCK.now() + 120, heartbeat=lambda: beats.append(1))
+    finally:
+        release.set()
+        worker.join()
+    assert held.calls == []
+    assert [parts[-2:] for method, parts, _ in fresh.calls if parts[:1] == ('nodes',)] == [
+        ('status', 'start'), (next(iter(fresh.tasks)), 'status'), ('status', 'current')]
+    assert fresh.guests[700]['status'] == 'running' and beats == [1]
+
+
+@pytest.mark.parametrize('failure', ['task', 'not_running', 'deadline'])
+def test_start_new_refuses_an_unconfirmed_start(monkeypatch, failure):
+    from app.lab_readiness import CLOCK, StartOrderFailed
+
+    backend, ref, held, fresh = _start_case(monkeypatch)
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', lambda: fresh)
+    deadline = CLOCK.now() + 120
+    if failure == 'task':
+        fresh.fail_start = lambda guest: True
+    elif failure == 'not_running':
+        fresh.on_start = lambda vmid: fresh.guests[vmid].update(status='stopped')
+    else:
+        deadline = CLOCK.now() - 1
+    with pytest.raises(StartOrderFailed) as error:
+        backend.start_new(ref, deadline=deadline, heartbeat=lambda: None)
+    assert error.value.reason == ('deadline' if failure == 'deadline' else 'start')
+    if failure == 'deadline':
+        assert fresh.calls == []
