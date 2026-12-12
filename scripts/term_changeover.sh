@@ -38,18 +38,9 @@ SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=10)
 # The app container runs as uid/gid 1000 (Dockerfile.prod pins both); the
 # mounted roster is delivered as mode 0640 with this group so it can read it.
 APP_GID=1000
-# The interpreter must live in the same path universe as this shell. Under WSL
-# every path here is /mnt/c/..., and the Windows python.exe cannot open such a
-# path. Under Git Bash the repository venv is the right answer. Both helpers
-# this script runs use the standard library only, so either interpreter works.
-# Prefer a POSIX python3 when one exists, and fall back to the venv.
-if command -v python3 >/dev/null 2>&1; then
-    PYTHON="$(command -v python3)"
-elif [[ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]]; then
-    PYTHON="$REPO_ROOT/.venv/Scripts/python.exe"
-else
-    PYTHON="$(command -v python || true)"
-fi
+# The helpers this script runs use the standard library only. It runs on a
+# Linux filesystem (refuse_windows_filesystems), so a POSIX python3 is it.
+PYTHON="$(command -v python3 || true)"
 BUILD_MERGED="$SCRIPT_DIR/build_students_merged.py"
 PURGE_SQL="$SCRIPT_DIR/purge_roster.sql"
 APPLY_POLICY="$SCRIPT_DIR/apply_headscale_policy.sh"
@@ -88,6 +79,34 @@ die() {
     exit 1
 }
 
+# The roster, the key file and their backups hold live VPN keys, and only a
+# Linux filesystem enforces the owner-only modes they are written with: a
+# Windows drive under WSL (9p/drvfs) or Git Bash/MSYS/Cygwin maps them to
+# Windows ACLs instead. Best effort: the filesystem type comes from findmnt,
+# else stat -f, and an unknown type is not refused.
+WINDOWS_FILESYSTEMS=" 9p v9fs drvfs ntfs ntfs3 fuseblk vfat msdos exfat "
+filesystem_type() {
+    local path="$1"
+    while [[ ! -e "$path" && "$path" != / ]]; do
+        path="$(dirname "$path")"
+    done
+    findmnt -T "$path" -no FSTYPE 2>/dev/null | head -n1 \
+        || stat -f -c %T "$path" 2>/dev/null || true
+}
+refuse_windows_filesystems() {
+    local system path type
+    system="$(uname -s 2>/dev/null || true)"
+    case "$system" in
+        MINGW*|MSYS*|CYGWIN*)
+            die "This is Git Bash, MSYS or Cygwin ($system). Run the changeover from a Linux filesystem: a Linux host, or WSL with the checkout under the Linux home (never /mnt/c). docs/TERM_CHANGEOVER.md, \"Where it runs\"." ;;
+    esac
+    for path in "$REPO_ROOT/data" "$LOCAL_BACKUP_ROOT" "${TMPDIR:-/tmp}"; do
+        type="$(filesystem_type "$path")"
+        [[ -z "$type" || "$WINDOWS_FILESYSTEMS" != *" $type "* ]] \
+            || die "$path is on a Windows-backed filesystem ($type), where owner-only modes do not protect the VPN keys. Run the changeover from a Linux filesystem: a Linux host, or WSL with the checkout under the Linux home (never /mnt/c). docs/TERM_CHANGEOVER.md, \"Where it runs\"."
+    done
+}
+
 cleanup() {
     if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
         rm -rf -- "$TMP_DIR"
@@ -121,6 +140,7 @@ while (($#)); do
 done
 
 [[ -n "$CANVAS" ]] || { usage >&2; exit 2; }
+refuse_windows_filesystems
 # Canvas downloads to the Windows file system, so the operator copies a path
 # like C:\Users\<you>\Downloads\...csv out of Explorer. This shell is WSL, where
 # that path does not exist. Translate it instead of failing. A backslash form

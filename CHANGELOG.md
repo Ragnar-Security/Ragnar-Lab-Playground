@@ -65,6 +65,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   keys, and a failed user or key left a partial file. It now stages the keys
   in a new 0600 file created before any user is removed, stops at the first
   failure with the live file unchanged, and renames the complete file over it.
+- `scripts/term_changeover.sh` ran under Git Bash and from a checkout on a
+  Windows drive under WSL, where owner-only file modes do not protect the
+  VPN keys it writes. It now refuses to start there; the runbook requires a
+  Linux filesystem for the operator checkout (a Linux host, or WSL with the
+  checkout under the Linux home).
 
 ## [2.0.0-rc.2] - 2026-12-12
 

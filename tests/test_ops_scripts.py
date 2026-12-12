@@ -1385,6 +1385,7 @@ def _term_rig(tmp_path: Path):
     writer.writerow(["SIS User ID", "SIS Login ID", "email", "headscale_key"])
     writer.writerow(["1001", "student1", "student1@example.edu", "fake-key"])
     (repo / "data" / "students_merged.csv").write_bytes(merged.getvalue().encode())
+    (repo / "data" / "students_merged.csv").chmod(0o600)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -1411,6 +1412,27 @@ def _term_rig(tmp_path: Path):
 
 def _events(env):
     return Path(env["EVENT_LOG"]).read_text().splitlines()
+
+
+# Catches credential files written where POSIX modes do not hold: Git Bash
+# and MSYS shells, and a checkout on a Windows drive under WSL (9p/drvfs).
+@pytest.mark.parametrize("stub, value, message", [
+    ("uname", "MINGW64_NT-10.0-26300", "Git Bash"),
+    ("uname", "CYGWIN_NT-10.0", "Git Bash"),
+    ("findmnt", "9p", "Windows-backed filesystem (9p)"),
+    ("findmnt", "drvfs", "Windows-backed filesystem (drvfs)"),
+    ("findmnt", "fuseblk", "Windows-backed filesystem (fuseblk)"),
+])
+@pytest.mark.parametrize("mode", [[], ["--apply"]])
+def test_term_changeover_refuses_a_windows_shell_or_filesystem(tmp_path, stub, value, message, mode):
+    repo, env, config, roster = _term_rig(tmp_path)
+    _executable(Path(env["PATH"].split(":", 1)[0]) / stub, f"#!/bin/sh\necho '{value}'\n")
+    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), *mode, str(roster)],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "Linux filesystem" in result.stderr
+    assert not Path(env["EVENT_LOG"]).exists()
 
 
 # Catches the policy stage running before the database stage it depends on.

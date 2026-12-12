@@ -43,23 +43,28 @@ Exported environment variables override `scripts/site.env`. The scripts have
 no host, IP, or username defaults; they stop immediately and name a missing
 required variable.
 
-### The shell matters, and it bit us once
+### Where it runs
 
-If a checkout is on a Windows disk, WSL and Git Bash can both open it but
-resolve paths and interpreters differently. The script adapts to both.
+The changeover writes the roster, the Headscale key file and their backups,
+all holding live VPN pre-auth keys, as owner-only files. Only a Linux
+filesystem enforces those modes, so the operator checkout must be on one: a
+Linux host, or WSL with the checkout under the Linux home (for example
+`~/lab-playground`), never under `/mnt/c`. `term_changeover.sh` refuses to
+start under Git Bash, MSYS or Cygwin, and when the checkout's `data/`, its git
+directory or `TMPDIR` is on a Windows-backed filesystem (`9p`, `v9fs`,
+`drvfs`, `ntfs`, `fuseblk`, `vfat`, `exfat`; read with `findmnt`, else
+`stat -f`). The check is best effort: an unrecognised filesystem type is not
+refused, so keep the checkout on the Linux side yourself.
 
-**The path you paste.** A Canvas download may be on a Windows file system, so
-you can copy a path like `C:\Users\<operator>\Downloads\gradebook.csv` out of
-Explorer. WSL has no such path. The script converts a `C:\...` or `C:/...`
-path to `/mnt/c/...` for you.
+**The path you paste.** The Canvas export itself may stay on a Windows drive: it
+is only read. Under WSL you can paste a path like
+`C:\Users\<operator>\Downloads\gradebook.csv` out of Explorer; the script
+converts a `C:\...` or `C:/...` path to `/mnt/c/...` for you.
 
-**The interpreter.** The script picks `python3` when the shell has one, and the
-repository virtual environment when it does not. Do not force one. The Windows
-`python.exe` cannot open a `/mnt/c/...` path, so a forced choice breaks one shell.
+**The interpreter.** The script uses the shell's `python3`.
 
-**The SSH keys.** WSL and Git Bash keep separate `~/.ssh` directories. A key that
-works in one shell is unknown in the other. The script tells you the exact command
-when a host key is missing:
+**The SSH keys.** WSL keeps its own `~/.ssh`, separate from Windows. The script
+tells you the exact command when a host key is missing:
 
 ```bash
 ssh-keyscan -H <headscale-host> >> ~/.ssh/known_hosts
