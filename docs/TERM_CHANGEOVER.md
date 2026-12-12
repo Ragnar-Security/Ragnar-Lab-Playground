@@ -109,12 +109,18 @@ proxmox backend enabled, it also checks that `JUMPBOX_SSH` is set, answers over 
 `"BackendState": "Running"` (`[preflight] ... ready: the jumpbox (<JUMPBOX_SSH>) answers and its
 Tailscale is Running.`); a cloud-only site prints `Proxmox jumpbox peer check skipped: proxmox
 backend not enabled.` A failed preflight ends the run with `The policy stage's preflight failed;
-nothing was changed.` before stage 1 runs a single command. It then prepares
-every path a later stage writes (`[preflight] Paths the stages write`): it
-creates the checkout's `data/` (mode `755`, as on the portal host) when a
-fresh checkout has none, creates the local backup directory and the portal
-host's `REMOTE_BACKUP_DIR`, and refuses, again with `nothing was changed`,
-when the portal host has no writable `<PORTAL_DIR>/data`.
+nothing was changed.` before stage 1 runs a single command. It then checks
+everything a later stage writes or reads by doing it (`[preflight] Paths the
+stages write`): it creates the checkout's `data/` (mode `755`, as on the
+portal host) when a fresh checkout has none, creates the private staging
+directories and the backup directories on each host and creates and removes
+a probe file in each, gives a probe file group `1000` on the portal host as
+the delivery will, and checks that every live file (both rosters, the key
+file, the Headscale database) is absent or a regular readable file. It
+refuses, again with `nothing was changed`, when any of that fails: a
+symlinked `data/`, a live file that is a link or a directory, an unreadable
+file, a portal host with no writable `<PORTAL_DIR>/data`, or an SSH account
+that cannot set group `1000`.
 
 Run the dry command again after the apply command.
 

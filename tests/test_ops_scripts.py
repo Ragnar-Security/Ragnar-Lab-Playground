@@ -1904,6 +1904,60 @@ def test_term_changeover_writes_credentials_owner_only_under_a_permissive_umask(
     assert {str(p): stat.S_IMODE(p.stat().st_mode) for p in written} == {str(p): 0o600 for p in written}
 
 
+def _symlinked_local_data(repo, hs, portal, backups):
+    elsewhere = repo.parent / "elsewhere"
+    (repo / "data").rename(elsewhere)
+    (repo / "data").symlink_to(elsewhere)
+
+
+def _directory_as_local_roster(repo, hs, portal, backups):
+    (repo / "data" / "students_merged.csv").unlink()
+    (repo / "data" / "students_merged.csv").mkdir()
+
+
+def _unreadable_local_roster(repo, hs, portal, backups):
+    (repo / "data" / "students_merged.csv").chmod(0)
+
+
+def _symlinked_portal_roster(repo, hs, portal, backups):
+    live = portal / "data" / "students_merged.csv"
+    live.rename(portal / "elsewhere.csv")
+    live.symlink_to(portal / "elsewhere.csv")
+
+
+def _symlinked_key_file(repo, hs, portal, backups):
+    live = hs / "students_with_keys.csv"
+    live.rename(hs / "elsewhere.csv")
+    live.symlink_to(hs / "elsewhere.csv")
+
+
+# Catches an operation that must succeed in a later stage failing only after
+# stage 1 has replaced the Headscale keys: a symlinked data/ sending the
+# roster outside the checkout, a live file that is not a regular readable
+# file, or a portal account that cannot give the roster group 1000.
+@pytest.mark.parametrize("setup, stubs, message", [
+    (_symlinked_local_data, None, "is a symbolic link"),
+    (_directory_as_local_roster, None, "not a regular file"),
+    (_unreadable_local_roster, None, "cannot be read"),
+    (_symlinked_portal_roster, None, "not a regular file"),
+    (_symlinked_key_file, None, "not a regular file"),
+    (None, {"chgrp": "#!/bin/sh\nexit 1\n"}, "group 1000"),
+], ids=["local-data-symlink", "local-roster-directory", "local-roster-unreadable",
+        "portal-roster-symlink", "key-file-symlink", "portal-chgrp"])
+def test_term_changeover_probes_every_later_write_before_stage_1(tmp_path, setup, stubs, message):
+    if os.geteuid() == 0 and setup is _unreadable_local_roster:
+        pytest.skip("root reads a mode-0 file")
+    result, live, hs = _run_with_local_hosts(tmp_path, "present", setup=setup, stubs=stubs)
+    assert result.returncode != 0
+    assert message in result.stderr, result.stderr
+    assert "nothing was changed" in result.stderr
+    assert "[1/4]" not in result.stdout
+    assert not (tmp_path / "state" / "hs-applied").exists()
+    assert not (tmp_path / "backups").exists() or not [
+        p for p in (tmp_path / "backups").iterdir() if not p.name.startswith(".probe")]
+    assert live["portal"].read_text() == OUTGOING["portal"]
+
+
 # Catches a portal host whose data/ directory is missing being found only in
 # stage 2, after the Headscale keys were replaced.
 def test_term_changeover_refuses_a_portal_without_data_before_stage_1(tmp_path):

@@ -78,6 +78,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   removed on failure. A roster with the right content but a wider mode is
   replaced instead of reported as done, and the documented rollback writes
   through a new owner-only file instead of reusing a `.restoring` name.
+- The changeover's preflight checked only that directories were writable,
+  so a symlinked `data/`, a live roster or key file that was a link or
+  unreadable, or a portal account unable to give the roster group 1000
+  failed only after stage 1 had replaced the Headscale keys. Before stage 1
+  it now refuses those, and creates and removes a probe file in every
+  staging and backup directory on each host, including a group-1000 probe on
+  the portal host.
 
 ## [2.0.0-rc.2] - 2026-12-12
 

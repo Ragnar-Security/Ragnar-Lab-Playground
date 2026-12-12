@@ -245,36 +245,89 @@ check_host() {
     fi
 }
 
-# Every path a later stage writes, created or checked before stage 1 changes
-# Headscale; --apply only, so a dry run writes nothing.
+# Shell functions every remote probe below starts with. A failed check names
+# what failed on stderr and exits non-zero.
+PROBE_SH='fail() { printf "%s\n" "$*" >&2; exit 1; }
+live_file() {
+    if test -L "$1" || { test -e "$1" && ! test -f "$1"; }; then fail "$1 is not a regular file"; fi
+    if test -e "$1" && ! test -r "$1"; then fail "$1 cannot be read"; fi
+}
+probe_dir() {
+    probe=$(umask 077 && mktemp "$1/.probe.XXXXXXXXXX") || fail "cannot create a file in $1"
+    mode=$(stat -c %a "$probe"); rm -f -- "$probe"
+    test "$mode" = 600 || fail "a new file in $1 gets mode $mode, not 600"
+}
+backup_dir() {
+    test ! -L "$1" || fail "$1 is a symbolic link"
+    (umask 077 && mkdir -p "$1") && chmod 700 "$1" || fail "cannot create the backup directory $1"
+    probe_dir "$1"
+}'
+
+# Everything a later stage writes or reads, checked before stage 1 changes
+# Headscale, by doing it: each directory gets a probe file created and
+# removed. --apply only, so a dry run writes nothing.
 # - data/ is not in git, so a fresh checkout has none: it is created with the
-#   mode the portal's own data/ has (docs/PRODUCTION_DEPLOYMENT.md, 755).
-# - The local roster backup lives in the checkout's git directory (in a
-#   linked worktree .git is a file, so it is resolved, not assumed).
-# - On the portal host, data/ must already exist and be writable: the running
-#   portal bind-mounts it, so a missing one is a wrong PORTAL_DIR, not
-#   something to create. Its backup directory is created as stage 2 and 3
-#   would create it.
+#   mode the portal's own data/ has (docs/PRODUCTION_DEPLOYMENT.md, 755). A
+#   symlinked data/ would send the roster outside the checkout: refused.
+# - Each live file (local and portal roster, key file, Headscale database) is
+#   absent or a regular, readable file, never a link.
+# - The private staging directories and the backup directories accept a new
+#   owner-only file, and on the portal host a file can be given group
+#   APP_GID, as the delivery does.
+# - On the portal host, data/ must already exist: the running portal
+#   bind-mounts it, so a missing one is a wrong PORTAL_DIR, not something to
+#   create.
 prepare_apply_paths() {
+    local probe
+    [[ ! -L "$REPO_ROOT/data" ]] \
+        || die "$REPO_ROOT/data is a symbolic link; the roster must stay in the checkout; nothing was changed."
     if [[ ! -d "$REPO_ROOT/data" ]]; then
         mkdir -m 755 "$REPO_ROOT/data" \
             || die "Could not create $REPO_ROOT/data for the local roster; nothing was changed."
         printf '  created %s (mode 755, as the portal'"'"'s data/)\n' "$REPO_ROOT/data"
     fi
     [[ -w "$REPO_ROOT/data" ]] || die "$REPO_ROOT/data is not writable; nothing was changed."
+    if [[ -L "$LOCAL_MERGED" || ( -e "$LOCAL_MERGED" && ! -f "$LOCAL_MERGED" ) ]]; then
+        die "$LOCAL_MERGED is not a regular file; nothing was changed."
+    fi
+    [[ ! -e "$LOCAL_MERGED" || -r "$LOCAL_MERGED" ]] \
+        || die "$LOCAL_MERGED cannot be read; nothing was changed."
     [[ ! -L "$LOCAL_STAGING" ]] || die "$LOCAL_STAGING is a symbolic link; nothing was changed."
     mkdir -p -m 700 "$LOCAL_STAGING" && chmod 700 "$LOCAL_STAGING" \
         || die "Could not create the private staging directory $LOCAL_STAGING; nothing was changed."
-    mkdir -p "$LOCAL_BACKUP_ROOT" && [[ -w "$LOCAL_BACKUP_ROOT" ]] \
-        || die "Could not create $LOCAL_BACKUP_ROOT for the local roster backup; nothing was changed."
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
-        test -d '$PORTAL_DIR/data'
-        test -w '$PORTAL_DIR/data'
-        umask 077
-        mkdir -p '$REMOTE_BACKUP_DIR'
-        chmod 700 '$REMOTE_BACKUP_DIR'
-        test -w '$REMOTE_BACKUP_DIR'" \
-        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount) and $REMOTE_BACKUP_DIR creatable; nothing was changed."
+    probe="$(mktemp "$LOCAL_STAGING/.probe.XXXXXXXXXX")" \
+        || die "Could not create a file in $LOCAL_STAGING; nothing was changed."
+    rm -f -- "$probe"
+    mkdir -p "$LOCAL_BACKUP_ROOT" && probe="$(mktemp -d "$LOCAL_BACKUP_ROOT/.probe.XXXXXXXXXX")" \
+        || die "Could not create a backup in $LOCAL_BACKUP_ROOT; nothing was changed."
+    rmdir -- "$probe"
+
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PROBE_SH
+        d='$PORTAL_DIR/data'
+        { test -d \"\$d\" && ! test -L \"\$d\"; } || fail \"\$d must be a directory, not a link: the portal's bind mount\"
+        test -w \"\$d\" || fail \"\$d is not writable\"
+        live_file \"\$d/students_merged.csv\"
+        test ! -L \"\$d/.changeover\" || fail \"\$d/.changeover is a symbolic link\"
+        (umask 077 && mkdir -p \"\$d/.changeover\") && chmod 700 \"\$d/.changeover\" \
+            || fail \"cannot create \$d/.changeover\"
+        probe_dir \"\$d/.changeover\"
+        probe=\$(umask 077 && mktemp \"\$d/.changeover/.probe.XXXXXXXXXX\") || fail \"cannot create a file in \$d/.changeover\"
+        if ! { chgrp $APP_GID \"\$probe\" && chmod 640 \"\$probe\"; }; then
+            rm -f -- \"\$probe\"
+            fail \"cannot give a file group $APP_GID (the app container's) in \$d\"
+        fi
+        rm -f -- \"\$probe\"
+        backup_dir '$REMOTE_BACKUP_DIR'" \
+        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount), its roster a regular readable file, and staging, group $APP_GID and $REMOTE_BACKUP_DIR must work (above); nothing was changed."
+
+    ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$PROBE_SH
+        cd '$HEADSCALE_DIR' || fail 'cannot enter $HEADSCALE_DIR'
+        test -e '$HEADSCALE_DB' || fail '$HEADSCALE_DIR/$HEADSCALE_DB is missing'
+        live_file '$HEADSCALE_DB'
+        live_file students_with_keys.csv
+        probe_dir .
+        backup_dir '$REMOTE_BACKUP_DIR'" \
+        || die "On $HEADSCALE_HOST, the Headscale database and key file must be regular readable files, and $HEADSCALE_DIR and $REMOTE_BACKUP_DIR must accept new owner-only files (above); nothing was changed."
 }
 
 require_remote_access() {
