@@ -14,6 +14,21 @@ follow `docs/INTERNAL_VLAN_ROLLOUT.md` for that one.
 
 ## Before you start
 
+The changeover runs on an operator machine, from a git checkout of the same
+release tag the portal runs (`/auth/health` reports its version), not from
+the release bundle: the bundle ships the portal stack only, without
+`scripts/term_changeover.sh`, its helpers or the policy stage. On a Linux
+filesystem ("Where it runs" below):
+
+```bash
+# Once:
+git clone https://github.com/Ragnar-Security/Ragnar-Lab-Playground.git ~/lab-playground
+# Before every changeover, with the portal's version:
+git -C ~/lab-playground fetch --tags
+git -C ~/lab-playground checkout --detach v<version>
+cd ~/lab-playground
+```
+
 1. Export the Canvas gradebook as CSV.
 2. Confirm that every real student has a SIS User ID.
 3. Copy `scripts/site.env.example` to the untracked `scripts/site.env`.
@@ -26,7 +41,7 @@ follow `docs/INTERNAL_VLAN_ROLLOUT.md` for that one.
    shell. Stage 4 checks the jumpbox's peers there, and `--apply` refuses
    before stage 1 without it. A cloud-only site needs neither `JUMPBOX_SSH`
    nor `JUMPBOX_PEER_WAIT`.
-5. Run the script from this repository root.
+5. Run the script from the root of that checkout.
 6. Confirm that SSH reaches both production hosts.
 7. The roster holds at most as many students as the `entry` band of
    `VLAN_BANDS` has tags (100 by default), because each student gets one VLAN

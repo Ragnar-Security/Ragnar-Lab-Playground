@@ -97,6 +97,14 @@ To run it nightly, install the units in `scripts/systemd/` and set
 `COMPOSE_DIR=/opt/lab-playground` in `/etc/default/vm-automation-backup`
 (see `vm-automation-backup.env.example`).
 
+## Term changeover
+
+The roster changeover (`scripts/term_changeover.sh`) and the Headscale policy
+scripts are not in this bundle. Run them on an operator machine from a git
+checkout of the same release tag as this portal, as
+`docs/TERM_CHANGEOVER.md` in the repository describes; that checkout's
+`scripts/site.env` points at this host.
+
 ## Upgrading to a later release
 
 1. Read every `### Upgrade notes` section in the new `CHANGELOG.md` between

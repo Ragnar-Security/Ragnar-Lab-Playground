@@ -89,6 +89,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   partial and restore copies an interrupted run leaves (`.tmp`, `.restoring`
   and staging files). It now excludes the changeover's `data/.changeover/`
   and every such name the roster tools use, old and new.
+- `docs/TERM_CHANGEOVER.md` did not say where the changeover runs from, and
+  the deploy bundle does not ship it. The runbook and
+  `DEPLOY-FROM-RELEASE.md` now say: on an operator machine, from a git
+  checkout of the release tag the portal runs, with the commands.
 
 ## [2.0.0-rc.2] - 2026-12-12
 

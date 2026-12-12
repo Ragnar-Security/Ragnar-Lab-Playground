@@ -443,6 +443,21 @@ def test_rollout_checks_the_tailnet_drops_only_after_the_protection_apply():
     assert "`tailnet_internal`" in isolate and "`tailnet_staff_v4`" in isolate
 
 
+# Catches an operator running the changeover from the deploy bundle, which
+# does not ship it, or from a checkout of another release than the portal's.
+def test_the_changeover_runs_from_a_checkout_of_the_release_tag():
+    changeover = " ".join((ROOT / "docs" / "TERM_CHANGEOVER.md").read_text().split())
+    bundle = " ".join((ROOT / "docs" / "DEPLOY-FROM-RELEASE.md").read_text().split())
+    for command in ("git clone https://github.com/Ragnar-Security/Ragnar-Lab-Playground.git ~/lab-playground",
+                    "git -C ~/lab-playground fetch --tags",
+                    "git -C ~/lab-playground checkout --detach v<version>"):
+        assert command in changeover, command
+    assert "not from the release bundle" in changeover
+    assert "docs/TERM_CHANGEOVER.md" in bundle and "git checkout of the same release tag" in bundle
+    builder = (ROOT / "scripts" / "build_release_bundle.py").read_text()
+    assert "term_changeover" not in builder and "headscale_policy" not in builder
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 
