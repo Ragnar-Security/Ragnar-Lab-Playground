@@ -36,10 +36,13 @@ bands), --bands gives the string itself (empty means the default bands).
 """
 
 import argparse
+import contextlib
 import csv
 import importlib.util
+import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 FIELDNAMES = ['SIS User ID', 'SIS Login ID', 'email', 'headscale_key']
@@ -142,6 +145,21 @@ def read_keys(path):
     return keys
 
 
+@contextlib.contextmanager
+def _owner_only(path):
+    """Write `path` as a new 0600 file (mkstemp creates it so): it holds live
+    pre-auth keys. A file already there is replaced, not reused with its mode."""
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                                     prefix='.students_merged-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
+            yield handle
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     layout = parser.add_mutually_exclusive_group(required=True)
@@ -170,7 +188,7 @@ def main():
                  "The key file is from another term. No CSV was written.\n  "
                  + "\n  ".join(no_student))
 
-    with open(args.out_csv, 'w', encoding='utf-8', newline='') as handle:
+    with _owner_only(args.out_csv) as handle:
         writer = csv.writer(handle)
         writer.writerow(FIELDNAMES)
         for uid, login in students:

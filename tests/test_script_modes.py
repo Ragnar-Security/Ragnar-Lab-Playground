@@ -6,8 +6,11 @@ runs `scripts/<name>.sh` as the docs say, and `test -x` on it fails. Without
 git the test fails rather than skipping: it would have checked nothing.
 """
 
+import os
 import re
+import stat
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,6 +114,95 @@ def test_credential_files_are_ignored():
     result = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "--no-index", *CREDENTIAL_FILES],
                             capture_output=True, text=True)
     assert sorted(result.stdout.split()) == sorted(CREDENTIAL_FILES)
+
+
+def _under_umask_002(*command, **kwargs):
+    return subprocess.run(["bash", "-c", 'umask 002 && exec "$@"', "umask", *command],
+                          capture_output=True, text=True, timeout=60, **kwargs)
+
+
+# Catches the roster converter writing student records readable by other
+# accounts, including over a file an older run left world-readable.
+def test_the_roster_converter_writes_owner_only(tmp_path):
+    (tmp_path / "students.yml").write_text('- "100000001"\n- "100000002"\n')
+    (tmp_path / "canvas.csv").write_text(
+        "Student,SIS User ID,SIS Login ID\nA,100000001,alice\nB,100000002,bob\n")
+    out = tmp_path / "roster.csv"
+    out.write_text("old\n")
+    out.chmod(0o664)
+    result = _under_umask_002(sys.executable, str(ROOT / "scripts" / "convert_canvas_roster.py"),
+                              str(tmp_path / "students.yml"), str(out),
+                              "--canvas", str(tmp_path / "canvas.csv"))
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert "alice" in out.read_text()
+
+
+# `docker compose exec -T headscale headscale ...` for the Headscale helper.
+HEADSCALE_DOCKER_STUB = """#!/usr/bin/env python3
+import json, sys
+args = sys.argv[6:]  # after: compose exec -T headscale headscale
+if args[:2] == ["users", "list"]:
+    print(json.dumps([{"id": 1, "name": "keep-user"}, {"id": 2, "name": "olduser"}]))
+elif args[:2] == ["nodes", "list"]:
+    print("[]")
+elif args[:2] == ["users", "create"]:
+    print(json.dumps({"id": 10}))
+elif args[:2] == ["preauthkeys", "create"]:
+    print("new-key")
+"""
+# The jq filters headscale_term_changeover.sh runs, on JSON from the stub above.
+JQ_STUB = """#!/usr/bin/env python3
+import json, sys
+args, values, flags = sys.argv[1:], {}, set()
+while args and args[0].startswith("-"):
+    option = args.pop(0)
+    if option in ("--arg", "--argjson"):
+        name, value = args.pop(0), args.pop(0)
+        values[name] = value if option == "--arg" else json.loads(value)
+    else:
+        flags.add(option)
+program, text = args[0], sys.stdin.read()
+if "-R" in flags:
+    out = [json.dumps(line) for line in text.splitlines()]
+elif "-s" in flags:
+    out = [json.dumps([json.loads(line) for line in text.splitlines() if line])]
+else:
+    data = json.loads(text)
+    if program == "length":
+        out = [str(len(data))]
+    elif program == ".id":
+        out = [str(data["id"])]
+    elif "inside($keep)" in program:
+        out = [f"{u['id']}|{u['name']}" for u in data if u["name"] != values["n"]
+               and u["name"] not in values["keep"] and u["name"] not in values["staff"]]
+    elif ".user.name==$u" in program:
+        out = [str(n["id"]) for n in data if n["user"]["name"] == values["u"]]
+    else:
+        out = [str(u["id"]) for u in data if u["name"] == values["n"]]
+print("\\n".join(out))
+"""
+
+
+# Catches the Headscale helper writing the key file readable by other
+# accounts, including over one an older run left world-readable.
+def test_the_headscale_helper_writes_the_key_file_owner_only(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (("docker", HEADSCALE_DOCKER_STUB), ("jq", JQ_STUB)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    (tmp_path / "roster.csv").write_text("Student,SIS User ID,SIS Login ID\nA,100000001,alice\n")
+    keys = tmp_path / "students_with_keys.csv"
+    keys.write_text("olduser,olduser@example.edu,old-key\n")
+    keys.chmod(0o664)
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HEADSCALE_KEEP_USER="keep-user",
+               HEADSCALE_STAFF="staff-one", EMAIL_DOMAIN="example.edu", KEY_DAYS="45d")
+    result = _under_umask_002("bash", str(ROOT / "scripts" / "headscale_term_changeover.sh"),
+                              str(tmp_path / "roster.csv"), "--apply", cwd=tmp_path, env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert keys.read_text() == "alice,alice@example.edu,new-key\n"
+    assert stat.S_IMODE(keys.stat().st_mode) == 0o600
 
 
 # Catches a script the runbooks run directly, or one a script checks with

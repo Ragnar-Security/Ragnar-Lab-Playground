@@ -1781,6 +1781,28 @@ def test_term_changeover_creates_the_local_data_directory_before_stage_1(tmp_pat
     assert result.stdout.index("created") < result.stdout.index("[1/4]")
 
 
+# Catches a roster or key file the changeover writes being readable by other
+# accounts: under a permissive umask the local roster came out 0664.
+@pytest.mark.parametrize("prior", ["absent", "present"])
+def test_term_changeover_writes_credentials_owner_only_under_a_permissive_umask(tmp_path, prior):
+    if prior == "present":
+        # A roster left world-readable by an older run must not stay so.
+        (tmp_path / "repo" / "data").mkdir(parents=True)
+        old = tmp_path / "repo" / "data" / "students_merged.csv"
+        old.write_text(OUTGOING["local"])
+        old.chmod(0o664)
+    result, live, hs = _run_with_local_hosts(tmp_path, prior, local_data=prior == "absent",
+                                             umask=0o002)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stat.S_IMODE(live["local"].stat().st_mode) == 0o600
+    # The portal container reads its copy through group 1000.
+    assert stat.S_IMODE(live["portal"].stat().st_mode) == 0o640
+    written = [p for p in (tmp_path / "backups").rglob("*") if p.is_file()]
+    written += [p for p in (tmp_path / "repo").rglob("term-changeover-backups/**/*") if p.is_file()]
+    assert written
+    assert {str(p): stat.S_IMODE(p.stat().st_mode) for p in written} == {str(p): 0o600 for p in written}
+
+
 # Catches a portal host whose data/ directory is missing being found only in
 # stage 2, after the Headscale keys were replaced.
 def test_term_changeover_refuses_a_portal_without_data_before_stage_1(tmp_path):

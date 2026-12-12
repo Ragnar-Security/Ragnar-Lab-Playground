@@ -2,6 +2,10 @@
 # Run one roster changeover across Headscale and the production portal.
 # Dry-run mode reads both hosts and makes no changes.
 set -euo pipefail
+# Every file this script writes holds keys, the roster or a database dump:
+# created owner-only, whatever the caller's umask. The portal's copy is
+# widened to its documented 0640 (group 1000, the app container) on delivery.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -396,7 +400,6 @@ file_hash_portal() {
 build_merged_file() {
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/term-changeover.XXXXXX")"
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cat '$HEADSCALE_DIR/students_with_keys.csv'" > "$TMP_DIR/students_with_keys.csv"
-    chmod 600 "$TMP_DIR/students_with_keys.csv"
     # VLAN_BANDS as load_site_env resolved it (environment, else site.env);
     # empty means the default bands, as jumpbox_configure.sh reads it.
     "$PYTHON" "$BUILD_MERGED" --bands "${VLAN_BANDS:-}" "$CANVAS" "$TMP_DIR/students_with_keys.csv" "$TMP_DIR/students_merged.csv"
@@ -419,12 +422,14 @@ replace_roster_files() {
         if [[ -f "$LOCAL_MERGED" ]]; then
             mkdir -p "$(dirname "$local_backup")"
             cp "$LOCAL_MERGED" "$local_backup"
-            chmod 600 "$local_backup"
             report_artifact present "$local_backup" "$LOCAL_MERGED"
         else
             report_artifact absent "$local_backup" "$LOCAL_MERGED"
         fi
-        cp "$new_file" "$LOCAL_MERGED"
+        # A new file, renamed over the old one, so a roster an older run left
+        # world-readable does not keep its mode.
+        cp "$new_file" "$LOCAL_MERGED.$STAMP.tmp"
+        mv -f "$LOCAL_MERGED.$STAMP.tmp" "$LOCAL_MERGED"
     fi
 
     if [[ "$remote_hash" != "$DESIRED_HASH" ]]; then

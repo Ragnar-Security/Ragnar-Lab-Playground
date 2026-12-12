@@ -18,8 +18,10 @@ Usage:
 
 import argparse
 import csv
+import os
 import re
 import sys
+import tempfile
 
 UID_LINE = re.compile(r'^\s*-\s*"?(\d{9})"?\s*$')
 CLAIMED_COUNT = re.compile(r'(\d+)\s+enrolled', re.IGNORECASE)
@@ -82,11 +84,20 @@ def main():
             f"Error: {len(missing)} of {len(uids)} UIDs have no login ID in {args.canvas}. "
             "No CSV was written.\nMissing UIDs:\n  " + "\n  ".join(missing))
 
-    with open(args.out_csv, 'w', newline='', encoding='utf-8') as handle:
-        writer = csv.writer(handle)
-        writer.writerow(['SIS User ID', 'SIS Login ID'])
-        for uid in uids:
-            writer.writerow([uid, logins[uid]])
+    # Student records: a new 0600 file (mkstemp creates it so), renamed over
+    # any older one so it never keeps a wider mode.
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(args.out_csv)),
+                                     prefix='.roster-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', newline='', encoding='utf-8') as handle:
+            writer = csv.writer(handle)
+            writer.writerow(['SIS User ID', 'SIS Login ID'])
+            for uid in uids:
+                writer.writerow([uid, logins[uid]])
+        os.replace(temporary, args.out_csv)
+    except BaseException:
+        os.unlink(temporary)
+        raise
     print(f"{len(uids)} rows written to {args.out_csv}.")
 
 
