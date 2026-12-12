@@ -414,6 +414,22 @@ def test_upgrade_pair_audit_names_the_new_layout(doc):
     assert "NEW_VLAN_BANDS=" in text
 
 
+# Catches the policy preflight required before the portal upgrade: it renders
+# the policy from the portal's export, and a 1.1.0 export has no
+# config.vlan_bands, so on the upgrade path it can only pass afterwards.
+def test_policy_preflight_is_checked_after_the_portal_upgrade():
+    text = ROLLOUT.read_text()
+    preconditions = "\n".join(_section(text, "## 1. Preconditions and pre-change records"))
+    deploy = " ".join("\n".join(_section(text, "## 2. Deploy the portal")).split())
+    assert "preflight passed" not in preconditions
+    assert "apply_headscale_policy.sh --preflight" in deploy and "preflight passed" in deploy
+    notes = " ".join((ROOT / "CHANGELOG.md").read_text().split())
+    precondition = notes[notes.index("1. **Preconditions.**"):notes.index("2. **Deploy the portal**")]
+    assert "--preflight" not in precondition
+    deploy_step = notes[notes.index("2. **Deploy the portal**"):notes.index("3. **Adopt the jumpbox.**")]
+    assert "apply_headscale_policy.sh --preflight" in deploy_step
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 

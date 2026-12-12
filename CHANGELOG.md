@@ -12,6 +12,15 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `docs/INTERNAL_VLAN_ROLLOUT.md` listed `scripts/apply_headscale_policy.sh
+  --preflight` among the preconditions checked before the portal upgrade. It
+  renders the policy from the portal's export, which a 1.1.0 portal makes
+  without `config.vlan_bands`, so it could never pass there. The runbook and
+  the upgrade notes now run it after the portal is upgraded, before the
+  jumpbox adoption and the changeover.
+
 ## [2.0.0-rc.2] - 2026-12-12
 
 ### Fixed
@@ -424,7 +433,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      there.
   2. **Deploy the portal** in the order above. Leave `LAB_BRIDGE` and
      `VMID_RANGE` unset (`docker-compose.prod.yml` passes them through
-     empty). Stored tags do not change.
+     empty). Stored tags do not change. Then run
+     `scripts/apply_headscale_policy.sh --preflight` with this release's
+     scripts; it must end with `preflight passed`. Not before: it renders the
+     policy from the portal's export, which has no `VLAN_BANDS` until the
+     portal is upgraded.
   3. **Adopt the jumpbox.** First remove `JUMPBOX_TS_ROUTES` from every
      place `jumpbox_configure.sh` reads it: the `site.env` it actually uses
      (`jumpbox/site.env` on the jumpbox, or the file `SITE_ENV_FILE` names,

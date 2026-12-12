@@ -133,8 +133,10 @@ All of these must hold before continuing:
   machine `ssh -o BatchMode=yes <JUMPBOX_SSH> tailscale status --json` prints
   JSON with `"BackendState": "Running"`. `term_changeover.sh --apply` runs
   the policy preflight (`apply_headscale_policy.sh --preflight`) before its
-  first stage and refuses without this; `scripts/apply_headscale_policy.sh
-  --preflight` on its own must end with `preflight passed`.
+  first stage and refuses without this. Do not run that preflight yet: it
+  renders the policy from the portal's export, and the pre-upgrade portal
+  exports no `config.vlan_bands`, so it cannot pass until section 2 has
+  upgraded the portal. Section 2 ends with it.
 - **A free pair for the smoke test.** Section 6 imports one test login, and
   `scripts/import_students.py` gives it the pair after the current highest
   roster pair. So the new roster must leave one pair free. From the repository
@@ -294,6 +296,13 @@ string, and the portal started. Later starts refuse while a stored student
 pair lies outside the bands, or while `VLAN_BANDS` differs from the recorded
 layout and any student pair is stored (`docs/JUMPBOX.md`, "Address plan").
 Then run the access check.
+
+Now that the portal exports its `VLAN_BANDS`, run the policy preflight with
+this release's scripts: `scripts/apply_headscale_policy.sh --preflight` must
+end with `preflight passed` (with the proxmox backend, after `ready: the
+jumpbox (<JUMPBOX_SSH>) answers and its Tailscale is Running.`). It changes
+nothing. If it fails, fix what it names before section 3: the changeover
+(section 5) runs the same preflight and refuses without it.
 
 ## 3. Adopt the jumpbox
 
