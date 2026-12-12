@@ -129,3 +129,33 @@ def test_release_override_requires_a_version(tmp_path):
 
     assert result.returncode != 0
     assert 'LAB_PLAYGROUND_VERSION' in result.stderr
+
+
+def _documented_compose_file(document, needle):
+    """The COMPOSE_FILE value a doc tells the operator to put in .env."""
+    lines = [line for line in (REPO / document).read_text(encoding='utf-8').splitlines()
+             if line.startswith('COMPOSE_FILE=') and needle in line]
+    assert lines, f'{document} shows no COMPOSE_FILE with {needle}'
+    return lines[0].removeprefix('COMPOSE_FILE=').split(':')
+
+
+# Catches the release stack and the catalog overlay disagreeing: the portal
+# must run the named release image, read the catalog from the mounted
+# directory, and mount all of it read-only, with the stack exactly as
+# docs/DEPLOY-FROM-RELEASE.md tells the operator to compose it.
+def test_documented_release_and_catalog_stack_mounts_the_whole_catalog_read_only(tmp_path):
+    files = _documented_compose_file('docs/DEPLOY-FROM-RELEASE.md', 'docker-compose.catalog.yml')
+    assert files == ['docker-compose.prod.yml', 'docker-compose.release.yml',
+                     'docker-compose.catalog.yml']
+    catalog_dir = tmp_path / 'my catalog'
+
+    app = _services(_config(tmp_path, files, LAB_PLAYGROUND_VERSION='1.0.0',
+                            CATALOG_DIR=str(catalog_dir)))['vm-automation']
+
+    assert app['image'] == f'{IMAGE}:1.0.0'
+    assert app['environment']['TEMPLATES_FILE'] == '/app/catalog/templates.yaml'
+    [catalog] = [volume for volume in app['volumes'] if volume['target'] == '/app/catalog']
+    assert catalog['type'] == 'bind'
+    assert catalog['read_only'] is True
+    assert Path(catalog['source']) == catalog_dir
+    assert catalog.get('bind', {}).get('create_host_path') is False

@@ -84,7 +84,16 @@ serves it read-only to `COMPOSE_FILE` in `.env`:
 mkdir -p site && cp -a examples/catalog-v2 site/catalog
 # in .env:
 COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml:docker-compose.catalog.yml
+CATALOG_DIR=./site/catalog
 ```
+
+The overlay is named last, after the release file, so the portal runs the
+released image and reads the catalog. `CATALOG_DIR` is the directory to serve
+(`./site/catalog` when unset); the whole directory, the root `templates.yaml`
+and everything it includes, is mounted read-only at `/app/catalog`, and the
+portal reads `/app/catalog/templates.yaml`. The portal never writes to it.
+Change it by editing a copy and swapping the directory, and archive it first
+(`docs/CATALOG.md`, "Back up and restore the catalog").
 
 Check it before starting with
 `docker compose run --rm --no-deps vm-automation python -m app.catalog validate /app/catalog`.

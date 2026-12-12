@@ -450,6 +450,55 @@ the portal default of 1440 minutes, because the older portal no longer finds
 the lab's own `extend_time_minutes`. No new deployment of such a lab can be
 made until you upgrade again.
 
+### Back up and restore the catalog
+
+The catalog is one unit: the root `templates.yaml`, every file its `include:`
+patterns read (such as `catalog.d/`), and the images registry `images.d/`.
+They only make sense together: a lab names an image and a profile that live
+in other files, so a restored fragment beside newer files can leave a name
+undefined or defined twice. Archive and restore the whole directory, never a
+part of it.
+
+Take an archive before every change to the catalog, and before every
+`python -m app.catalog promote`, which writes a new file into `images.d/`.
+Write it outside the catalog directory, so a swap or a mistaken `rm -r` of
+the directory cannot take its archive along, and keep file modes:
+
+```bash
+mkdir -p site/backups
+tar -cpzf site/backups/catalog-$(date -u +%Y%m%dT%H%M%SZ).tar.gz -C site catalog
+```
+
+List the archive with `tar -tzf` to check that it reads back. Pending
+image files (the input to `promote`) live outside the catalog and are not
+part of the archive.
+
+To restore, extract the archive into a new sibling directory, check that
+directory, then swap it in by rename and reload the portal, exactly as in
+[Changing a live catalog](#changing-a-live-catalog):
+
+```bash
+mkdir site/catalog.restore
+tar -xpzf site/backups/catalog-20260101T120000Z.tar.gz -C site/catalog.restore --strip-components=1
+python -m app.catalog validate site/catalog.restore
+mv site/catalog site/catalog.prev && mv site/catalog.restore site/catalog
+docker compose up -d --force-recreate vm-automation
+```
+
+Run `tar -xpzf` as the user that owns the catalog (or as root, which also
+restores owners), so the portal's UID 1000 can still read every file. If
+`site/catalog.prev` is left from an earlier swap, move it away first: `mv`
+onto an existing directory moves the catalog inside it. Never restore a
+single fragment out of an archive, and never copy one file over the live
+directory: extract the whole archive, validate it, and swap the directory.
+
+This is not the [rollback snapshot](#rollback-snapshot-and-rolling-back).
+`rollback-snapshot` renders a version 1 `templates.yaml` for taking the portal
+back to a release that cannot read Catalog v2 at all, and it drops disabled and
+closed labs on the way, so it cannot rebuild the v2 files. The archive holds
+the version 2 tree itself and restores it, files, modes and all, for a portal
+that stays on Catalog v2.
+
 ## Everyday tasks
 
 Every command takes the catalog directory (or its root file), works on files

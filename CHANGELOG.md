@@ -105,7 +105,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   and line and suggest the closest known name. `docker-compose.catalog.yml`
   serves a catalog directory (`CATALOG_DIR`, default `./site/catalog`)
   read-only. The release bundle carries the overlay, the schema and
-  `examples/catalog-v2/`.
+  `examples/catalog-v2/`. `docs/CATALOG.md` explains how to back up and
+  restore the catalog directory as one unit, and
+  `docs/DEPLOY-FROM-RELEASE.md` shows the overlay composed with the release
+  stack.
 - Availability windows: a deployment group may declare
   `available: {from: ..., until: ...}` (either bound optional, each an ISO
   8601 time with a UTC offset). Outside the window students see the lab on
