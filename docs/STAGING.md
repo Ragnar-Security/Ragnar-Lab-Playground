@@ -546,10 +546,17 @@ Preparation, once per staging rebuild:
    prints `jumpbox protection: {"staff_ips": ["<portal node>"], "vlans": [400]}`, verifies the lab
    egress table, then the policy and the peers, and ends with `recorded the protected VLANs in the
    portal.`. On the jumpbox, `sudo nft list set inet jumpbox_lab_egress tailnet_internal` lists
-   `vlan400` only. Check the portal host's grant before any KOTH probe (step 7): on the VPN VM,
-   `docker compose exec -T headscale headscale policy get | python3 -c 'import json, sys;
-   print(json.load(sys.stdin)["groups"]["group:staff"])'` prints `['staging-portal@']`. Any other
-   output means the probes cannot reach a box: fix the base policy and run `--apply` again.
+   `vlan400` only. Check the portal host's grant before any KOTH probe (step 7), in two parts:
+   - **The policy file** (in file mode `headscale policy get` returns the file, not what Headscale
+     enforces): on the VPN VM, `docker compose exec -T headscale headscale policy get | python3 -c
+     'import json, sys; print(json.load(sys.stdin)["groups"]["group:staff"])'` prints
+     `['staging-portal@']`.
+   - **The effective grant:** on the portal host, where its Tailscale runs, `ip route show table 52 | grep -c
+     '^10\.100\.4\.0/24'` prints `1`. Only the staff rule gives a tailnet node the group's internal
+     network; a student's table 52 never lists it (step 2).
+
+   Either check failing means the probes cannot reach a box: fix the base policy, run `--apply`
+   again, and repeat both.
 2. **Routes on the clients.** `docker exec zz-a ip route show table 52 | grep '^10\.'` lists exactly
    `10.100.0.0/24`, `10.100.1.0/24` (A's own) and `10.100.2.0/24` (the group's entry), and for
    `zz-b` `10.101.0.0/24`, `10.101.1.0/24` and `10.100.2.0/24`. Neither lists `10.100.4.0/24`.
@@ -559,7 +566,8 @@ Preparation, once per staging rebuild:
    `nc -w3 <addr> 22 </dev/null` succeed against the group `srv01`'s entry address, and fail against
    its internal address and against the group `dc01`. `docker exec zz-a ip route get <dc01 addr>`
    does not name `tailscale0`. On an Active Directory pair, also `nc -w3 -z <dc01 addr> 88` and
-   `445` from the VPN: both must fail.
+   `445` from the VPN: both must fail. From the portal host, which the staff rule and the jumpbox
+   exemption both admit, `nc -w3 <dc01 addr> 22 </dev/null` succeeds.
 5. **The jumpbox layer on its own.** Simulate a policy mistake with a hand-edited policy (the
    render refuses such a base rule): copy the applied file, add a rule granting `zz-b@`
    `10.100.4.0/24:*`, and on the VPN VM check it (`docker compose exec -T headscale headscale policy
