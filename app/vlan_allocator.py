@@ -23,7 +23,7 @@ from sqlalchemy import func, insert, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import network_protection
-from .models import db, User, StudentWhitelist, StudentGroup, KothGame, VlanLayoutRecord
+from .models import db, User, StudentWhitelist, StudentGroup, KothGame, VMRecord, VlanLayoutRecord
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +66,19 @@ def _used_tags() -> set:
         used.update(t for t in row if t is not None)
     for row in db.session.query(KothGame.entry_vlan_tag,
                                 KothGame.internal_vlan_tag).filter(
-                                    KothGame.status != 'ended').all():
+                                    _koth_game_holds_vlans()).all():
         used.update(t for t in row if t is not None)
     return used
+
+
+def _koth_game_holds_vlans():
+    """A KOTH game holds its VLANs until it has ended and every VM record of
+    it is marked destroyed: until then its guests may still be on them."""
+    unaccounted = (db.session.query(VMRecord.koth_game_id)
+                   .filter(VMRecord.koth_game_id.isnot(None),
+                           or_(VMRecord.destroyed.is_(None),
+                               VMRecord.destroyed == False)))  # noqa: E712
+    return or_(KothGame.status != 'ended', KothGame.id.in_(unaccounted))
 
 
 def _first_free(lo: int, hi: int, used: set) -> int:
@@ -112,10 +122,11 @@ def validate_vlan_free(tag: int, exclude_group_id: Optional[int] = None) -> None
     if q.first():
         raise VlanInUse(f"VLAN {tag} is already assigned to another student group")
     if db.session.query(KothGame.id).filter(
-            ((KothGame.entry_vlan_tag == tag) | (KothGame.internal_vlan_tag == tag))
-            & (KothGame.status != 'ended')
+            ((KothGame.entry_vlan_tag == tag) | (KothGame.internal_vlan_tag == tag)),
+            _koth_game_holds_vlans(),
     ).first():
-        raise VlanInUse(f"VLAN {tag} is in use by a draft or active KOTH game")
+        raise VlanInUse(f"VLAN {tag} is in use by a KOTH game (draft, active, or ended "
+                        "with VMs not yet destroyed)")
 
 
 def allocate_pair(

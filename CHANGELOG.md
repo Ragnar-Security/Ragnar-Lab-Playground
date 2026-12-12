@@ -49,10 +49,17 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   also covers the nodes holding a `JUMPBOX_TAILNET_STAFF_IPS` address and
   restarts Headscale once when one is missing, as it does for roster devices.
 - `DELETE /koth/api/games/<id>` on an ended game failed with HTTP 500 on
-  MySQL: the game's destroyed VM records still referenced it. Deleting a game
-  now removes those records with it, as creating a new game already does for
-  ended games (KOTH history is not kept). A game whose VMs are still live is
-  refused with 409, naming `/koth/api/games/<id>/cleanup-vms`.
+  MySQL: the game's destroyed VM records still referenced it. Creating a new
+  game wiped every ended game unconditionally, including one whose VMs were
+  still being torn down or had failed to tear down, which dropped the records
+  of live guests. Both now go through one guarded deletion, under the game's
+  lock and on rows read after it: a draft or ended game is deleted with its
+  destroyed VM records (KOTH history is not kept) only when every VM record
+  of it is marked destroyed, no pending survivor entry names one of its
+  guests, and no deploy, end or cleanup of it is running. Otherwise DELETE
+  answers 409 with the reason, and creating a new game keeps that ended game
+  and refuses its VLANs. An ended game also keeps its VLANs for every other
+  allocation until its VM records are all marked destroyed.
 - An admin without a VLAN pair of their own (the seeded admin, or any staff
   account not on the roster) could not deploy a group-mode or staff-only lab
   onto a group: `/create` required the requester's own pair on every Proxmox

@@ -8,8 +8,9 @@ from __future__ import annotations  # lazy annotations — threading.Lock is a
 import logging
 import threading
 from datetime import datetime, timedelta
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from flask import request, jsonify, render_template
+from sqlalchemy import or_
 
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import (
@@ -17,7 +18,7 @@ from ..models import (
     KothFlagSubmission, KothClaimEvent, VMRecord,
 )
 from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
-from .. import network_protection
+from .. import network_protection, untracked_survivors
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
     admin_only_group_names, load_template_config, get_koth_groups,
@@ -160,16 +161,103 @@ def _refresh_box_ips(game_id: int) -> int:
     return updated
 
 
-def _wipe_ended_games() -> int:
-    """Hard-delete every `status='ended'` KothGame and ALL of its child rows
-    (`_delete_games`). Returns the number of games deleted."""
+def _wipe_ended_games() -> Dict[int, List[str]]:
+    """Delete every ended KothGame that `_guarded_delete_games` allows.
+
+    Returns the ended games it kept, each with its reasons: their VMs are
+    not all accounted for, so they and their VLANs stay.
+    """
     ended_ids = [g.id for g in KothGame.query.filter_by(status='ended').all()]
-    _delete_games(ended_ids)
-    return len(ended_ids)
+    return _guarded_delete_games(ended_ids)
+
+
+def _deletion_blockers(game_id: int, survivors) -> List[str]:
+    """Why this game's rows cannot go yet: a VM record not marked destroyed
+    (NULL included), or a pending survivor entry for one of its guests.
+    `survivors` is None when the pending survivor file cannot be read."""
+    reasons = []
+    unaccounted = (VMRecord.query
+                   .filter(VMRecord.koth_game_id == game_id,
+                           or_(VMRecord.destroyed.is_(None),
+                               VMRecord.destroyed == False))  # noqa: E712
+                   .count())
+    if unaccounted:
+        reasons.append(f'{unaccounted} VM record(s) of this game are not marked destroyed; '
+                       f'POST /koth/api/games/{game_id}/cleanup-vms first')
+    if survivors is None:
+        reasons.append("the pending survivor file cannot be read, so this game's guests "
+                       "cannot be ruled out")
+    else:
+        prefix = f'koth-{game_id}-'
+        pending = [entry for entry in survivors
+                   if entry.get('koth_game_id') == game_id
+                   or str(entry.get('vm_name') or '').startswith(prefix)]
+        if pending:
+            reasons.append(f'{len(pending)} pending survivor entry(ies) name guests of this '
+                           'game; the next expiry pass imports them as VM records, then POST '
+                           f'/koth/api/games/{game_id}/cleanup-vms')
+    return reasons
+
+
+def _guarded_delete_games(game_ids) -> Dict[int, List[str]]:
+    """The one way a KothGame is deleted: explicit DELETE and the wipe of
+    ended games before a new one both come here.
+
+    Each game's lifecycle lock is taken first, so no deploy, end or cleanup
+    of it runs meanwhile (end_game marks a game ended and then tears its
+    VMs down under that lock). Then, in one transaction on rows read after
+    the locks, a game is deleted only if it is a draft or ended and
+    `_deletion_blockers` finds nothing. Returns the games kept, with their
+    reasons; a kept game keeps its rows and so its VLANs.
+    """
+    blocked: Dict[int, List[str]] = {}
+    locks = []
+    try:
+        locked = []
+        for game_id in game_ids:
+            lock = _acquire_game_lock(game_id)
+            if lock is None:
+                blocked[game_id] = ['another operation (deploy, end or cleanup) is in '
+                                    'progress for this game; try again when it finishes']
+            else:
+                locks.append(lock)
+                locked.append(game_id)
+        # Read every row below after the locks, not in the request's
+        # earlier snapshot.
+        db.session.rollback()
+        try:
+            survivors = untracked_survivors.pending_survivors()
+        except OSError:
+            logger.exception("KOTH deletion: cannot read the pending survivor file")
+            survivors = None
+        deletable = []
+        for game_id in locked:
+            game = (KothGame.query.filter_by(id=game_id).with_for_update().first())
+            if game is None:
+                continue
+            if game.status not in ('draft', 'ended'):
+                blocked[game_id] = [f'the game is {game.status}; end it before deleting']
+                continue
+            reasons = _deletion_blockers(game_id, survivors)
+            if reasons:
+                blocked[game_id] = reasons
+            else:
+                deletable.append(game_id)
+        _delete_games(deletable)
+    except Exception:
+        db.session.rollback()
+        raise
+    finally:
+        for lock in locks:
+            lock.release()
+    for game_id, reasons in blocked.items():
+        logger.warning("KOTH game %d kept: %s", game_id, '; '.join(reasons))
+    return blocked
 
 
 def _delete_games(game_ids) -> None:
     """Hard-delete these KothGames and ALL of their child rows, then commit.
+    Only `_guarded_delete_games` calls it, after its checks.
 
     Per project policy, KOTH game history is not preserved across games —
     the admin only ever sees the current game's scoreboard. So everything
@@ -305,11 +393,18 @@ def create_game():
     # one. The user only wants to see the *current* scoreboard; old games
     # accumulate as dead rows nothing renders. Also clears stranded
     # destroyed VMRecords' game_id FK (set null via cascade isn't configured
-    # everywhere, so we drop them outright).
-    wiped_ended = _wipe_ended_games()
-    if wiped_ended:
-        logger.info("Cleared %d ended KOTH game(s) before creating %r",
-                    wiped_ended, name)
+    # everywhere, so we drop them outright). An ended game whose VMs are not
+    # all accounted for is kept, and the new game may not take its VLANs:
+    # its guests may still be on them.
+    kept = _wipe_ended_games()
+    for kept_id, reasons in kept.items():
+        old = db.session.get(KothGame, kept_id)
+        if old is not None and {entry, internal} & {old.entry_vlan_tag, old.internal_vlan_tag}:
+            return jsonify({
+                'error': (f"ended game {old.name!r} (id {old.id}) still holds VLANs "
+                          f"{old.entry_vlan_tag}/{old.internal_vlan_tag} and cannot be removed "
+                          f"yet: {'; '.join(reasons)}")
+            }), 409
 
     try:
         validate_vlan_free(entry)
@@ -535,18 +630,12 @@ def delete_game(game_id):
         return jsonify({'error': 'not found'}), 404
     if game.status in ('active', 'deploying'):
         return jsonify({'error': 'end game before deleting'}), 400
-    # status in ('draft', 'ended') — both deletable. Drafts have no VMs by
-    # construction; ended games may still have destroyed=False VMRecords if
-    # end_game's cleanup partially failed. Refuse rather than orphan.
-    live = (VMRecord.query.filter_by(koth_game_id=game.id, destroyed=False).count())
-    if live:
-        return jsonify({
-            'error': (f'{live} KOTH VM(s) of this game are still live; POST '
-                      f'/koth/api/games/{game.id}/cleanup-vms first')
-        }), 409
-    # Its destroyed VMRecords go too: KOTH history is not kept (as when a new
-    # game wipes the ended ones), and their koth_game_id FK has no ON DELETE.
-    _delete_games([game.id])
+    # A draft or ended game goes with its destroyed VMRecords: KOTH history
+    # is not kept (as when a new game wipes the ended ones), and their
+    # koth_game_id FK has no ON DELETE. Any VM not accounted for keeps it.
+    blocked = _guarded_delete_games([game_id])
+    if game_id in blocked:
+        return jsonify({'error': '; '.join(blocked[game_id])}), 409
     return jsonify({'ok': True})
 
 

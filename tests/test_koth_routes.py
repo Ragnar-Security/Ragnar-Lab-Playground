@@ -305,6 +305,100 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         self.assertIsNotNone(db.session.get(KothGame, game_id))
         self.assertIsNotNone(db.session.get(VMRecord, vm_id))
 
+    def _create_next_game(self, entry=550, internal=551):
+        return self.client.post('/koth/api/games', json={
+            'name': 'fresh', 'deployment_group_name': 'KOTH',
+            'entry_vlan_tag': entry, 'internal_vlan_tag': internal,
+            'team_group_ids': [],
+        })
+
+    def _assert_kept(self, game_id, vm_id):
+        from app.models import VMRecord
+        db.session.expire_all()
+        self.assertIsNotNone(db.session.get(KothGame, game_id))
+        self.assertIsNotNone(db.session.get(VMRecord, vm_id))
+
+    # Catches a new game wiping an ended game whose teardown failed: its
+    # live VM records went with it, and nothing tracked the guests any more.
+    def test_create_keeps_an_ended_game_whose_teardown_failed(self):
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=False)
+        r = self._create_next_game()
+        self.assertEqual(r.status_code, 201, r.data)
+        self._assert_kept(game_id, vm_id)
+
+    # Catches a NULL `destroyed` read as destroyed.
+    def test_a_null_destroyed_record_blocks_deletion(self):
+        from app.models import VMRecord
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=True)
+        db.session.execute(db.update(VMRecord).where(VMRecord.id == vm_id)
+                           .values(destroyed=None))
+        db.session.commit()
+        r = self.client.delete(f'/koth/api/games/{game_id}')
+        self.assertEqual(r.status_code, 409, r.data)
+        self.assertEqual(self._create_next_game().status_code, 201)
+        self._assert_kept(game_id, vm_id)
+
+    # Catches a create, or a DELETE, racing end_game: end_game commits
+    # 'ended' and then tears the VMs down under the game lock, so the game
+    # looks deletable to anyone who does not take that lock.
+    def test_a_game_mid_teardown_is_neither_deleted_nor_wiped(self):
+        from app.routes.koth_admin import _acquire_game_lock
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=True)
+        lock = _acquire_game_lock(game_id)
+        try:
+            r = self.client.delete(f'/koth/api/games/{game_id}')
+            self.assertEqual(r.status_code, 409, r.data)
+            self.assertEqual(self._create_next_game().status_code, 201)
+            self._assert_kept(game_id, vm_id)
+        finally:
+            lock.release()
+        self.assertEqual(self.client.delete(f'/koth/api/games/{game_id}').status_code, 200)
+
+    # Catches a guest whose only trace is a pending survivor entry (its
+    # record could not be committed) losing its game.
+    def test_a_pending_survivor_entry_blocks_deletion(self):
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=True)
+        entry = {'vmid': 7777, 'vm_name': f'koth-{game_id}-box2', 'koth_game_id': game_id}
+        with patch('app.untracked_survivors.pending_survivors', return_value=[entry]):
+            r = self.client.delete(f'/koth/api/games/{game_id}')
+            self.assertEqual(r.status_code, 409, r.data)
+            self.assertIn('survivor', r.get_json()['error'])
+            self.assertEqual(self._create_next_game().status_code, 201)
+        self._assert_kept(game_id, vm_id)
+        with patch('app.untracked_survivors.pending_survivors', side_effect=OSError('denied')):
+            self.assertEqual(self.client.delete(f'/koth/api/games/{game_id}').status_code, 409)
+        self._assert_kept(game_id, vm_id)
+
+    # Catches a new game taking the VLANs of an ended game that still has
+    # guests on them.
+    def test_create_refuses_the_vlans_of_a_kept_ended_game(self):
+        self._login(self.admin)
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=False)
+        for entry, internal in ((600, 650), (650, 601)):
+            r = self._create_next_game(entry, internal)
+            self.assertEqual(r.status_code, 409, r.data)
+            self.assertIn(f'(id {game_id})', r.get_json()['error'])
+        self.assertEqual(KothGame.query.filter_by(name='fresh').count(), 0)
+        self._assert_kept(game_id, vm_id)
+
+    # Catches a group or another allocation taking the VLANs of an ended game
+    # whose guests may still be on them.
+    def test_an_ended_game_holds_its_vlans_until_its_vms_are_destroyed(self):
+        from app.models import VMRecord
+        from app.vlan_allocator import VlanInUse, _used_tags, validate_vlan_free
+        game_id, vm_id, _ = self._ended_game_with_vm(destroyed=False)
+        with self.assertRaises(VlanInUse):
+            validate_vlan_free(601)
+        self.assertTrue({600, 601} <= _used_tags())
+        db.session.get(VMRecord, vm_id).destroyed = True
+        db.session.commit()
+        validate_vlan_free(601)
+        self.assertFalse({600, 601} & _used_tags())
+
     def test_refresh_box_ips_populates_from_guest_agent(self):
         # Regression: KothBox.ips starts empty (VMRecord.ip_address is None
         # at clone time, before the VM has booted/got DHCP). Without an
