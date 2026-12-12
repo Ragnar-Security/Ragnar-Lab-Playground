@@ -78,6 +78,41 @@ def _directly_run(modes):
     return run
 
 
+CREDENTIAL_FILES = ("data/students_merged.csv", "students_with_keys.csv",
+                    "headscale/students_with_keys.csv", "data/canvas-export.csv")
+# An instruction to put a file in git: commit, push or force-add it.
+TO_GIT = re.compile(r"\b(?:commit|push|git add -f|force-add)\b", re.IGNORECASE)
+CREDENTIAL_WORDS = re.compile(
+    r"credential|students_merged|students_with_keys|roster|key file|pre-auth key|canvas export",
+    re.IGNORECASE)
+# "Commit only their neutral example files" names the live files only to
+# exclude them.
+REFUSAL = re.compile(r"\b(?:never|not|untracked|must remain|example files)\b", re.IGNORECASE)
+
+
+# Catches a script or doc telling the operator to commit or push a roster or
+# key file: the repository is public, and those files hold live VPN keys.
+def test_nothing_tells_the_operator_to_commit_a_credential_file():
+    offending = []
+    for path in _modes():
+        if not path.endswith((".md", ".sh", ".py")) or path.startswith("tests/"):
+            continue
+        text = (ROOT / path).read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            if TO_GIT.search(line) and CREDENTIAL_WORDS.search(line) and not REFUSAL.search(line):
+                offending.append(f"{path}:{number}: {line.strip()}")
+    assert offending == []
+    script = (ROOT / "scripts" / "term_changeover.sh").read_text()
+    assert "Commit and push" not in script
+    assert "Keep it untracked" in script
+
+
+def test_credential_files_are_ignored():
+    result = subprocess.run(["git", "-C", str(ROOT), "check-ignore", "--no-index", *CREDENTIAL_FILES],
+                            capture_output=True, text=True)
+    assert sorted(result.stdout.split()) == sorted(CREDENTIAL_FILES)
+
+
 # Catches a script the runbooks run directly, or one a script checks with
 # `test -x`, being committed without its executable bit.
 def test_every_directly_run_script_is_committed_executable():

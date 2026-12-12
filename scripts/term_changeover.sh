@@ -618,5 +618,5 @@ if ((APPLY == 0)); then
 else
     printf 'Automated changeover complete. No VM, template, or dojo was changed.\n'
     printf 'Human action: Review data/students_merged.csv.\n'
-    printf 'Human action: Commit and push that credential file only to this private repository.\n'
+    printf 'Human action: It holds live VPN pre-auth keys. Keep it untracked: never commit, push or force-add it (.gitignore excludes it; docs/TERM_CHANGEOVER.md). The portal now holds the same copy; students read their key on their dashboard.\n'
 fi

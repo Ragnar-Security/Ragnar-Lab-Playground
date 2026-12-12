@@ -42,6 +42,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   portal's) and the local backup directory (also in a linked worktree, where
   `.git` is a file), creates the portal host's backup directory, and refuses,
   changing nothing, when the portal host has no writable `data/`.
+- `scripts/term_changeover.sh --apply` ended by telling the operator to
+  commit and push `data/students_merged.csv`, which holds live VPN pre-auth
+  keys, although the docs require it to stay untracked and the repository is
+  public. It now says to keep the file untracked and never commit, push or
+  force-add it; students read their key on their dashboard.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
