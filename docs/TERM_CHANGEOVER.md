@@ -170,6 +170,15 @@ that file did not exist before.
 
 It then replaces `data/students_merged.csv` locally and on the portal.
 
+Every backup is a new owner-only file `mktemp` creates under a name nobody
+can predict, and every new roster is staged in a new owner-only file in the
+private `data/.changeover/` directory (mode `700`, excluded by `.gitignore`)
+and renamed over the live file only once complete; a failed step removes the
+staging file and leaves the live file unchanged. A roster with the right
+content and the wrong mode (the local copy must be `0600`, the portal's
+`0640`) counts as one to replace: the dry run names the mode, and `--apply`
+replaces it.
+
 Production bind-mounts `./data` into `/app/data`.
 
 The mounted CSV is therefore the seed source for the next restart.
@@ -357,8 +366,11 @@ with the incoming export must then report every stage, including stage 4, `nothi
 ### Undo one file
 
 Paste this function into the shell on each host you restore on. `undo_file check` only validates
-a line; `undo_file apply` validates it the same way and then copies the backup back over the live
-file (keeping the live file's owner and mode) or deletes a file that was absent before. An empty
+a line; `undo_file apply` validates it the same way and then puts the backup back, or deletes a
+file that was absent before. It writes the backup's content into a new file `mktemp` creates
+(owner-only, under a name nobody can create first) beside the live file, gives that file the live
+file's group and mode, and renames it over the live file; if any step fails it removes the new
+file and the live file is unchanged. An empty
 line is a file its stage did not print, and is left alone. Give the live file as an absolute
 path, and the host exactly as the script printed it: a line printed with a `<host>:` prefix needs
 that host, and a local line (the operator checkout's roster) needs none. It refuses, changing
@@ -392,8 +404,11 @@ undo_file() {   # undo_file check|apply '<printed line>' <live-file> [<host>]
         [[ -f "$path" ]] || { echo "undo_file: no backup at $path" >&2; return 1; }
         [[ -f "$live" ]] || { echo "undo_file: no live file at $live to restore over" >&2; return 1; }
         [[ "$mode" == check ]] && return 0
-        cp -p -- "$live" "$live.restoring" && cat -- "$path" > "$live.restoring" \
-            && mv -f -- "$live.restoring" "$live"
+        local staged
+        staged="$(umask 077 && mktemp "$(dirname -- "$live")/.undo.XXXXXXXXXX")" || return 1
+        cat -- "$path" > "$staged" && chgrp --reference="$live" -- "$staged" \
+            && chmod --reference="$live" -- "$staged" && mv -f -- "$staged" "$live" \
+            || { rm -f -- "$staged"; return 1; }
     fi
 }
 ```

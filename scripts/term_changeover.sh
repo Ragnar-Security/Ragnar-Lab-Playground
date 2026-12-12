@@ -45,6 +45,9 @@ BUILD_MERGED="$SCRIPT_DIR/build_students_merged.py"
 PURGE_SQL="$SCRIPT_DIR/purge_roster.sql"
 APPLY_POLICY="$SCRIPT_DIR/apply_headscale_policy.sh"
 LOCAL_MERGED="$REPO_ROOT/data/students_merged.csv"
+# Private (0700) staging for files on their way to a live path, next to it
+# so the final rename is atomic; .gitignore excludes it.
+LOCAL_STAGING="$REPO_ROOT/data/.changeover"
 LOCAL_BACKUP_ROOT="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || printf '%s/.git' "$REPO_ROOT")/term-changeover-backups"
 APPLY=0
 CANVAS=""
@@ -259,6 +262,9 @@ prepare_apply_paths() {
         printf '  created %s (mode 755, as the portal'"'"'s data/)\n' "$REPO_ROOT/data"
     fi
     [[ -w "$REPO_ROOT/data" ]] || die "$REPO_ROOT/data is not writable; nothing was changed."
+    [[ ! -L "$LOCAL_STAGING" ]] || die "$LOCAL_STAGING is a symbolic link; nothing was changed."
+    mkdir -p -m 700 "$LOCAL_STAGING" && chmod 700 "$LOCAL_STAGING" \
+        || die "Could not create the private staging directory $LOCAL_STAGING; nothing was changed."
     mkdir -p "$LOCAL_BACKUP_ROOT" && [[ -w "$LOCAL_BACKUP_ROOT" ]] \
         || die "Could not create $LOCAL_BACKUP_ROOT for the local roster backup; nothing was changed."
     ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
@@ -344,38 +350,47 @@ report_artifact() {
     esac
 }
 
+# A backup is a new file mktemp creates (exclusively, 0600) under a name
+# nobody can predict, never a timestamped name someone could create first.
+# The remote side prints `db=<file>` and `keys=<file>` or `keys=absent`.
 backup_headscale() {
-    local db_backup="$REMOTE_BACKUP_DIR/headscale-db-$STAMP.sqlite"
-    local keys_backup="$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.csv"
-    local result
+    local result db_backup keys_backup
     result="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
         umask 077
         mkdir -p '$REMOTE_BACKUP_DIR'
         chmod 700 '$REMOTE_BACKUP_DIR'
         cd '$HEADSCALE_DIR'
+        db=\$(mktemp --suffix=.sqlite '$REMOTE_BACKUP_DIR/headscale-db-$STAMP.XXXXXXXXXX')
+        keys=''
+        trap 'rm -f -- \"\$db\" \"\$keys\"' EXIT
         docker compose stop headscale >/dev/null
-        trap 'docker compose start headscale >/dev/null 2>&1 || true' EXIT
+        trap 'docker compose start headscale >/dev/null 2>&1 || true; rm -f -- \"\$db\" \"\$keys\"' EXIT
         test -s '$HEADSCALE_DB'
-        cp '$HEADSCALE_DB' '$db_backup'
-        chmod 600 '$db_backup'
+        cat -- '$HEADSCALE_DB' > \"\$db\"
         if test -f students_with_keys.csv; then
-            cp students_with_keys.csv '$keys_backup'
-            chmod 600 '$keys_backup'
-            echo keys=present
-        else
-            echo keys=absent
+            keys=\$(mktemp --suffix=.csv '$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.XXXXXXXXXX')
+            cat -- students_with_keys.csv > \"\$keys\"
         fi
         docker compose start headscale >/dev/null
+        test -s \"\$db\"
         trap - EXIT
-        test -s '$db_backup'
+        echo \"db=\$db\"
+        if test -n \"\$keys\"; then echo \"keys=\$keys\"; else echo keys=absent; fi
         for attempt in \$(seq 1 30); do
             docker compose exec -T headscale headscale users list -o json >/dev/null 2>&1 && exit 0
             sleep 1
         done
         exit 1")" || die "The Headscale backup or restart failed."
+    db_backup="$(sed -n 's/^db=//p' <<< "$result")"
+    keys_backup="$(sed -n 's/^keys=//p' <<< "$result")"
+    [[ "$db_backup" == /* ]] || die "The Headscale backup did not report its file."
     report_artifact present "$HEADSCALE_HOST:$db_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/$HEADSCALE_DB"
-    report_artifact "$(sed -n 's/^keys=//p' <<< "$result")" "$HEADSCALE_HOST:$keys_backup" \
-        "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    if [[ "$keys_backup" == absent ]]; then
+        report_artifact absent "" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    else
+        [[ "$keys_backup" == /* ]] || die "The Headscale backup did not report its key file."
+        report_artifact present "$HEADSCALE_HOST:$keys_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    fi
 }
 
 portal_mysql() {
@@ -412,9 +427,38 @@ file_hash_local() {
     "$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }
 
+# A live roster's state: its SHA-256 when it is a regular file with the mode
+# it must have, else `missing`, `not-a-regular-file` or `mode-<octal>`. A
+# file with the right content and a wider mode is therefore replaced, not
+# reported as done.
+local_roster_state() {
+    "$PYTHON" -c 'import hashlib, os, stat, sys
+try:
+    info = os.lstat(sys.argv[1])
+except FileNotFoundError:
+    raise SystemExit(print("missing"))
+if not stat.S_ISREG(info.st_mode):
+    raise SystemExit(print("not-a-regular-file"))
+mode = stat.S_IMODE(info.st_mode)
+if mode != 0o600:
+    raise SystemExit(print(f"mode-{mode:o}"))
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$LOCAL_MERGED"
+}
+
 file_hash_portal() {
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
-        "test -f '$PORTAL_DIR/data/students_merged.csv' && sha256sum '$PORTAL_DIR/data/students_merged.csv' | cut -d' ' -f1 || printf missing"
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "f='$PORTAL_DIR/data/students_merged.csv'
+        if test -L \"\$f\" || { test -e \"\$f\" && ! test -f \"\$f\"; }; then printf not-a-regular-file
+        elif ! test -e \"\$f\"; then printf missing
+        elif test \"\$(stat -c %a \"\$f\")\" != 640; then printf 'mode-%s' \"\$(stat -c %a \"\$f\")\"
+        else sha256sum \"\$f\" | cut -d' ' -f1; fi"
+}
+
+# Why a roster state is not the desired one, for the dry-run report.
+state_reason() {
+    case "$1" in
+        mode-*) printf ' (mode %s, not %s)' "${1#mode-}" "$2" ;;
+        missing|not-a-regular-file) printf ' (%s)' "${1//-/ }" ;;
+    esac
 }
 
 build_merged_file() {
@@ -430,66 +474,86 @@ build_merged_file() {
         || die "The merged file does not match the inspected roster."
 }
 
+# Every file written here is new: a backup or staging file mktemp creates
+# (exclusively, 0600), renamed over the live file only once complete, and
+# removed if anything fails first. Only the portal's final copy is widened,
+# to 0640 with group APP_GID so its container can read it.
 replace_roster_files() {
     local new_file="$TMP_DIR/students_merged.csv"
-    local local_hash="missing"
-    local remote_hash
-    [[ -f "$LOCAL_MERGED" ]] && local_hash="$(file_hash_local "$LOCAL_MERGED")"
-    remote_hash="$(file_hash_portal)"
+    local local_state remote_state staged backup_dir
+    local_state="$(local_roster_state)"
+    remote_state="$(file_hash_portal)"
 
-    if [[ "$local_hash" != "$DESIRED_HASH" ]]; then
-        local local_backup="$LOCAL_BACKUP_ROOT/$STAMP/students_merged.csv"
+    if [[ "$local_state" != "$DESIRED_HASH" ]]; then
         if [[ -f "$LOCAL_MERGED" ]]; then
-            mkdir -p "$(dirname "$local_backup")"
-            cp "$LOCAL_MERGED" "$local_backup"
-            report_artifact present "$local_backup" "$LOCAL_MERGED"
+            backup_dir="$(mktemp -d "$LOCAL_BACKUP_ROOT/$STAMP.XXXXXXXXXX")" \
+                || die "Could not create the local roster backup directory."
+            cat -- "$LOCAL_MERGED" > "$backup_dir/students_merged.csv" \
+                || die "The local roster backup failed."
+            report_artifact present "$backup_dir/students_merged.csv" "$LOCAL_MERGED"
         else
-            report_artifact absent "$local_backup" "$LOCAL_MERGED"
+            report_artifact absent "" "$LOCAL_MERGED"
         fi
-        # A new file, renamed over the old one, so a roster an older run left
-        # world-readable does not keep its mode.
-        cp "$new_file" "$LOCAL_MERGED.$STAMP.tmp"
-        mv -f "$LOCAL_MERGED.$STAMP.tmp" "$LOCAL_MERGED"
+        staged="$(mktemp "$LOCAL_STAGING/students_merged.XXXXXXXXXX")" \
+            || die "Could not stage the local roster."
+        if ! { cat -- "$new_file" > "$staged" && mv -f -- "$staged" "$LOCAL_MERGED"; }; then
+            rm -f -- "$staged"
+            die "Replacing the local roster failed; the live file is unchanged."
+        fi
     fi
 
-    if [[ "$remote_hash" != "$DESIRED_HASH" ]]; then
-        local remote_backup="$REMOTE_BACKUP_DIR/students_merged-$STAMP.csv"
-        local remote_tmp="$PORTAL_DIR/data/.students_merged-$STAMP.tmp"
-        local remote_state
-        remote_state="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+    if [[ "$remote_state" != "$DESIRED_HASH" ]]; then
+        local remote_live="$PORTAL_DIR/data/students_merged.csv" remote_backup
+        remote_backup="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
             umask 077
             mkdir -p '$REMOTE_BACKUP_DIR'
             chmod 700 '$REMOTE_BACKUP_DIR'
-            if test -f '$PORTAL_DIR/data/students_merged.csv'; then
-                cp '$PORTAL_DIR/data/students_merged.csv' '$remote_backup'
-                chmod 600 '$remote_backup'
-                echo present
+            if test -f '$remote_live'; then
+                backup=\$(mktemp --suffix=.csv '$REMOTE_BACKUP_DIR/students_merged-$STAMP.XXXXXXXXXX')
+                cat -- '$remote_live' > \"\$backup\" || { rm -f -- \"\$backup\"; exit 1; }
+                echo \"\$backup\"
             else
                 echo absent
             fi")" || die "The portal roster backup failed."
-        report_artifact "$remote_state" "$PORTAL_HOST:$remote_backup" "$PORTAL_HOST:$PORTAL_DIR/data/students_merged.csv"
-        scp "${SSH_OPTIONS[@]}" "$new_file" "$PORTAL_HOST:$remote_tmp" >/dev/null
+        if [[ "$remote_backup" == absent ]]; then
+            report_artifact absent "" "$PORTAL_HOST:$remote_live"
+        else
+            [[ "$remote_backup" == /* ]] || die "The portal roster backup did not report its file."
+            report_artifact present "$PORTAL_HOST:$remote_backup" "$PORTAL_HOST:$remote_live"
+        fi
         # The roster carries reusable VPN keys: readable by its owner and by the
         # app container's group (APP_GID), not by other accounts on the host.
         ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
-            chgrp $APP_GID '$remote_tmp'
-            chmod 640 '$remote_tmp'
-            mv '$remote_tmp' '$PORTAL_DIR/data/students_merged.csv'
-            test \"\$(sha256sum '$PORTAL_DIR/data/students_merged.csv' | cut -d' ' -f1)\" = '$DESIRED_HASH'"
+            umask 077
+            test ! -L '$PORTAL_DIR/data/.changeover'
+            mkdir -p '$PORTAL_DIR/data/.changeover'
+            chmod 700 '$PORTAL_DIR/data/.changeover'
+            staged=\$(mktemp '$PORTAL_DIR/data/.changeover/students_merged.XXXXXXXXXX')
+            trap 'rm -f -- \"\$staged\"' EXIT
+            cat > \"\$staged\"
+            test \"\$(sha256sum \"\$staged\" | cut -d' ' -f1)\" = '$DESIRED_HASH'
+            chgrp $APP_GID \"\$staged\"
+            chmod 640 \"\$staged\"
+            mv -f -- \"\$staged\" '$remote_live'
+            trap - EXIT" < "$new_file" \
+            || die "Delivering the portal roster failed; its live file is unchanged."
     fi
 }
 
 backup_portal_database() {
-    DB_BACKUP="$REMOTE_BACKUP_DIR/pre-term-changeover-$STAMP.sql"
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+    DB_BACKUP="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
         umask 077
         cd '$PORTAL_DIR'
         mkdir -p '$REMOTE_BACKUP_DIR'
         chmod 700 '$REMOTE_BACKUP_DIR'
+        dump=\$(mktemp --suffix=.sql '$REMOTE_BACKUP_DIR/pre-term-changeover-$STAMP.XXXXXXXXXX')
+        trap 'rm -f -- \"\$dump\"' EXIT
         docker compose -f '$PORTAL_COMPOSE' exec -T db sh -c \
-          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > '$DB_BACKUP'
-        test -s '$DB_BACKUP'
-        chmod 600 '$DB_BACKUP'" || die "The production database backup failed."
+          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > \"\$dump\"
+        test -s \"\$dump\"
+        trap - EXIT
+        echo \"\$dump\"")" || die "The production database backup failed."
+    [[ "$DB_BACKUP" == /* ]] || die "The production database backup did not report its file."
     report_artifact present "$PORTAL_HOST:$DB_BACKUP" "MySQL"
 }
 
@@ -573,20 +637,21 @@ fi
 [[ "$DESIRED_HASH" != "unavailable" ]] \
     || { printf '\n'; die "The Headscale key file cannot build a complete portal roster."; }
 
-local_hash="missing"
-[[ -f "$LOCAL_MERGED" ]] && local_hash="$(file_hash_local "$LOCAL_MERGED")"
+local_hash="$(local_roster_state)"
 remote_hash="$(file_hash_portal)"
 printf '\n[2/4] Mounted roster file\n'
 if [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" ]]; then
-    printf '  nothing to do: local and production files match %s rows.\n' "$ROSTER_COUNT"
+    printf '  nothing to do: local and production files match %s rows, modes 600 and 640.\n' "$ROSTER_COUNT"
 else
-    [[ "$local_hash" == "$DESIRED_HASH" ]] || printf '  local file to replace: 1\n'
-    [[ "$remote_hash" == "$DESIRED_HASH" ]] || printf '  production file to replace: 1\n'
+    [[ "$local_hash" == "$DESIRED_HASH" ]] \
+        || printf '  local file to replace: 1%s\n' "$(state_reason "$local_hash" 600)"
+    [[ "$remote_hash" == "$DESIRED_HASH" ]] \
+        || printf '  production file to replace: 1%s\n' "$(state_reason "$remote_hash" 640)"
     if ((APPLY == 1)); then
         [[ -n "$STAMP" ]] || STAMP="$(date +%Y%m%d-%H%M%S)"
         build_merged_file
         replace_roster_files
-        [[ "$(file_hash_local "$LOCAL_MERGED")" == "$DESIRED_HASH" ]] \
+        [[ "$(local_roster_state)" == "$DESIRED_HASH" ]] \
             || die "The local roster verification failed."
         [[ "$(file_hash_portal)" == "$DESIRED_HASH" ]] \
             || die "The production roster verification failed."

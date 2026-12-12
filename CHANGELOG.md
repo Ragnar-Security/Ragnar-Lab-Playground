@@ -70,6 +70,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   VPN keys it writes. It now refuses to start there; the runbook requires a
   Linux filesystem for the operator checkout (a Linux host, or WSL with the
   checkout under the Linux home).
+- `scripts/term_changeover.sh` wrote its backups and staging copies to
+  names derived from the time, so a file or link someone created there first
+  received the roster or the keys, and a failed delivery left the incoming
+  roster in a temporary file. Every backup and staging file is now a new
+  owner-only file from `mktemp`, staged in a private `data/.changeover/` and
+  removed on failure. A roster with the right content but a wider mode is
+  replaced instead of reported as done, and the documented rollback writes
+  through a new owner-only file instead of reusing a `.restoring` name.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
