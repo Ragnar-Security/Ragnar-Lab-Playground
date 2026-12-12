@@ -12,6 +12,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Changed
+
+- Publishing a release takes one approval instead of two. The GitHub Release
+  job no longer waits for the `release` environment itself: it runs only
+  after the approved image and attestation jobs succeed, with nothing but
+  the workflow token's `contents: write`.
 ### Fixed
 
 - `docs/INTERNAL_VLAN_ROLLOUT.md` listed `scripts/apply_headscale_policy.sh

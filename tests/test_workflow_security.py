@@ -6,8 +6,9 @@ run in production, and it gates on ci.yml. Its trust therefore rests on:
 - every remote action pinned to a commit, since a moved tag can change what
   runs (and ci.yml runs next to the Docker Hub token);
 - write permissions and the OIDC token only in jobs that run for a pushed,
-  ruleset-protected v* tag and wait for the maintainer-approved `release`
-  environment, so no branch run or manual dispatch can publish;
+  ruleset-protected v* tag and either wait for the maintainer-approved
+  `release` environment or run only after jobs that did, so no branch run or
+  manual dispatch can publish and one approval covers a release;
 - one serialized queue for publishing runs, so two releases cannot race to
   move the `latest` / X.Y aliases;
 - verification commands bound to release.yml and the release tag, because
@@ -25,10 +26,7 @@ WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.yml'))
 RELEASE = REPO / '.github' / 'workflows' / 'release.yml'
 SIGNER = ('--signer-workflow '
           'Ragnar-Security/Ragnar-Lab-Playground/.github/workflows/release.yml')
-WRITE_SCOPES = {'packages', 'id-token', 'attestations', 'contents', 'actions',
-                'deployments', 'pull-requests', 'issues', 'statuses',
-                'artifact-metadata'}
-TAG_PUSH_ONLY = ("github.event_name == 'push'", "github.ref_type == 'tag'")
+TAG_PUSH_ONLY = "github.event_name == 'push' && github.ref_type == 'tag'"
 
 
 def _load(path):
@@ -82,30 +80,88 @@ def test_workflow_defaults_to_no_permissions():
     assert _load(RELEASE)['permissions'] == {}
 
 
-def test_privileged_jobs_run_only_for_tag_pushes_in_release_environment():
+def _tag_push_only(job):
+    """The job's condition is exactly the tag-push condition, so a status
+    function such as always() cannot remove the implicit success() check."""
+    return ' '.join(str(job.get('if', '')).split()) == TAG_PUSH_ONLY
+
+
+def _writes(job_id, job):
+    permissions = job.get('permissions', {})
+    assert isinstance(permissions, dict), (job_id, permissions)
+    return {scope for scope, level in permissions.items() if level == 'write'}
+
+
+def _environment(job):
+    environment = job.get('environment')
+    if isinstance(environment, dict):
+        environment = environment.get('name')
+    return environment
+
+
+def _needs(job):
+    needs = job.get('needs', [])
+    return {needs} if isinstance(needs, str) else set(needs)
+
+
+# Only these scopes may run in a job that inherits the approval instead of
+# waiting for it: they publish nothing that is not already approved.
+INHERITED_SCOPES = {'contents'}
+
+
+def test_privileged_jobs_run_only_for_tag_pushes_after_release_approval():
     jobs = _load(RELEASE)['jobs']
     privileged = []
     for job_id, job in jobs.items():
-        permissions = job.get('permissions', {})
-        writes = {scope for scope, level in permissions.items()
-                  if level == 'write' and scope in WRITE_SCOPES}
+        writes = _writes(job_id, job)
         if not writes:
             continue
         privileged.append(job_id)
-        environment = job.get('environment')
-        if isinstance(environment, dict):
-            environment = environment.get('name')
-        assert environment == 'release', job_id
-        condition = job.get('if', '')
-        for clause in TAG_PUSH_ONLY:
-            assert clause in condition, (job_id, condition)
+        assert _tag_push_only(job), (job_id, job.get('if'))
+        if _environment(job) == 'release':
+            continue
+        # A job outside the environment must need every job that pushes or
+        # signs, so it can only run once that approval was given and they
+        # succeeded, and it may hold no packages, OIDC or attestation write.
+        approved = {other for other, spec in jobs.items()
+                    if _environment(spec) == 'release'}
+        assert approved and approved <= _needs(job), (job_id, _needs(job))
+        assert writes <= INHERITED_SCOPES, (job_id, writes)
     assert {'publish-image', 'attest-bundle', 'release'} <= set(privileged)
+    assert _environment(jobs['publish-image']) == 'release'
+    assert _environment(jobs['attest-bundle']) == 'release'
+
+
+def _upstream(jobs, job_id):
+    """Every job job_id waits for, directly or through another job."""
+    seen = set()
+    todo = list(_needs(jobs[job_id]))
+    while todo:
+        other = todo.pop()
+        if other not in seen:
+            seen.add(other)
+            todo.extend(_needs(jobs[other]))
+    return seen
+
+
+def test_approved_jobs_reach_the_approval_together():
+    """One approval covers every job in the environment only if they all
+    become pending at the same moment: the same upstream jobs, none of them
+    in the environment."""
+    jobs = _load(RELEASE)['jobs']
+    approved = sorted(job_id for job_id, job in jobs.items()
+                      if _environment(job) == 'release')
+    upstreams = {job_id: _upstream(jobs, job_id) for job_id in approved}
+    first = upstreams[approved[0]]
+    for job_id in approved:
+        assert upstreams[job_id] == first, (job_id, upstreams)
+        assert not upstreams[job_id] & set(approved), job_id
 
 
 def test_dry_run_jobs_hold_read_only_permissions():
     jobs = _load(RELEASE)['jobs']
     for job_id, job in jobs.items():
-        if job.get('environment'):
+        if _tag_push_only(job):
             continue
         assert job.get('permissions') == {'contents': 'read'}, job_id
 
