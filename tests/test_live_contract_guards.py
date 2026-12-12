@@ -95,6 +95,15 @@ class FakeProxmox(_Path):
         # the credential's privileges by ACL path for GET access/permissions.
         self.cluster_options = {}
         self.permissions = {}
+        # Start knobs: guests whose start task fails, and a hook told each
+        # started vmid. Guest agent knobs: per-vmid answers to agent/ping (an
+        # HTTP status to raise, or a body to return) and vmids whose agent
+        # never answers; a guest's 'interfaces' list is what
+        # network-get-interfaces returns for it.
+        self.fail_start = lambda guest: False
+        self.on_start = None
+        self.ping_answers = {}
+        self.agent_down = set()
         self._upids = itertools.count(1)
 
     def add_guest(self, vmid, name, node='node1', template=0, status='stopped',
@@ -217,8 +226,22 @@ class FakeProxmox(_Path):
             guest['config'].update(kwargs)
             return None
         if rest == ('status', 'start'):
+            if self.fail_start(guest):
+                return self._task(exitstatus='start failed')
             guest['status'] = 'running'
+            if self.on_start:
+                self.on_start(vmid)
             return self._task()
+        if rest == ('agent', 'ping') and method == 'POST':
+            answer = self.ping_answers.get(vmid)
+            if isinstance(answer, int):
+                raise ResourceException(answer, 'agent ping', 'agent ping failed')
+            if answer is not None:
+                return answer
+            if guest['status'] != 'running' or vmid in self.agent_down:
+                raise ResourceException(500, 'Internal Server Error',
+                                        'QEMU guest agent is not running')
+            return {'result': {}}
         if rest == ('status', 'stop'):
             if vmid in self.fail_stop:
                 raise ResourceException(500, 'Internal Server Error',
@@ -229,6 +252,11 @@ class FakeProxmox(_Path):
             return {'status': guest['status'], 'vmid': vmid,
                     'uptime': guest.get('uptime', 0)}
         if rest == ('agent', 'network-get-interfaces') and method == 'GET':
+            if 'interfaces' in guest:
+                if guest['status'] != 'running' or vmid in self.agent_down:
+                    raise ResourceException(500, 'Internal Server Error',
+                                            'QEMU guest agent is not running')
+                return {'result': guest['interfaces']}
             if not guest['ips']:
                 raise ResourceException(500, 'Internal Server Error',
                                         'QEMU guest agent is not running')

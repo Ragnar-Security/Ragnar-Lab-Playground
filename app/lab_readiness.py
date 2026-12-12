@@ -12,9 +12,21 @@ machine's record in the short encoded form below, so a later start repeats
 it without reading the catalog.
 """
 
+import logging
+import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from types import SimpleNamespace
+from typing import Callable, List, Optional, Tuple
 
+from . import koth_scanner
+from .guest_agent import AgentUnavailable, CallTimedOut, agent_interfaces, agent_ping, bounded
+
+logger = logging.getLogger(__name__)
+
+# The clock every readiness wait and start deadline reads. Tests replace it.
+CLOCK = SimpleNamespace(now=time.monotonic, sleep=time.sleep)
+POLL_SECONDS = 5
+TCP_CONNECT_SECONDS = 3
 DEFAULT_TIMEOUT_SECONDS = 600
 MIN_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 900
@@ -96,3 +108,84 @@ def parse_ready(value) -> Tuple[Optional[ReadyCheck], List[str]]:
     if errors:
         return None, errors
     return ReadyCheck(agent=agent, tcp=tuple(tcp), timeout_seconds=timeout), []
+
+
+@dataclass(frozen=True)
+class ReadyResult:
+    ok: bool
+    reason: str
+
+
+class StartOrderFailed(Exception):
+    """An ordered lab could not start: a machine's start was not confirmed
+    (reason 'start'), its readiness check did not pass in time ('guest
+    agent', 'address', 'tcp <port>', 'deadline'), or the deploy's leases
+    lapsed ('lease'). The text names the machine and the check, never an
+    address."""
+
+    def __init__(self, machine: str, reason: str, seconds: Optional[int] = None):
+        self.machine, self.reason, self.seconds = machine, reason, seconds
+        if reason == 'lease':
+            text = 'the deploy lost its reservations while its machines were starting'
+        elif seconds is not None:
+            text = f'machine {machine} was not ready within {seconds} s ({reason})'
+        else:
+            text = f'machine {machine} failed to start ({reason})'
+        super().__init__(text)
+
+
+def _round(check: ReadyCheck, *, proxmox, node: str, vmid: int, address: Optional[str],
+           lab_mac: Optional[str], deadline: float, now) -> Optional[str]:
+    """One check round: None when every part passes, else the first failure."""
+    try:
+        if check.agent:
+            with bounded(deadline - now()):
+                if not agent_ping(proxmox, node, vmid):
+                    return 'guest agent'
+            if address is not None:
+                with bounded(deadline - now()):
+                    pairs = agent_interfaces(proxmox, node, vmid)
+                if pairs is None:
+                    return 'guest agent'
+                if (lab_mac, address) not in pairs:
+                    return 'address'
+    except CallTimedOut:
+        return 'guest agent'
+    for port in check.tcp:
+        timeout = min(TCP_CONNECT_SECONDS, max(0.0, deadline - now()))
+        if timeout <= 0 or koth_scanner.probe_port(address, port, timeout) != 'open':
+            return f'tcp {port}'
+    return None
+
+
+def wait_ready(check: ReadyCheck, *, machine: str, proxmox, node: str, vmid: int,
+               address: Optional[str], lab_mac: Optional[str], deadline: float,
+               keeper_check: Callable[[], None], sleep=None, now=None) -> ReadyResult:
+    """Poll the check every POLL_SECONDS until it passes or `deadline` (on
+    `now`'s clock) passes. A pass seen after the deadline does not count.
+    `keeper_check` runs before every round and fails the wait with 'lease'.
+    An agent answer that cannot become ready fails at once."""
+    sleep = sleep or CLOCK.sleep
+    now = now or CLOCK.now
+    reason = 'deadline'
+    while True:
+        try:
+            keeper_check()
+        except StartOrderFailed:
+            return ReadyResult(False, 'lease')
+        if deadline - now() <= 0:
+            logger.info("Machine %s (VM %s) was not ready by its deadline (%s)",
+                        machine, vmid, reason)
+            return ReadyResult(False, reason)
+        try:
+            failure = _round(check, proxmox=proxmox, node=node, vmid=vmid, address=address,
+                             lab_mac=lab_mac, deadline=deadline, now=now)
+        except AgentUnavailable:
+            logger.info("Machine %s (VM %s): the guest agent cannot become ready", machine, vmid)
+            return ReadyResult(False, 'guest agent')
+        if failure is None:
+            if now() <= deadline:
+                return ReadyResult(True, '')
+            return ReadyResult(False, reason)
+        reason = failure
+        sleep(max(0.0, min(POLL_SECONDS, deadline - now())))

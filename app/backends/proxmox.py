@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Callable, List, Mapping, Optional, Tuple
 
-from app import lab_network, proxmox_service
+from app import lab_network, lab_readiness, proxmox_service
+from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
@@ -303,6 +304,41 @@ class ProxmoxBackend:
         logger.info(f"VM {vmid} ({spec.vm_name}) created and started on {node}")
         return LaunchedVM(vmid=vmid, vm_type=config['type'], location=node,
                           network_slot=spec.network_slot)
+
+    # Ordered start
+
+    START_TASK_SECONDS = 120
+
+    @_operation
+    def start_new(self, ref: VMRef, *, deadline: float,
+                  heartbeat: Callable[[], None]) -> None:
+        """Start a guest create() left stopped and confirm it runs.
+
+        On a connection of its own, not the one the clone task used. The
+        start task must finish OK within min(120 s, the time left before
+        `deadline`, on lab_readiness.CLOCK), and a fresh status read must
+        say running; anything else raises StartOrderFailed(reason 'start'),
+        or 'deadline' when no time is left to start in. `heartbeat` raises
+        when the deploy's leases lapsed.
+        """
+        from app.routes import vm_creation
+
+        remaining = deadline - lab_readiness.CLOCK.now()
+        if remaining <= 0:
+            raise StartOrderFailed(ref.vm_name, 'deadline')
+        heartbeat()
+        try:
+            upid = vm_creation.start_vm(self._api, ref.location, ref.vmid, ref.vm_type)
+            task = proxmox_service.wait_for_proxmox_task(
+                self._api, ref.location, upid,
+                timeout=max(1, int(min(self.START_TASK_SECONDS, remaining))), poll_interval=1)
+            running = (task['success']
+                       and self._endpoint(ref).status.current.get().get('status') == 'running')
+        except Exception as error:
+            logger.warning("Start of VM %s was not confirmed: %s", ref.vmid, type(error).__name__)
+            running = False
+        if not running:
+            raise StartOrderFailed(ref.vm_name, 'start')
 
     # Identity and destroy
 
