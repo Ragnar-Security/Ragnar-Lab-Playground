@@ -119,6 +119,39 @@ def test_bands_that_differ_from_the_exported_layout_are_refused():
     assert result.returncode == 2 and "differs" in result.stderr
 
 
+# Catches a malformed layout read as a pre-VLAN_BANDS export, so --bands
+# overrides a value the export did carry.
+@pytest.mark.parametrize("value", [None, 5, ["entry:100-199:0:0"]])
+def test_a_malformed_exported_layout_is_refused_even_with_bands(value):
+    slots = dict(_slots([_user("alice", 100, 200)]), config={"vlan_bands": value})
+    with pytest.raises(ValueError, match="config.vlan_bands"):
+        audit(slots, bands=NEW_DEFAULT)
+    with pytest.raises(ValueError, match="config.vlan_bands"):
+        audit(slots)
+
+
+# Catches an incomplete export auditing as "ok": a missing array would
+# silently skip every pair or tag it should hold.
+@pytest.mark.parametrize("key", ["users", "groups", "koth"])
+@pytest.mark.parametrize("value", ["absent", None, {}])
+def test_an_export_without_each_array_is_refused(key, value):
+    slots = dict(EXPORT_1_1_0)
+    if value == "absent":
+        del slots[key]
+    else:
+        slots[key] = value
+    with pytest.raises(ValueError, match=key):
+        audit(slots, bands=NEW_DEFAULT)
+    result = _cli("--bands", NEW_DEFAULT, "-", stdin=json.dumps(slots))
+    assert result.returncode == 2 and key in result.stderr and "ok" not in result.stdout
+
+
+def test_an_export_without_config_is_refused():
+    slots = {k: v for k, v in EXPORT_1_1_0.items() if k != "config"}
+    with pytest.raises(ValueError, match="config"):
+        audit(slots, bands=NEW_DEFAULT)
+
+
 def test_bands_equal_to_the_exported_layout_are_accepted():
     reordered = " ".join(reversed(_slots()["config"]["vlan_bands"].split()))
     assert audit(_slots([_user("alice", 100, 200)]), bands=reordered) == []
@@ -129,4 +162,5 @@ def test_audit_accepts_every_pair_the_allocator_numbers():
     from app.config import VLAN_BANDS
     from app.vlan_allocator import user_pair_for_index, vlan_layout
     users = [_user(f"s{i}", *user_pair_for_index(i)) for i in range(vlan_layout().roster_max)]
-    assert audit({"config": {"vlan_bands": VLAN_BANDS}, "users": users}) == []
+    assert audit({"config": {"vlan_bands": VLAN_BANDS}, "users": users,
+                  "groups": [], "koth": []}) == []
