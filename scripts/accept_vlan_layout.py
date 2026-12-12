@@ -6,8 +6,8 @@ refuses to start when VLAN_BANDS differs from it while any pair is stored:
 the same tags would then sit on other subnets, and the jumpbox and Headscale
 policy would serve the students different networks than their labs use.
 
-    docker exec <PORTAL_APP_CONTAINER> python scripts/accept_vlan_layout.py           # dry run
-    docker exec <PORTAL_APP_CONTAINER> python scripts/accept_vlan_layout.py --apply
+    docker compose run --rm vm-automation python scripts/accept_vlan_layout.py           # dry run
+    docker compose run --rm vm-automation python scripts/accept_vlan_layout.py --apply
 
 The dry run prints the recorded and configured layouts and every student
 network that changes (old -> new subnet). --apply records the configured
@@ -15,7 +15,9 @@ layout, and refuses while any VM record is live or a deployment is being
 admitted (a running lab keeps the old addresses; the check and the write
 hold the admission lock together) or while a stored pair lies outside the
 new entry/internal bands (those students need renumbering first). Run it
-between terms with the portal stopped, then start the portal, re-run
+between terms with the portal stopped, from the image of the release that
+will serve, after that release's schema migrations (it reads vm_records
+through the current model). Then start the portal, re-run
 jumpbox_configure.sh --apply and apply_headscale_policy.sh. A portal process
 still running the old layout refuses every deployment until restarted.
 """
