@@ -156,6 +156,16 @@ def test_ordered_lab_without_addresses_needs_no_setting(monkeypatch):
     (lab(*chain_of_waves(4, timeout=600)), PX, 'stage deadline of 900 s'),
     (lab(m('dc', ready={'banner': 1})), PX, "unknown ready key 'banner'"),
     (lab(m('dc', address=10)), KOTH, 'koth'),
+    (dict(lab(m('dc', address=10)), koth_mode=True), PX, 'koth'),
+    (lab(m('dc', address=10, entry_point=False), m('ct', type='lxc'), dns='dc'), PX, 'LXC'),
+    (lab(m('dc', address=10), m('dc', address=11, entry_point=False), dns='dc'), PX, 'machine name dc is used twice'),
+    (lab(m('a', ready={'agent': True}), m('a', start_after=['a'], entry_point=False)), PX, 'machine name a is used twice'),
+    (lab(m('a', proxmox={'name': 'b'}, ready={'agent': True}), m('b', entry_point=False, start_after=['b'])), PX, 'machine name b is used twice'),
+    (lab(m('dc', ready={'agent': True, 'tcp': False})), PX, 'ready.tcp'),
+    (lab(m('dc', ready={'agent': True, 'tcp': []})), PX, 'ready.tcp'),
+    (lab(m('dc', ready={'agent': True, 'tcp': None})), PX, 'ready.tcp'),
+    (lab(m('dc', ready={'agent': None, 'tcp': [22]}, address=10)), PX, 'ready.agent'),
+    (lab(m('dc', ready={'agent': True, 'timeout_seconds': None})), PX, 'timeout_seconds'),
     (lab(m('a', ready={'agent': True}), m('b', start_after=['a'])), KOTH, 'koth'),
     (lab(m('dc', address=10)), AWS, 'lab networks'),
     (lab(m('dc'), dns='dc'), AWS, 'lab networks'),
@@ -299,7 +309,10 @@ def test_portal_and_jumpbox_share_one_mac_function(fixed_hosts_10_29, monkeypatc
     member = lab_network.LabNicPlan(internal_tag=242, host=None, dns_host=10)
     assert lab_network.internal_mac(fixed, 70123) == ng.fixed_mac(242, 10, 10) == '02:4c:0a:00:f2:0a'
     assert lab_network.internal_mac(member, 70123) == ng.member_mac(70123, 10)
-    assert not lab_network.needs_vmid_mac(fixed) and lab_network.needs_vmid_mac(member)
+    alone = lab_network.LabNicPlan(internal_tag=242, host=10, dns_host=None)
+    assert not lab_network.needs_vmid_mac(alone) and lab_network.needs_vmid_mac(member)
+    # With lab DNS, an entry NIC's MAC is built from the VMID.
+    assert ng.EMPTY_ENTRY_DNS and lab_network.needs_vmid_mac(fixed)
     monkeypatch.setattr(ng, 'fixed_mac', lambda tag, host, dns_host=0: f'netgen:{tag}:{host}:{dns_host}')
     assert lab_network.internal_mac(fixed, 70123) == 'netgen:242:10:10'
 

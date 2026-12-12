@@ -85,7 +85,8 @@ def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) ->
 
     `backend` is the group's resolved backend, or None when the backend check
     has already reported the group; `koth` is True wherever the group runs as
-    a KOTH game. Activation is a deploy-time fact and is not checked here.
+    a KOTH game, and a group declaring koth_mode counts as one everywhere.
+    Activation is a deploy-time fact and is not checked here.
     """
     prefix = f"deployment_group {group.get('display_name', '<unnamed>')!r}: "
     templates = [t for t in group.get('templates') or [] if isinstance(t, Mapping)]
@@ -106,17 +107,26 @@ def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) ->
     if not _uses_any_key(group, blocks):
         return [prefix + error for error in errors]
 
-    if koth:
+    if koth or group.get('koth_mode'):
         return [prefix + 'address, dns, start_after and ready cannot be used in a koth game']
     if backend is not None and backend != 'proxmox':
         return [prefix + f'lab networks (address, dns, start_after, ready) need the proxmox '
                 f'backend, not {backend}']
 
     names = [str(block.get('name', '<unnamed>')) for _t, block in blocks]
+    # dns, start_after and the waves name machines, so every name must be one machine.
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        errors.extend(f'machine name {name} is used twice; the machines of a lab with '
+                      'address, dns, start_after or ready need distinct names' for name in twice)
+        return [prefix + error for error in errors]
     dns = group.get('dns')
     addresses = {}
     for (_template, block), name in zip(blocks, names):
         used = [key for key in MACHINE_KEYS if key in block]
+        if dns is not None:
+            # The group's dns gives every machine of the lab a lab MAC.
+            used.append('the group dns')
         if block.get('type', 'lxc') == 'lxc' and used:
             errors.append(f"machine {name}: {', '.join(used)} is not supported on LXC machines")
         has_internal_nic = not block.get('entry_point') or block.get('internal_nic', True)

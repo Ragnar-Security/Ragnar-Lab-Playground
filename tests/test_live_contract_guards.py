@@ -91,8 +91,10 @@ class FakeProxmox(_Path):
         # (reads, listed_as): a new clone is listed under `listed_as` for its
         # first `reads` cluster/resources reads, as pvestatd lags a clone.
         self.clone_name_lag = None
-        # What GET cluster/options answers (the datacenter settings).
+        # What GET cluster/options answers (the datacenter settings), and
+        # the credential's privileges by ACL path for GET access/permissions.
         self.cluster_options = {}
+        self.permissions = {}
         self._upids = itertools.count(1)
 
     def add_guest(self, vmid, name, node='node1', template=0, status='stopped',
@@ -149,6 +151,9 @@ class FakeProxmox(_Path):
             return rows
         if parts == ('cluster', 'options') and method == 'GET':
             return dict(self.cluster_options)
+        if parts == ('access', 'permissions') and method == 'GET':
+            path = kwargs.get('path', '/')
+            return {path: dict(self.permissions.get(path, {}))}
         if method == 'GET':
             answer = self._node_read(parts)
             if answer is not None:
@@ -186,6 +191,19 @@ class FakeProxmox(_Path):
             return self._task()
         if guest is None or guest['node'] != node:
             raise _missing(node, vmid)
+        if rest == ('pending',) and method == 'GET':
+            # Each key with its current value and, when an edit waits, the
+            # pending one (a guest's 'pending' dict).
+            pending = guest.get('pending', {})
+            rows = []
+            for key in sorted(set(guest['config']) | set(pending)):
+                row = {'key': key}
+                if key in guest['config']:
+                    row['value'] = guest['config'][key]
+                if key in pending:
+                    row['pending'] = pending[key]
+                rows.append(row)
+            return rows
         if rest == ('config',):
             if method == 'GET':
                 if vmid in self.corrupt_config:
