@@ -478,6 +478,12 @@ and KOTH internal VLANs that `apply_headscale_policy.sh --apply` verified on the
 jumpbox and in the Headscale policy. The new code reads it on every VLAN
 allocation and every Proxmox group or KOTH deployment; the old code ignores it.
 
+`migrate_add_vm_lab_network.py` adds `lab_address` (indexed), `start_wave`
+and `ready_check` to `vm_records`, all nullable, and the
+`lab_network_activation` table. The new code reads them for every deploy and
+records them for labs that use fixed addresses, lab DNS or an ordered start;
+the old code ignores them, and its inserts leave them empty.
+
 `migrate_koth_flag_submission_index.py` repairs `koth_flag_submissions` where
 `db.create_all()` built its one-accept-per-team index as a plain
 `UNIQUE(flag_id, team_id)`; on such a table a team's second wrong flag guess
@@ -522,7 +528,8 @@ bash ignores `set -e` inside one that is followed by `&&` or `||`.)
                    migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
                    migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
                    migrate_add_vm_backend.py migrate_add_protected_vlans.py \
-                   migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
+                   migrate_koth_flag_submission_index.py migrate_add_staff_managed.py \
+                   migrate_add_vm_lab_network.py; do
     docker compose run --rm -T vm-automation python scripts/$migration
   done
   echo "migrations: ok"

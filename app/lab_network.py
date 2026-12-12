@@ -206,6 +206,17 @@ class LabNicPlan:
     internal_tag: int
     host: Optional[int]
     dns_host: Optional[int]
+    # Whether the clone gets an entry NIC: an entry point deployed with an
+    # entry VLAN. Its MAC matters only in a lab with lab DNS.
+    entry_nic: bool = False
+
+
+def uses_lab_network(group: Mapping) -> bool:
+    """True when the lab uses `address` or `dns`, which need an activated site."""
+    if group.get('dns') is not None:
+        return True
+    return any(lab_order.machine_block(t).get('address') is not None
+               for t in group.get('templates') or [] if isinstance(t, Mapping))
 
 
 def _address_of(template: Mapping) -> Optional[int]:
@@ -222,14 +233,17 @@ def dns_host_of(templates: Sequence[Mapping], dns: Optional[str]) -> Optional[in
     return None
 
 
-def nic_plan(template: Mapping, *, lab_dns_host: Optional[int],
-             internal_vlan: int) -> Optional[LabNicPlan]:
+def nic_plan(template: Mapping, *, lab_dns_host: Optional[int], internal_vlan: int,
+             entry_vlan: Optional[int] = None) -> Optional[LabNicPlan]:
     """The lab MACs one machine needs, or None when its lab uses neither
-    address nor dns and its NICs stay exactly as they are."""
+    address nor dns and its NICs stay exactly as they are. `entry_vlan` is
+    the deployment's entry VLAN; only an entry point gets an entry NIC on it."""
     host = _address_of(template)
     if host is None and lab_dns_host is None:
         return None
-    return LabNicPlan(internal_tag=internal_vlan, host=host, dns_host=lab_dns_host)
+    entry_nic = bool(lab_order.machine_block(template).get('entry_point')) and entry_vlan is not None
+    return LabNicPlan(internal_tag=internal_vlan, host=host, dns_host=lab_dns_host,
+                      entry_nic=entry_nic)
 
 
 def internal_mac(plan: LabNicPlan, vmid: int) -> str:
@@ -238,17 +252,36 @@ def internal_mac(plan: LabNicPlan, vmid: int) -> str:
     return _netgen().member_mac(vmid, plan.dns_host)
 
 
+def uses_entry_mac(plan: LabNicPlan) -> bool:
+    """True when the plan puts a lab MAC on an entry NIC."""
+    return plan.entry_nic and plan.dns_host is not None and _netgen().EMPTY_ENTRY_DNS
+
+
 def entry_nic_mac(plan: LabNicPlan, vmid: int) -> Optional[str]:
     """The entry NIC's MAC in a lab with lab DNS, which the jumpbox answers
-    with no DNS server; None while that is off or without lab DNS."""
-    if plan.dns_host is None or not _netgen().EMPTY_ENTRY_DNS:
-        return None
-    return _netgen().entry_mac(vmid)
+    with no DNS server; None without an entry NIC, without lab DNS, or while
+    that answer is off."""
+    return _netgen().entry_mac(vmid) if uses_entry_mac(plan) else None
+
+
+def vmid_fits(vmid: int) -> bool:
+    """True when a VMID fits the 24 bits a VMID-derived lab MAC holds."""
+    return vmid < _netgen().MAX_VMID
 
 
 def needs_vmid_mac(plan: LabNicPlan) -> bool:
     """True when a MAC of this plan is built from the clone's VMID."""
-    return plan.host is None or (plan.dns_host is not None and _netgen().EMPTY_ENTRY_DNS)
+    return plan.host is None or uses_entry_mac(plan)
+
+
+def internal_vlan_error(internal_vlan: Optional[int]) -> Optional[str]:
+    """Why the jumpbox serves no fixed address or lab DNS on this VLAN, or None."""
+    netgen = _netgen()
+    bands = netgen.parse_bands(_config().VLAN_BANDS or netgen.DEFAULT_BANDS)
+    if internal_vlan in netgen.band_tags(bands, netgen.INTERNAL_BANDS):
+        return None
+    return (f'internal VLAN {internal_vlan} is not in the internal or group-internal band, '
+            'where the jumpbox serves fixed addresses and lab DNS')
 
 
 def lab_address(internal_vlan: int, host: int) -> str:

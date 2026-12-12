@@ -29,10 +29,12 @@ from ..proxmox_service import (
 )
 from .. import network_protection, vm_provisioning
 from ..auth import login_required, get_authenticated_user
+from .. import lab_network, lab_order
 from ..lab_network import lab_catalog_errors
+from ..lab_readiness import parse_ready
 from ..backends import enabled_backends, get_backend
 from ..backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef, VMSpec,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, LabNic, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
     backend_block, resolve_group_backend, validate_group_backends,
@@ -200,9 +202,43 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
     )
 
 
+def _lab_nic_macs(config, lab_nic, entry_vlan_tag):
+    """Which of the clone's NICs gets a lab MAC, before anything is created.
+
+    The NICs are the ones the strings below already write: with an entry VLAN,
+    net0 is the entry NIC and net1 (only with internal_nic) the internal one;
+    without one, net0 is the internal NIC. Returns a function of the final
+    VMID giving {'net0'|'net1': MAC}. Raises when the plan needs an internal
+    NIC this clone does not get, or would overwrite a static_mac on net0.
+    """
+    if lab_nic is None:
+        return None
+    plan = lab_nic.plan
+    if entry_vlan_tag:
+        internal_key = 'net1' if config.get('internal_nic', True) else None
+    else:
+        internal_key = 'net0'
+    if internal_key is None:
+        raise ValueError('a lab with address or dns needs the internal network NIC, '
+                         'and this entry point has none (internal_nic: false)')
+    entry_mac_used = bool(entry_vlan_tag) and lab_network.uses_entry_mac(plan)
+    if config.get('static_mac') and (internal_key == 'net0' or entry_mac_used):
+        raise ValueError('static_mac cannot be combined with the lab MAC this machine gets on net0')
+
+    def macs(vmid):
+        result = {internal_key: lab_network.internal_mac(plan, vmid)}
+        if entry_mac_used:
+            result['net0'] = lab_network.entry_nic_mac(plan, vmid)
+        return result
+    return macs
+
+
 def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid,
-                   config, expiration_time, internal_vlan_tag=None, entry_vlan_tag=None):
-    """Create QEMU VM by cloning from template"""
+                   config, expiration_time, internal_vlan_tag=None, entry_vlan_tag=None,
+                   lab_nic=None):
+    """Create QEMU VM by cloning from template. `lab_nic` (a LabNic) appends
+    lab MACs to the NIC strings; it never adds, removes or reorders a NIC."""
+    lab_macs = _lab_nic_macs(config, lab_nic, entry_vlan_tag)
 
     # Use source node for local storage
     if source_node != target_node:
@@ -240,11 +276,13 @@ def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid
     bridge = importlib.import_module('app.config').LAB_BRIDGE
     static_mac = config.get('static_mac')
     mac_suffix = f',macaddr={static_mac}' if static_mac else ''
+    lab_suffix = {key: f',macaddr={mac}' for key, mac in (lab_macs(vmid) if lab_macs else {}).items()}
+    mac_suffix = lab_suffix.get('net0', mac_suffix)
     if entry_vlan_tag:
         net0 = f'virtio,bridge={bridge},tag={entry_vlan_tag}{mac_suffix}'
         proxmox.nodes(target_node).qemu(vmid).config.put(net0=net0)
         if config.get('internal_nic', True):
-            net1 = f'virtio,bridge={bridge},tag={internal_vlan_tag}'
+            net1 = f'virtio,bridge={bridge},tag={internal_vlan_tag}{lab_suffix.get("net1", "")}'
             proxmox.nodes(target_node).qemu(vmid).config.put(net1=net1)
             logger.info(f"Configured entry VLAN {entry_vlan_tag} + internal "
                         f"VLAN {internal_vlan_tag} for VM {vmid}")
@@ -857,7 +895,8 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
                           load_balancing_config, user_entry_vlan, user_internal_vlan,
                           expiration_time, node_semaphores, owner_group_id=None,
                           koth_game_id=None, flask_app=None,
-                          vmid_reservation_id=None, backend_name=BACKEND_PROXMOX):
+                          vmid_reservation_id=None, backend_name=BACKEND_PROXMOX,
+                          lab_plan=None, defer_start=False):
     """Create one VM on `backend_name` while holding its admission reservation.
 
     The caller owns a successful task's reservation and releases it only
@@ -879,6 +918,9 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
         '_vmid_reservation_id': vmid_reservation_id,
         'deployment_id': vmid_reservation_id,
     }
+    if lab_plan is not None and lab_plan.host is not None:
+        # On failure results too: a guest cleanup cannot delete keeps it.
+        identity['lab_address'] = lab_network.lab_address(lab_plan.internal_tag, lab_plan.host)
     try:
         block = backend_block(template_config, backend_name)
         if backend_name == BACKEND_PROXMOX:
@@ -912,6 +954,8 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
             expires_at=expiration_time,
             deployment_id=vmid_reservation_id,
             owner=student_name,
+            lab_nic=LabNic(lab_plan) if lab_plan is not None else None,
+            defer_start=defer_start,
         )
 
         def heartbeat():
@@ -942,7 +986,7 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
                 load_balancing_config=load_balancing_config,
                 heartbeat=heartbeat, create_options=create_options)
 
-        return {
+        result = {
             'success': True,
             'vm_index': vm_index,
             'vmid': launched.vmid,
@@ -958,6 +1002,10 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
             'network_slot': launched.network_slot,
             **identity,
         }
+        if lab_plan is not None:
+            # The internal NIC's MAC, from the VMID the clone ended up with.
+            result['lab_mac'] = lab_network.internal_mac(lab_plan, launched.vmid)
+        return result
     except Exception as e:
         logger.error(f"Error creating VM {config.get('name', vm_index)}: {e}")
         result = {
@@ -1108,6 +1156,8 @@ def _persist_failed_deploy_leftovers(
             'provider_id': vm_info.get('provider_id'),
             'deployment_id': vm_info.get('deployment_id'),
             'network_slot': vm_info.get('network_slot'),
+            # The fixed address the guest may still hold blocks it for others.
+            **({'lab_address': vm_info['lab_address']} if vm_info.get('lab_address') else {}),
         }
         for vm_info in survivors
     ]
@@ -1256,11 +1306,67 @@ class DeployFailed(Exception):
     """
 
 
+class LabAddressInUse(DeployFailed):
+    """A fixed lab address of this deploy is held on its network; nothing
+    was reserved or created."""
+
+
+LAB_ADDRESS_TAKEN = 'Another lab on this network already uses {address}; destroy it first'
+LAB_ADDRESS_CLEANUP = ('A machine from an earlier failed deploy is still being cleaned up; '
+                       'try again in a few minutes')
+
+
+def _lab_address_refusal(addresses):
+    """Why one of `addresses` cannot be used now, or None. A live record holds
+    an address (a failed deploy's cleanup row too), and so does a survivor
+    entry not yet imported. The address string encodes its VLAN."""
+    if not addresses:
+        return None
+    held = (VMRecord.query.filter(VMRecord.destroyed.is_(False),
+                                  VMRecord.lab_address.in_(sorted(addresses)))
+            .order_by(VMRecord.vmid).all())
+    for record in held:
+        if not record.template_name.startswith(FAILED_DEPLOY_MARKER + '/'):
+            return LAB_ADDRESS_TAKEN.format(address=record.lab_address)
+    if held or any(entry.get('lab_address') in addresses for entry in pending_survivors()):
+        return LAB_ADDRESS_CLEANUP
+    return None
+
+
+def _lab_bundle_plans(templates, *, lab_dns, internal_vlan, entry_vlan):
+    """The NIC plan of each machine (None for a lab without address or dns)."""
+    lab = {'templates': templates, 'dns': lab_dns}
+    if not lab_network.uses_lab_network(lab):
+        return [None] * len(templates)
+    dns_host = lab_network.dns_host_of(templates, lab_dns)
+    return [lab_network.nic_plan(template, lab_dns_host=dns_host, internal_vlan=internal_vlan,
+                                 entry_vlan=entry_vlan)
+            for template in templates]
+
+
+def _lab_record_facts(templates):
+    """(start_wave, ready_check) per machine, from the catalog at deploy time."""
+    waves = lab_order.plan_start_order(templates)
+    if waves is None:
+        return [(None, None)] * len(templates)
+    named = set(lab_order.named_machines(templates))
+    facts = []
+    for template in templates:
+        block = lab_order.machine_block(template)
+        name = str(block.get('name'))
+        ready = None
+        if name in named:
+            check, _errors = parse_ready(block['ready'])
+            ready = check.encode()
+        facts.append((waves[name], ready))
+    return facts
+
+
 def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
                   entry_vlan, internal_vlan, uptime_minutes, user_id,
                   load_balancing_config=None, owner_group_id=None,
                   koth_game_id=None, backend_name=BACKEND_PROXMOX,
-                  staff_managed=False):
+                  staff_managed=False, lab_dns=None):
     """Parallel-create a bundle of templates and persist VMRecord rows.
 
     This is the same orchestration the /create handler uses (admission,
@@ -1289,12 +1395,38 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
         backend_name: the backend every machine of the bundle runs on.
         staff_managed: written onto every VMRecord, failed-deploy leftovers
             included; True for a staff deploy of an admin_only group.
+        lab_dns: the group's `dns` key, the machine every machine of the
+            lab uses as its DNS server (app/lab_network.py).
 
     Returns: list[VMRecord] in the same order the templates were submitted
     (insertion order preserved by collecting via a dict, not as_completed).
 
-    Raises: DeployFailed on any template clone failure (already cleaned up).
+    Raises: DeployFailed on any template clone failure (already cleaned up),
+    or before anything is reserved when the lab's keys are refused here
+    (LabAddressInUse when one of its fixed addresses is held).
     """
+    # Every caller, KOTH included, gets the catalog rules with its real context.
+    lab = {'display_name': deployment_group_name, 'templates': templates}
+    if lab_dns is not None:
+        lab['dns'] = lab_dns
+    lab_errors = lab_catalog_errors(lab, backend=backend_name, koth=koth_game_id is not None)
+    if lab_errors:
+        raise DeployFailed('; '.join(lab_errors))
+    lab_plans = [None] * len(templates)
+    lab_addresses = set()
+    if lab_network.uses_lab_network(lab):
+        refusal = (lab_network.activation_error()
+                   or lab_network.internal_vlan_error(internal_vlan))
+        if refusal:
+            raise DeployFailed(refusal)
+        lab_plans = _lab_bundle_plans(templates, lab_dns=lab_dns,
+                                      internal_vlan=internal_vlan, entry_vlan=entry_vlan)
+        lab_addresses = {lab_network.lab_address(internal_vlan, plan.host)
+                         for plan in lab_plans if plan is not None and plan.host is not None}
+        refusal = _lab_address_refusal(lab_addresses)
+        if refusal:
+            raise LabAddressInUse(refusal)
+    lab_facts = _lab_record_facts(templates)
     get_backend(backend_name)  # refuse a disabled backend before reserving
     # Whenever Proxmox is enabled the allocator must see its inventory, even
     # for a cloud bundle: VMIDs are one namespace, and a manually created
@@ -1315,6 +1447,12 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
             (idx + 1, template, base_vmid + idx)
             for idx, template in enumerate(templates)
         ]
+        too_large = [vmid for (_idx, _template, vmid), plan in zip(vm_assignments, lab_plans)
+                     if plan is not None and lab_network.needs_vmid_mac(plan)
+                     and not lab_network.vmid_fits(vmid)]
+        if too_large:
+            raise DeployFailed(f'VMID {too_large[0]} does not fit a lab MAC (24 bits); '
+                               'nothing was created')
         logger.info(
             f"deploy_bundle: {deployment_group_name} ({len(templates)} VMs) "
             f"on {backend_name}, "
@@ -1339,6 +1477,10 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
             vmid_safe_to_release = False
             futures = {}
             for idx, template, vmid in vm_assignments:
+                # Only a lab using the keys passes them, so every other
+                # deploy calls the task exactly as before.
+                lab_options = ({'lab_plan': lab_plans[idx - 1]}
+                               if lab_plans[idx - 1] is not None else {})
                 try:
                     future = executor.submit(
                         create_single_vm_task,
@@ -1348,6 +1490,7 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
                         initial_expiration, node_semaphores,
                         owner_group_id, koth_game_id, flask_app,
                         vmid_reservation_id, backend_name,
+                        **lab_options,
                     )
                 except Exception as submit_error:
                     logger.exception(
@@ -1371,6 +1514,12 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
                 _collect_vm_results(
                     futures, created_vms, failed_vms,
                     vmid_reservation_id)
+
+        for result in created_vms + failed_vms:
+            start_wave, ready_check = lab_facts[result['vm_index'] - 1]
+            if start_wave is not None:
+                result['start_wave'] = start_wave
+                result['ready_check'] = ready_check
 
         if failed_vms:
             _destroyed, survivors = _finalize_failed_deployment(
@@ -1496,6 +1645,9 @@ def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_
         deployment_id=vm_info.get('deployment_id'),
         network_slot=vm_info.get('network_slot'),
         staff_managed=bool(staff_managed),
+        lab_address=vm_info.get('lab_address'),
+        start_wave=vm_info.get('start_wave'),
+        ready_check=vm_info.get('ready_check'),
     )
     db.session.add(vm_record)
     return vm_record
@@ -1558,6 +1710,12 @@ def create_vm():
         lab_errors = lab_catalog_errors(deployment_group, backend=backend_name, koth=False)
         if lab_errors:
             return jsonify({'success': False, 'error': '; '.join(lab_errors)})
+        # Before the lock and the pre-flight's cleanup of an earlier partial
+        # deploy: on a site the jumpbox does not serve, nothing is touched.
+        if lab_network.uses_lab_network(deployment_group):
+            refusal = lab_network.activation_error()
+            if refusal:
+                return jsonify({'success': False, 'error': refusal}), 409
 
         if backend_name == BACKEND_PROXMOX:
             valid, error = validate_user_vlans(user)
@@ -1760,19 +1918,23 @@ def create_vm():
                                   f"intervention required.")
                     }), 409
 
-            vm_records = deploy_bundle(
-                deployment_group_name=deployment_group_name,
-                templates=templates,
-                owning_identifier=owning_identifier,
-                entry_vlan=entry_vlan,
-                internal_vlan=internal_vlan,
-                uptime_minutes=uptime_minutes,
-                user_id=user_id,
-                load_balancing_config=load_balancing_config,
-                owner_group_id=owner_group_id,
-                backend_name=backend_name,
-                staff_managed=staff_managed,
-            )
+            try:
+                vm_records = deploy_bundle(
+                    deployment_group_name=deployment_group_name,
+                    templates=templates,
+                    owning_identifier=owning_identifier,
+                    entry_vlan=entry_vlan,
+                    internal_vlan=internal_vlan,
+                    uptime_minutes=uptime_minutes,
+                    user_id=user_id,
+                    load_balancing_config=load_balancing_config,
+                    owner_group_id=owner_group_id,
+                    backend_name=backend_name,
+                    staff_managed=staff_managed,
+                    lab_dns=deployment_group.get('dns'),
+                )
+            except LabAddressInUse as held:
+                return jsonify({'success': False, 'error': str(held)}), 409
             result_vms = [{
                 'vm_id': record.vmid,
                 'vm_name': record.vm_name,

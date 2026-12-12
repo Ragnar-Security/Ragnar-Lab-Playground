@@ -98,6 +98,17 @@ def verify_schema():
                 print("   Run migration: docker compose run --rm vm-automation "
                       "python scripts/migrate_add_staff_managed.py")
 
+            missing = [name for name in ('lab_address', 'start_wave', 'ready_check')
+                       if name not in columns]
+            if 'lab_network_activation' not in inspector.get_table_names():
+                missing.append('the lab_network_activation table')
+            if missing:
+                print(f"⚠️  WARNING: lab network schema missing {', '.join(missing)}")
+                print("   Run migration: docker compose run --rm vm-automation "
+                      "python scripts/migrate_add_vm_lab_network.py")
+            else:
+                print("✓ Schema verified: lab network columns and activation table exist")
+
             # Migration: vm_name used to be UNIQUE, which blocked re-launching a lab
             # after a previous run left a (soft-deleted or otherwise stale) row behind.
             # Drop the unique constraint if present and replace with a plain index.

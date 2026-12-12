@@ -116,6 +116,11 @@ To run it nightly, install the units in `scripts/systemd/` and set
    docker compose run --rm -T vm-automation python scripts/<migration>.py
    ```
 
+   For example, the release that adds multi-machine labs lists
+   `migrate_add_vm_lab_network.py`: the new code reads the columns it adds
+   on every deploy, and `scripts/init_db.py` names it at startup while they
+   are missing.
+
 6. `docker compose up -d`, then check `/auth/health` reports the new version.
 
 To roll back, set `LAB_PLAYGROUND_VERSION` to the previous version and run

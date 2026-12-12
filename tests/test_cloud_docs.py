@@ -441,7 +441,7 @@ def _migration_loops(text):
 # lacks, or carrying on past a failed migration (for instance a `set -e`
 # subshell followed by `&&`, where bash ignores the `set -e`).
 @pytest.mark.parametrize("failing, ran", [
-    (None, 10),
+    (None, 11),
     ("scripts/migrate_add_session_version.py", 2),
 ])
 def test_production_migration_loop_runs_from_the_new_image_and_stops_on_failure(
@@ -450,7 +450,8 @@ def test_production_migration_loop_runs_from_the_new_image_and_stops_on_failure(
     loops = _migration_loops(text)
     assert len(loops) == 1
     for name in ("migrate_add_vm_backend.py", "migrate_add_protected_vlans.py",
-                 "migrate_koth_flag_submission_index.py", "migrate_add_staff_managed.py"):
+                 "migrate_koth_flag_submission_index.py", "migrate_add_staff_managed.py",
+                 "migrate_add_vm_lab_network.py"):
         assert name in loops[0].split(), name
     assert "`migrate_add_vm_backend.py`" in text
     assert "CLOUD_BACKENDS.md" in text
