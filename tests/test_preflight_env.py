@@ -444,3 +444,15 @@ def test_tailnet_range_is_reserved_only_under_headscale(tmp_path):
     result = _run(str(_write_env(tmp_path / 'ext.env', _external_aws(
         AWS_LAB_CIDR='100.64.0.0/16'))))
     assert result.returncode == 0, result.stderr
+
+
+# Catches a malformed fixed-host range reaching a portal that refuses to start on it.
+@pytest.mark.parametrize('value, passes', [('', True), ('10-29', True), ('10-254', False), ('x', False)])
+def test_lab_fixed_hosts_checked_like_startup(tmp_path, value, passes):
+    result = _run(str(_write_env(tmp_path / '.env', {**GOOD, 'LAB_FIXED_HOSTS': value})))
+    if passes:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1
+        assert len(result.stderr.splitlines()) == 1
+        assert result.stderr.startswith('LAB_FIXED_HOSTS:')

@@ -216,7 +216,18 @@ instead of a diff, and lists every lease it would retire. `--apply` then:
 **Activation.** The portal refuses fixed addresses and lab DNS until it has
 recorded that fingerprint: it renders the same file from its own `VLAN_BANDS`
 and `LAB_FIXED_HOSTS` and accepts only a matching one. Apply the jumpbox
-first, then set the portal's `.env`, then activate. Changing `VLAN_BANDS` or
+first, then set the portal's `.env`, then activate in a one-off container:
+
+```bash
+docker compose -f <PORTAL_COMPOSE> run --rm vm-automation \
+    python scripts/accept_lab_network.py <sha256>            # dry run
+docker compose -f <PORTAL_COMPOSE> run --rm vm-automation \
+    python scripts/accept_lab_network.py <sha256> --apply
+```
+
+It also reads the cluster, and refuses while the datacenter `mac_prefix`
+overlaps a lab family or a guest or template NIC already uses a lab MAC that
+no live portal record owns. Changing `VLAN_BANDS` or
 `LAB_FIXED_HOSTS` on either side requires both steps again. Never change the
 jumpbox side alone: lab machines would then get pool addresses, and a lab
 with a fixed address but no readiness check would come up on the wrong one.
@@ -229,7 +240,7 @@ retires such leases. In order:
 2. give its machines `address: <host>` in the catalog and remove `static_mac`;
 3. remove the reservation from `JUMPBOX_DHCP_RESERVATIONS`;
 4. set `LAB_FIXED_HOSTS` and run `jumpbox_configure.sh --apply`;
-5. activate in the portal.
+5. activate in the portal (`scripts/accept_lab_network.py`).
 
 ## 1. Create the VM
 

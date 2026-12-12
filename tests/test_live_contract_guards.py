@@ -91,6 +91,8 @@ class FakeProxmox(_Path):
         # (reads, listed_as): a new clone is listed under `listed_as` for its
         # first `reads` cluster/resources reads, as pvestatd lags a clone.
         self.clone_name_lag = None
+        # What GET cluster/options answers (the datacenter settings).
+        self.cluster_options = {}
         self._upids = itertools.count(1)
 
     def add_guest(self, vmid, name, node='node1', template=0, status='stopped',
@@ -145,6 +147,8 @@ class FakeProxmox(_Path):
                     row['name'] = g['listed_as']
                 rows.append(row)
             return rows
+        if parts == ('cluster', 'options') and method == 'GET':
+            return dict(self.cluster_options)
         if method == 'GET':
             answer = self._node_read(parts)
             if answer is not None:
