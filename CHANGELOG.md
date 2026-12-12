@@ -54,6 +54,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   did the same. Every roster, key and backup file they write is now created
   0600; the portal's copy stays 0640 with group 1000, which its container
   needs to read it.
+- A failed whitelist seed at portal start printed the database driver's
+  error, whose bound parameters include the students' pre-auth keys, to the
+  container log. The seed now reports only the error class, without chaining
+  the driver exception, and the production and development database engines
+  hide bound parameters in every error.
 
 ## [2.0.0-rc.2] - 2026-12-12
 

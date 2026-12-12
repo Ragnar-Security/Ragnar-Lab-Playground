@@ -18,6 +18,7 @@ from app.models import User, StudentWhitelist, VMRecord
 from app.vlan_allocator import VlanPoolExhausted, user_pair_for_index, vlan_layout
 from app.template_manager import TemplateConfigError
 from sqlalchemy import inspect
+from sqlalchemy.exc import SQLAlchemyError
 
 
 class AdminConfigurationError(RuntimeError):
@@ -306,7 +307,18 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
         key_info = f", headscale key: {'yes' if headscale_key else 'no'}"
         print(f"  Added {login_id} (entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan}{key_info})")
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except SQLAlchemyError as error:
+        db.session.rollback()
+        # The driver's message lists the bound parameters, the students'
+        # pre-auth keys among them: report the error class only, and do not
+        # chain the original exception into the traceback.
+        orig = type(getattr(error, 'orig', None) or error).__name__
+        raise RuntimeError(
+            f"Importing {len(new_rows)} students from {csv_path} failed with "
+            f"{type(error).__name__} ({orig}); the whitelist was left empty. "
+            "Parameters are not shown because they hold pre-auth keys.") from None
     print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path}")
     if pairs:
         print(f"  VLAN range: entry {pairs[0][0]}-{pairs[-1][0]}, internal {pairs[0][1]}-{pairs[-1][1]}")
