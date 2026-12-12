@@ -133,8 +133,10 @@ All of these must hold before continuing:
   machine `ssh -o BatchMode=yes <JUMPBOX_SSH> tailscale status --json` prints
   JSON with `"BackendState": "Running"`. `term_changeover.sh --apply` runs
   the policy preflight (`apply_headscale_policy.sh --preflight`) before its
-  first stage and refuses without this; `scripts/apply_headscale_policy.sh
-  --preflight` on its own must end with `preflight passed`.
+  first stage and refuses without this. Do not run that preflight yet: it
+  renders the policy from the portal's export, and the pre-upgrade portal
+  exports no `config.vlan_bands`, so it cannot pass until section 2 has
+  upgraded the portal. Section 2 ends with it.
 - **A free pair for the smoke test.** Section 6 imports one test login, and
   `scripts/import_students.py` gives it the pair after the current highest
   roster pair. So the new roster must leave one pair free. From the repository
@@ -295,6 +297,13 @@ pair lies outside the bands, or while `VLAN_BANDS` differs from the recorded
 layout and any student pair is stored (`docs/JUMPBOX.md`, "Address plan").
 Then run the access check.
 
+Now that the portal exports its `VLAN_BANDS`, run the policy preflight with
+this release's scripts: `scripts/apply_headscale_policy.sh --preflight` must
+end with `preflight passed` (with the proxmox backend, after `ready: the
+jumpbox (<JUMPBOX_SSH>) answers and its Tailscale is Running.`). It changes
+nothing. If it fails, fix what it names before section 3: the changeover
+(section 5) runs the same preflight and refuses without it.
+
 ## 3. Adopt the jumpbox
 
 **Before the first adoption command, remove `JUMPBOX_TS_ROUTES`** wherever
@@ -366,11 +375,14 @@ never changes the advertised routes; section 9 replaces them.
     --tailscale` installs). `systemctl is-active dnsmasq; systemctl is-active
     tailscaled || systemctl is-active snap.tailscale.tailscaled` prints
     `active` twice, the second from whichever unit exists.
-  - `sudo nft list table inet jumpbox_lab_egress` shows `iifname "vlan*"
-    oifname "vlan*" return`, `iifname "vlan*" oifname != "tailscale0"
-    counter drop` and the two `tailnet_internal` drops (`docs/JUMPBOX.md`,
-    "Lab egress"), its `tailnet_staff_v4` set lists `JUMPBOX_TAILNET_STAFF_IPS`,
-    and `systemctl is-enabled jumpbox-lab-egress.service` prints `enabled`.
+  - `sudo nft list table inet jumpbox_lab_egress` shows chain `forward`
+    (`type filter hook forward priority -10; policy accept;`) holding exactly
+    two rules, `iifname "vlan*" oifname "vlan*" return` and `iifname "vlan*"
+    oifname != "tailscale0" counter drop`, and no set (`docs/JUMPBOX.md`,
+    "Lab egress"). The protection file this section wrote is empty, so the
+    tailnet drops for protected VLANs and their staff exemptions arrive only
+    with section 9, step 3. `systemctl is-enabled jumpbox-lab-egress.service`
+    prints `enabled`.
 - **Staff-only SSH (required).** `sudo jumpbox/jumpbox_configure.sh --apply
   --ssh-staff-only` (`docs/JUMPBOX.md`, "Staff-only SSH"), with
   `JUMPBOX_SSH_STAFF_IPS` listing the staff devices. A lab VM can otherwise
@@ -811,7 +823,12 @@ started. One maintenance window, in this order:
    reload also hands IP forwarding to the unit); only then installs,
    reloads and verifies the Headscale policy and the jumpbox's peers; and
    finally records the protected VLANs in the portal. Any failure stops it
-   before the next step.
+   before the next step. Then, on the jumpbox, `sudo nft list table inet
+   jumpbox_lab_egress` shows the `tailnet_internal` set listing `vlan<tag>`
+   for every protected VLAN the apply printed, the `tailnet_staff_v4` and
+   `tailnet_staff_v6` sets listing `JUMPBOX_TAILNET_STAFF_IPS`, and, ahead of
+   the two vlan rules from section 3, the staff accepts and the two
+   `tailnet_internal` counter drops, one each way.
 4. **Replace the routes on every Proxmox router, staged.** On the jumpbox,
    advertise the per-VLAN routes beside the aggregate:
    `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3
