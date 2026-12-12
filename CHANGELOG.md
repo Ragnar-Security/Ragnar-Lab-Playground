@@ -24,8 +24,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   any VLAN was protected ("systemd listens on 0.0.0.0:22"): 24.04
   socket-activates sshd, so `ss` lists systemd (pid 1) beside `sshd` on the
   SSH socket. The jumpbox check now accepts systemd as pid 1 on a TCP
-  listening socket it shares with `sshd`, and still refuses systemd on any
-  other socket.
+  listening socket it shares with `sshd` and no other process, and still
+  refuses systemd on any other socket.
 - A dry run of `scripts/apply_headscale_policy.sh` with `JUMPBOX_SSH` set
   always said it "would install the protection file and the lab egress
   table", even on a jumpbox that already had them. It now compares the

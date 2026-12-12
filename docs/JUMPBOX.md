@@ -652,7 +652,7 @@ is loaded, `JUMPBOX_SSH_STAFF_IPS` names no roster device, and no service other
 than `sshd`, `dnsmasq`, `tailscaled` and the host resolver listens on a
 non-loopback address. With `ssh.socket` activation, `ss` lists systemd (pid
 1) beside `sshd` on each SSH socket; the check accepts that, and refuses
-systemd on any socket `sshd` does not share. The portal refuses Proxmox group and KOTH deployments
+systemd on any socket `sshd` does not share, and any other process on a socket they share. The portal refuses Proxmox group and KOTH deployments
 until that apply has passed.
 
 **Ports.** The script collects every port sshd really listens on: the `port`
@@ -815,7 +815,7 @@ them in `scripts/site.env`.
 | Name | Where | What it is |
 |------|-------|------------|
 | `JUMPBOX_SYSROOT` | `jumpbox_configure.sh`, and the remote script `apply_headscale_policy.sh` sends | **Test hook.** A directory that prefixes every system path the script reads or writes (`/etc/...`), so the tests can run it against a scratch tree. Never set it on a real jumpbox. |
-| `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`, and systemd as pid 1 only on a TCP socket it shares with `sshd`, as `ssh.socket` activation does). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
+| `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`, and systemd as pid 1 only on a TCP socket it shares with `sshd` and nothing else, as `ssh.socket` activation does). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
 | `JUMPBOX_FACTS_PY` | `apply_headscale_policy.sh` | Python source the script pipes to the jumpbox over SSH (`sudo -n python3 -`) to read its listeners and SSH filter. |
 | `JUMPBOX_INSTALLED_PY` | `apply_headscale_policy.sh` | Python source a dry run pipes to the jumpbox the same way, to read the installed protection file, lab egress table and unit, whether the unit is active, and the loaded egress table; the dry run reports nothing to do when they match the rendered ones. |
 | `HEADSCALE_MEMFD_RUNNER`, `HEADSCALE_SUMMARY_PY` | `term_changeover.sh` | Python snippets the script runs: one hands the roster to the Headscale host through an in-memory file instead of a path, the other summarises the Headscale users and roster. |
