@@ -102,7 +102,9 @@ table on the jumpbox and verifies the loaded table BEFORE it changes the
 policy, and after the policy and peer checks it records the protected VLANs
 in the portal (scripts/record_protected_vlans.py), which lets Proxmox group
 and KOTH deployments on them start. Any failure stops the run before the
-next step.
+next step. A dry run compares the jumpbox's installed protection file, lab
+egress table and unit, and its loaded table, with the rendered ones: it
+reports nothing to do when they match, and names each difference otherwise.
 
 --preflight reads the portal export and checks only what --apply will need:
 with the proxmox backend, that JUMPBOX_SSH is set, answers over SSH, and
@@ -239,6 +241,33 @@ ssh = out("nft", "-j", "list", "table", "inet", "jumpbox_ssh")
 print(json.dumps({"ssh_table": json.loads(ssh) if ssh else None,
                   "listeners": out("ss", "-Hlntup")}))'
 
+# What a dry run compares with the rendered files, read the same way: the
+# installed files named in the arguments, whether the egress unit is active,
+# and the loaded lab egress table.
+JUMPBOX_INSTALLED_PY='import json, os, subprocess, sys
+root = os.environ.get("JUMPBOX_SYSROOT", "")
+def read(path):
+    try:
+        with open(root + path, encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except OSError:
+        return None
+def run(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+active = run("systemctl", "is-active", "--quiet", "jumpbox-lab-egress.service")
+table = run("nft", "-j", "list", "table", "inet", "jumpbox_lab_egress")
+print(json.dumps({"files": {path: read(path) for path in sys.argv[1:]},
+                  "active": bool(active and active.returncode == 0),
+                  "table": json.loads(table.stdout) if table and table.returncode == 0 else None}))'
+
+# The files the protection stage installs on the jumpbox: rendered name, path.
+JUMPBOX_PROTECTION_FILES=("protection.json:/etc/jumpbox/tailnet-protection.json"
+                          "egress.nft:/etc/nftables.d/jumpbox-lab-egress.nft"
+                          "egress.service:/etc/systemd/system/jumpbox-lab-egress.service")
+
 read_jumpbox_facts() {
     ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 -" <<< "$JUMPBOX_FACTS_PY" \
         > "$TMP_DIR/jumpbox-facts.json" \
@@ -255,9 +284,7 @@ install_jumpbox_protection() {
     local script=$'set -euo pipefail\nR="${JUMPBOX_SYSROOT:-}"\n'
     script+=$'install -d -m 755 "$R/etc/jumpbox" "$R/etc/nftables.d" "$R/etc/systemd/system"\n'
     local src dest encoded
-    for pair in "protection.json:/etc/jumpbox/tailnet-protection.json" \
-                "egress.nft:/etc/nftables.d/jumpbox-lab-egress.nft" \
-                "egress.service:/etc/systemd/system/jumpbox-lab-egress.service"; do
+    for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
         src="${pair%%:*}" dest="${pair#*:}"
         encoded="$("$PYTHON" -c "$B64_PY" "$TMP_DIR/$src")" || return 1
         script+="python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))'"
@@ -265,8 +292,8 @@ install_jumpbox_protection() {
         script+="chmod 644 \"\$R$dest.new\""$'\n'
     done
     script+=$'nft -c -f "$R/etc/nftables.d/jumpbox-lab-egress.nft.new"\n'
-    for dest in /etc/jumpbox/tailnet-protection.json /etc/nftables.d/jumpbox-lab-egress.nft \
-                /etc/systemd/system/jumpbox-lab-egress.service; do
+    for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
+        dest="${pair#*:}"
         script+="mv -f \"\$R$dest.new\" \"\$R$dest\""$'\n'
     done
     script+=$'systemctl daemon-reload\n'
@@ -275,6 +302,29 @@ install_jumpbox_protection() {
     script+=$'else\n    systemctl enable --now jumpbox-lab-egress.service\nfi\n'
     script+=$'nft -j list table inet jumpbox_lab_egress\n'
     ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n bash -s" <<< "$script" > "$TMP_DIR/egress-live.json"
+}
+
+# The dry run's jumpbox report: nothing to do when the installed files equal
+# the rendered ones, the egress unit is active and its loaded table holds the
+# protection; otherwise each difference.
+jumpbox_dry_run() {
+    local pair paths=() files=() differences
+    for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
+        paths+=("${pair#*:}")
+        files+=("${pair#*:}=$TMP_DIR/${pair%%:*}")
+    done
+    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 - ${paths[*]}" <<< "$JUMPBOX_INSTALLED_PY" \
+        > "$TMP_DIR/jumpbox-installed.json" \
+        || die "Could not read the jumpbox's installed protection as root ($JUMPBOX_SSH needs passwordless sudo)."
+    differences="$("$PYTHON" "$POLICY_TOOL" jumpbox-diff "$TMP_DIR/jumpbox-installed.json" \
+        "$TMP_DIR/protection.json" "${files[@]}")" \
+        || die "Could not compare the jumpbox's installed protection with the rendered one (above)."
+    if [[ -z "$differences" ]]; then
+        printf '  nothing to do on the jumpbox: its protection file, lab egress table and unit match the rendered ones, and the loaded table holds the protection.\n'
+        return 0
+    fi
+    sed 's/^/  jumpbox: /' <<< "$differences"
+    printf '  would install the protection file and the lab egress table on the jumpbox, then verify them.\n'
 }
 
 # The jumpbox stage: what it must enforce, whether it may, and (with --apply)
@@ -298,7 +348,7 @@ protection_stage() {
     "$PYTHON" "$NETGEN" lab-egress-unit > "$TMP_DIR/egress.service" \
         || die "Could not render the lab egress unit."
     if ((APPLY == 0)); then
-        printf '  would install the protection file and the lab egress table on the jumpbox, then verify them.\n'
+        jumpbox_dry_run
         return 0
     fi
     install_jumpbox_protection \

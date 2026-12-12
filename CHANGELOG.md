@@ -26,6 +26,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   SSH socket. The jumpbox check now accepts systemd as pid 1 on a TCP
   listening socket it shares with `sshd`, and still refuses systemd on any
   other socket.
+- A dry run of `scripts/apply_headscale_policy.sh` with `JUMPBOX_SSH` set
+  always said it "would install the protection file and the lab egress
+  table", even on a jumpbox that already had them. It now compares the
+  installed files, the egress unit and the loaded table with the rendered
+  ones, reports nothing to do on the jumpbox when they match, and names each
+  difference otherwise.
 
 ## [2.0.0-rc.1] - 2026-12-11
 

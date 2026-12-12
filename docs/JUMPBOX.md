@@ -806,7 +806,8 @@ them in `scripts/site.env`.
 |------|-------|------------|
 | `JUMPBOX_SYSROOT` | `jumpbox_configure.sh`, and the remote script `apply_headscale_policy.sh` sends | **Test hook.** A directory that prefixes every system path the script reads or writes (`/etc/...`), so the tests can run it against a scratch tree. Never set it on a real jumpbox. |
 | `JUMPBOX_LISTENERS` | `scripts/headscale_policy.py` | A constant, not an environment variable: the processes allowed to listen on a non-loopback jumpbox address (`sshd`, `dnsmasq`, `tailscaled`, `systemd-resolve`, `systemd-network`, and systemd as pid 1 only on a TCP socket it shares with `sshd`, as `ssh.socket` activation does). While any VLAN is protected, `apply_headscale_policy.sh` refuses if another process (a proxy, say) listens there. |
-| `JUMPBOX_FACTS_PY` | `apply_headscale_policy.sh` | Python source the script pipes to the jumpbox over SSH (`sudo -n python3 -`) to read its listeners, SSH filter and egress table. |
+| `JUMPBOX_FACTS_PY` | `apply_headscale_policy.sh` | Python source the script pipes to the jumpbox over SSH (`sudo -n python3 -`) to read its listeners and SSH filter. |
+| `JUMPBOX_INSTALLED_PY` | `apply_headscale_policy.sh` | Python source a dry run pipes to the jumpbox the same way, to read the installed protection file, lab egress table and unit, whether the unit is active, and the loaded egress table; the dry run reports nothing to do when they match the rendered ones. |
 | `HEADSCALE_MEMFD_RUNNER`, `HEADSCALE_SUMMARY_PY` | `term_changeover.sh` | Python snippets the script runs: one hands the roster to the Headscale host through an in-memory file instead of a path, the other summarises the Headscale users and roster. |
 
 Two settings that are real, if rarely changed: `HEADSCALE_SCRIPT` and

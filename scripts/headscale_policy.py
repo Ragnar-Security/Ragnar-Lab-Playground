@@ -7,6 +7,7 @@
     headscale_policy.py protection BASE_POLICY.json SLOTS.json NODES.json [--staff-ips LIST]
     headscale_policy.py jumpbox-check FACTS.json NODES.json SLOTS.json PROTECTION.json
     headscale_policy.py verify-egress LIVE.json PROTECTION.json
+    headscale_policy.py jumpbox-diff INSTALLED.json PROTECTION.json PATH=RENDERED_FILE...
 
 BASE_POLICY is the operator's policy file (config/headscale-acl.json): every
 section and every ACL rule is kept, except the blanket rule whose src is
@@ -41,6 +42,10 @@ VLAN is protected, unless the jumpbox has the staff-only SSH filter (admitting
 no roster device) and no listener a student could use as a proxy.
 verify-egress fails unless the lab egress table the jumpbox loaded
 (`nft -j list table inet jumpbox_lab_egress`) holds exactly the protection.
+jumpbox-diff reads what the jumpbox has installed (its files at each PATH,
+whether jumpbox-lab-egress.service is active, and the loaded table) and
+prints each way it differs from the rendered files and the protection, one
+per line (nothing when an install would change nothing).
 
 Standard library only: this runs on the operator's workstation.
 """
@@ -465,6 +470,28 @@ def egress_mismatch(live: Any, protection_data: Mapping[str, Any]) -> List[str]:
     return problems
 
 
+def jumpbox_install_differences(installed: Mapping[str, Any], rendered: Mapping[str, str],
+                                protection_data: Mapping[str, Any]) -> List[str]:
+    """What the jumpbox lacks against a fresh install: each rendered file
+    (path -> text) absent or different, an inactive egress unit, and a loaded
+    lab egress table that does not hold the protection. Empty when it matches."""
+    files = installed.get("files") or {}
+    problems = []
+    for path, text in rendered.items():
+        if files.get(path) is None:
+            problems.append(f"{path} is not installed")
+        elif files[path] != text:
+            problems.append(f"{path} differs from the rendered one")
+    if installed.get("active") is not True:
+        problems.append("jumpbox-lab-egress.service is not active")
+    table = installed.get("table")
+    if table is None:
+        problems.append("the lab egress table is not loaded")
+    else:
+        problems += [f"the loaded lab egress table: {p}" for p in egress_mismatch(table, protection_data)]
+    return problems
+
+
 def _base_rules(base_acls: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
     """The base rules the policy keeps.
 
@@ -589,6 +616,11 @@ def main(argv=None) -> int:
         "verify-egress", help="fail unless the loaded lab egress table matches the protection")
     verify_cmd.add_argument("live")
     verify_cmd.add_argument("protection")
+    diff_cmd = commands.add_parser(
+        "jumpbox-diff", help="print what the jumpbox's installed protection lacks, one per line")
+    diff_cmd.add_argument("installed")
+    diff_cmd.add_argument("protection")
+    diff_cmd.add_argument("files", nargs="+", metavar="INSTALLED_PATH=RENDERED_FILE")
     args = parser.parse_args(argv)
     try:
         if args.command == "render":
@@ -604,6 +636,14 @@ def main(argv=None) -> int:
             if problems:
                 raise ValueError("; ".join(problems))
             output = ""
+        elif args.command == "jumpbox-diff":
+            rendered = {}
+            for pair in args.files:
+                path, _, local = pair.partition("=")
+                with open(local, encoding="utf-8", newline="") as handle:
+                    rendered[path] = handle.read()
+            output = "".join(f"{p}\n" for p in jumpbox_install_differences(
+                _load(args.installed), rendered, _load(args.protection)))
         elif args.command == "protection":
             staff = [s for s in re.split(r"[\s,]+", args.staff_ips) if s]
             output = json.dumps(protection(_load(args.base_policy), _load(args.slots),

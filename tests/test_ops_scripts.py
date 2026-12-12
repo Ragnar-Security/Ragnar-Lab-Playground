@@ -849,10 +849,44 @@ def test_apply_dry_run_reports_the_protection_and_installs_nothing(tmp_path):
     assert result.returncode == 0, result.stderr
     assert 'jumpbox protection: {"staff_ips": [], "vlans": [400]}' in result.stdout
     assert "would install the protection file and the lab egress table" in result.stdout
+    assert "/etc/jumpbox/tailnet-protection.json is not installed" in result.stdout
+    assert "jumpbox-lab-egress.service is not active" in result.stdout
     assert _jumpbox_file(env, "/etc/jumpbox/tailnet-protection.json") is None
     assert not Path(env["RECORD_FILE"]).exists()
-    assert "jumpbox systemctl" not in _log(env, "DOCKER_LOG")
+    systemctl = [line for line in _log(env, "DOCKER_LOG").splitlines()
+                 if line.startswith("jumpbox systemctl")]
+    assert all(line.startswith("jumpbox systemctl is-active") for line in systemctl), systemctl
     assert policy.read_text() == original
+
+
+# Catches a dry run that cannot tell an up-to-date jumpbox from one that
+# needs the install, so a repeat run never reads "nothing to do".
+def test_apply_dry_run_reports_nothing_to_do_on_a_matching_jumpbox(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert "nothing to do on the jumpbox" in result.stdout
+    assert "would install" not in result.stdout
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/etc/nftables.d/jumpbox-lab-egress.nft")
+     .write_text("table inet jumpbox_lab_egress {}\n"),
+     "/etc/nftables.d/jumpbox-lab-egress.nft differs from the rendered one"),
+    (lambda env: Path(env["JUMPBOX_SYSROOT"] + "/egress-active").unlink(),
+     "jumpbox-lab-egress.service is not active"),
+    (lambda env: env.update(EGRESS_LIE="1"), "the loaded lab egress table"),
+])
+def test_apply_dry_run_names_what_differs_on_the_jumpbox(tmp_path, change, message):
+    env, _, _, _ = _policy_rig(tmp_path)
+    assert _apply_policy(env, "--apply").returncode == 0
+    change(env)
+    result = _apply_policy(env)
+    assert result.returncode == 0, result.stderr
+    assert message in result.stdout
+    assert "would install the protection file and the lab egress table" in result.stdout
+    assert "nothing to do on the jumpbox" not in result.stdout
 
 
 # Catches protected group or KOTH access being enabled on a jumpbox a student
