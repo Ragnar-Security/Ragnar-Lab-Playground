@@ -20,6 +20,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   without `config.vlan_bands`, so it could never pass there. The runbook and
   the upgrade notes now run it after the portal is upgraded, before the
   jumpbox adoption and the changeover.
+- `docs/INTERNAL_VLAN_ROLLOUT.md` section 3 expected the lab egress table to
+  hold the `tailnet_internal` drops and a `tailnet_staff_v4` set right after
+  the jumpbox adoption. That section installs an empty protection, so the
+  table then holds only the two vlan rules; the runbook now says so and checks
+  the drops and staff sets after the protection apply in section 9.
 
 ## [2.0.0-rc.2] - 2026-12-12
 

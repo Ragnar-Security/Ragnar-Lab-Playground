@@ -430,6 +430,19 @@ def test_policy_preflight_is_checked_after_the_portal_upgrade():
     assert "apply_headscale_policy.sh --preflight" in deploy_step
 
 
+# Catches section 3 expecting the tailnet_internal drops and staff sets:
+# section 3 installs an empty protection, so the table then holds only the
+# two vlan rules; they arrive with section 9's apply.
+def test_rollout_checks_the_tailnet_drops_only_after_the_protection_apply():
+    text = ROLLOUT.read_text()
+    adopt = " ".join("\n".join(_section(text, "## 3. Adopt the jumpbox")).split())
+    isolate = " ".join("\n".join(_section(
+        text, "## 9. Group and KOTH internal-network isolation (Proxmox)")).split())
+    assert "two `tailnet_internal` drops" not in adopt and "`tailnet_staff_v4`" not in adopt
+    assert 'oifname != "tailscale0" counter drop' in adopt and "no set" in adopt
+    assert "`tailnet_internal`" in isolate and "`tailnet_staff_v4`" in isolate
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 
