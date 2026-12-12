@@ -18,6 +18,7 @@ plain data out, do the DB writes on the caller.
 """
 
 import logging
+from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional, TypeVar
 
 logger = logging.getLogger(__name__)
@@ -70,4 +71,46 @@ def map_concurrent(fn: Callable[[T], R], items: Iterable[T], *,
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=width) as pool:
             results = list(pool.map(guarded, items))
+    return results
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One strict result: ok, or failed with a short fixed reason."""
+    ok: bool
+    reason: str = ''
+
+
+def map_outcomes(fn: Callable[[T], Outcome], items: Iterable[T], *,
+                 concurrency: int = 8, label: str = 'task') -> List[Outcome]:
+    """Like map_concurrent, for checks where every result decides.
+
+    One Outcome per item, in input order, never None: a call that raises,
+    or returns anything but an Outcome, is Outcome(False, 'error').
+    """
+    items = list(items)
+    if not items:
+        return []
+
+    def guarded(item):
+        try:
+            outcome = fn(item)
+        except Exception:
+            logger.exception("%s failed for %r", label, item)
+            return Outcome(False, 'error')
+        if not isinstance(outcome, Outcome):
+            logger.error("%s returned %r for %r, not an Outcome", label, type(outcome), item)
+            return Outcome(False, 'error')
+        return outcome
+
+    width = min(max(1, concurrency), len(items))
+    if width == 1:
+        results = [guarded(item) for item in items]
+    else:
+        results = _gevent_pool_map(guarded, items, width)
+        if results is None:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=width) as pool:
+                results = list(pool.map(guarded, items))
+    assert len(results) == len(items) and all(isinstance(r, Outcome) for r in results)
     return results

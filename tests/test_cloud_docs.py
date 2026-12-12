@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from app import lab_network
 from app.backends.template_spec import backend_block, validate_group_backends
+from app.routes import vm_creation
 from app.template_manager import validate_template_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -196,6 +198,29 @@ def test_template_example_cloud_blocks_validate_once_that_backend_is_selected(ba
     group = next(g for g in catalog["deployment_groups"]
                  if g["display_name"] == "multi-backend-example")
     assert validate_group_backends({**group, "backend": backend}, (backend,)) == []
+
+
+# ---- docs/MULTI_MACHINE_LABS.md ---------------------------------------------
+
+def test_multi_machine_doc_names_every_key_and_refusal():
+    path = ROOT / "docs" / "MULTI_MACHINE_LABS.md"
+    assert path.is_file(), "missing the multi-machine labs operator guide"
+    guide = path.read_text(encoding="utf-8")
+    keys = {"address", "dns", "start_after", "ready", "LAB_FIXED_HOSTS", "accept_lab_network.py"}
+    assert not {key for key in keys if f"`{key}`" not in guide}
+
+    refusals = " ".join(" ".join(_section(guide, "## Refusals")).split()).casefold()
+    required = {
+        "is not supported on LXC machines",
+        "cannot be used in a koth game",
+        "need the proxmox backend",
+        "is not in the internal or group-internal band",
+        lab_network.NOT_ACTIVATED,
+        vm_creation.LAB_NETWORK_BUSY,
+        vm_creation.LAB_ADDRESS_TAKEN.format(address="<address>"),
+        vm_creation.LAB_ADDRESS_CLEANUP,
+    }
+    assert not {message for message in required if message.casefold() not in refusals}
 
 
 # ---- docs/CLOUD_BACKENDS.md ------------------------------------------------
@@ -441,7 +466,7 @@ def _migration_loops(text):
 # lacks, or carrying on past a failed migration (for instance a `set -e`
 # subshell followed by `&&`, where bash ignores the `set -e`).
 @pytest.mark.parametrize("failing, ran", [
-    (None, 10),
+    (None, 11),
     ("scripts/migrate_add_session_version.py", 2),
 ])
 def test_production_migration_loop_runs_from_the_new_image_and_stops_on_failure(
@@ -450,7 +475,8 @@ def test_production_migration_loop_runs_from_the_new_image_and_stops_on_failure(
     loops = _migration_loops(text)
     assert len(loops) == 1
     for name in ("migrate_add_vm_backend.py", "migrate_add_protected_vlans.py",
-                 "migrate_koth_flag_submission_index.py", "migrate_add_staff_managed.py"):
+                 "migrate_koth_flag_submission_index.py", "migrate_add_staff_managed.py",
+                 "migrate_add_vm_lab_network.py"):
         assert name in loops[0].split(), name
     assert "`migrate_add_vm_backend.py`" in text
     assert "CLOUD_BACKENDS.md" in text

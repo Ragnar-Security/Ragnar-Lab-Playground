@@ -37,6 +37,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 
 ### Infrastructure
 - **Proxmox, AWS or Google Cloud per deployment group** -- every lifecycle path dispatches through the VM record's backend. Cloud labs launch without a public address or internet route into the owner's private `/26` slot subnets, reached over the VPN (or the site's own routed network) through one optional subnet router per cloud that the portal starts on demand and stops when idle. `AWS_MAX_VMS` / `GCP_MAX_VMS` cap what can bill at once
+- **[Multi-machine labs](docs/MULTI_MACHINE_LABS.md)** -- Proxmox QEMU labs can use fixed internal addresses, a lab DNS server, and ordered starts with guest-agent or TCP readiness checks
 - **Weighted load balancing** -- distributes VMs across Proxmox nodes by CPU (30%), memory (30%), and free memory (40%); cloud backends admit against their machine cap instead
 - **Cross-node template sync** -- `sync_template.sh` replicates templates between nodes using vzdump/qmrestore (no NFS)
 - **Automatic cleanup** -- a background task destroys expired VMs every minute on every backend; a record whose guest was deleted by hand in Proxmox is retired, with an admin alert, once fresh inventory has confirmed the absence for five minutes; a time-boxed orphan reaper removes expired guests that have no record, and on each enabled cloud only leftovers carrying this portal's `LAB_SITE_ID`

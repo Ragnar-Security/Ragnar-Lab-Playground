@@ -3,6 +3,7 @@ Configuration module for Lab Playground
 Handles environment variables and Flask configuration
 """
 
+import functools
 import os
 import logging
 import re
@@ -247,21 +248,38 @@ def aws_client_cidrs():
 # and internal pairs, the group pools, the roster cap and the jumpbox's
 # subnets (docs/JUMPBOX.md). The default lives in scripts/jumpbox_netgen.py,
 # which also runs alone on the jumpbox, so the two cannot drift apart.
-def _jumpbox_default_bands():
+@functools.lru_cache(maxsize=None)
+def jumpbox_netgen():
+    """scripts/jumpbox_netgen.py, loaded once by path. The portal takes the
+    default bands, the lab MACs and the lab-hosts render from the module the
+    jumpbox runs, so what the portal writes and what the jumpbox serves agree."""
     import importlib.util
     path = APP_ROOT / 'scripts' / 'jumpbox_netgen.py'
-    spec = importlib.util.spec_from_file_location('_jumpbox_netgen_defaults', path)
+    spec = importlib.util.spec_from_file_location('_jumpbox_netgen', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.DEFAULT_BANDS
+    return module
 
 
-DEFAULT_VLAN_BANDS = _jumpbox_default_bands()
+DEFAULT_VLAN_BANDS = jumpbox_netgen().DEFAULT_BANDS
 VLAN_BANDS = _env_text('VLAN_BANDS', DEFAULT_VLAN_BANDS)
 # Settings VLAN_BANDS replaced. A value left in the environment is reported
 # at startup, because it no longer changes anything.
 REMOVED_VLAN_SETTINGS = ('JUMPBOX_VLAN_BANDS', 'GROUP_ENTRY_VLAN_MIN', 'GROUP_ENTRY_VLAN_MAX',
                          'GROUP_INTERNAL_VLAN_MIN', 'GROUP_INTERNAL_VLAN_MAX')
+# Host numbers ("10-29") a lab machine may fix on its internal network, and
+# the hosts a lab may name as its DNS server. Empty turns fixed addresses and
+# lab DNS off. The same value as LAB_FIXED_HOSTS in scripts/site.env; labs use
+# it only once scripts/accept_lab_network.py has recorded the jumpbox's render.
+LAB_FIXED_HOSTS = _env_text('LAB_FIXED_HOSTS')
+
+
+def _lab_fixed_hosts_errors():
+    try:
+        jumpbox_netgen().parse_fixed_hosts(LAB_FIXED_HOSTS, dhcp_start=None)
+    except ValueError as error:
+        return [str(error)]
+    return []
 
 
 def vlan_layout():
@@ -611,6 +629,7 @@ def validate_config():
         VPN_MODE, VPN_INSTRUCTIONS_URL, VPN_INSTRUCTIONS)]
     errors += _backend_errors(ENABLED_BACKENDS)
     errors += _vlan_layout_errors(ENABLED_BACKENDS)
+    errors += _lab_fixed_hosts_errors()
     if errors:
         raise ValueError("Configuration errors:\n  - " + "\n  - ".join(errors))
     for name in REMOVED_VLAN_SETTINGS:

@@ -23,6 +23,8 @@ services:
       - KOTH_DEFAULT_CLAIM_PORT=${KOTH_DEFAULT_CLAIM_PORT:-}
       - KOTH_SNAPSHOT_INTERVAL_SEC=${KOTH_SNAPSHOT_INTERVAL_SEC:-}
       - KOTH_STREAM_REVALIDATE_SEC=${KOTH_STREAM_REVALIDATE_SEC:-}
+      # Fixed lab addresses and lab DNS. Empty keeps them off.
+      - LAB_FIXED_HOSTS=${LAB_FIXED_HOSTS:-}
     # run.py configures no logging, so the "Orphan reaper disabled" line would never print.
     # This starts the same entry point with INFO logging so the check in the guide works.
     command:

@@ -275,6 +275,31 @@ def test_legacy_line_imports_as_proxmox_without_cloud_identity(
         assert record.staff_managed is False
 
 
+# Catches a leftover that loses its fixed lab address on the way through the
+# fallback file, so a new lab could take the address the guest may still
+# hold; a line written before lab addresses existed has none, and a line
+# whose address is not a string is quarantined.
+def test_survivor_lines_round_trip_lab_address_and_old_lines_parse(app, survivors_file):
+    from app.untracked_survivors import pending_survivors, record_untracked_survivors
+
+    entry = {'vmid': 4402, 'node': 'pve', 'vm_name': 'group-team-a-dc', 'vm_type': 'qemu',
+             'student_name': 'team-a', 'template_name': 'failed-deploy-leftover/lab/dc',
+             'lab_address': '10.100.4.10'}
+    old = {'vmid': 4403, 'node': 'pve', 'vm_name': 'group-team-a-ws', 'vm_type': 'qemu',
+           'reason': 'test'}
+    bad = dict(old, vmid=4404, lab_address=10)
+    with app.app_context():
+        record_untracked_survivors([entry], reason='test')
+        with open(survivors_file, 'a') as handle:
+            handle.write(json.dumps(old) + '\n' + json.dumps(bad) + '\n')
+        assert {e['vmid']: e.get('lab_address') for e in pending_survivors()
+                if 'node' in e} == {4402: '10.100.4.10', 4403: None}
+        report = recover_untracked_survivors()
+        assert {r.vmid: r.lab_address for r in VMRecord.query.all()} == {
+            4402: '10.100.4.10', 4403: None}
+    assert report['imported'] == 2 and len(report['corrupt']) == 1
+
+
 # Catches a staff lab's failed-deploy leftover becoming an ordinary record a
 # member could destroy, whether it is committed at once or imported from the
 # fallback file after a database outage.

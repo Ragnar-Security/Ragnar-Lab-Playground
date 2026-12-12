@@ -101,6 +101,15 @@ class VMRecord(db.Model):
     staff_managed = db.Column(db.Boolean, nullable=False, default=False,
                               server_default=false())
 
+    # Multi-machine labs, fixed at deploy so a later catalog edit cannot
+    # change what a live lab collides with or how it starts: the guest's
+    # fixed lab address (NULL without `address`), its start wave (NULL in a
+    # lab without start_after) and, on machines others wait for, the
+    # encoded readiness check (app.lab_readiness.ReadyCheck).
+    lab_address = db.Column(db.String(15), nullable=True, index=True)
+    start_wave = db.Column(db.SmallInteger, nullable=True)
+    ready_check = db.Column(db.String(64), nullable=True)
+
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     expires_at = db.Column(db.DateTime, nullable=False, index=True)
@@ -995,3 +1004,15 @@ class VlanLayoutRecord(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bands = db.Column(db.String(1024), nullable=False)
     recorded_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+
+class LabNetworkActivation(db.Model):
+    """The lab-hosts file the jumpbox serves, as its SHA-256 fingerprint: one
+    row (id 1). Fixed addresses and lab DNS deploy only while it equals the
+    portal's own render for its VLAN_BANDS and LAB_FIXED_HOSTS;
+    scripts/accept_lab_network.py records it after the jumpbox is applied."""
+    __tablename__ = 'lab_network_activation'
+
+    id = db.Column(db.Integer, primary_key=True)
+    fingerprint = db.Column(db.String(64), nullable=False)
+    accepted_at = db.Column(db.DateTime, nullable=False, default=datetime.now)

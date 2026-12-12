@@ -118,7 +118,7 @@ BACKEND_ENV_KEYS = (
     'AWS_LAUNCH_TIMEOUT_SECONDS', 'AWS_TERMINATE_TIMEOUT_SECONDS',
     'GCP_PROJECT', 'GCP_REGION', 'GCP_ZONE', 'GCP_NETWORK', 'GCP_LAB_CIDR',
     'GCP_ROUTER_INSTANCE', 'GCP_MAX_VMS', 'GCP_ROUTER_IDLE_MINUTES',
-    'GCP_OPERATION_TIMEOUT_SECONDS',
+    'GCP_OPERATION_TIMEOUT_SECONDS', 'LAB_FIXED_HOSTS',
 )
 
 AWS_VALUES = {
@@ -448,6 +448,25 @@ def test_invalid_lab_bridge_is_refused_at_startup(monkeypatch, bridge):
     cfg = reload_config(monkeypatch, ENABLED_BACKENDS='proxmox', LAB_BRIDGE=bridge)
     with pytest.raises(ValueError, match='LAB_BRIDGE'):
         cfg.validate_config()
+
+
+# Catches a malformed fixed-host range starting a portal that then refuses
+# every lab using it, or a range the jumpbox would render differently.
+def test_lab_fixed_hosts_setting_parsed_and_refused(monkeypatch):
+    proxmox = {'PROXMOX_HOST': 'proxmox.example.com', 'PROXMOX_PASSWORD': 'placeholder'}
+    cfg = reload_config(monkeypatch, **proxmox)
+    assert cfg.LAB_FIXED_HOSTS == ''
+    cfg.validate_config()
+    cfg = reload_config(monkeypatch, LAB_FIXED_HOSTS=' 10-29 ', **proxmox)
+    assert cfg.LAB_FIXED_HOSTS == '10-29'
+    cfg.validate_config()
+    for bad in ('10', '1-9', '10-254', '29-10', '10-29,40'):
+        cfg = reload_config(monkeypatch, LAB_FIXED_HOSTS=bad, **proxmox)
+        with pytest.raises(ValueError, match='LAB_FIXED_HOSTS'):
+            cfg.validate_config()
+    # The portal and the jumpbox load one netgen module.
+    assert cfg.jumpbox_netgen() is cfg.jumpbox_netgen()
+    assert cfg.DEFAULT_VLAN_BANDS == cfg.jumpbox_netgen().DEFAULT_BANDS
 
 
 if __name__ == '__main__':

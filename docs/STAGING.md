@@ -24,6 +24,8 @@ the privilege names in section 5 after a Proxmox upgrade.
 | `<STAGING_JUMPBOX_VMID>` | the staging jumpbox |
 | `<STAGING_VPN_VMID>` | the staging VPN VM (Headscale and the two student clients) |
 | `<STAGING_TEMPLATE_VMID>` | the dedicated staging template both catalog entries clone |
+| `<STAGING_DIRECTORY_TEMPLATE_VMID>` | the staging QEMU template for the directory server, using DHCP for the internal NIC |
+| `<STAGING_MEMBER_TEMPLATE_VMID>` | the staging QEMU template for the member machine, using DHCP for the internal NIC |
 | `<STAGING_VMID_RANGE>` | the staging portal's `VMID_RANGE`, `<range min>-<range max>` |
 | `<MGMT_VLAN>` | the management VLAN on `vmbr0`, where the jumpbox and the VPN VM have their management NICs |
 | `<STAGING_PORTAL_HOST>` | the host running the staging portal |
@@ -579,6 +581,148 @@ Preparation, once per staging rebuild:
    End the game, destroy it, and run section 6's `--apply`; `tailnet_internal` no longer lists
    `vlan260`, and a new game may take VLAN 260 as its entry VLAN only after that run.
 8. Record the date, commit and each result in the staging log.
+
+### Multi-machine labs
+
+Use the isolated staging stack only. Start with the previous release's
+ordinary lab capture (NIC lines, pool address, DNS, and start behaviour).
+Run `migrate_add_vm_lab_network.py` when upgrading the staging database.
+Prepare `Directory Lab (staging)` with `group_mode: true` using the
+[catalog example](MULTI_MACHINE_LABS.md#catalog-example): `dns: server`,
+a server from `<STAGING_DIRECTORY_TEMPLATE_VMID>` with `address: 10` and
+`ready: {tcp: [53, 88, 389]}`, and a dual-homed member from
+`<STAGING_MEMBER_TEMPLATE_VMID>` with `address: 20` and `start_after: [server]`.
+Use `zz-team` from "Group and KOTH internal networks" after its step 1 has
+recorded protection for VLAN 400. Destroy any previous lab still occupying
+the group's slot. Keep the keyed catalog entry unavailable for ordinary
+launches until activation and TCP path verification.
+
+1. **Off, and an ordinary lab on an enabled site.** With `LAB_FIXED_HOSTS`
+   unset, the first dry run with updated jumpbox scripts may show the
+   VLAN-scoping changes to `dhcp-range`; apply them on staging. The next
+   dry run shows `jumpbox.conf` unchanged and no lab-hosts file. Before and
+   after activation, deploy a copy of `Directory Lab (staging)` without
+   `address`, `dns`, `start_after` and `ready`. Save
+   `qm config <vmid> | grep '^net'` for both machines. Compare with the
+   from-version's capture, excluding automatically assigned MACs. The copy
+   still gets pool addresses and jumpbox DNS and starts without waiting on
+   readiness. Destroy each copy after capturing the results.
+2. **Jumpbox, activation and TCP path.** Set `LAB_FIXED_HOSTS=10-29` in the
+   staging jumpbox's `scripts/site.env`. `jumpbox_configure.sh --apply` passes
+   the full candidate configuration test, leaves dnsmasq active under a new
+   PID and prints a fingerprint. Set the same range in the staging portal's
+   `.env` and dry-run, then apply `accept_lab_network.py` with the fingerprint
+   and a separate read-only audit token as in the
+   [activation instructions](MULTI_MACHINE_LABS.md#upgrade-and-activation).
+   Restart the portal with the new setting. With no Directory Lab running,
+   temporarily use a different range in the portal (for example `10-28`,
+   which still covers both addresses), recreate the portal, and try launching
+   the lab. Expect HTTP 409, `Lab networks are not activated on this site`,
+   and no guests created. Restore the matching range and recreate the portal.
+   Complete the [staff-IP and Headscale steps](MULTI_MACHINE_LABS.md#tcp-readiness-network-path).
+   Use the unkeyed copy from step 1 to prove a listening port on the
+   server's internal address is reachable from inside the staging portal
+   container, then destroy the copy.
+3. **Deploy as `zz-a`.** Before deploying, capture the server's replies
+   to the portal's readiness connections on the staging jumpbox. Substitute
+   the group's internal VLAN tag, the server's expected fixed address and
+   the portal's tailnet IP.
+
+   ```bash
+   sudo tcpdump -nni 'vlan<internal-tag>' -tt \
+     'src host <server address> and dst host <portal tailnet IP> and (src port 53 or src port 88 or src port 389) and (tcp[13] & 0x12 = 0x12)'
+   ```
+
+   Check `qm config` against the unkeyed copy from step 1. The NIC lines
+   should be the same except for their MACs. `TH:TL` is the internal VLAN
+   tag as two hex octets, most significant first:
+   - server `net0` (internal): `02:4c:0a:TH:TL:0a`;
+   - member `net1` (internal): `02:4c:0a:TH:TL:14`;
+   - member `net0` (entry): `0a:4c:00:V2:V1:V0`, with its VMID as three hex
+     octets, most significant first.
+
+   The dnsmasq log shows the server's first internal `DHCPACK` at `.10`
+   and the member's at `.20`. Each Proxmox `qmstart` must end OK. Compare
+   the round showing SYN-ACK replies from all three server ports to the
+   member's `qmstart` `starttime`:
+
+   ```bash
+   pvesh get '/nodes/<STAGING_NODE>/tasks' --vmid '<member vmid>' \
+     --typefilter qmstart --output-format json
+   ```
+
+   The successful round precedes the member's start. Use synchronized
+   clocks; a same-second tie in the task timestamps needs finer-grained
+   evidence to establish order.
+4. **DNS.** On the member, the internal NIC lists only the directory
+   server as its DNS server; the entry NIC lists none. Confirm the member
+   resolves the server's name through the directory server.
+5. **Immediate reuse.** Hard-stop and destroy the lab without a
+   DHCPRELEASE reaching the jumpbox. Redeploy at once: both machines get
+   their fixed addresses on the first DHCPDISCOVER, as shown by the
+   DHCP exchange for each internal NIC.
+6. **Collision.** While `zz-a`'s group lab is running, deploy a staff
+   `admin_only: true` copy with `group_mode: true` onto `zz-team` as an admin.
+   Keep the same octets but use distinct machine names and update the `dns`
+   and `start_after` references to match. Expect HTTP 409,
+   `Another lab on this network already uses <address>; destroy it first`.
+   No guests are created for the second deploy, and the first is untouched.
+   Destroy the first lab before testing failure variants.
+7. **Timeout and failed start.**
+   - On a variant whose server checks `ready: {tcp: [9], timeout_seconds: 60}`,
+     ensure port 9 is not listening. Once the readiness wait begins, it
+     fails in about 60 seconds, plus cleanup. The message names the server
+     and `tcp 9`; no guest or live record remains.
+   - Start a disposable staging deployment with the normal readiness check.
+     As soon as the member clone appears in `qm list`, and before the
+     server becomes ready, run `qm set <member vmid> --lock backup` on
+     `<STAGING_NODE>`. The final wave's start fails, the message names the
+     member, and no live lab is committed. If the lock prevents automatic
+     deletion, verify the guest is tracked for cleanup, then remove the
+     test lock and confirm cleanup.
+8. **Network boundaries.** Confirm the Headscale policy grants the lab
+   subnet no ports on the staging portal's tailnet address. From a Linux
+   guest on the protected staging VLAN, run
+   `nmap -n -Pn -p- '<staging portal tailnet IP>'`: no TCP port is open.
+   Validate on a different staging VLAN that DHCP cannot assign the
+   directory server's reserved IP or advertise its DNS address even when
+   a request's MAC matches that reservation. Any DNS option must belong
+   to the request's own VLAN. Destroy the guest used with the matching MAC
+   before reactivation; the audit refuses any existing lab-family MAC.
+9. **Stale jumpbox.** With the correct jumpbox settings, verify that a
+   60-second readiness variant passes using the normal listening ports,
+   not port 9. Destroy it, remove `LAB_FIXED_HOSTS` from the staging
+   jumpbox only, and apply. Leave the portal unchanged. Redeploy that
+   variant: the TCP check times out in about 60 seconds from the start of
+   the check, plus cleanup, and no guest or live record remains. If using
+   an agent check on the addressed server instead, expect `address`.
+   Restore the jumpbox setting, apply, and verify the fingerprint matches
+   again before continuing.
+10. **Legacy lease migration and rollback.** With no fixed-address lab
+    running, temporarily unset `LAB_FIXED_HOSTS` on both sides. Add a
+    legacy `group-internal` band reservation for host 10, apply the jumpbox
+    and recreate the portal. Deploy the
+    unkeyed group with `static_mac` on the server's internal `net0` and
+    verify it obtained an infinite lease. Follow
+    [the lease retirement order](MULTI_MACHINE_LABS.md#moving-from-a-static_mac-reservation)
+    to destroy the old lab, migrate its catalog and reservation, restore
+    the fixed range and reactivate. Verify the old lease was retired.
+    Deploy with the keyed catalog from step 3 and verify the reserved
+    addresses and lab DNS. While the lab is still running, remove the
+    dependent groups from the catalog, drain deployments and reservations, stop the
+    portal, and switch to the previous release's pinned digest. Keep the
+    database (including the schema and activation row), `data/` and the
+    lab-hosts file. Confirm the running lab keeps its addresses and DNS
+    and that the catalog no longer offers it. Re-upgrade in order and
+    deploy again after retiring the old lab.
+11. **Existing images.** If using directory-server and member images that
+    pin IP addresses in the guest, deploy them with the matching `address`
+    octets. Confirm their addressing and DNS are unchanged and verify that
+    the member's secure channel and computer policy work. Record image
+    details only in the operator's staging log.
+
+Record the commit, the fingerprint, guest IDs, and the results in the
+operator's staging log. Destroy the staging guests when finished.
 
 ### Stop, start, reset, remove
 

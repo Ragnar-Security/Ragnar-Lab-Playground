@@ -116,14 +116,88 @@ To run it nightly, install the units in `scripts/systemd/` and set
    docker compose run --rm -T vm-automation python scripts/<migration>.py
    ```
 
-6. `docker compose up -d`, then check `/auth/health` reports the new version.
+   For example, the release that adds multi-machine labs lists
+   `migrate_add_vm_lab_network.py`: the new code reads the columns it adds
+   on every deploy, and `scripts/init_db.py` names it at startup while they
+   are missing.
 
-To roll back, set `LAB_PLAYGROUND_VERSION` to the previous version and run
-`docker compose up -d`. Restore the database backup only when the upgrade
-notes say the migrations cannot be undone by a code rollback alone. A version
-without cloud backends (v1.0.0) ignores the backend columns but never destroys
-a cloud machine, and sets a cloud line in the failed-deploy survivor files
-aside as corrupt. A cloud guest left by a failed deploy during a database
+6. When crossing the release that adds multi-machine labs, use the jumpbox
+   and policy tools from the release tag in the repository. The deploy
+   bundle does not include the full toolset. Before applying the updated
+   jumpbox, set `LAB_FIXED_HOSTS` in `scripts/site.env` if using fixed
+   addresses or lab DNS (for example `10-29`) and dry-run first. If the dry
+   run lists leases to retire or an internal `JUMPBOX_DHCP_RESERVATIONS`
+   entry uses a host in the range, follow "Moving from a `static_mac`
+   reservation" in `docs/MULTI_MACHINE_LABS.md` at the release tag: destroy
+   the affected labs before applying.
+
+   Run `jumpbox_configure.sh --apply` on every jumpbox to install VLAN-scoped
+   DHCP ranges. The apply tests the complete candidate dnsmasq configuration
+   before writing and restores the files and leases if dnsmasq does not
+   return under a new PID. If enabling fixed addresses, set the same value
+   in the portal's `.env` **after** applying the jumpbox. With the three
+   audit variables exported for a separate read-only token (`Sys.Audit`
+   on `/`, `VM.Audit` on `/vms`), dry-run activation against the printed
+   fingerprint, then repeat with `--apply`. Do not widen the portal token.
+
+   ```bash
+   docker compose run --rm -e PROXMOX_AUDIT_USER -e PROXMOX_AUDIT_TOKEN_ID \
+     -e PROXMOX_AUDIT_TOKEN_SECRET vm-automation \
+     python scripts/accept_lab_network.py '<sha256>'
+   ```
+
+7. `docker compose up -d`, then check `/auth/health` reports the new
+   version. Before adding labs that use TCP readiness, add the portal's
+   tailnet IP to `JUMPBOX_TAILNET_STAFF_IPS` in `scripts/site.env`. Run
+   `scripts/apply_headscale_policy.sh --apply` to install the staff IP on
+   the jumpbox and apply and verify the Headscale policy. Confirm a
+   connection from inside the portal container to a test guest's internal
+   listening port, and confirm guests cannot reach the portal's tailnet
+   TCP ports. See `docs/MULTI_MACHINE_LABS.md` in the repository at the
+   release tag for the complete procedure.
+
+### Rollback
+
+Before rolling back to a version without multi-machine labs:
+
+1. **Disable:** remove every group using `address`, `dns`, `start_after`
+   or `ready` from the catalog on the running new image. Setting
+   `enabled: false` is not enough to prevent direct launch on an older image.
+2. **Drain and fence:** block new launch requests at the ingress, including
+   admin launches, without interrupting in-flight requests. Wait for those
+   deploys to finish and both database counts below to be zero, then stop
+   the portal (`docker compose stop vm-automation`).
+
+   ```sql
+   SELECT COUNT(*) FROM vmid_reservations;
+   SELECT COUNT(*) FROM node_memory_reservations;
+   ```
+
+3. **Switch:** record the counts and check the files in step 4. Then set
+   `LAB_PLAYGROUND_VERSION` to the previous image pinned by tag and digest
+   (see section 2) and run `docker compose up -d`.
+4. **Keep:** retain the database and `data/`, including the additive schema
+   and activation row. Leave the jumpbox on the new scripts; an older
+   `jumpbox_configure.sh --apply` reinstates untagged DHCP ranges. Keep the
+   lab-hosts file if the count below is nonzero or if
+   `grep -c '"lab_address"' <file>` finds entries in either pending survivor
+   file (`data/untracked-survivors.jsonl` or `data/untracked-survivors.jsonl.importing`).
+   An unreadable file is not a zero count.
+
+   ```sql
+   SELECT COUNT(*) FROM vm_records
+   WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
+   ```
+
+For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
+and run `docker compose up -d`. Restore the database backup only when the
+upgrade notes say the migrations cannot be undone by a code rollback alone.
+
+If the rollback target also predates cloud support, check the cloud state
+**before switching**. A version without cloud backends (v1.0.0) ignores the
+backend columns but never destroys a cloud machine, and sets a cloud line
+in the failed-deploy survivor files aside as corrupt. A cloud guest left
+by a failed deploy during a database
 outage can exist only in those files, with no record. Roll back to such a
 version only when **both** hold: no live cloud record, and no cloud line in
 `data/untracked-survivors.jsonl` or `.importing`. Run the two checks in step

@@ -13,9 +13,9 @@ labs admit (network ranges are not secrets).
 The rules are the ones the app enforces at startup (app/production_policy.py
 and the backend checks of app/config.py:validate_config(), mirrored here),
 plus MYSQL_ROOT_PASSWORD, which only the MySQL container reads and the app
-therefore never sees. Needs only the Python standard library: the policy
-and network-slot modules are loaded by path so the host needs neither Flask
-nor the app's other dependencies.
+therefore never sees. Needs only the Python standard library: the policy,
+network-slot and jumpbox address-plan modules are loaded by path so the host
+needs neither Flask nor the app's other dependencies.
 """
 
 import importlib.util
@@ -54,6 +54,7 @@ def _load(name, relative):
 
 policy = _load('production_policy', 'app/production_policy.py')
 slots = _load('_preflight_network_slots', 'app/backends/network_slots.py')
+netgen = _load('_preflight_jumpbox_netgen', 'scripts/jumpbox_netgen.py')
 
 
 def _unquote(raw):
@@ -159,6 +160,15 @@ def _vlan_bands_problem(env, clouds):
     return None
 
 
+def _lab_fixed_hosts_problem(env):
+    """The startup rule for LAB_FIXED_HOSTS; unset or empty means off."""
+    try:
+        netgen.parse_fixed_hosts(env.get('LAB_FIXED_HOSTS') or '', dhcp_start=None)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 def _backend_problems(env, check):
     backends = _enabled_backends(env.get('ENABLED_BACKENDS'))
     if any(name not in KNOWN_BACKENDS for name in backends):
@@ -177,6 +187,7 @@ def _backend_problems(env, check):
 
     clouds = [name for name in backends if name in CLOUD_REQUIRED]
     check('VLAN_BANDS', _vlan_bands_problem(env, clouds))
+    check('LAB_FIXED_HOSTS', _lab_fixed_hosts_problem(env))
     for key in REMOVED_VLAN_SETTINGS:
         if (env.get(key) or '').strip():
             check(key, 'is no longer read; VLAN_BANDS defines every VLAN pool '

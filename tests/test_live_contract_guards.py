@@ -7,6 +7,7 @@ Proxmox double, so CI proves the safety logic without a cluster.
 
 from datetime import datetime, timedelta
 import itertools
+import json
 
 import pytest
 from proxmoxer.core import ResourceException
@@ -36,10 +37,42 @@ def _missing(node, vmid):
         f"Configuration file 'nodes/{node}/qemu-server/{vmid}.conf' does not exist")
 
 
+class _FakeResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.content = json.dumps(body).encode()
+
+
+class _FakeSession:
+    """The HTTP session proxmoxer keeps in a resource's `_store`, for code
+    that calls the session itself (the guest agent transport). Answers what
+    the double's handle() answers: a ResourceException as its status."""
+
+    def __init__(self, api):
+        self._api = api
+
+    def request(self, method, url, **kwargs):
+        self._api.session_requests.append((method, url, kwargs))
+        parts = tuple(url[len(_FAKE_BASE):].split('/'))
+        try:
+            body = self._api.handle(method, parts, {})
+        except ResourceException as error:
+            return _FakeResponse(error.status_code, {'data': None})
+        return _FakeResponse(200, {'data': body})
+
+
+_FAKE_BASE = 'https://fake.invalid/api2/json/'
+
+
 class _Path:
     def __init__(self, api, parts):
         self._api = api
         self._parts = parts
+
+    @property
+    def _store(self):
+        return {'base_url': _FAKE_BASE + '/'.join(self._parts),
+                'session': _FakeSession(self._api)}
 
     def __getattr__(self, name):
         if name.startswith('__'):
@@ -91,6 +124,21 @@ class FakeProxmox(_Path):
         # (reads, listed_as): a new clone is listed under `listed_as` for its
         # first `reads` cluster/resources reads, as pvestatd lags a clone.
         self.clone_name_lag = None
+        # What GET cluster/options answers (the datacenter settings), and
+        # the credential's privileges by ACL path for GET access/permissions.
+        self.cluster_options = {}
+        self.permissions = {}
+        # Start knobs: guests whose start task fails, and a hook told each
+        # started vmid. Guest agent knobs: per-vmid answers to agent/ping (an
+        # HTTP status to raise, or a body to return) and vmids whose agent
+        # never answers; a guest's 'interfaces' list is what
+        # network-get-interfaces returns for it.
+        self.fail_start = lambda guest: False
+        self.on_start = None
+        self.ping_answers = {}
+        self.agent_down = set()
+        # Requests made through a resource's session (method, url, kwargs).
+        self.session_requests = []
         self._upids = itertools.count(1)
 
     def add_guest(self, vmid, name, node='node1', template=0, status='stopped',
@@ -145,6 +193,11 @@ class FakeProxmox(_Path):
                     row['name'] = g['listed_as']
                 rows.append(row)
             return rows
+        if parts == ('cluster', 'options') and method == 'GET':
+            return dict(self.cluster_options)
+        if parts == ('access', 'permissions') and method == 'GET':
+            path = kwargs.get('path', '/')
+            return {path: dict(self.permissions.get(path, {}))}
         if method == 'GET':
             answer = self._node_read(parts)
             if answer is not None:
@@ -182,6 +235,19 @@ class FakeProxmox(_Path):
             return self._task()
         if guest is None or guest['node'] != node:
             raise _missing(node, vmid)
+        if rest == ('pending',) and method == 'GET':
+            # Each key with its current value and, when an edit waits, the
+            # pending one (a guest's 'pending' dict).
+            pending = guest.get('pending', {})
+            rows = []
+            for key in sorted(set(guest['config']) | set(pending)):
+                row = {'key': key}
+                if key in guest['config']:
+                    row['value'] = guest['config'][key]
+                if key in pending:
+                    row['pending'] = pending[key]
+                rows.append(row)
+            return rows
         if rest == ('config',):
             if method == 'GET':
                 if vmid in self.corrupt_config:
@@ -195,8 +261,22 @@ class FakeProxmox(_Path):
             guest['config'].update(kwargs)
             return None
         if rest == ('status', 'start'):
+            if self.fail_start(guest):
+                return self._task(exitstatus='start failed')
             guest['status'] = 'running'
+            if self.on_start:
+                self.on_start(vmid)
             return self._task()
+        if rest == ('agent', 'ping') and method == 'POST':
+            answer = self.ping_answers.get(vmid)
+            if isinstance(answer, int):
+                raise ResourceException(answer, 'agent ping', 'agent ping failed')
+            if answer is not None:
+                return answer
+            if guest['status'] != 'running' or vmid in self.agent_down:
+                raise ResourceException(500, 'Internal Server Error',
+                                        'QEMU guest agent is not running')
+            return {'result': {}}
         if rest == ('status', 'stop'):
             if vmid in self.fail_stop:
                 raise ResourceException(500, 'Internal Server Error',
@@ -207,6 +287,11 @@ class FakeProxmox(_Path):
             return {'status': guest['status'], 'vmid': vmid,
                     'uptime': guest.get('uptime', 0)}
         if rest == ('agent', 'network-get-interfaces') and method == 'GET':
+            if 'interfaces' in guest:
+                if guest['status'] != 'running' or vmid in self.agent_down:
+                    raise ResourceException(500, 'Internal Server Error',
+                                            'QEMU guest agent is not running')
+                return {'result': guest['interfaces']}
             if not guest['ips']:
                 raise ResourceException(500, 'Internal Server Error',
                                         'QEMU guest agent is not running')

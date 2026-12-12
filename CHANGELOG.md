@@ -12,6 +12,77 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Added
+
+- Proxmox QEMU labs can reserve internal addresses (`address`), use a named
+  machine for DNS (`dns`), and start in dependency order (`start_after`
+  and `ready`). Ordered starts wait for confirmed Proxmox starts and for
+  guest-agent or TCP liveness checks; a failed or timed-out check cleans up
+  the deployment. See `docs/MULTI_MACHINE_LABS.md`.
+
+### Security
+
+- The jumpbox scopes every DHCP range to its own VLAN interface
+  (`dhcp-range=tag:vlan<N>,...` in `/etc/dnsmasq.d/jumpbox.conf`). Before, a
+  guest could send the subnet-selection option (DHCP option 118) for another
+  VLAN's subnet and lease an address from that VLAN's pool. Fixed
+  reservations were not affected.
+
+### Upgrade notes
+
+- **Run the new schema migration** from the new image, with the old portal
+  stopped, before the new code serves. It adds `vm_records.lab_address`,
+  `start_wave` and `ready_check` (nullable; the previous release ignores
+  them) and the `lab_network_activation` table:
+
+  ```bash
+  (
+    set -e
+    for migration in migrate_add_vm_lab_network.py; do
+      docker compose run --rm -T vm-automation python scripts/$migration
+    done
+    echo "migrations: ok"
+  )
+  ```
+
+- **Re-run `jumpbox_configure.sh --apply` on the jumpbox**, on every site, to
+  install the scoped DHCP ranges above. The dry run shows every `dhcp-range`
+  line gaining its `tag:vlan<N>`. If setting a fixed range, follow the
+  lease migration instructions below before applying.
+- **`jumpbox_configure.sh --apply` handles dnsmasq differently on every
+  site**, whether or not fixed lab addresses are used:
+  - it tests everything the dnsmasq service loads with the service's own
+    options (`/etc/dnsmasq.conf` and its includes, `CONFIG_DIR` and
+    `DNSMASQ_OPTS` from `/etc/default/dnsmasq`) before writing anything. A
+    configuration that dnsmasq rejects, or that the service would not read,
+    now stops the apply where it used to be installed;
+  - it restarts dnsmasq as a stop and a start, and requires a new dnsmasq
+    process within 10 seconds. If that fails, it restores the dnsmasq files,
+    the unit drop-in, the netplan file and the lease file it changed, applies
+    the old network again, starts the previous dnsmasq, and exits with an
+    error;
+  - on a jumpbox without dnsmasq it installs `dnsmasq-base` first, and the
+    `dnsmasq` package with its start held by a temporary
+    `/usr/sbin/policy-rc.d`, so dnsmasq never starts on an untested
+    configuration.
+- **Fixed addresses and lab DNS are opt-in.** Set the same `LAB_FIXED_HOSTS`
+  in the jumpbox's `scripts/site.env` and the portal's `.env`. Before applying
+  a fixed range, check the dry run for leases it would retire and check
+  `JUMPBOX_DHCP_RESERVATIONS` for hosts in that range on internal bands.
+  Follow the `static_mac` migration in [Multi-machine labs](docs/MULTI_MACHINE_LABS.md#moving-from-a-static_mac-reservation)
+  and destroy the affected labs before applying. Apply the jumpbox first,
+  then record its fingerprint with `scripts/accept_lab_network.py <sha256>
+  --apply` from the new image using a separate read-only Proxmox audit token.
+- **Readiness.** On Proxmox VE 9, `VM.GuestAgent.Audit` was verified for
+  both `agent/ping` and `agent/network-get-interfaces`. For TCP readiness,
+  install the staff IP through `scripts/apply_headscale_policy.sh --apply`
+  and verify reachability without opening portal ports to guests.
+- **Rollback.** Remove groups using these keys from the catalog, drain
+  deploys and stop the portal before switching images. Keep the additive
+  schema, activation row and jumpbox lab-hosts file for existing labs.
+  Keep the new jumpbox scripts: an older `jumpbox_configure.sh --apply`
+  reinstates untagged DHCP ranges. See `docs/MULTI_MACHINE_LABS.md`.
+
 ## [2.0.0-rc.1] - 2026-12-11
 
 ### Added

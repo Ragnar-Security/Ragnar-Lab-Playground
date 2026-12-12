@@ -10,7 +10,7 @@ The fallback is an append-only JSON-lines file on persistent storage
 (`config.untracked_survivors_file()`, mode 0600). Each line describes one
 guest: vmid, node, name, type, owner, its backend identity (backend,
 provider id, deployment id, network slot; a line without them is a Proxmox
-guest), whether it belongs to a staff-managed lab (absent means it does not),
+guest), its fixed lab address if it has one, whether it belongs to a staff-managed lab (absent means it does not),
 and the reason. It holds no credentials.
 `recover_untracked_survivors()` runs at startup and on every
 expiry pass. It imports the lines as already-expired VMRecords once the
@@ -44,7 +44,7 @@ _file_lock = threading.Lock()
 
 _OPTIONAL_INTS = ('created_by_user_id', 'owner_group_id', 'koth_game_id',
                   'memory', 'cores', 'storage', 'network_slot')
-_OPTIONAL_TEXTS = ('provider_id', 'deployment_id')
+_OPTIONAL_TEXTS = ('provider_id', 'deployment_id', 'lab_address')
 _REFERENCES = (('created_by_user_id', User), ('owner_group_id', StudentGroup),
                ('koth_game_id', KothGame))
 
@@ -77,6 +77,8 @@ def track_survivor(entry, expires_at, record=None):
     record.provider_id = entry.get('provider_id')
     record.deployment_id = entry.get('deployment_id')
     record.network_slot = entry.get('network_slot')
+    # The fixed lab address the guest may still hold; absent before labs had one.
+    record.lab_address = entry.get('lab_address')
     # Entries from before staff-managed labs existed are ordinary labs.
     record.staff_managed = entry.get('staff_managed') is True
     record.destroyed = False

@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import Callable, List, Mapping, Optional, Tuple
 
-from app import proxmox_service
+from app import lab_network, lab_readiness, proxmox_service
+from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
@@ -226,7 +227,7 @@ class ProxmoxBackend:
         def clone(target_vmid):
             return vm_creation.create_qemu_vm(
                 self._api, node, node, target_vmid, spec.vm_name, source_vmid,
-                config, spec.expires_at, internal_vlan, entry_vlan)
+                config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic)
 
         def clone_with_collision_retry():
             nonlocal vmid
@@ -237,6 +238,9 @@ class ProxmoxBackend:
                     raise
                 vmid = proxmox_service.get_next_available_vmid(
                     self._api, reservation_id=spec.deployment_id)
+                if (spec.lab_nic is not None and lab_network.needs_vmid_mac(spec.lab_nic.plan)
+                        and not lab_network.vmid_fits(vmid)):
+                    raise BackendError(f'VMID {vmid} does not fit a lab MAC (24 bits)')
                 logger.warning(
                     "Clone VMID collision; retrying once with freshly "
                     "reserved VMID %s", vmid)
@@ -291,10 +295,62 @@ class ProxmoxBackend:
         # failure would destroy a successfully-created guest.
         if spec.deployment_id:
             proxmox_service.renew_vmid_reservation(spec.deployment_id)
+        if spec.defer_start:
+            # An ordered lab starts its machines after every clone exists.
+            logger.info(f"VM {vmid} ({spec.vm_name}) created on {node}; start deferred")
+            return LaunchedVM(vmid=vmid, vm_type=config['type'], location=node,
+                              network_slot=spec.network_slot)
         vm_creation.start_vm(self._api, node, vmid, config['type'])
         logger.info(f"VM {vmid} ({spec.vm_name}) created and started on {node}")
         return LaunchedVM(vmid=vmid, vm_type=config['type'], location=node,
                           network_slot=spec.network_slot)
+
+    # Ordered start
+
+    START_TASK_SECONDS = 120
+
+    def start_new(self, ref: VMRef, *, deadline: float,
+                  heartbeat: Callable[[], None]) -> None:
+        """Start a guest create() left stopped and confirm it runs.
+
+        On a connection of its own, opened inside the same failure boundary
+        as the calls, so a refused login or an unreachable cluster is a
+        failed start too. The start task must finish OK within 120 s and a
+        fresh status read must say running, all before `deadline` (on
+        lab_readiness.CLOCK); under the gevent worker every call is bounded
+        by the time left. A start not confirmed raises StartOrderFailed with
+        reason 'start', one confirmed too late or cut off with 'deadline'.
+        `heartbeat` raises when the deploy's leases lapsed.
+        """
+        from app.guest_agent import CallTimedOut, bounded
+        from app.routes import vm_creation
+
+        clock = lab_readiness.CLOCK
+        remaining = deadline - clock.now()
+        if remaining <= 0:
+            raise StartOrderFailed(ref.vm_name, 'deadline')
+        heartbeat()
+        try:
+            with bounded(remaining), self.session():
+                upid = vm_creation.start_vm(self._api, ref.location, ref.vmid, ref.vm_type)
+                left = deadline - clock.now()
+                task = proxmox_service.wait_for_proxmox_task(
+                    self._api, ref.location, upid,
+                    timeout=max(1, int(min(self.START_TASK_SECONDS, left))), poll_interval=1)
+                running = (task['success']
+                           and self._endpoint(ref).status.current.get().get('status')
+                           == 'running')
+        except CallTimedOut:
+            logger.warning("Start of VM %s was cut off at the stage deadline", ref.vmid)
+            raise StartOrderFailed(ref.vm_name, 'deadline') from None
+        except Exception as error:
+            logger.warning("Start of VM %s was not confirmed: %s", ref.vmid, type(error).__name__)
+            running = False
+        if not running:
+            raise StartOrderFailed(ref.vm_name, 'start')
+        if clock.now() > deadline:
+            logger.warning("Start of VM %s was confirmed after the stage deadline", ref.vmid)
+            raise StartOrderFailed(ref.vm_name, 'deadline')
 
     # Identity and destroy
 
