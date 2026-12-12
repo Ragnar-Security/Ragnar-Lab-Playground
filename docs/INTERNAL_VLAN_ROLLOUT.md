@@ -410,8 +410,12 @@ it runs the policy preflight. On a Proxmox site it must print `ready: the
 jumpbox (<JUMPBOX_SSH>) answers and its Tailscale is Running.`; a failed
 preflight stops with `nothing was changed`. Then its four stages run
 (`docs/TERM_CHANGEOVER.md`), and stage 4 applies the policy for the new
-roster. **Record every `backup:` and `absent-before:` line the run prints,
-verbatim**, for a rollback:
+roster. Stage 3 purges the outgoing term from the portal database
+(`scripts/purge_roster.sql`): every student, every student group and its
+membership, and every KOTH game with its teams, boxes and flags. The
+group and KOTH protection of section 9 therefore comes after this section,
+once the new term's groups and games exist. **Record every `backup:` and
+`absent-before:` line the run prints, verbatim**, for a rollback:
 
 - stage 1: the Headscale database (`backup:`) and key file (`backup:`, or
   `absent-before:` when there was none) — Procedure R's `DB_LINE` and
@@ -758,12 +762,33 @@ this order, skipping any item whose section never ran.
    restored jumpbox forwards nothing if its own sysctl files no longer enable it.
 
    Decide whether to restore the SSH filter by hand before the next attempt.
-5. **Portal.** If section 2 ran, redeploy the previous release. It reads the
-   layout as `JUMPBOX_VLAN_BANDS` and ignores `VLAN_BANDS`, so in `.env` and
-   in the previous release's `scripts/site.env` delete `VLAN_BANDS` and
-   restore `JUMPBOX_VLAN_BANDS` to the pre-upgrade layout recorded in
-   section 2, step 1 (leave it out where it was unset).
-   Recreate `vm-automation`, and check that the export
+5. **Portal.** If section 2 ran, redeploy the previous release. This item
+   is the rollback procedure from 2.0.0 to 1.1.0 for the portal; the other
+   documents point here. A code rollback alone is not enough:
+   - **Drain the staff-only labs first, while this release still runs.** The
+     previous release ignores `admin_only`, so it would show those groups to
+     students and let members destroy their labs, and it would import a
+     failed-deploy survivor line without its `staff_managed` field. Have an
+     admin destroy every live staff-managed deployment (`SELECT vmid FROM
+     vm_records WHERE staff_managed AND NOT destroyed` returns nothing), and
+     check that no line in the survivor files (`data/untracked-survivors.jsonl`
+     and `.importing`, or `UNTRACKED_SURVIVORS_FILE`) carries
+     `"staff_managed": true`: let this release import it and destroy the
+     deployment, or destroy the guest by hand and remove its line.
+   - **Switch the catalog** to a `templates.yaml` without the `admin_only`
+     groups, with the portal stopped.
+   - **Keep the migrated database and `data/`**, survivor files included:
+     the previous release runs on the migrated schema and imports the
+     survivor files. Restore no pre-upgrade backup unless a migration itself
+     failed and nothing has been written since. Item 3 restores only what the
+     changeover changed.
+   - **Restore the layout setting.** The previous release reads the
+     layout as `JUMPBOX_VLAN_BANDS` and ignores `VLAN_BANDS`, so in `.env`
+     and in the previous release's `scripts/site.env` delete `VLAN_BANDS`
+     and restore `JUMPBOX_VLAN_BANDS` to the pre-upgrade layout recorded in
+     section 2, step 1 (leave it out where it was unset).
+
+   Then recreate `vm-automation`, and check that the export
    (`.config.jumpbox_vlan_bands` in that release) prints the old band
    string. If item 3 re-renders the policy from the previous release, do it
    now.
@@ -784,7 +809,13 @@ pivoting through a host on its entry network. It is not enforced on the cloud
 backends or through another VPN. A lab whose student-facing hosts sit on a
 group or KOTH internal network must move them to the entry network first, and
 `scripts/migrate_add_protected_vlans.py` must have run before the new portal
-started. One maintenance window, in this order:
+started. Do it after the changeover (section 5), once the new term's groups
+and KOTH games are created: the changeover purged the old ones, and the
+protected VLANs are derived from the groups and games that exist when
+`apply_headscale_policy.sh --apply` runs. **Re-run
+`scripts/apply_headscale_policy.sh --apply` whenever a group or a KOTH game
+is created later, before it is deployed, and after a game ends**; until then
+the portal refuses its deployment. One maintenance window, in this order:
 
 1. **Pause player access.** End running KOTH games and destroy group
    deployments, and announce the window. The new portal refuses Proxmox

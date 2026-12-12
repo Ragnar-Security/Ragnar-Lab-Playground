@@ -458,6 +458,40 @@ def test_the_changeover_runs_from_a_checkout_of_the_release_tag():
     assert "term_changeover" not in builder and "headscale_policy" not in builder
 
 
+def _flat(path):
+    return " ".join((ROOT / path).read_text(encoding="utf-8").split())
+
+
+# Catches a doc telling operators the production stack drops the KOTH_*
+# settings; tests/test_compose_settings.py checks that every Compose file
+# passes them.
+def test_no_doc_claims_the_production_compose_omits_the_koth_settings():
+    docs = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+    claims = [f"{doc.name}: {sentence[:120]}" for doc in docs
+              for sentence in re.split(r"(?<=[.|])\s", _flat(doc.relative_to(ROOT)))
+              if "KOTH_" in sentence and re.search(r"(?:does|do) not pass|doesn't pass|omits", sentence)]
+    assert claims == []
+
+
+# Catches a rollback from 2.0.0 to 1.1.0 described as a code rollback alone,
+# or the rollback documents pointing at different procedures.
+def test_every_rollback_document_points_to_the_one_two_to_one_procedure():
+    source = "docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5"
+    for path in ("docs/PRODUCTION_DEPLOYMENT.md", "docs/DEPLOY-FROM-RELEASE.md", "CHANGELOG.md"):
+        text = _flat(path)
+        assert source in text or source.replace("`,", "` section 8,") in text, path
+        assert "JUMPBOX_VLAN_BANDS" in text, path
+    runbook = _flat("docs/INTERNAL_VLAN_ROLLOUT.md")
+    item5 = runbook[runbook.index("5. **Portal.**"):runbook.index("6. Run the access check.")]
+    for needed in ("staff_managed", "admin_only", "Keep the migrated database and `data/`",
+                   "JUMPBOX_VLAN_BANDS", "scripts/site.env"):
+        assert needed in item5, needed
+    deployment = _flat("docs/PRODUCTION_DEPLOYMENT.md")
+    assert "A code rollback alone is therefore sufficient" not in deployment
+    assert "untracked-survivors.jsonl*" in deployment
+    assert "before multi-backend support (v1.0.0)" in deployment
+
+
 STAGING = ROOT / "docs" / "STAGING.md"
 
 

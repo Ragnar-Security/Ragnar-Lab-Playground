@@ -23,6 +23,25 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
+- `docs/KING_OF_THE_HILL.md` and the README said `docker-compose.prod.yml`
+  does not pass the `KOTH_*` settings into the container. Every shipped
+  Compose file has passed them since 2.0.0-rc.1; one left unset keeps its
+  default.
+- `docs/PRODUCTION_DEPLOYMENT.md` and `docs/DEPLOY-FROM-RELEASE.md` said a
+  code rollback alone is enough. A rollback from 2.0.0 to 1.1.0 also drains
+  the staff-only labs, switches to a catalog without `admin_only` groups,
+  keeps the database and `data/`, and restores `JUMPBOX_VLAN_BANDS` in
+  `.env` and `scripts/site.env`. Both now point to one procedure,
+  `docs/INTERNAL_VLAN_ROLLOUT.md` section 8, item 5, and the 2.0.0-rc.1
+  upgrade notes name the `JUMPBOX_VLAN_BANDS` restore.
+- The backup archive in `docs/PRODUCTION_DEPLOYMENT.md` left out the
+  failed-deploy survivor files, which name guests that may still run with
+  no record. It now includes them, and the guide says to leave them in
+  `data/` through an upgrade, a rollback and a database restore.
+- `docs/INTERNAL_VLAN_ROLLOUT.md` now says that the changeover purges the
+  term's groups and KOTH games, so the group and KOTH protection is applied
+  after the new term's groups exist and re-applied whenever a group or game
+  is created later.
 - `docs/INTERNAL_VLAN_ROLLOUT.md` listed `scripts/apply_headscale_policy.sh
   --preflight` among the preconditions checked before the portal upgrade. It
   renders the policy from the portal's export, which a 1.1.0 portal makes
@@ -702,7 +721,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
   Stop the portal for the switch. Keep the migrated database and `data/`;
   1.1.0 reads them. Restore the pre-upgrade backup only when a migration
-  itself failed and nothing has been written since.
+  itself failed and nothing has been written since. 1.1.0 reads the layout
+  as `JUMPBOX_VLAN_BANDS`: in `.env` and `scripts/site.env`, delete
+  `VLAN_BANDS` and restore `JUMPBOX_VLAN_BANDS` to the recorded pre-upgrade
+  layout. The full procedure is `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8,
+  item 5.
 
 ## [1.1.0] - 2026-11-14
 
