@@ -75,7 +75,7 @@ LAB_HOSTS_FILE = "/etc/dnsmasq.d/jumpbox-lab-hosts.conf"
 # through the internal NIC. Measured on Ubuntu 24.04 and Windows Server 2022:
 # neither configures a server from such a reply, on first boot or on renewal.
 EMPTY_ENTRY_DNS = True
-_MAX_VMID = 2 ** 24
+MAX_VMID = 2 ** 24
 
 
 class Band:
@@ -273,8 +273,8 @@ def _mac(first, *octets):
 
 
 def _vmid_octets(vmid):
-    if isinstance(vmid, bool) or not isinstance(vmid, int) or not 1 <= vmid < _MAX_VMID:
-        raise ValueError(f"VMID {vmid!r} does not fit a lab MAC (1 <= VMID < {_MAX_VMID})")
+    if isinstance(vmid, bool) or not isinstance(vmid, int) or not 1 <= vmid < MAX_VMID:
+        raise ValueError(f"VMID {vmid!r} does not fit a lab MAC (1 <= VMID < {MAX_VMID})")
     return (vmid >> 16) & 0xff, (vmid >> 8) & 0xff, vmid & 0xff
 
 
@@ -309,7 +309,7 @@ def host_address(tag, bands, host):
     return f"{_prefix(tag, bands)}.{host}"
 
 
-def _band_tags(bands, names):
+def band_tags(bands, names):
     return [tag for band in bands if band.name in names for tag in band.tags()]
 
 
@@ -322,7 +322,7 @@ def render_lab_hosts(bands, fixed_hosts, *, empty_entry_dns):
     VLAN's reservation or DNS address. DHCP selects configuration; it does not
     authenticate, and machines sharing one VLAN are one trust zone.
     """
-    internal = _band_tags(bands, INTERNAL_BANDS)
+    internal = band_tags(bands, INTERNAL_BANDS)
     lines = [
         f"# {HEADER}",
         f"# Fixed lab addresses LAB_FIXED_HOSTS={_range_text(fixed_hosts)} and lab DNS.",
@@ -346,7 +346,7 @@ def render_lab_hosts(bands, fixed_hosts, *, empty_entry_dns):
     if empty_entry_dns:
         lines.append("# The entry NIC of a lab DNS machine gets no DNS server at all.")
         lines.append(f"dhcp-mac=set:lab-entry,{LAB_MAC_ENTRY:02x}:{LAB_MAC_MARK:02x}:*:*:*:*")
-        for tag in _band_tags(bands, ENTRY_BANDS):
+        for tag in band_tags(bands, ENTRY_BANDS):
             lines.append(f"dhcp-option=tag:vlan{tag},tag:lab-entry,option:dns-server")
     return "\n".join(lines) + "\n"
 
@@ -371,7 +371,7 @@ def check_reservations(bands, fixed_hosts, reservations):
 
 def _fixed_address_index(bands):
     """Map each internal VLAN's address prefix to its tag."""
-    return {_prefix(tag, bands): tag for tag in _band_tags(bands, INTERNAL_BANDS)}
+    return {_prefix(tag, bands): tag for tag in band_tags(bands, INTERNAL_BANDS)}
 
 
 def _foreign_lease(line, index, fixed_hosts):

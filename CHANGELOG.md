@@ -22,6 +22,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+- **Run the new schema migration** from the new image, with the old portal
+  stopped, before the new code serves. It adds `vm_records.lab_address`,
+  `start_wave` and `ready_check` (nullable; the previous release ignores
+  them) and the `lab_network_activation` table:
+
+  ```bash
+  (
+    set -e
+    for migration in migrate_add_vm_lab_network.py; do
+      docker compose run --rm -T vm-automation python scripts/$migration
+    done
+    echo "migrations: ok"
+  )
+  ```
+
 - **Re-run `jumpbox_configure.sh --apply` on the jumpbox**, on every site, to
   install the scoped DHCP ranges above. The dry run shows every `dhcp-range`
   line gaining its `tag:vlan<N>`.

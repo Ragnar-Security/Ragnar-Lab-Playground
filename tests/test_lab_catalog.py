@@ -310,9 +310,12 @@ def test_portal_and_jumpbox_share_one_mac_function(fixed_hosts_10_29, monkeypatc
     assert lab_network.internal_mac(fixed, 70123) == ng.fixed_mac(242, 10, 10) == '02:4c:0a:00:f2:0a'
     assert lab_network.internal_mac(member, 70123) == ng.member_mac(70123, 10)
     alone = lab_network.LabNicPlan(internal_tag=242, host=10, dns_host=None)
-    assert not lab_network.needs_vmid_mac(alone) and lab_network.needs_vmid_mac(member)
-    # With lab DNS, an entry NIC's MAC is built from the VMID.
-    assert ng.EMPTY_ENTRY_DNS and lab_network.needs_vmid_mac(fixed)
+    entry = lab_network.LabNicPlan(internal_tag=242, host=10, dns_host=10, entry_nic=True)
+    assert lab_network.needs_vmid_mac(member) and not lab_network.needs_vmid_mac(alone)
+    # With lab DNS only an entry NIC's MAC comes from the VMID, so a fixed
+    # machine without an entry NIC needs none.
+    assert ng.EMPTY_ENTRY_DNS and lab_network.needs_vmid_mac(entry)
+    assert not lab_network.needs_vmid_mac(fixed)
     monkeypatch.setattr(ng, 'fixed_mac', lambda tag, host, dns_host=0: f'netgen:{tag}:{host}:{dns_host}')
     assert lab_network.internal_mac(fixed, 70123) == 'netgen:242:10:10'
 
@@ -323,9 +326,13 @@ def test_nic_plan_dns_host_and_lab_address(fixed_hosts_10_29, monkeypatch):
     dns_host = lab_network.dns_host_of(templates, group['dns'])
     assert dns_host == 10
     assert lab_network.dns_host_of(templates, None) is None
-    plans = [lab_network.nic_plan(t, lab_dns_host=dns_host, internal_vlan=242) for t in templates]
-    assert plans == [lab_network.LabNicPlan(242, None, 10), lab_network.LabNicPlan(242, 10, 10),
-                     lab_network.LabNicPlan(242, 20, 10)]
+    plans = [lab_network.nic_plan(t, lab_dns_host=dns_host, internal_vlan=242, entry_vlan=142)
+             for t in templates]
+    assert plans == [lab_network.LabNicPlan(242, None, 10, entry_nic=True),
+                     lab_network.LabNicPlan(242, 10, 10), lab_network.LabNicPlan(242, 20, 10)]
+    # Without an entry VLAN the entry point has no entry NIC.
+    assert lab_network.nic_plan(templates[0], lab_dns_host=10, internal_vlan=242,
+                                entry_vlan=None) == lab_network.LabNicPlan(242, None, 10)
     assert lab_network.nic_plan(m('plain'), lab_dns_host=None, internal_vlan=242) is None
     assert lab_network.lab_address(242, 10) == '10.142.1.10'
     assert lab_network.lab_address(450, 20) == '10.150.4.20'
@@ -334,7 +341,9 @@ def test_nic_plan_dns_host_and_lab_address(fixed_hosts_10_29, monkeypatch):
     assert lab_network.entry_nic_mac(plans[0], 70123) is None
     monkeypatch.setattr(ng, 'EMPTY_ENTRY_DNS', True)
     assert lab_network.entry_nic_mac(plans[0], 70123) == '0a:4c:00:01:11:eb'
-    assert lab_network.entry_nic_mac(lab_network.LabNicPlan(242, 10, None), 70123) is None
+    assert lab_network.entry_nic_mac(lab_network.LabNicPlan(242, 10, None, entry_nic=True),
+                                     70123) is None
+    assert lab_network.entry_nic_mac(plans[1], 70123) is None
 
 
 def test_site_fingerprint_equals_jumpbox_render(fixed_hosts_10_29):

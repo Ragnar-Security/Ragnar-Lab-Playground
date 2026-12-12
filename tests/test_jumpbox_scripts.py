@@ -1812,8 +1812,8 @@ def test_lab_hosts_counts(empty_entry_dns):
 
 def test_every_option_carries_its_vlan_tag():
     ng, bands, text = _lab_hosts(empty_entry_dns=True)
-    internal = set(ng._band_tags(bands, ng.INTERNAL_BANDS))
-    entry = set(ng._band_tags(bands, ng.ENTRY_BANDS))
+    internal = set(ng.band_tags(bands, ng.INTERNAL_BANDS))
+    entry = set(ng.band_tags(bands, ng.ENTRY_BANDS))
     for line in text.splitlines():
         if not line.startswith(("dhcp-option=", "dhcp-host=")):
             continue
