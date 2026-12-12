@@ -1,0 +1,143 @@
+{
+  "admin": {
+    "config_errors": [],
+    "deployment_groups": [
+      {
+        "description": "",
+        "display_name": "Ordinary Lab",
+        "extend_time_minutes": 30,
+        "group_mode": true,
+        "koth_mode": false,
+        "template_count": 2,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "entry",
+            "storage": 10,
+            "type": "qemu"
+          },
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "legacy",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 60
+      },
+      {
+        "description": "",
+        "display_name": "Staff Lab",
+        "extend_time_minutes": 30,
+        "group_mode": true,
+        "koth_mode": false,
+        "template_count": 1,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "target",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 60
+      },
+      {
+        "description": "",
+        "display_name": "Solo Lab",
+        "extend_time_minutes": 30,
+        "group_mode": false,
+        "koth_mode": false,
+        "template_count": 1,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "box",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 60
+      },
+      {
+        "description": "",
+        "display_name": "Arena",
+        "extend_time_minutes": 1440,
+        "group_mode": true,
+        "koth_mode": true,
+        "template_count": 1,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "hill",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 4320
+      }
+    ],
+    "success": true
+  },
+  "member": {
+    "deployment_groups": [
+      {
+        "description": "",
+        "display_name": "Ordinary Lab",
+        "extend_time_minutes": 30,
+        "group_mode": true,
+        "koth_mode": false,
+        "template_count": 2,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "entry",
+            "storage": 10,
+            "type": "qemu"
+          },
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "legacy",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 60
+      },
+      {
+        "description": "",
+        "display_name": "Solo Lab",
+        "extend_time_minutes": 30,
+        "group_mode": false,
+        "koth_mode": false,
+        "template_count": 1,
+        "templates": [
+          {
+            "connect": null,
+            "cores": 1,
+            "memory": 1024,
+            "name": "box",
+            "storage": 10,
+            "type": "qemu"
+          }
+        ],
+        "uptime_minutes": 60
+      }
+    ],
+    "success": true
+  }
+}

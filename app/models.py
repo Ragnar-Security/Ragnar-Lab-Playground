@@ -995,3 +995,15 @@ class VlanLayoutRecord(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     bands = db.Column(db.String(1024), nullable=False)
     recorded_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+
+
+class LabNetworkActivation(db.Model):
+    """The lab-hosts file the jumpbox serves, as its SHA-256 fingerprint: one
+    row (id 1). Fixed addresses and lab DNS deploy only while it equals the
+    portal's own render for its VLAN_BANDS and LAB_FIXED_HOSTS;
+    scripts/accept_lab_network.py records it after the jumpbox is applied."""
+    __tablename__ = 'lab_network_activation'
+
+    id = db.Column(db.Integer, primary_key=True)
+    fingerprint = db.Column(db.String(64), nullable=False)
+    accepted_at = db.Column(db.DateTime, nullable=False, default=datetime.now)

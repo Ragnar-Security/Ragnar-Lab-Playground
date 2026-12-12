@@ -29,6 +29,7 @@ from ..proxmox_service import (
 )
 from .. import network_protection, vm_provisioning
 from ..auth import login_required, get_authenticated_user
+from ..lab_network import lab_catalog_errors
 from ..backends import enabled_backends, get_backend
 from ..backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef, VMSpec,
@@ -1554,6 +1555,9 @@ def create_vm():
         if backend_errors:
             return jsonify({'success': False, 'error': '; '.join(backend_errors)})
         backend_name = resolve_group_backend(deployment_group)
+        lab_errors = lab_catalog_errors(deployment_group, backend=backend_name, koth=False)
+        if lab_errors:
+            return jsonify({'success': False, 'error': '; '.join(lab_errors)})
 
         if backend_name == BACKEND_PROXMOX:
             valid, error = validate_user_vlans(user)

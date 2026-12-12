@@ -20,9 +20,11 @@ from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
 from .. import network_protection
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
-    admin_only_group_names, load_template_config, get_koth_groups,
-    get_koth_services, get_koth_claim_file, is_admin_only, TemplateConfigError,
+    admin_only_group_names, load_template_config, get_deployment_group_by_name,
+    get_koth_groups, get_koth_services, get_koth_claim_file, is_admin_only,
+    TemplateConfigError,
 )
+from ..lab_network import lab_catalog_errors
 from ..koth_layout import compute_layout
 from .koth import koth_bp
 from ..backends import get_backend
@@ -244,11 +246,17 @@ def create_game():
     # A game publishes its lab's name and boxes to every player, so a
     # staff-only lab is refused before anything is written.
     try:
-        staff_only = admin_only_group_names(load_template_config())
+        config = load_template_config()
     except TemplateConfigError as error:
         return jsonify({'error': str(error)}), 400
-    if deployment_group_name in staff_only:
+    if deployment_group_name in admin_only_group_names(config):
         return jsonify({'error': STAFF_ONLY_KOTH.format(name=deployment_group_name)}), 400
+    # Games use admin-supplied VLANs and their own probes, never lab networks.
+    group = get_deployment_group_by_name(config, deployment_group_name)
+    if group is not None:
+        lab_errors = lab_catalog_errors(group, backend=_resolved_backend(group), koth=True)
+        if lab_errors:
+            return jsonify({'error': '; '.join(lab_errors)}), 400
     if entry == internal:
         return jsonify({
             'error': 'entry_vlan_tag and internal_vlan_tag must be different'
@@ -899,6 +907,14 @@ def manual_claim(game_id, box_id):
 # ---------------------------------------------------------------------------
 
 
+def _resolved_backend(group):
+    """The group's backend, or None when the catalog cannot resolve it."""
+    try:
+        return resolve_group_backend(group)
+    except TemplateConfigError:
+        return None
+
+
 def _resolve_koth_group(game):
     """Look up the koth_mode deployment_group dict for a game, or return
     (None, error_response). Centralises the templates.yaml lookup so both
@@ -933,6 +949,9 @@ def _resolve_koth_group(game):
         return None, (jsonify({
             'error': f'koth_mode requires the proxmox backend, not {backend_name}'
         }), 400)
+    lab_errors = lab_catalog_errors(group, backend=backend_name, koth=True)
+    if lab_errors:
+        return None, (jsonify({'error': '; '.join(lab_errors)}), 400)
     # Players reach the arena's internal network only through a box they hold,
     # once the jumpbox and the policy enforce it.
     refusal = network_protection.deployment_refusal(game.entry_vlan_tag, game.internal_vlan_tag)
