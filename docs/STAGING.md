@@ -208,12 +208,16 @@ Start from the release's example configuration (`config-example.yaml` at the `v0
 - the default DERP map (the example's `derp.urls`).
 
 The staging base policy is a copy of `config/headscale-acl.example.json` with `tag:jumpbox` owned
-by `staging-infra@` and no staff members. It is kept in the operator's notes, never in the repo.
+by `staging-infra@` and `group:staff` holding only `staging-portal@`, the portal host's tailnet user.
+The staff rule is what grants the portal host the lab networks its KOTH probes reach ("Group and
+KOTH internal networks", section 7); no person is a staff member. It is kept in the operator's
+notes, never in the repo.
 Copy it to `config/acl.json`, because Headscale in file mode refuses to start without the file. Then:
 
 ```bash
 docker compose up -d
 docker compose exec -T headscale headscale users create staging-infra
+docker compose exec -T headscale headscale users create staging-portal
 docker compose exec -T headscale headscale users create zz-a
 docker compose exec -T headscale headscale users create zz-b
 docker compose exec -T headscale headscale users list
@@ -519,9 +523,11 @@ Preparation, once per staging rebuild:
 - The staging jumpbox has the staff-only SSH filter (section 4, step 5), no student account and no
   proxy service. Its `/etc/jumpbox/tailnet-protection.json` exists (section 4 writes
   `{"vlans": [], "staff_ips": []}` before the first `jumpbox_configure.sh --apply`).
-- The staging portal host joins the staging Headscale as a node of a non-roster user, so its KOTH
-  service probes reach the boxes over the tailnet. The staging `site.env` sets
-  `JUMPBOX_TAILNET_STAFF_IPS` to that node's address and nothing else.
+- The staging portal host joins the staging Headscale with `--accept-routes` as a node of
+  `staging-portal`, the non-roster user section 3's base policy puts in `group:staff`, so its KOTH
+  service probes reach the boxes over the tailnet. Two layers must both admit it: the policy's staff
+  rule grants it the lab networks, and the jumpbox exempts it from the internal-VLAN drop. The
+  staging `site.env` sets `JUMPBOX_TAILNET_STAFF_IPS` to that node's address and nothing else.
 - `templates.yaml` gains two groups, both on `<STAGING_TEMPLATE_VMID>`:
   - `staging-two-machine-group`: the same two entries as `staging-two-machine`, with
     `group_mode: true`;
@@ -538,7 +544,10 @@ Preparation, once per staging rebuild:
    prints `jumpbox protection: {"staff_ips": ["<portal node>"], "vlans": [400]}`, verifies the lab
    egress table, then the policy and the peers, and ends with `recorded the protected VLANs in the
    portal.`. On the jumpbox, `sudo nft list set inet jumpbox_lab_egress tailnet_internal` lists
-   `vlan400` only.
+   `vlan400` only. Check the portal host's grant before any KOTH probe (step 7): on the VPN VM,
+   `docker compose exec -T headscale headscale policy get | python3 -c 'import json, sys;
+   print(json.load(sys.stdin)["groups"]["group:staff"])'` prints `['staging-portal@']`. Any other
+   output means the probes cannot reach a box: fix the base policy and run `--apply` again.
 2. **Routes on the clients.** `docker exec zz-a ip route show table 52 | grep '^10\.'` lists exactly
    `10.100.0.0/24`, `10.100.1.0/24` (A's own) and `10.100.2.0/24` (the group's entry), and for
    `zz-b` `10.101.0.0/24`, `10.101.1.0/24` and `10.100.2.0/24`. Neither lists `10.100.4.0/24`.

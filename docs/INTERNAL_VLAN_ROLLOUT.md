@@ -778,7 +778,12 @@ started. One maintenance window, in this order:
    device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
    "Staff-only SSH"). In the operator's `scripts/site.env`, set
    `JUMPBOX_TAILNET_STAFF_IPS` to the staff devices that need the internal
-   networks and, when KOTH runs, the portal host's tailnet address.
+   networks and, when KOTH runs, the portal host's tailnet address. Each of
+   those devices' users (for the portal host, a dedicated non-roster user
+   such as `portal@`) must also be in the base policy's `group:staff`: the
+   exemption only stops the jumpbox dropping their traffic, and the staff
+   rule is what grants them the lab networks (`docs/JUMPBOX.md`, "Lab
+   egress").
    `JUMPBOX_TS_ROUTES` must already be gone (section 3 removed it; the script
    refuses to run while it is set). `JUMPBOX_SSH` must have passwordless
    `sudo`. The jumpbox must also be a tagged node, or Headscale treats it as

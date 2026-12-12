@@ -32,6 +32,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   installed files, the egress unit and the loaded table with the rendered
   ones, reports nothing to do on the jumpbox when they match, and names each
   difference otherwise.
+- The KOTH setup in `docs/STAGING.md`, `docs/JUMPBOX.md`,
+  `docs/INTERNAL_VLAN_ROLLOUT.md` and `docs/KING_OF_THE_HILL.md` exempted
+  the portal host from the jumpbox's internal-VLAN drop but never had the
+  Headscale policy grant it the lab networks, so its service probes reached
+  no box. The portal host's tailnet user now goes in the base policy's
+  `group:staff`, and the staging runbook checks that grant before the probes.
 
 ## [2.0.0-rc.1] - 2026-12-11
 

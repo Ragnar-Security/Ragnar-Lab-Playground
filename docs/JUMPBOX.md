@@ -273,7 +273,13 @@ tailnet addresses only, never a network, and each must be a live Headscale
 node of a user who is not on the roster, or the apply script refuses. List the
 staff devices that need the internal networks and **the portal host's tailnet
 address when you run KOTH**, because its service probes and beacon claims
-reach every box, internal ones included. Empty means no exemption.
+reach every box, internal ones included. Empty means no exemption. The
+exemption only stops the jumpbox dropping that address's traffic; the
+Headscale policy must also grant it the lab networks, so the device's user
+(for the portal host, a dedicated non-roster user such as `portal@`) must be
+in the base policy's `group:staff`, and the device must accept routes
+(`tailscale up --accept-routes`). After `apply_headscale_policy.sh --apply`,
+check that `headscale policy get` lists that user under `group:staff`.
 
 ```bash
 # scripts/site.env, on the operator workstation
