@@ -46,6 +46,8 @@ def _write_env(path, values):
     lines = ['# operator .env', 'MYSQL_DATABASE=vmdatabase', 'MYSQL_USER=vmuser']
     lines += [f'{key}={value}' for key, value in values.items() if value is not None]
     path.write_text('\n'.join(lines) + '\n')
+    # Owner-only like a real .env, so only the permission tests see a warning.
+    path.chmod(0o600)
     return path
 
 
@@ -434,6 +436,76 @@ def test_aws_client_cidrs_required_outside_headscale_and_clear_of_lab_cidr(tmp_p
         'AWS_LAB_CIDR: overlaps a network in the client CIDRs']
     result = _run(str(_write_env(tmp_path / 'ok.env', _external_aws(VPN_MODE=mode))))
     assert result.returncode == 0, result.stderr
+
+
+TOKEN_SECRET = '3f2b8c1e-7a4d-4e6f-9b0a-5c8d2e1f4a7b'
+
+
+def _with_token(path, **overrides):
+    values = {'PROXMOX_USER': "'svc@pve'", 'PROXMOX_TOKEN_ID': "'portal'",
+              'PROXMOX_TOKEN_SECRET': f"'{TOKEN_SECRET}'", **overrides}
+    return _write_env(path, {**GOOD, **values})
+
+
+# Catches the host passing a token the app refuses at startup, or echoing it.
+@pytest.mark.parametrize('key, value', [
+    ('PROXMOX_TOKEN_SECRET', f"'{TOKEN_SECRET} '"),
+    ('PROXMOX_TOKEN_SECRET', "'not-a-proxmox-token'"),
+    ('PROXMOX_TOKEN_SECRET', "''"),
+    ('PROXMOX_TOKEN_ID', "'svc@pve!portal'"),
+    ('PROXMOX_USER', "'svc pve@pve'"),
+])
+def test_a_malformed_proxmox_token_fails_naming_only_its_key(tmp_path, key, value):
+    result = _run(str(_with_token(tmp_path / '.env', **{key: value})))
+
+    assert result.returncode == 1
+    assert [line.split(':', 1)[0] for line in result.stderr.splitlines()] == [key]
+    assert TOKEN_SECRET not in result.stdout + result.stderr
+
+
+def test_a_well_formed_proxmox_token_passes(tmp_path):
+    result = _run(str(_with_token(tmp_path / '.env')))
+
+    assert result.returncode == 0, result.stderr
+
+
+# Catches the preflight reading a single-quoted value differently from
+# Compose, which takes it literally apart from an escaped quote.
+def test_single_quoted_values_are_read_like_compose():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_preflight_under_test', PREFLIGHT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    values = module.parse_env(
+        "A='it\\'s $HOME # not a comment'\n"
+        "B='back\\slash'  # comment\n"
+        "C='\"double\"'\n")
+
+    assert values == {'A': "it's $HOME # not a comment", 'B': 'back\\slash', 'C': '"double"'}
+
+
+# Catches a .env holding every deployment secret being left readable by other
+# local users.
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+@pytest.mark.parametrize('mode', [0o640, 0o604, 0o660, 0o644])
+def test_a_group_or_world_accessible_env_file_is_warned_about(tmp_path, mode):
+    path = _write_env(tmp_path / '.env', GOOD)
+    path.chmod(mode)
+
+    result = _run(str(path))
+
+    assert result.returncode == 0
+    assert result.stderr.startswith('WARNING: ')
+    assert 'chmod 600' in result.stderr
+    assert result.stdout == f'{path}: passes the production preflight\n'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+def test_an_owner_only_env_file_draws_no_warning(tmp_path):
+    result = _run(str(_write_env(tmp_path / '.env', GOOD)))
+
+    assert result.stderr == ''
 
 
 # Catches the tailnet range staying reserved for a site without a tailnet.

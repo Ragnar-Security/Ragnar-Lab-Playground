@@ -6,6 +6,8 @@ host, before `docker compose -f docker-compose.prod.yml up`.
 
 Prints one line per problem as `KEY: problem`, never the value, and exits
 1 when there is any; exits 2 when the file cannot be read; 0 otherwise.
+A file that group or other users can read or write draws a `WARNING:` line
+on stderr; it does not change the exit status.
 With --summary it first prints, on stdout, which VPN mode is active and,
 per enabled backend, whether a router is used and which client networks the
 labs admit (network ranges are not secrets).
@@ -20,7 +22,9 @@ nor the app's other dependencies.
 
 import importlib.util
 import ipaddress
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -56,16 +60,40 @@ policy = _load('production_policy', 'app/production_policy.py')
 slots = _load('_preflight_network_slots', 'app/backends/network_slots.py')
 
 
+def _single_quoted(value):
+    """The contents of a single-quoted value as Compose reads them: literal,
+    except that a backslash before a quote escapes it. None when unterminated."""
+    chars = []
+    escaped = False
+    for char in value[1:]:
+        if char == "'" and not escaped:
+            return ''.join(chars)
+        if char == "'":
+            chars.append(char)
+        elif escaped:
+            chars.append('\\')
+            chars.append(char)
+        elif char == '\\':
+            escaped = True
+            continue
+        else:
+            chars.append(char)
+        escaped = False
+    return None
+
+
 def _unquote(raw):
     """Value of one assignment the way Compose reads an .env file: quotes
     delimit the value, and an unquoted value ends at a ` #` comment."""
     value = raw.strip()
-    if value[:1] in ('"', "'"):
-        quote = value[0]
-        end = value.find(quote, 1)
+    if value[:1] == "'":
+        inner = _single_quoted(value)
+        if inner is not None:
+            return inner
+    if value[:1] == '"':
+        end = value.find('"', 1)
         if end != -1:
-            inner = value[1:end]
-            return inner.replace('\\"', '"') if quote == '"' else inner
+            return value[1:end].replace('\\"', '"')
     for marker in (' #', '\t#'):
         cut = value.find(marker)
         if cut != -1:
@@ -164,6 +192,12 @@ def _backend_problems(env, check):
     if any(name not in KNOWN_BACKENDS for name in backends):
         check('ENABLED_BACKENDS', 'must list only proxmox, aws or gcp, comma-separated')
     if 'proxmox' in backends:
+        # Compose passes PROXMOX_USER through as empty when .env leaves it out,
+        # so the app's root@pam default never applies there.
+        for key, problem in policy.proxmox_token_problems(
+                env.get('PROXMOX_USER'), env.get('PROXMOX_TOKEN_ID'),
+                env.get('PROXMOX_TOKEN_SECRET'), production=True):
+            check(key, problem)
         verify = policy.parse_bool(env.get('PROXMOX_VERIFY_SSL'))
         bundle = (env.get('PROXMOX_CA_BUNDLE') or '').strip()
         if verify is not False and bundle:
@@ -292,6 +326,18 @@ def problems(env):
     return found
 
 
+def permission_warning(path):
+    """A warning when users other than the owner can read or write `path`.
+    The file holds every deployment secret."""
+    if os.name != 'posix':
+        return None
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if not mode & 0o077:
+        return None
+    return (f'WARNING: {path} has mode {mode:04o}, so other local users can read or '
+            f'change it; run: chmod 600 {path}')
+
+
 def main(argv):
     args = argv[1:]
     show_summary = '--summary' in args
@@ -302,6 +348,9 @@ def main(argv):
     except OSError as exc:
         print(f'{path}: cannot read ({exc.strerror})', file=sys.stderr)
         return 2
+    warning = permission_warning(path)
+    if warning:
+        print(warning, file=sys.stderr)
     env = parse_env(text)
     if show_summary:
         for line in summary(env):

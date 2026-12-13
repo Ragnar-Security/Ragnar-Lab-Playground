@@ -167,9 +167,22 @@ prints one `KEY: problem` line per issue, never the values, and exits 1 on
 problems or 2 if the file is unreadable. It checks `SECRET_KEY`,
 `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` and `ADMIN_PASSWORD` (present and not
 a known default; `ADMIN_PASSWORD` also at least 16 characters),
-`SESSION_COOKIE_SAMESITE`, and that `PROXMOX_CA_BUNDLE` is readable on the
-host when verification is on. Mount the PEM into the container at the same
-path it has on the host.
+`SESSION_COOKIE_SAMESITE`, the Proxmox API token settings (below), and that
+`PROXMOX_CA_BUNDLE` is readable on the host when verification is on. Mount the
+PEM into the container at the same path it has on the host. When users other
+than the owner can read or write `.env`, it prints a `WARNING:` line with the
+`chmod 600` that fixes it.
+
+Prefer a Proxmox API token to a password: a token can be limited to the
+privileges the portal needs and revoked on its own. Set `PROXMOX_USER` to the
+user that owns the token (`user@realm`), `PROXMOX_TOKEN_ID` to the token's name
+only (the part after `!`), and `PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed
+when it created the token. Set both token settings or neither. The app refuses
+to start, and the preflight reports a problem, when the token name or user has
+characters a request header cannot carry, when the secret has whitespace,
+control or non-ASCII characters (often a copied line break) or is not a UUID,
+or when only one of the two token settings is set. The messages name the
+setting, never its value.
 
 Registration and self-service reset both refuse roster rows with an empty SIS
 ID. `init_db` fails immediately on configuration errors instead of retrying as
