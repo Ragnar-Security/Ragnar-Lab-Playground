@@ -72,7 +72,7 @@ SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10']
 DEFAULT_ROSTER_GID = '1000'
 # Shared with scripts/term_changeover.sh, so a rotation and a changeover
 # never change the rosters at the same time.
-LOCK_NAME = '.roster.lock'
+LOCK_NAME = '.rotate.lock'
 KEY_FILE = 'students_with_keys.csv'
 # A lock this old belongs to a run that died; --break-stale-lock may take it.
 # No real rotation comes close: it takes minutes, plus the confirmation prompt.
@@ -152,9 +152,24 @@ def remote_inventory(request):
     return {'users': users, 'missing': missing}
 
 
+def _fence(request):
+    """Stop unless this run still holds the lock in HEADSCALE_DIR (the working
+    directory): checked before every change, not only when a step starts."""
+    owner = os.path.join(os.getcwd(), LOCK_NAME, 'owner')
+    try:
+        with open(owner, encoding='utf-8') as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        lines = []
+    if f"token={request['lock_token']}" not in lines:
+        raise RuntimeError(f"the rotation lock {os.path.dirname(owner)} is no longer held by "
+                           "this run; stopping")
+
+
 def remote_create(request):
     keys = {}
     for login, user_id in request['users'].items():
+        _fence(request)
         proc = _headscale('preauthkeys', 'create', '--user', str(user_id), '--reusable',
                           '--expiration', request['expiration'], '-o', 'json')
         try:
@@ -189,6 +204,7 @@ def remote_expire(request):
                 continue
             # Headscale 0.27 expires a key by its value only (see the module
             # docstring); the key is chosen by its ID.
+            _fence(request)
             proc = _headscale('preauthkeys', 'expire', '-u', str(item['id']), key['key'])
             if proc.returncode != 0:
                 failed[login] = f"key ID {key['id']} (headscale exit status {proc.returncode})"
@@ -234,6 +250,7 @@ def remote_keyfile(request):
     content = ''.join(line + '\n' for line in out).encode('utf-8')
 
     backup = None
+    _fence(request)
     if info is not None:
         backup_dir = request['backup_dir']
         os.makedirs(backup_dir, mode=0o700, exist_ok=True)
@@ -248,6 +265,7 @@ def remote_keyfile(request):
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        _fence(request)
         os.replace(staged, path)
     except BaseException:
         os.unlink(staged)
@@ -336,22 +354,37 @@ class HostLock:
                 f"{{ {cleanup}printf '%s\\n' {shlex.quote(lost)} >&2; exit 75; }}")
 
     def acquire(self, break_stale):
+        """Take the lock. Breaking a stale one is atomic: the stale directory is
+        renamed aside to a name only this run uses, so of two runs breaking it
+        at once only one moves it; that run checks it moved the stale lock it
+        saw (same token, still stale) and not a lock another run just took,
+        moves it back if not, and finally checks that the lock it took holds
+        its own token."""
         minutes = STALE_LOCK_HOURS * 60
+        token = shlex.quote(self.token)
         proc = _ssh(self.host, f"""lock={self.q_path}
             owner={self.q_owner}
-            stale() {{ [ -n "$(find "$lock" -maxdepth 0 -mmin +{minutes} 2>/dev/null)" ]; }}
+            aside={shlex.quote(self.path + '.broken.' + self.token)}
+            stale() {{ [ -n "$(find "$1" -maxdepth 0 -mmin +{minutes} 2>/dev/null)" ]; }}
+            token_of() {{ sed -n 's/^token=//p' "$1/owner" 2>/dev/null; }}
             take() {{
                 mkdir -m 700 "$lock" 2>/dev/null || return 1
-                printf 'token=%s\\nby=%s\\n' {shlex.quote(self.token)} {shlex.quote(_operator())} > "$owner"
+                printf 'token=%s\\nby=%s\\n' {token} {shlex.quote(_operator())} > "$owner"
+                [ "$(token_of "$lock")" = {token} ]
             }}
             if take; then echo ACQUIRED; exit 0; fi
-            if [ {int(bool(break_stale))} = 1 ] && stale; then
-                echo BROKE
-                cat "$owner" 2>/dev/null || true
-                rm -rf "$lock"
-                if take; then exit 0; fi
+            seen=$(token_of "$lock")
+            if [ {int(bool(break_stale))} = 1 ] && stale "$lock" && mv -T "$lock" "$aside" 2>/dev/null; then
+                if [ "$(token_of "$aside")" = "$seen" ] && stale "$aside"; then
+                    echo BROKE
+                    cat "$aside/owner" 2>/dev/null || true
+                    rm -rf -- "$aside"
+                    if take; then exit 0; fi
+                elif ! mv -T "$aside" "$lock" 2>/dev/null; then
+                    echo "the lock $lock was taken by another run while this one broke a stale lock; its directory is now $aside" >&2
+                fi
             fi
-            if stale; then echo STALE; else echo HELD; fi
+            if stale "$lock"; then echo STALE; else echo HELD; fi
             cat "$owner" 2>/dev/null || true
             exit 3""")
         lines = proc.stdout.splitlines()
@@ -439,6 +472,8 @@ class Rotation:
     }
 
     def headscale(self, step, payload):
+        if self.headscale_lock.held:
+            payload = dict(payload, lock_token=self.headscale_lock.token)
         source = Path(__file__).read_text(encoding='utf-8')
         command = (f"cd {self.q['HEADSCALE_DIR']} && "
                    f"python3 -c {shlex.quote(source)} --remote {step}")
@@ -560,6 +595,7 @@ class Rotation:
                 echo "the staged roster has owner, group and mode $got, not $(id -u) {gid} 640" >&2
                 exit 1
             fi
+            {self.portal_lock.fence()}
             mv -f -- "$staged" {live}
             trap - EXIT"""
         proc = _ssh_bytes(self.env['PORTAL_HOST'], self.fenced(self.portal_lock, replace),

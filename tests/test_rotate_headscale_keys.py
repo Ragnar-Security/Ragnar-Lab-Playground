@@ -302,8 +302,8 @@ class Rig:
         self.ssh_log = tmp_path / "ssh_commands.log"
         self.ssh_log.touch()
         # The lock term_changeover.sh takes too.
-        self.headscale_lock = self.headscale_dir / ".roster.lock"
-        self.portal_lock = self.portal / "data" / ".roster.lock"
+        self.headscale_lock = self.headscale_dir / ".rotate.lock"
+        self.portal_lock = self.portal / "data" / ".rotate.lock"
 
         self.site_env = tmp_path / "site.env"
         self.site_env.write_text(
@@ -817,3 +817,35 @@ def test_a_roster_without_the_configured_group_is_not_delivered(rig):
     assert rig.portal_csv.read_bytes() == rig.portal_csv_before
     assert not [c for c in rig.calls() if " expire " in c]
     assert list((rig.portal / "data" / ".changeover").iterdir()) == []
+
+
+# Stands in for `mv` and `rm`: the first time one is given RACE_LOCK, another
+# run breaks that stale lock and takes it just before the command runs.
+FAKE_RACING_TOOL = r'''
+import os, shutil, sys
+lock = os.environ.get("RACE_LOCK", "")
+real = "/bin/" + os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+if lock and not os.path.exists(lock + ".raced") and lock in [a.rstrip("/") for a in args]:
+    shutil.rmtree(lock)
+    os.mkdir(lock)
+    with open(os.path.join(lock, "owner"), "w") as handle:
+        handle.write("token=racer\nby=racing-operator\n")
+    open(lock + ".raced", "w").close()
+os.execv(real, [real] + args)
+'''
+
+
+# Catches --break-stale-lock removing a lock another run took in the moment
+# between seeing the stale lock and breaking it.
+def test_breaking_a_stale_lock_never_removes_a_lock_another_run_just_took(rig):
+    rig.hold(rig.headscale_lock, age_hours=7)
+    _tool(rig.bin, "mv", FAKE_RACING_TOOL)
+    _tool(rig.bin, "rm", FAKE_RACING_TOOL)
+
+    result = rig.run("--apply", "--yes", "--break-stale-lock", RACE_LOCK=str(rig.headscale_lock))
+
+    assert result.returncode != 0
+    assert (rig.headscale_lock / "owner").read_text().startswith("token=racer")
+    assert rig.mutations() == []
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before
