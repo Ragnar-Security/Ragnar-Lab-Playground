@@ -64,7 +64,8 @@ def _assert_credential_free(caught):
     error = caught.value
     rendered = ''.join(traceback.format_exception(type(error), error, error.__traceback__))
     assert KEY not in rendered
-    assert error.__cause__ is None and error.__suppress_context__
+    assert error.__cause__ is None
+    assert error.__context__ is None or error.__suppress_context__
     assert 'IntegrityError' in str(error)
 
 
@@ -172,3 +173,48 @@ def test_development_still_seeds_the_test_student(app, monkeypatch):
     with app.app_context():
         init_db.create_test_student()
         assert User.query.filter_by(login_id='teststudent').count() == 1
+
+
+# ---- a failed write followed by a failed rollback --------------------------
+
+
+def _key_bearing_rollback_failure(*_args, **_kwargs):
+    from sqlalchemy.exc import PendingRollbackError
+    raise PendingRollbackError(f"Can't reconnect until invalid transaction is rolled back. "
+                               f"Original exception was: Duplicate entry '{KEY}'")
+
+
+def _assert_nothing_chained_holds_the_key(error):
+    seen = []
+    while error is not None and error not in seen:
+        seen.append(error)
+        error = error.__cause__ or error.__context__
+    rendered = ''.join(str(item) + ''.join(traceback.format_exception(
+        type(item), item, item.__traceback__)) for item in seen)
+    assert KEY not in rendered
+
+
+def test_import_students_rollback_failure_carries_no_key(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(Session, 'commit', _key_bearing_error)
+    monkeypatch.setattr(Session, 'rollback', _key_bearing_rollback_failure)
+
+    with pytest.raises(RuntimeError) as caught:
+        import_students.import_students_from_csv(str(_roster(tmp_path / 'r.csv', keys=True)))
+
+    _assert_nothing_chained_holds_the_key(caught.value)
+    assert 'IntegrityError' in str(caught.value)
+    assert 'PendingRollbackError' in str(caught.value)
+
+
+def test_init_db_rollback_failure_carries_no_key(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(Session, 'commit', _key_bearing_error)
+    monkeypatch.setattr(Session, 'rollback', _key_bearing_rollback_failure)
+
+    with app.app_context():
+        with pytest.raises(RuntimeError) as caught:
+            init_db.import_student_whitelist(str(_roster(tmp_path / 'merged.csv', keys=True)))
+
+    _assert_nothing_chained_holds_the_key(caught.value)
+    assert 'IntegrityError' in str(caught.value)
+    assert 'PendingRollbackError' in str(caught.value)

@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import create_app
 from app.models import db, StudentWhitelist
 from app.vlan_allocator import VlanPoolExhausted, user_pair_for_index, vlan_layout
+from scripts.init_db import database_error_classes, discard_failed_session
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -48,20 +49,23 @@ def import_students_from_csv(csv_path, verbose=False):
 
         print(f"Importing students from {'standard input' if csv_path == '-' else csv_path}...")
 
+        failure = None
         try:
             counts = _import_rows(csv_path, verbose)
             db.session.commit()
         except SQLAlchemyError as error:
-            db.session.rollback()
+            failure = database_error_classes(error)
+        if failure is not None:
             # The driver's message and the statement parameters can hold the
             # students' pre-auth keys, whether the error came from the final
-            # write or from a lookup's autoflush: report the error class only,
-            # and do not chain the original exception into the traceback.
-            orig = type(getattr(error, 'orig', None) or error).__name__
+            # write or from a lookup's autoflush, and a failed rollback repeats
+            # them: report error classes only. Raised outside the handler, so
+            # not even the context holds the original.
+            failure += discard_failed_session()
             raise RuntimeError(
-                f"Importing students failed with {type(error).__name__} ({orig}); "
-                "nothing from this file was imported. Details are not shown because "
-                "they can hold pre-auth keys.") from None
+                f"Importing students failed with {failure}; nothing from this file "
+                "was imported. Details are not shown because they can hold "
+                "pre-auth keys.")
 
         imported_count, updated_count, skipped_count = counts
         print(f"\nImport complete!")

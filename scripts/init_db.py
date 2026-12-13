@@ -25,6 +25,37 @@ class AdminConfigurationError(RuntimeError):
     """Raised when privileged account seeding would use unsafe configuration."""
 
 
+def database_error_classes(error):
+    """'IntegrityError (DuplicateKey)': a database error's class and its
+    driver error's class. Never the message, which can quote the failed
+    statement's parameters, the students' pre-auth keys among them."""
+    orig = type(getattr(error, 'orig', None) or error).__name__
+    return f"{type(error).__name__} ({orig})"
+
+
+def discard_failed_session():
+    """Roll back and close the session after a failed write.
+
+    Closing it here leaves app-context teardown nothing to fail on. Returns
+    '' or a class-only description of what failed here. The errors are
+    dropped, not chained: a failed rollback's message and context repeat the
+    failed write and its parameters. Call this outside the `except` block
+    that caught the write's error, so nothing raised later inherits it as
+    context either.
+    """
+    problems = ''
+    for step, action in (('rollback', db.session.rollback),
+                         ('closing the session', db.session.remove)):
+        try:
+            action()
+        except Exception as error:
+            problems += f"; the {step} then failed with {database_error_classes(error)}"
+    # A close that failed leaves the session registered; teardown would try
+    # it again and raise outside this boundary.
+    db.session.registry.clear()
+    return problems
+
+
 def _refuse_test_student_in_production():
     """The test student has a published password. Production refuses the flag
     that seeds it, before anything touches the database."""
@@ -318,18 +349,20 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
         )
         db.session.add(student)
 
+    failure = None
     try:
         db.session.commit()
     except SQLAlchemyError as error:
-        db.session.rollback()
+        failure = database_error_classes(error)
+    if failure is not None:
         # The driver's message lists the bound parameters, the students'
-        # pre-auth keys among them: report the error class only, and do not
-        # chain the original exception into the traceback.
-        orig = type(getattr(error, 'orig', None) or error).__name__
+        # pre-auth keys among them: report error classes only. Raised outside
+        # the handler, so not even the context holds the original.
+        failure += discard_failed_session()
         raise RuntimeError(
             f"Importing {len(new_rows)} students from {csv_path} failed with "
-            f"{type(error).__name__} ({orig}); the whitelist was left empty. "
-            "Parameters are not shown because they hold pre-auth keys.") from None
+            f"{failure}; the whitelist was left empty. "
+            "Parameters are not shown because they hold pre-auth keys.")
     # Counts only: this runs at every container start, and container logs
     # leave the host. Student logins are never printed here.
     with_keys = sum(1 for _login, row in new_rows if row.get('headscale_key', '').strip())
