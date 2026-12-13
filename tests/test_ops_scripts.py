@@ -1374,6 +1374,8 @@ elif "docker inspect --format" in command:
 elif "DELETE FROM" in sql:
     event("PURGE")
     set_flag("purged")
+elif "COALESCE(headscale_key, '') FROM users" in sql:
+    out("")
 elif "SELECT login_id, sis_user_id" in sql:
     event("WHITELIST READ")
     out("student1\\t1001\\tfake-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
@@ -1727,6 +1729,12 @@ if "memfd_create" in command:
         with open(os.path.join(site, "sitecustomize.py"), "w") as handle:
             handle.write("import os\\ndel os.memfd_create\\n")
         env["PYTHONPATH"] = site
+    if flag("no-seals"):
+        site = os.path.join(state, "no-seals-site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w") as handle:
+            handle.write("import fcntl\\ndel fcntl.F_ADD_SEALS\\n")
+        env["PYTHONPATH"] = site
     sys.exit(subprocess.run(["bash", "-c", command], input=data, env=env).returncode)
 reads_sql = "exec mysql " in command
 sql = sys.stdin.read() if reads_sql else ""
@@ -1741,8 +1749,13 @@ elif "docker inspect --format" in command:
 elif reads_sql:
     if "DELETE FROM" in sql:
         set_flag("purged")
+    elif "COALESCE(headscale_key, '') FROM users" in sql:
+        accounts = os.path.join(state, "db-accounts")
+        out(open(accounts).read() if os.path.exists(accounts) else "")
     elif "SELECT login_id, sis_user_id" in sql:
-        out("student1\\t1001\\tnew-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
+        key_path = os.path.join(state, "db-key")
+        key = open(key_path).read().strip() if os.path.exists(key_path) else "new-key"
+        out(f"student1\\t1001\\t{key}\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
     elif "SELECT (SELECT COUNT(*)" in sql:
         out("0\\t0\\t1\\t0\\t0\\t0\\t0\\n")
 else:
@@ -1751,8 +1764,9 @@ else:
 # Headscale's users: keep-user, olduser (student1 instead once the helper
 # applied), plus TERM_STATE/extra-users before that. A user's pre-auth keys
 # are the ones TERM_STATE/hs-keys.json lists for it ({name: [[id, key]]})
-# plus the key the live key file gives it (ID 100 + its user ID); an ID in
-# TERM_STATE/expired has expired.
+# plus the key the live key file gives it (ID 100 + its user ID for
+# "new-key", 200 + it for any other); an ID in TERM_STATE/expired has
+# expired. TERM_STATE/users-garbage replaces the users listing.
 LOCAL_DOCKER_STUB = """#!/usr/bin/env python3
 import json, os, sys, time
 state = os.environ["TERM_STATE"]
@@ -1768,7 +1782,26 @@ if os.path.exists(extra) and not applied:
     names += open(extra).read().split()
 fixed = {"keep-user": 1, "olduser": 2, "student1": 3}
 ids = {name: fixed.get(name, 10 + number) for number, name in enumerate(names)}
-if "users list" in args:
+if "update_headscale_keys" in args:
+    # The image's key update: both key columns, one transaction.
+    rows = [line.split(",") for line in sys.stdin.read().splitlines() if line]
+    keys = dict(rows)
+    open(os.path.join(state, "db-key"), "w").write(keys["student1"])
+    accounts = os.path.join(state, "db-accounts")
+    if os.path.exists(accounts):
+        lines = [line.split("\\t") for line in open(accounts).read().splitlines() if line]
+        open(accounts, "w").write("".join(f"{login}\\t{keys[login]}\\n" for login, _ in lines))
+    open(os.path.join(state, "keys-updated"), "a").write(",".join(sorted(keys)) + "\\n")
+    print(json.dumps({"updated": sorted(keys), "unchanged": [], "unknown": []}))
+elif "sha256sum /app/data/students_merged.csv" in args:
+    if os.path.exists(os.path.join(state, "container-cannot-read")):
+        sys.exit("sha256sum: /app/data/students_merged.csv: Permission denied")
+    import hashlib
+    data = open(os.path.join(os.environ["PORTAL_DATA"], "students_merged.csv"), "rb").read()
+    print(hashlib.sha256(data).hexdigest() + "  /app/data/students_merged.csv")
+elif "users list" in args and os.path.exists(os.path.join(state, "users-garbage")):
+    print(open(os.path.join(state, "users-garbage")).read(), end="")
+elif "users list" in args:
     print(json.dumps([{"id": ids[name], "name": name} for name in names]))
 elif "preauthkeys list" in args:
     uid = int(sys.argv[sys.argv.index("-u") + 1])
@@ -1780,7 +1813,7 @@ elif "preauthkeys list" in args:
         for line in open(keyfile).read().splitlines():
             login, _, key = line.split(",")
             if login == name and key not in [k for _, k in keys]:
-                keys.append([100 + uid, key])
+                keys.append([(100 if key == "new-key" else 200) + uid, key])
     expired_path = os.path.join(state, "expired")
     expired = open(expired_path).read().split() if os.path.exists(expired_path) else []
     now = int(time.time())
@@ -1827,7 +1860,9 @@ printf 'HELPER %s %s %s %s\\n' "$0" "$(sha256sum < "$0" | cut -d' ' -f1)" \\
 [[ ! -e "$TERM_STATE/helper-killed" ]] || kill -KILL "$PPID"
 if [[ "${2:-}" == --apply ]]; then
     [[ ! -e "$TERM_STATE/helper-fails" ]] || exit 1
-    (umask 077 && printf 'student1,student1@example.edu,new-key\\n' > "$HS_DIR/students_with_keys.csv.new" \\
+    key=new-key
+    [[ ! -e "$TERM_STATE/next-key" ]] || key="$(cat "$TERM_STATE/next-key")"
+    (umask 077 && printf 'student1,student1@example.edu,%s\\n' "$key" > "$HS_DIR/students_with_keys.csv.new" \\
         && mv -f "$HS_DIR/students_with_keys.csv.new" "$HS_DIR/students_with_keys.csv")
     : > "$TERM_STATE/hs-applied"
 elif [[ "${2:-}" == --retire ]]; then
@@ -1906,7 +1941,8 @@ def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal
     (tmp_path / "tmp").mkdir()
     env = _clean_env(tmp_path, PATH=f"{bin_dir}:{os.environ['PATH']}", SITE_ENV_FILE=str(config),
                      TERM_STATE=str(tmp_path / "state"), EVENT_LOG=str(tmp_path / "events.log"),
-                     HS_DIR=str(hs), TMPDIR=str(tmp_path / "tmp"))
+                     HS_DIR=str(hs), TMPDIR=str(tmp_path / "tmp"),
+                     PORTAL_DATA=str(portal / "data"))
     result_roster = roster
     if setup is not None:
         setup(repo=repo, hs=hs, portal=portal, backups=tmp_path / "backups")
@@ -2565,15 +2601,15 @@ def test_term_changeover_refuses_a_roster_group_the_portal_host_does_not_give(tm
 # Catches a changeover running while a key rotation holds the shared lock.
 def test_term_changeover_waits_for_a_rotation_that_holds_the_roster_lock(tmp_path):
     def rotation_running(repo, hs, portal, backups):
-        lock = hs / ".roster.lock"
+        lock = hs / ".rotate.lock"
         lock.mkdir()
         (lock / "owner").write_text("token=someone-else\nby=other-operator@elsewhere pid=4242\n")
     result, live, hs = _run_with_local_hosts(tmp_path, "present", setup=rotation_running)
     assert result.returncode != 0
     assert "other-operator@elsewhere" in result.stderr and "nothing was changed" in result.stderr
     assert "[1/4]" not in result.stdout
-    assert (hs / ".roster.lock" / "owner").read_text().startswith("token=someone-else")
-    assert not (tmp_path / "portal-host" / "data" / ".roster.lock").exists()
+    assert (hs / ".rotate.lock" / "owner").read_text().startswith("token=someone-else")
+    assert not (tmp_path / "portal-host" / "data" / ".rotate.lock").exists()
     assert live["keys"].read_text() == OUTGOING["keys"]
 
 
@@ -2640,3 +2676,108 @@ def test_merge_tool_refuses_a_repeated_login(tmp_path):
     assert result.returncode != 0
     assert "repeats a SIS Login ID" in result.stderr
     assert not (tmp_path / "out.csv").exists()
+
+
+# Catches a key-only change wiping the portal: one key Headscale no longer
+# accepted made stage 1 reissue every key, and stage 3 then purged the
+# accounts, VM records, assignments and KoTH history of an unchanged roster.
+# With the same students and SIS IDs the new keys go into the existing
+# accounts, and the old keys are expired only after that is verified.
+def test_term_changeover_updates_keys_in_place_when_only_keys_change(tmp_path):
+    def registered(repo, hs, portal, backups):
+        (tmp_path / "state" / "db-accounts").write_text("student1\tnew-key\n")
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent", setup=registered)
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = tmp_path / "state"
+    (state / "purged").unlink()
+    (state / "expired").write_text("103\n")  # student1's key: Headscale stopped accepting it
+    (state / "hs-keys.json").write_text(json.dumps({"student1": [[60, "spare-key"]]}))
+    (state / "next-key").write_text("newer-key")
+    dumps = len(list((tmp_path / "backups").glob("pre-term-changeover-*")))
+
+    dry = result.rerun()
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "with no purge" in dry.stdout and "would back up, purge" not in dry.stdout
+
+    applied = result.rerun("--apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert not (state / "purged").exists()
+    assert (state / "db-key").read_text() == "newer-key"
+    assert (state / "db-accounts").read_text() == "student1\tnewer-key\n"
+    assert len(list((tmp_path / "backups").glob("pre-term-changeover-*"))) == dumps + 1
+    out = applied.stdout
+    assert "keys to update in place: 2 (the students and SIS IDs are unchanged; no purge)" in out
+    assert (out.index("verified: the whitelist and every account hold the 1-row roster's keys.")
+            < out.index("verified: the 1 old key(s) live before this run no longer work."))
+    assert (state / "retired").read_text() == "3 60\n"
+    assert "Changeover complete. Every stage has nothing to do." in result.rerun().stdout
+
+
+# Catches a purge against a roster the app container cannot read: it would
+# reseed from nothing.
+def test_term_changeover_refuses_to_purge_when_the_container_cannot_read_the_roster(tmp_path):
+    result, _, _ = _run_with_local_hosts(tmp_path, "present",
+                                         setup=_flag(tmp_path, "container-cannot-read"))
+    assert result.returncode != 0
+    assert "cannot read the delivered roster as its own user" in result.stderr
+    assert not (tmp_path / "state" / "purged").exists()
+    assert not list((tmp_path / "backups").glob("pre-term-changeover-*"))
+
+
+# Catches an unexpected or missing Headscale listing being read as "no users"
+# (every roster user then looks new) or echoed into the output.
+@pytest.mark.parametrize("listing", ['{"users": "hskey-auth-LEAKED"}\n', "", '[{"id": "1"}]\n'],
+                         ids=["object", "missing", "entry-without-name"])
+def test_term_changeover_stops_on_a_headscale_listing_of_another_shape(tmp_path, listing):
+    def garbage(repo, hs, portal, backups):
+        (tmp_path / "state" / "users-garbage").write_text(listing)
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", first=(), setup=garbage)
+    assert result.returncode != 0
+    assert "headscale users list" in result.stderr
+    assert "LEAKED" not in result.stdout + result.stderr
+    assert "[1/4]" not in result.stdout
+
+
+# Catches a helper run from a memory file that could not be sealed, which
+# could still be changed after its hash was checked.
+def test_term_changeover_refuses_a_helper_memory_file_it_cannot_seal(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", setup=_flag(tmp_path, "no-seals"))
+    assert result.returncode != 0
+    assert "could not be sealed" in result.stderr and "nothing was changed" in result.stderr
+    assert _helper_runs(tmp_path) == []
+    assert live["keys"].read_text() == OUTGOING["keys"]
+
+
+# Catches a login no Headscale user or policy identity can carry (here a line
+# break inside a quoted field, which split into two logins on the Headscale
+# host) reaching either planner.
+def test_term_changeover_refuses_an_unsupported_login_before_either_planner(tmp_path):
+    def multiline(repo, hs, portal, backups):
+        (tmp_path / "roster.csv").write_text('SIS User ID,SIS Login ID\n1001,student1\n1002,"bob\nalice"\n')
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", setup=multiline)
+    assert result.returncode != 0
+    assert "a character a login cannot have" in result.stderr
+    assert "nothing was changed" in result.stderr
+    assert _helper_runs(tmp_path) == []
+    assert live["keys"].read_text() == OUTGOING["keys"]
+
+
+# Catches the policy stage changing Headscale or the portal after the term
+# changeover lost its lock to another run.
+def test_apply_policy_stops_before_installing_when_the_changeover_lost_its_lock(tmp_path):
+    env, policy, original, _ = _policy_rig(tmp_path)
+    locks = {name: tmp_path / name / ".rotate.lock" for name in ("hs-lock", "portal-lock")}
+    for lock in locks.values():
+        lock.mkdir(parents=True)
+        (lock / "owner").write_text("token=someone-else\n")
+    env.update(ROSTER_LOCK_TOKEN="this-run", ROSTER_LOCK_HS=str(locks["hs-lock"]),
+               ROSTER_LOCK_PORTAL=str(locks["portal-lock"]))
+    result = _apply_policy(env, "--apply")
+    assert result.returncode != 0
+    assert "is no longer held by the term changeover" in result.stderr
+    assert policy.read_text() == original
+    docker = _log(env, "DOCKER_LOG")
+    assert "reload headscale" not in docker and "record protected vlans" not in docker
+    for lock in locks.values():
+        (lock / "owner").write_text("token=this-run\n")
+    assert _apply_policy(env, "--apply").returncode == 0

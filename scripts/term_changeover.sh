@@ -45,7 +45,7 @@ PORTAL_ROSTER_GID="${PORTAL_ROSTER_GID:-1000}"
 # Key rotation (rotate_headscale_keys.py) takes the same lock, a directory
 # with this name in HEADSCALE_DIR and in PORTAL_DIR/data, so the two never
 # change the rosters at the same time.
-LOCK_NAME=.roster.lock
+LOCK_NAME=.rotate.lock
 # The helpers this script runs use the standard library only. It runs on a
 # Linux filesystem (refuse_windows_filesystems), so a POSIX python3 is it.
 PYTHON="$(command -v python3 || true)"
@@ -249,8 +249,8 @@ def sealed(name, content):
         import fcntl
         fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK
                     | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE)
-    except (AttributeError, OSError):
-        pass
+    except (ImportError, AttributeError, OSError):
+        refuse(6, "the memory file could not be sealed against changes (it needs Linux and Python 3.8 or later)")
     return fd
 helper_fd = sealed("headscale_term_changeover.sh", helper)
 roster_fd = sealed("incoming-roster.csv", roster)
@@ -293,15 +293,28 @@ def headscale_inventory():
     def fail(text):
         sys.stderr.write("ERROR: " + text + "\n")
         sys.exit(1)
+    # A JSON list of objects, or null: how Headscale prints an empty list.
+    # Missing output or any other shape stops, without echoing the output.
     def headscale(*args):
         proc = subprocess.run(["docker", "compose", "exec", "-T", "headscale", "headscale", *args, "-o", "json"],
                               stdin=subprocess.DEVNULL, capture_output=True)
         if proc.returncode != 0:
             fail("headscale %s %s failed on the Headscale host" % args[:2])
         try:
-            return json.loads(proc.stdout or b"null") or []
+            data = json.loads(proc.stdout)
         except ValueError:
-            fail("headscale %s %s did not return JSON" % args[:2])
+            data = False
+        if data is None:
+            return []
+        if not isinstance(data, list) or not all(isinstance(item, dict) for item in data):
+            fail("headscale %s %s returned output of an unexpected shape" % args[:2])
+        return data
+    def checked(items, fields, what):
+        for item in items:
+            for name, kinds in fields.items():
+                if not isinstance(item.get(name), kinds) or isinstance(item.get(name), bool) and bool not in kinds:
+                    fail("headscale %s returned an entry without a valid %s" % (what, name))
+        return items
     def epoch(value):
         if value is None:
             return None
@@ -316,7 +329,10 @@ def headscale_inventory():
     def live(key, now):
         if not key.get("reusable") and key.get("used"):
             return False
-        expiry = epoch(key.get("expiration"))
+        try:
+            expiry = epoch(key.get("expiration"))
+        except (TypeError, ValueError, AttributeError):
+            fail("headscale preauthkeys list returned an entry without a valid expiration")
         return expiry is None or expiry > now
     path = os.path.join(os.getcwd(), "students_with_keys.csv")
     content, mode = None, None
@@ -338,15 +354,22 @@ def headscale_inventory():
             fail("%s is owned by uid %d, not by this account (uid %d)." % (path, info.st_uid, os.getuid()))
         mode = "%o" % stat.S_IMODE(info.st_mode)
     wanted = set(sys.stdin.read().split())
-    users = [{"id": user["id"], "name": user["name"]} for user in headscale("users", "list")]
+    users = [{"id": user["id"], "name": user["name"]} for user in
+             checked(headscale("users", "list"), {"id": (int,), "name": (str,)}, "users list")]
+    if any(not user["name"] for user in users):
+        fail("headscale users list returned a user without a name")
     now = time.time()
     keys = {}
     for user in users:
         if user["name"] in wanted:
+            listed = checked(headscale("preauthkeys", "list", "-u", str(user["id"])),
+                             {"id": (int,), "key": (str,)}, "preauthkeys list")
+            if any(not key["key"] for key in listed):
+                fail("headscale preauthkeys list returned a key without a value")
             keys[user["name"]] = [
                 {"id": str(key["id"]), "live": live(key, now),
-                 "sha256": hashlib.sha256(str(key.get("key") or "").encode()).hexdigest()}
-                for key in headscale("preauthkeys", "list", "-u", str(user["id"]))]
+                 "sha256": hashlib.sha256(key["key"].encode()).hexdigest()}
+                for key in listed]
     print(json.dumps({"users": users, "keys": keys, "key_file_mode": mode,
                       "key_file": None if content is None else base64.b64encode(content).decode()}))
 headscale_inventory()'
@@ -424,23 +447,48 @@ print("\t".join(map(str, [len(students), len(remove), len(create), len(missing_k
                           dead_keys, retire_now, retire_all, plan(remove), plan(create),
                           key_file_state, digest])))'
 
+# Compares the portal database with the roster snapshot and the key file.
+# stdin: the key file, the whitelist (login, SIS ID, key) and the non-admin
+# accounts (login, key), each base64 on one line. Identities (login and SIS
+# ID) are compared apart from keys: when only keys differ the portal keeps
+# its accounts and gets the new keys in place, and only a changed identity
+# set calls for a purge. Writes the "login,key" rows a key update needs to
+# argv[4] and prints: whitelist rows, rows to delete and to seed, whether
+# everything matches, whether the identities match, and the stale key count.
 DB_SUMMARY_PY='import base64,contextlib,csv,io,sys
 sys.path.insert(0, sys.argv[2])
 from scripts.build_students_merged import read_canvas
 with contextlib.redirect_stdout(io.StringIO()):
     students = read_canvas(sys.argv[1], sys.argv[3])
-lines = sys.stdin.buffer.read().splitlines()
-if len(lines) != 2:
+lines = sys.stdin.buffer.read().split(b"\n")
+if len(lines) != 4 or lines[3]:
     raise SystemExit("Portal inventory returned an invalid payload")
+def rows(line):
+    text = base64.b64decode(line).decode("utf-8") if line else ""
+    return [tuple(row.split("\t")) for row in text.splitlines() if row]
 keys = {}
 for row in csv.reader(io.StringIO(base64.b64decode(lines[0]).decode("utf-8"))):
     if row:
         keys[row[0].strip().lower()] = (row[1].strip(), row[2].strip())
-expected = sorted((login, uid, keys.get(login, ("", ""))[1]) for uid, login in students)
-db_text = base64.b64decode(lines[1]).decode("utf-8") if lines[1] else ""
-actual = sorted(tuple(row.split("\t")) for row in db_text.splitlines() if row)
-exact = actual == expected
-print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact else len(expected), int(exact)])))'
+key_of = {login: keys.get(login, ("", ""))[1] for _, login in students}
+expected = sorted((login, uid, key_of[login]) for uid, login in students)
+actual = sorted(rows(lines[1]))
+accounts = rows(lines[2])
+if any(len(row) != 3 for row in actual) or any(len(row) != 2 for row in accounts):
+    raise SystemExit("Portal inventory returned an invalid payload")
+identity_same = (sorted(row[:2] for row in actual) == sorted(row[:2] for row in expected)
+                 and all(login in key_of for login, _ in accounts))
+stale = sum(1 for row in actual if row not in expected)
+if identity_same:
+    stale += sum(1 for login, key in accounts if key != key_of[login])
+exact = identity_same and stale == 0
+with open(sys.argv[4], "w", encoding="utf-8") as out:
+    writer = csv.writer(out)
+    for _, login in students:
+        if key_of[login]:
+            writer.writerow([login, key_of[login]])
+print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact else len(expected),
+                          int(exact), int(identity_same), stale])))'
 
 # A missing host key is the usual first failure on a new machine. BatchMode
 # turns it into "Host key verification failed", which does not say what to do.
@@ -681,14 +729,15 @@ read_headscale_summary() {
 }
 
 # Run this checkout's helper on the Headscale host with input file $1 (the
-# roster snapshot, or the key IDs to retire) and the helper options after it.
+# roster snapshot, or the key IDs to retire), its SHA-256 $2 as recorded when
+# it was written (the host refuses other bytes), and the helper options after
+# them. The helper changes Headscale only under this run's lock token.
 run_headscale_helper() {
-    local input="$1"
-    shift
-    local runner_q keep_user_q staff_q domain_q key_days_q input_hash
+    local input="$1" input_hash="$2"
+    shift 2
+    local runner_q keep_user_q staff_q domain_q key_days_q
     local -a options=("$@")
     ((VERBOSE == 0)) || options+=(--verbose)
-    input_hash="$(file_hash_local "$input")" || die "Could not hash $input."
     printf -v runner_q '%q' "$HEADSCALE_MEMFD_RUNNER"
     printf -v keep_user_q '%q' "$HEADSCALE_KEEP_USER"
     printf -v staff_q '%q' "$HEADSCALE_STAFF"
@@ -698,7 +747,7 @@ run_headscale_helper() {
         "$HS_FENCE
         cd '$HEADSCALE_DIR' &&
         HEADSCALE_KEEP_USER=$keep_user_q HEADSCALE_STAFF=$staff_q \
-        EMAIL_DOMAIN=$domain_q KEY_DAYS=$key_days_q \
+        EMAIL_DOMAIN=$domain_q KEY_DAYS=$key_days_q ROSTER_LOCK_TOKEN='$LOCK_TOKEN' \
         python3 -c $runner_q $HELPER_HASH $input_hash ${options[*]}" \
         < <(wc -c < "$HEADSCALE_HELPER" | tr -d ' '; cat -- "$HEADSCALE_HELPER"
             wc -c < "$input" | tr -d ' '; cat -- "$input")
@@ -809,12 +858,22 @@ fetch_portal_whitelist_b64() {
     printf '\n'
 }
 
+fetch_portal_accounts_b64() {
+    local rows
+    rows="$(portal_mysql "SELECT login_id, COALESCE(headscale_key, '') FROM users WHERE is_admin=0 ORDER BY login_id;")" \
+        || return 1
+    printf '%s' "$rows" | base64 -w0
+    printf '\n'
+}
+
+# Also writes the rows a key update needs to $TMP_DIR/key-updates.
 read_db_summary() {
     local summary
-    summary="$({ fetch_headscale_keys_b64; fetch_portal_whitelist_b64; } \
-        | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}")" \
+    summary="$({ fetch_headscale_keys_b64; fetch_portal_whitelist_b64; fetch_portal_accounts_b64; } \
+        | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/key-updates")" \
         || die "Could not compare the portal whitelist with the roster."
-    IFS=$'\t' read -r WHITELIST_CURRENT WHITELIST_DELETE WHITELIST_SEED WHITELIST_EXACT <<< "$summary"
+    IFS=$'\t' read -r WHITELIST_CURRENT WHITELIST_DELETE WHITELIST_SEED WHITELIST_EXACT \
+        IDENTITIES_SAME KEYS_STALE <<< "$summary"
 }
 
 file_hash_local() {
@@ -944,6 +1003,7 @@ replace_roster_files() {
                 echo \"the staged roster has owner, group and mode \$got, not \$(id -u) $PORTAL_ROSTER_GID 640\" >&2
                 exit 1
             fi
+            $PORTAL_FENCE
             mv -f -- \"\$staged\" '$remote_live'
             trap - EXIT" < "$new_file" \
             || die "Delivering the portal roster failed; its live file is unchanged."
@@ -973,6 +1033,37 @@ backup_portal_database() {
     report_artifact present "$PORTAL_HOST:$DB_BACKUP" "MySQL"
 }
 
+# The running app container must read the mounted roster as its own user and
+# see the bytes delivered, before the database is changed to depend on it: a
+# group the container's processes lack (see "The roster's group") fails here.
+check_container_reads_roster() {
+    local seen
+    seen="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "cd '$PORTAL_DIR' &&
+        docker compose -f '$PORTAL_COMPOSE' exec -T vm-automation sha256sum /app/data/students_merged.csv" \
+        2>/dev/null)" || seen=""
+    [[ "${seen%% *}" == "$DESIRED_HASH" ]] \
+        || die "The portal's app container cannot read the delivered roster as its own user (check PORTAL_ROSTER_GID and the service's groups, docs/TERM_CHANGEOVER.md, \"The roster's group\"); the database was not changed."
+}
+
+# Same accounts, new keys: put each roster login's key from the key file
+# into both portal key columns in one transaction (the image's
+# scripts/update_headscale_keys.py, as key rotation does), with no purge.
+# The keys travel on SSH stdin only.
+update_portal_keys() {
+    local output
+    check_container_reads_roster
+    backup_portal_database
+    output="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+        cd '$PORTAL_DIR' && docker compose -f '$PORTAL_COMPOSE' exec -T vm-automation python scripts/update_headscale_keys.py" \
+        < "$TMP_DIR/key-updates")" \
+        || die "The portal key update failed (above); it rolls back as one transaction, so the database still holds the old keys, which still work."
+    [[ "$(tail -n 1 <<< "$output")" == *'"unknown": []'* ]] \
+        || die "The portal key update did not find every roster login; the old keys were not expired."
+    read_db_summary
+    [[ "$WHITELIST_EXACT" == 1 ]] \
+        || die "The portal does not hold the new keys after the update; the old keys were not expired."
+}
+
 wait_for_portal() {
     local status
     for _ in $(seq 1 90); do
@@ -987,6 +1078,7 @@ wait_for_portal() {
 purge_and_seed_database() {
     local before_vms after_vms counts
     before_vms="$(portal_mysql "SELECT vm_records.id FROM vm_records JOIN users ON users.id=vm_records.created_by_user_id WHERE users.is_admin=1 AND vm_records.destroyed=0 ORDER BY vm_records.id;")"
+    check_container_reads_roster
     backup_portal_database
     portal_mysql_file "$PURGE_SQL"
 
@@ -1013,11 +1105,21 @@ purge_and_seed_database() {
 
 # The keys of $TMP_DIR/pre-active-keys (live before this run) that are still
 # live and not in the key file, per $TMP_DIR/active-keys, written to $1 as
-# "<user id> <key id>" lines.
+# "<user id> <key id>" lines. Only for a user whose key-file key Headscale
+# accepts now: a key is never retired before its replacement works.
 keys_to_retire() {
-    awk -F'\t' 'NR == FNR { before[$1 " " $2] = 1; next }
-                $3 == 0 && (($1 " " $2) in before) { print $1 " " $2 }' \
-        "$TMP_DIR/pre-active-keys" "$TMP_DIR/active-keys" > "$1"
+    "$PYTHON" -c 'import sys
+def rows(path):
+    with open(path, encoding="utf-8") as handle:
+        return [line.split("\t") for line in handle.read().splitlines() if line]
+before = {(user, key) for user, key, _ in rows(sys.argv[1])}
+now = rows(sys.argv[2])
+replaced = {user for user, _, in_file in now if in_file == "1"}
+with open(sys.argv[3], "w", encoding="utf-8") as out:
+    for user, key, in_file in now:
+        if in_file == "0" and user in replaced and (user, key) in before:
+            out.write(user + " " + key + "\n")' \
+        "$TMP_DIR/pre-active-keys" "$TMP_DIR/active-keys" "$1"
 }
 
 # Once the portal holds the new roster (stage 2's files and stage 3's
@@ -1029,13 +1131,18 @@ keys_to_retire() {
 retire_old_keys() {
     local retire="$TMP_DIR/retire-keys" count output
     read_headscale_summary
+    read_db_summary
+    if headscale_changes_pending || [[ "$DESIRED_HASH" == unavailable || "$WHITELIST_EXACT" != 1 ]] \
+       || [[ "$(file_hash_portal)" != "$DESIRED_HASH" ]]; then
+        die "The new keys are not all live and delivered (Headscale: $KEYS_MISSING missing, $KEYS_DEAD not accepted; portal roster and whitelist must match), so no old key was expired. Re-run --apply."
+    fi
     keys_to_retire "$retire"
     count="$(wc -l < "$retire" | tr -d ' ')"
     if ((count == 0)); then
         printf '  old keys: none of the keys live before this run is still live outside the roster.\n'
         return 0
     fi
-    output="$(run_headscale_helper "$retire" --retire)" \
+    output="$(run_headscale_helper "$retire" "$(file_hash_local "$retire")" --retire)" \
         || { printf '%s\n' "$output"; die "Expiring the old keys failed (above). The portal and Headscale hold the new keys; the key IDs named above still work. Re-run --apply to expire them."; }
     printf '  %s\n' "$output"
     read_headscale_summary
@@ -1089,7 +1196,7 @@ HELPER_HASH="$(file_hash_local "$HEADSCALE_HELPER")" \
 read_headscale_summary
 # The keys live before this run, by ID: the ones retire_old_keys expires.
 cp -- "$TMP_DIR/active-keys" "$TMP_DIR/pre-active-keys"
-helper_output="$(run_headscale_helper "$ROSTER")" \
+helper_output="$(run_headscale_helper "$ROSTER" "$ROSTER_HASH")" \
     || die "The Headscale helper dry run failed (above); nothing was changed."
 verify_helper_plan "$helper_output"
 ((VERBOSE == 0)) || printf '%s\n\n' "$helper_output"
@@ -1110,7 +1217,7 @@ elif ((APPLY == 0)); then
 else
     STAMP="$(date +%Y%m%d-%H%M%S)"
     backup_headscale
-    run_headscale_helper "$ROSTER" --apply || die "The Headscale helper failed (above)."
+    run_headscale_helper "$ROSTER" "$ROSTER_HASH" --apply || die "The Headscale helper failed (above)."
     read_headscale_summary
     ! headscale_changes_pending || die "Headscale did not reach the requested state."
     printf '  verified: users and keys match the %s-row roster.\n' "$ROSTER_COUNT"
@@ -1157,15 +1264,28 @@ fi
 
 read_db_summary
 printf '\n[3/4] Production database\n'
-if ((PENDING_KEYS == 0)); then
+if ((PENDING_KEYS == 0 && IDENTITIES_SAME == 0)); then
     printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"
     printf '  whitelist rows to seed: %s\n' "$WHITELIST_SEED"
 fi
-if ((PENDING_KEYS == 1)); then
+if ((PENDING_KEYS == 1 && IDENTITIES_SAME == 1)); then
+    printf '  %s: the students and SIS IDs are unchanged, so --apply backs up the database and puts the new keys into the existing accounts after stage 2, with no purge.\n' \
+        "$WAITS"
+elif ((PENDING_KEYS == 1)); then
     printf '  %s: --apply backs up, purges, seeds the %s-row roster, restarts and verifies the portal after stage 2.\n' \
         "$WAITS" "$ROSTER_COUNT"
 elif [[ "$WHITELIST_EXACT" == 1 ]]; then
-    printf '  nothing to do: the whitelist has the exact %s rows.\n' "$ROSTER_COUNT"
+    printf '  nothing to do: the whitelist has the exact %s rows and every account holds its key.\n' "$ROSTER_COUNT"
+elif ((IDENTITIES_SAME == 1 && APPLY == 0)); then
+    printf '  keys to update in place: %s (the students and SIS IDs are unchanged; no purge)\n' "$KEYS_STALE"
+    printf '  would back up the database and update the keys in one transaction.\n'
+elif ((IDENTITIES_SAME == 1)); then
+    [[ "$(file_hash_portal)" == "$DESIRED_HASH" ]] \
+        || die "Refusing to change the database before the production roster file is replaced."
+    [[ -n "$STAMP" ]] || STAMP="$(date +%Y%m%d-%H%M%S)"
+    printf '  keys to update in place: %s (the students and SIS IDs are unchanged; no purge)\n' "$KEYS_STALE"
+    update_portal_keys
+    printf '  verified: the whitelist and every account hold the %s-row roster'"'"'s keys.\n' "$ROSTER_COUNT"
 elif ((APPLY == 0)); then
     printf '  would back up, purge, restart, and verify the portal.\n'
 else
@@ -1193,7 +1313,11 @@ elif ((WHITELIST_EXACT != 1 && APPLY == 0)); then
 fi
 policy_mode=""
 ((APPLY == 0)) || policy_mode="--apply"
-policy_output="$(SITE_ENV_FILE="$SITE_ENV_FILE" bash "$APPLY_POLICY" $policy_mode)" \
+# Under --apply the policy stage checks this run's lock before each change it
+# makes on the Headscale and portal hosts.
+policy_output="$(SITE_ENV_FILE="$SITE_ENV_FILE" ROSTER_LOCK_TOKEN="$LOCK_TOKEN" \
+    ROSTER_LOCK_HS="${HEADSCALE_DIR%/}/$LOCK_NAME" ROSTER_LOCK_PORTAL="${PORTAL_DIR%/}/data/$LOCK_NAME" \
+    bash "$APPLY_POLICY" $policy_mode)" \
     || { printf '%s\n' "$policy_output"; die "The Headscale policy stage failed."; }
 printf '%s\n' "$policy_output"
 POLICY_CURRENT=0

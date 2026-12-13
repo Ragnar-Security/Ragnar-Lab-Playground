@@ -52,6 +52,11 @@ from pathlib import Path
 
 FIELDNAMES = ['SIS User ID', 'SIS Login ID', 'email', 'headscale_key']
 SCRIPTS = Path(__file__).resolve().parent
+# What a login may be: it names a Headscale user and the `<login>@` policy
+# identity, and travels one per line between the tools, so a separator, a
+# space, an "@" or a line break inside a quoted field is refused, not read.
+# scripts/headscale_term_changeover.sh applies the same pattern.
+LOGIN_PATTERN = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 
 
 def _load(name, path):
@@ -122,6 +127,9 @@ def read_canvas(path, bands, verbose=False):
                 if login or uid:
                     dropped.append(login or uid)
                 continue
+            if not LOGIN_PATTERN.fullmatch(login):
+                sys.exit(f"Error: {path} line {reader.line_num}: the SIS Login ID has a "
+                         "character a login cannot have")
             students.append((uid, login))
 
     if dropped:
