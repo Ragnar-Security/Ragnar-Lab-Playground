@@ -160,6 +160,11 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 # Needs a host clock that is not UTC; the runner's is UTC, where the local and
 # UTC conventions give the same time and there is nothing to detect.
 
+[[skip]]
+tier = "unit"
+test = "tests/test_koth_timebox.py::TimeboxTestCase::test_utc_written_started_at_would_overrun"
+reason = "host runs on UTC; the two conventions coincide"
+
 # A capability probe of the pinned moto: it skips while moto does not model
 # the attached-ENI security group dependency, and starts running when it does.
 
