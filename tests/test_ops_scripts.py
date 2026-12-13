@@ -388,11 +388,11 @@ elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
 elif args[:1] == ["exec"]:
     event("exec " + " ".join(args[1:]))
     sys.stdout.write(open(os.environ["SLOTS_FILE"]).read())
-elif args == ["inspect", "headscale-cid"]:
-    print(json.dumps([{"Mounts": [
+elif args == ["inspect", "--format", "{{json .Mounts}}", "headscale-cid"]:
+    print(json.dumps([
         {"Type": "bind", "Source": os.environ["HOST_DATA"], "Destination": "/var/lib/headscale"},
         {"Type": "bind", "Source": os.path.dirname(policy) + "/", "Destination": "/etc/headscale"},
-    ]}]))
+    ]))
 elif args == ["compose", "ps", "-q", "headscale"]:
     print("headscale-cid")
 elif args == ["compose", "exec", "-T", "headscale", "headscale", "policy", "get"]:
@@ -645,7 +645,7 @@ def test_apply_policy_names_a_missing_site_variable_before_connecting(tmp_path, 
 def test_apply_policy_dry_run_prints_the_diff_and_changes_nothing(tmp_path):
     env, policy, original, _ = _policy_rig(tmp_path)
     before = sorted(p.name for p in policy.parent.iterdir())
-    result = _apply_policy(env)
+    result = _apply_policy(env, "--verbose")
 
     assert result.returncode == 0, result.stderr
     assert "--- current\n+++ desired\n" in result.stdout

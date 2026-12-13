@@ -418,7 +418,7 @@ def test_cli_diff_is_empty_when_equal_and_errors_go_to_stderr(tmp_path):
     assert (result.returncode, result.stdout) == (0, "")
 
     desired.write_text(json.dumps(render(BASE, SLOTS, DEFAULT_POLICY_BANDS, {})))
-    result = _cli("diff", str(current), str(desired))
+    result = _cli("diff", "--verbose", str(current), str(desired))
     assert result.returncode == 0
     assert "-        \"tag:jumpbox:*\"," in result.stdout
 

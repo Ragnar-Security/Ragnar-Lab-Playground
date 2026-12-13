@@ -30,6 +30,8 @@
 # Run it from a systemd timer every 5 minutes (docs/JUMPBOX.md, "Headscale peer
 # watchdog"); every line it prints goes to the journal.
 set -euo pipefail
+# The roster export, node list and jumpbox status name every student: owner-only.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

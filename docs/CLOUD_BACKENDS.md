@@ -1027,7 +1027,8 @@ Headscale host is an operator step, not part of a deployment.
 `/etc/headscale/acl.json`, and `JUMPBOX_PEER_WAIT`, default 60 seconds):
 
 ```bash
-scripts/apply_headscale_policy.sh            # dry run: prints the diff, writes nothing
+scripts/apply_headscale_policy.sh            # dry run: prints a summary of the change, writes nothing
+scripts/apply_headscale_policy.sh --verbose  # dry run with the full diff, which names roster logins
 scripts/apply_headscale_policy.sh --apply
 ```
 
@@ -1040,7 +1041,10 @@ when a roster student or group lacks either VLAN tag or a group has a member
 who is not on the roster. With the proxmox backend, both modes also refuse,
 before contacting Headscale, while the exported `VLAN_BANDS` differs from the
 jumpbox's (`VLAN_BANDS` in `scripts/site.env`, else the default): the policy
-would grant networks the jumpbox does not route. Review the diff. `--apply` then checks the policy
+would grant networks the jumpbox does not route. The summary counts the ACL
+rules added, removed and changed, gives their positions (`acls[N]`) and names
+the other sections that differ, without naming any roster login, so it is
+safe in a shared log; read the full diff with `--verbose`. Review it. `--apply` then checks the policy
 inside the Headscale container (`headscale policy check`), backs up the
 current file as `<policy-file>.<YYYYmmddTHHMMSSZ>` (mode 0600), installs the
 new one atomically, signals Headscale (`SIGHUP`) to reload it, and reads it
