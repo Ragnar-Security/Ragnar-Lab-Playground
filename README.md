@@ -218,7 +218,7 @@ running `version` and, for release images, the git `revision`. Maintainers:
 
 Docker Hub publishing is opt-in: `.github/workflows/ci.yml` pushes
 `<DOCKERHUB_USERNAME>/<IMAGE_NAME>` only when the repository variable
-`PUBLISH_DOCKERHUB` is `true`, and then on a push to `main` that CI accepts (documentation-only pushes do not run CI, and both test jobs must pass), with the tags
+`PUBLISH_DOCKERHUB` is `true`, and then on a push to `main` that CI accepts (not for a prose-only push, and both required checks must pass), with the tags
 `latest`, `main` and the commit SHA. These tags follow `main`, **not** the
 releases (the GHCR image above); `docker-compose.hub.yml` runs `:latest`, and
 `docker-compose.droplet.yml` runs `${IMAGE_TAG:-latest}`, so set `IMAGE_TAG` to
@@ -627,13 +627,13 @@ Integration tests use Playwright to exercise real browser flows (login, registra
 
 ### CI/CD pipeline
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `features/*` (not for prose-only changes) and on pull requests to `main`:
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `features/*` and on pull requests to `main`; a prose-only change runs only the unit tests that read documentation (see CONTRIBUTING.md):
 
-1. **Unit suite** -- installs the locked dependencies with `uv`, checks `requirements.txt` against `uv.lock`, and runs the unit tier (`tests/` without `tests/integration`) on every core. It writes a JUnit report and fails on any skip that `tests/accounting.toml` does not allow.
+1. **Unit suite** -- installs the locked dependencies with `uv`, checks `requirements.txt` against `uv.lock`, and runs the unit tier (`tests/` without `tests/integration`) on every core. It writes a JUnit report and fails on any skip or expected failure that `tests/accounting.toml` does not allow.
 2. **Integration suite** -- builds the Docker test environment while it installs Playwright + Chromium, waits for `/auth/health` to answer 200, runs every browser test in `tests/integration/`, then tears down. It runs in parallel with the unit suite and has no allowed skips.
 3. **Test tiers** -- checks that every test collected from the repository root belongs to exactly one of the two tiers.
-4. **Unit Tests** and **Integration Tests** -- the required checks. They fail unless the change classifier and their suites (and, for Unit Tests, the tier check) succeeded; a prose-only pull request runs only the unit tests that read documentation (see CONTRIBUTING.md).
-5. **Docker Push job** -- opt-in: on a push to `main`, and only when the repository variable `PUBLISH_DOCKERHUB` is `true`, builds `Dockerfile.prod` and pushes it to Docker Hub as `latest`, `main` and the commit SHA. Requires `vars.DOCKERHUB_USERNAME` (and optionally `vars.IMAGE_NAME`) and `secrets.DOCKERHUB_TOKEN`.
+4. **Unit Tests** and **Integration Tests** -- the required checks. They fail unless the change classifier, their suites and the tier check succeeded, and, on a full run, unless each suite collected exactly its tier's inventory.
+5. **Docker Push job** -- opt-in: on a push to `main` that is not prose-only, and only when the repository variable `PUBLISH_DOCKERHUB` is `true`, builds `Dockerfile.prod` and pushes it to Docker Hub as `latest`, `main` and the commit SHA. Requires `vars.DOCKERHUB_USERNAME` (and optionally `vars.IMAGE_NAME`) and `secrets.DOCKERHUB_TOKEN`.
 6. **Release** (`.github/workflows/release.yml`) -- on a pushed `vX.Y.Z` (or `vX.Y.Z-rc.N`) tag: checks the tag against the version and the CHANGELOG, reruns this CI on the tag, and, after a maintainer approves the `release` environment, publishes and attests the GHCR image and the deploy bundle and creates the GitHub Release. A manual run is a dry run that publishes nothing. See [docs/RELEASING.md](docs/RELEASING.md).
 
 ## API Reference

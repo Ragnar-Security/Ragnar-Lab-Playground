@@ -56,23 +56,29 @@ depend on the Windows console code page.
 
 ## Tiers and skips in CI
 
-`tests/accounting.toml` defines the two tiers CI runs: **unit** (`tests/`
-without `tests/integration/`, including the skipped live contract tests) and
-**integration** (all of `tests/integration/`). CI fails when:
+`tests/accounting.toml` defines the two tiers CI runs, and only those two:
+**unit** (`tests/` without `tests/integration/`, including the skipped live
+contract tests) and **integration** (all of `tests/integration/`). Both
+suites run with the `ci_inventory` pytest plugin (`.github/scripts/`), which
+records the test ids the run collected, any collector that was skipped or
+broken, and how each test ended. CI fails when:
 
-- a test collected from the repository root belongs to no tier, or to both;
-- a tier reports a skip that is not listed in that file with exactly that test
-  id and reason. A new skip is a test that stopped running, so it needs an
-  entry and a reason a reviewer can judge.
+- a test collected from the repository root belongs to no tier, or to both,
+  or a module skips itself or fails while being collected;
+- a suite's run did not collect exactly its tier's inventory;
+- a tier reports a skip or an expected failure (`xfail`) that is not listed
+  in that file, under `[[skip]]` or `[[xfail]]`, with exactly that test id and
+  reason, or an expected failure passes. A new skip is a test that stopped
+  running, so it needs an entry and a reason a reviewer can judge.
 
 ```bash
 python3 .github/scripts/account_tests.py args unit      # the unit selection
-python3 .github/scripts/account_tests.py tiers          # tier membership (Linux)
-python3 .github/scripts/account_tests.py report unit results.xml   # from --junit-xml
+python3 .github/scripts/account_tests.py tiers --out expected   # membership (Linux)
+PYTHONPATH=.github/scripts CI_INVENTORY=run.json \
+  uv run python -m pytest -p ci_inventory tests --ignore=tests/integration -q
+python3 .github/scripts/account_tests.py report unit run.json
+python3 .github/scripts/account_tests.py compare unit expected/unit.json run.json
 ```
-
-Each JUnit test case carries its test id as a `nodeid` property, recorded by
-`tests/conftest.py`; the skip check matches on it.
 
 ## Layout
 

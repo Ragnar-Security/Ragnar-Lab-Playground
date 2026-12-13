@@ -1,15 +1,21 @@
-# Test tiers and the skips each tier may report. CI reads this file through
-# .github/scripts/account_tests.py:
+# Test tiers and the skips and expected failures each tier may report. CI
+# reads this file through .github/scripts/account_tests.py:
 #
 # - `args <tier>` is the pytest selection CI runs for the tier;
 # - `tiers` fails when a test collected from the repository root belongs to
-#   no tier or to more than one, or when a tier collects nothing;
-# - `report <tier>` fails on any skip that is not listed below with exactly
-#   that test id and reason.
+#   no tier or to more than one, when a tier collects nothing or a test
+#   twice, or when a collector is skipped or broken;
+# - `report <tier>` reads the record the ci_inventory plugin wrote for the
+#   suite's run and fails on any skip ([[skip]]) or expected failure
+#   ([[xfail]]) that is not listed below with exactly that test id and
+#   reason, and on any expected failure that passes;
+# - `compare <tier>` fails unless the run collected exactly the tier.
 #
-# Both tiers are mandatory: "Unit Tests" and "Integration Tests" are the
-# required checks. tests/live runs inside the unit tier, where every live
-# contract test skips until its provider is opted in (tests/live/README.md).
+# Exactly these two tiers, because CI runs exactly these two: "Unit Tests"
+# and "Integration Tests" are the required checks, and the tier check fails
+# on any other tier name. tests/live runs inside the unit tier, where every
+# live contract test skips until its provider is opted in
+# (tests/live/README.md). No expected failures are allowed today.
 
 [tiers.unit]
 paths = ["tests"]

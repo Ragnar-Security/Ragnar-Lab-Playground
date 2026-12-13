@@ -63,22 +63,25 @@ uv run python -m pytest -q \
   "tests/test_script_modes.py::test_the_pair_audit_entry_points_are_committed_executable"
 ```
 
-CI on a pull request whose changes are all prose (Markdown files and
-`docs/`) runs only the unit tests that read documentation and skips the
-integration suite; both required checks still report. Runbooks
-(`docs/*ROLLOUT*`, `docs/TERM_CHANGEOVER.md`, `docs/STAGING.md`,
+CI starts on every pull request to `main` and every push to `main` or
+`features/*`. When every changed file is prose, it runs only the unit tests
+that read documentation and skips the integration suite; both required
+checks still report. Prose means Markdown files anywhere and, under `docs/`,
+files of type `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg` or `.txt`.
+Runbooks (`docs/*ROLLOUT*`, `docs/TERM_CHANGEOVER.md`, `docs/STAGING.md`,
 `docs/PRODUCTION_DEPLOYMENT.md`, `docs/DEPLOY-FROM-RELEASE.md`,
-`docs/JUMPBOX.md`), `CHANGELOG.md`, `.gitignore` and every file the release
-bundle ships (including `LICENSE`) are not prose and run everything, and so
-does any doubt: an unknown event, an empty diff, a missing base or a git
-error. A push to `main` that touches only prose runs no CI.
-The rules live in `classify_changes.py` under `.github/scripts/`.
+`docs/JUMPBOX.md`), `CHANGELOG.md` and every file the release bundle ships
+(including `LICENSE`) are not prose. Everything else runs the full suite, and
+so does any doubt: a tag, a release or manual run, a new branch or a force
+push, an empty diff, an unexpected checkout or a git error. The rules live in
+`classify_changes.py` under `.github/scripts/`.
 
-Every collected test belongs to exactly one CI tier, and a skip that is not
-on the allowlist fails its tier: both live in `tests/accounting.toml` (see
-`tests/README.md`, "Tiers and skips in CI"). A new push to a pull request
-cancels that pull request's older run; pushes to `main`, release runs and
-tags are never cancelled.
+Every collected test belongs to exactly one CI tier, and a skip or expected
+failure that is not on the allowlist fails its tier: both live in
+`tests/accounting.toml` (see `tests/README.md`, "Tiers and skips in CI").
+CI's own concurrency group cancels a pull request's older CI run when a new
+push arrives; it never cancels or queues CI runs for pushes to `main`,
+release calls or tags. The release workflow has its own group.
 
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.

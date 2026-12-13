@@ -17,19 +17,25 @@ from playwright.sync_api import Page, expect
 TEST_STUDENT_PASSWORD = 'student-pass-123'
 
 
-def expect_loaded(container):
-    """Wait until the container's loading spinner is gone. Every data panel
-    starts with one in its markup and replaces it when its fetch has answered
-    and rendered, so this waits for content rather than for a fixed time."""
-    expect(container.locator('.spinner-border')).to_have_count(0)
+# The test stack runs no guests and seeds no assignments, so each panel's
+# successful answer is its empty state. Waiting for that text waits for the
+# fetch to answer and render; an error or a stuck spinner never matches.
+NO_LABS = 'No active labs'
+NO_ASSIGNMENTS = 'No assignments found.'
+NO_VMS = 'No VMs found.'
+STUDENT = 'teststudent'
 
 
 def expect_my_labs_rendered(page: Page):
-    content = page.locator('#my-labs-content')
-    expect_loaded(content)
-    # Only meaningful after the load finished: an error renders as an alert.
-    expect(content.locator('.alert-danger')).to_have_count(0)
-    expect(content).to_be_visible()
+    expect(page.locator('#my-labs-content')).to_contain_text(NO_LABS)
+
+
+def expect_assignment_form_loaded(page: Page):
+    """Both selects are filled by their own fetches: the students list holds
+    the seeded student, the group list the fixture catalog's group."""
+    expect(page.locator('#assign_students option', has_text=STUDENT)).to_have_count(1)
+    expect(page.locator('#assign_group option', has_text='Windows Lab')).to_have_count(1)
+    expect(page.locator('#assignments-table-container')).to_contain_text(NO_ASSIGNMENTS)
 
 
 # ============ AUTH FLOW TESTS ============
@@ -129,9 +135,7 @@ class TestDashboardFlow:
     def test_assignments_tab(self, page: Page):
         """Assignments tab loads with form elements"""
         page.click('[data-tab="assignments"]')
-        expect_loaded(page.locator('#assignments-table-container'))
-        # The placeholder is in the markup; the fixture catalog's groups follow it.
-        expect(page.locator('#assign_group option').nth(1)).to_be_attached()
+        expect_assignment_form_loaded(page)
         expect(page.locator('#assign_group')).to_be_visible()
         expect(page.locator('#assign_students')).to_be_visible()
         expect(page.locator('#assign-btn')).to_be_visible()
@@ -140,13 +144,14 @@ class TestDashboardFlow:
         """Students tab loads student table"""
         page.click('[data-tab="admin-students"]')
         expect(page.locator('#student-search')).to_be_visible()
-        # Should show at least the admin user in the table
-        expect(page.locator('#students-table-container table')).to_be_visible()
+        rows = page.locator('#students-table-container tbody tr')
+        expect(rows.filter(has_text='admin')).not_to_have_count(0)
+        expect(rows.filter(has_text=STUDENT)).to_have_count(1)
 
     def test_all_vms_tab(self, page: Page):
         """All VMs tab loads with filters"""
         page.click('[data-tab="admin-vms"]')
-        expect_loaded(page.locator('#admin-vms-table-container'))
+        expect(page.locator('#admin-vms-table-container')).to_contain_text(NO_VMS)
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -264,23 +269,26 @@ class TestAdminWorkflows:
     def test_student_management_search(self, page: Page):
         """Search box in Students tab filters the table"""
         page.click('[data-tab="admin-students"]')
-        page.wait_for_selector('#students-table-container table', timeout=5000)
-        # Type in search
+        rows = page.locator('#students-table-container tbody tr')
+        # Both rows are there before the search, so the filter has work to do.
+        expect(rows.filter(has_text=STUDENT)).to_have_count(1)
         page.fill('#student-search', 'admin')
-        # The search is client-side: the matching row stays in the table.
-        expect(page.locator('#students-table-container tbody tr', has_text='admin').first).to_be_visible()
+        # The search is client-side: the non-matching student leaves the
+        # table and the matching admin row stays.
+        expect(rows.filter(has_text=STUDENT)).to_have_count(0)
+        expect(rows.filter(has_text='admin')).not_to_have_count(0)
 
     def test_assignments_tab_assign_button_exists(self, page: Page):
         """Assignments tab has the full-width assign button"""
         page.click('[data-tab="assignments"]')
-        expect_loaded(page.locator('#assignments-table-container'))
+        expect_assignment_form_loaded(page)
         expect(page.locator('#assign-btn')).to_be_visible()
         expect(page.locator('#assign_group')).to_be_visible()
 
     def test_all_vms_filter_controls(self, page: Page):
         """All VMs tab has filter dropdowns and buttons"""
         page.click('[data-tab="admin-vms"]')
-        expect_loaded(page.locator('#admin-vms-table-container'))
+        expect(page.locator('#admin-vms-table-container')).to_contain_text(NO_VMS)
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -315,17 +323,11 @@ class TestHostileDataRendering:
 
     @staticmethod
     def _assert_inert(page: Page):
-        # A payload parsed as markup runs when its image fails to load (an
-        # SVG onload fires on insertion, sooner). Load a canary image from
-        # the same URL, after the payloads rendered, and wait for its error:
-        # by then a payload image would have reported its own.
-        page.evaluate("""() => {
-            window.__canary = false;
-            const canary = new Image();
-            canary.onerror = canary.onload = () => { window.__canary = true; };
-            canary.src = 'x';
-        }""")
-        page.wait_for_function('window.__canary === true', timeout=10000)
+        # Each caller first checks that the payload's literal text is on the
+        # page, so the view has rendered it. Parsed as markup, a payload
+        # would instead be an element carrying its handler, at once; the
+        # application's own markup has no inline onerror or onload anywhere.
+        expect(page.locator('[onerror], [onload]')).to_have_count(0)
         assert page.evaluate('window.__xss') is None, 'payload executed'
 
     def test_student_table_shows_names_as_text(self, page: Page):
