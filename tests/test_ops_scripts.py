@@ -66,8 +66,8 @@ JUMPBOX_STALE = ("  jumpbox: jumpbox-lab-egress.service is not active\n"
 def _copy_changeover_tools(repo: Path) -> None:
     """The changeover scripts plus the band modules build_students_merged.py
     reads the roster cap through."""
-    for name in ("term_changeover.sh", "site_env.sh", "build_students_merged.py",
-                 "purge_roster.sql", "jumpbox_netgen.py"):
+    for name in ("term_changeover.sh", "headscale_term_changeover.sh", "site_env.sh",
+                 "build_students_merged.py", "purge_roster.sql", "jumpbox_netgen.py"):
         shutil.copy(ROOT / "scripts" / name, repo / "scripts" / name)
     (repo / "app" / "backends").mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "app" / "backends" / "network_slots.py",
@@ -1306,7 +1306,7 @@ def test_watchdog_skips_a_portal_without_the_proxmox_backend(tmp_path):
 # ---- scripts/term_changeover.sh, fourth stage -------------------------------
 
 TERM_SSH_STUB = """#!/usr/bin/env python3
-import os, sys
+import os, subprocess, sys
 args = sys.argv[1:]
 while args and args[0] == "-o":
     args = args[2:]
@@ -1678,18 +1678,23 @@ def flag(name):
     return os.path.exists(os.path.join(state, name))
 def set_flag(name):
     open(os.path.join(state, name), "w").close()
+if "memfd_create" in command:
+    data = sys.stdin.buffer.read()
+    if flag("tamper-helper"):
+        header, _, rest = data.partition(b"\\n")
+        data = header + b"\\n" + bytes([rest[0] ^ 1]) + rest[1:]
+    env = dict(os.environ)
+    if flag("no-memfd"):
+        site = os.path.join(state, "no-memfd-site")
+        os.makedirs(site, exist_ok=True)
+        with open(os.path.join(site, "sitecustomize.py"), "w") as handle:
+            handle.write("import os\\ndel os.memfd_create\\n")
+        env["PYTHONPATH"] = site
+    sys.exit(subprocess.run(["bash", "-c", command], input=data, env=env).returncode)
 reads_sql = "exec mysql " in command
 sql = sys.stdin.read() if reads_sql else ""
 out = sys.stdout.write
-if "python3 -c" in command:
-    sys.stdin.read()
-    if command.rstrip().endswith("--apply"):
-        with open(os.path.join(os.environ["HS_DIR"], "students_with_keys.csv"), "w") as keys:
-            keys.write("student1,student1@example.edu,new-key\\n")
-        set_flag("hs-applied")
-    else:
-        out("to remove: 0 users\\n" if flag("hs-applied") else "to remove: 1 users\\n")
-elif "mysqldump" in command:
+if "mysqldump" in command:
     sys.exit(subprocess.run(["bash", "-c", command]).returncode)
 elif "restart vm-automation" in command:
     if flag("purged"):
@@ -1713,6 +1718,9 @@ if "mysqldump" in " ".join(sys.argv[1:]):
 if "users list" in " ".join(sys.argv[1:]):
     applied = os.path.exists(os.path.join(os.environ["TERM_STATE"], "hs-applied"))
     names = ["keep-user", "student1" if applied else "olduser"]
+    extra = os.path.join(os.environ["TERM_STATE"], "extra-users")
+    if os.path.exists(extra) and not applied:
+        names += open(extra).read().split()
     print(json.dumps([{"name": name} for name in names]))
 """
 
@@ -1743,8 +1751,28 @@ def _changeover_with_local_hosts(tmp_path: Path, prior: str):
     return lines, live, hs
 
 
+# This checkout's helper, as the rig ships it: it records where it ran from
+# and the modes of its directory and file, then acts like the real one.
+SHIPPED_HELPER = """#!/usr/bin/env bash
+printf 'HELPER %s %s %s\\n' "$0" "$(sha256sum < "$0" | cut -d' ' -f1)" \\
+    "$(sha256sum < "$1" | cut -d' ' -f1)" >> "$EVENT_LOG"
+[[ ! -e "$TERM_STATE/helper-killed" ]] || kill -KILL "$PPID"
+if [[ "${2:-}" == --apply ]]; then
+    [[ ! -e "$TERM_STATE/helper-fails" ]] || exit 1
+    printf 'student1,student1@example.edu,new-key\\n' > "$HS_DIR/students_with_keys.csv"
+    : > "$TERM_STATE/hs-applied"
+elif [[ -e "$TERM_STATE/hs-applied" ]]; then
+    echo "to remove: 0 users"
+else
+    echo "to remove: 1 users"
+fi
+"""
+# The copy an operator installed on the Headscale host long ago.
+STALE_HELPER = "#!/usr/bin/env bash\necho STALE HELPER RAN >> \"$EVENT_LOG\"\nexit 1\n"
+
+
 def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal_data=True,
-                          umask=None, stubs=None, setup=None):
+                          umask=None, stubs=None, setup=None, first=("--apply",)):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
     if local_data:
@@ -1754,7 +1782,8 @@ def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal
     hs, portal = tmp_path / "headscale-host", tmp_path / "portal-host"
     (hs / "headscale" / "data").mkdir(parents=True)
     (hs / "headscale" / "data" / "db.sqlite").write_text("outgoing-db\n")
-    _executable(hs / "headscale_term_changeover.sh", "#!/bin/sh\n")
+    _executable(hs / "headscale_term_changeover.sh", STALE_HELPER)
+    _executable(repo / "scripts" / "headscale_term_changeover.sh", SHIPPED_HELPER)
     portal.mkdir(parents=True)
     if portal_data:
         (portal / "data").mkdir()
@@ -1789,9 +1818,11 @@ def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal
     for name, body in (stubs or {}).items():
         _executable(bin_dir / name, body)
     (tmp_path / "state").mkdir()
+    (tmp_path / "tmp").mkdir()
     env = _clean_env(tmp_path, PATH=f"{bin_dir}:{os.environ['PATH']}", SITE_ENV_FILE=str(config),
                      TERM_STATE=str(tmp_path / "state"), EVENT_LOG=str(tmp_path / "events.log"),
-                     HS_DIR=str(hs))
+                     HS_DIR=str(hs), TMPDIR=str(tmp_path / "tmp"))
+    result_roster = roster
     if setup is not None:
         setup(repo=repo, hs=hs, portal=portal, backups=tmp_path / "backups")
 
@@ -1800,9 +1831,187 @@ def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal
         if umask is not None:
             command = ["bash", "-c", f'umask {umask:04o} && exec "$@"', "umask", *command]
         return subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
-    result = run("--apply")
+    result = run(*first)
     result.rerun = run
+    result.roster = result_roster
     return result, live, hs
+
+
+def _helper_runs(tmp_path):
+    events = tmp_path / "events.log"
+    lines = events.read_text().splitlines() if events.exists() else []
+    return [line for line in lines if line.startswith(("HELPER ", "STALE HELPER"))]
+
+
+def _headscale_host_files(tmp_path):
+    """Every file on the rig's Headscale host and in its temp directory."""
+    return sorted(str(path.relative_to(tmp_path)) for root in ("headscale-host", "tmp")
+                  for path in (tmp_path / root).rglob("*") if not path.is_dir())
+
+
+HEADSCALE_HOST_FILES = ["headscale-host/headscale/data/db.sqlite",
+                        "headscale-host/headscale_term_changeover.sh",
+                        "headscale-host/students_with_keys.csv"]
+
+
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+# Catches the changeover running a helper installed on the Headscale host,
+# or a helper file on that host that could be swapped between its check and
+# its run: bash must execute the verified bytes from memory, never a path.
+def test_term_changeover_runs_the_verified_helper_from_memory(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", umask=0o002)
+    assert result.returncode == 0, result.stdout + result.stderr
+    runs = _helper_runs(tmp_path)
+    assert runs and all(line.startswith("HELPER ") for line in runs), runs
+    shipped = _sha256(tmp_path / "repo" / "scripts" / "headscale_term_changeover.sh")
+    for line in runs:
+        _, path, executed, roster = line.split()
+        assert re.fullmatch(r"/proc/self/fd/\d+", path), path
+        assert executed == shipped
+        # The roster reached the helper intact.
+        assert roster == _sha256(result.roster)
+    assert f"sha256 {shipped}" in result.stdout
+    assert live["keys"].read_text() == "student1,student1@example.edu,new-key\n"
+    assert _headscale_host_files(tmp_path) == HEADSCALE_HOST_FILES
+
+
+# Catches helper bytes altered in transit being run: the run must stop
+# before stage 1 changes anything.
+def test_term_changeover_refuses_helper_bytes_altered_in_transit(tmp_path):
+    def tamper(repo, hs, portal, backups):
+        (tmp_path / "state" / "tamper-helper").write_text("")
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", setup=tamper)
+    assert result.returncode != 0
+    assert "SHA-256" in result.stderr and "nothing was changed" in result.stderr, result.stderr
+    assert "[1/4]" not in result.stdout
+    assert _helper_runs(tmp_path) == []
+    assert not (tmp_path / "state" / "hs-applied").exists()
+    assert live["keys"].read_text() == OUTGOING["keys"]
+    assert not (tmp_path / "backups").exists() or not [
+        p for p in (tmp_path / "backups").iterdir() if not p.name.startswith(".probe")]
+
+
+# Catches a hard kill of the run on the Headscale host leaving a copy of the
+# helper or the roster on its disk.
+def test_term_changeover_killed_on_the_headscale_host_leaves_nothing_there(tmp_path):
+    def killed(repo, hs, portal, backups):
+        (tmp_path / "state" / "helper-killed").write_text("")
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", setup=killed)
+    assert result.returncode != 0
+    assert _helper_runs(tmp_path)
+    assert "[1/4]" not in result.stdout
+    assert _headscale_host_files(tmp_path) == HEADSCALE_HOST_FILES
+    assert live["keys"].read_text() == OUTGOING["keys"]
+
+
+# Catches a Headscale host without memfd_create falling back to a file on
+# disk, or failing only after stage 1 has started.
+def test_term_changeover_refuses_a_headscale_host_without_memfd(tmp_path):
+    def no_memfd(repo, hs, portal, backups):
+        (tmp_path / "state" / "no-memfd").write_text("")
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", setup=no_memfd)
+    assert result.returncode != 0
+    assert "memfd_create" in result.stderr and "nothing was changed" in result.stderr, result.stderr
+    assert "[1/4]" not in result.stdout
+    assert _helper_runs(tmp_path) == []
+    assert live["keys"].read_text() == OUTGOING["keys"]
+    assert _headscale_host_files(tmp_path) == HEADSCALE_HOST_FILES
+
+
+# Catches the documented dry run failing on every real term change: stage 2
+# needs keys stage 1 has not issued yet, so it must wait, not fail.
+def test_term_changeover_dry_run_previews_a_changed_roster(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", first=())
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "would replace keys for all 1 roster users." in out
+    for stage in ("[2/4]", "[3/4]", "[4/4]"):
+        section = out[out.index(stage):]
+        assert "waits for stage 1's new keys" in section.split("\n[", 1)[0], stage
+    assert "1-row roster" in out[out.index("[2/4]"):out.index("[3/4]")]
+    assert out.rstrip().splitlines()[-1].startswith("Changes pending; run --apply.")
+    assert "complete" not in out.lower()
+    assert live["keys"].read_text() == OUTGOING["keys"]
+    assert live["portal"].read_text() == OUTGOING["portal"]
+    assert not (tmp_path / "state" / "hs-applied").exists()
+
+
+# Catches the preview keyed to missing keys instead of to stage 1 changing
+# Headscale: a departing user whose remaining users all have keys made stage
+# 1 announce new keys for everyone while stages 2-3 said nothing to do and
+# the run ended "No changes were made".
+def test_term_changeover_dry_run_waits_for_stage_1_when_only_a_user_departs(tmp_path):
+    merged = io.StringIO(newline="")
+    writer = csv.writer(merged)
+    writer.writerow(["SIS User ID", "SIS Login ID", "email", "headscale_key"])
+    writer.writerow(["1001", "student1", "student1@example.edu", "new-key"])
+
+    def departing_user(repo, hs, portal, backups):
+        state = tmp_path / "state"
+        # Headscale holds keep-user, the departing olduser and student1, and
+        # the key file and both rosters already carry student1's key.
+        (state / "extra-users").write_text("student1\n")
+        (state / "seeded").write_text("")
+        (hs / "students_with_keys.csv").write_text("student1,student1@example.edu,new-key\n")
+        for path, mode in ((repo / "data" / "students_merged.csv", 0o600),
+                           (portal / "data" / "students_merged.csv", 0o640)):
+            path.write_bytes(merged.getvalue().encode())
+            path.chmod(mode)
+
+    result, _, _ = _run_with_local_hosts(tmp_path, "present", first=(), setup=departing_user)
+    assert result.returncode == 0, result.stdout + result.stderr
+    out = result.stdout
+    assert "users to remove: 1" in out and "users to create: 0" in out
+    assert "would replace keys for all 1 roster users." in out
+    for stage in ("[2/4]", "[3/4]", "[4/4]"):
+        section = out[out.index(stage):].split("\n[", 1)[0]
+        assert "waits for stage 1's new keys" in section, stage
+        assert "nothing to do" not in section.split("Headscale policy: stub")[0], stage
+    assert out.rstrip().splitlines()[-1].startswith("Changes pending; run --apply.")
+    assert "No changes were made. Review the counts" not in out
+
+
+@pytest.mark.parametrize("make_bad", ["directory", "symlink", "unreadable"])
+def test_term_changeover_dry_run_refuses_a_key_file_that_is_not_a_readable_file(tmp_path, make_bad):
+    """Catches a directory, link or unreadable file at students_with_keys.csv
+    read as an absent key file: the dry run said "Changes pending" while
+    --apply's preflight refused the same path."""
+    if make_bad == "unreadable" and os.geteuid() == 0:
+        pytest.skip("root reads a mode-0 file")
+
+    def bad_key_file(repo, hs, portal, backups):
+        keys = hs / "students_with_keys.csv"
+        if make_bad == "directory":
+            keys.unlink()
+            keys.mkdir()
+        elif make_bad == "symlink":
+            keys.rename(hs / "elsewhere.csv")
+            keys.symlink_to(hs / "elsewhere.csv")
+        else:
+            keys.chmod(0)
+
+    result, _, _ = _run_with_local_hosts(tmp_path, "present", first=(), setup=bad_key_file)
+    assert result.returncode != 0
+    assert "students_with_keys.csv" in result.stderr
+    assert {"directory": "not a regular file", "symlink": "symbolic link",
+            "unreadable": "cannot be read"}[make_bad] in result.stderr, result.stderr
+    assert "Changes pending" not in result.stdout
+    assert "[1/4]" not in result.stdout
+
+
+# Catches the waiting preview hiding a real error: a failing policy stage
+# still fails the dry run.
+def test_term_changeover_dry_run_with_pending_keys_still_fails_on_an_error(tmp_path):
+    def broken_policy(repo, hs, portal, backups):
+        _executable(repo / "scripts" / "apply_headscale_policy.sh",
+                    "#!/bin/sh\necho 'ERROR: the jumpbox did not answer' >&2\nexit 1\n")
+    result, _, _ = _run_with_local_hosts(tmp_path, "present", first=(), setup=broken_policy)
+    assert result.returncode != 0
+    assert "Changes pending" not in result.stdout
+    assert "The Headscale policy stage failed." in result.stderr
 
 
 # A fixed STAMP, so a file planted at a name the changeover would derive from
@@ -2099,3 +2308,12 @@ def test_documented_undo_never_writes_through_a_planted_name(tmp_path):
     assert live.read_text() == "outgoing\n" and stat.S_IMODE(live.stat().st_mode) == 0o640
     assert sorted(p.name for p in live.parent.iterdir()) == ["students_merged.csv",
                                                              "students_merged.csv.restoring"]
+
+
+# Catches the removed HEADSCALE_SCRIPT setting surviving in a script, an
+# example or a guide, where an operator would set it and expect an effect.
+def test_no_script_or_guide_offers_the_removed_helper_setting():
+    paths = [ROOT / "README.md", ROOT / "scripts" / "site.env.example",
+             *sorted((ROOT / "docs").glob("*.md")), *sorted((ROOT / "scripts").glob("*.sh"))]
+    assert [str(path.relative_to(ROOT)) for path in paths
+            if "HEADSCALE_SCRIPT" in path.read_text(encoding="utf-8")] == []

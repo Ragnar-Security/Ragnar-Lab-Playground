@@ -820,11 +820,11 @@ them in `scripts/site.env`.
 | `JUMPBOX_INSTALLED_PY` | `apply_headscale_policy.sh` | Python source a dry run pipes to the jumpbox the same way, to read the installed protection file, lab egress table and unit, whether the unit is active, and the loaded egress table; the dry run reports nothing to do when they match the rendered ones. |
 | `HEADSCALE_MEMFD_RUNNER`, `HEADSCALE_SUMMARY_PY` | `term_changeover.sh` | Python snippets the script runs: one hands the roster to the Headscale host through an in-memory file instead of a path, the other summarises the Headscale users and roster. |
 
-Two settings that are real, if rarely changed: `HEADSCALE_SCRIPT` and
-`HEADSCALE_DB` (where `term_changeover.sh` finds the Headscale-side script and
-the SQLite database inside `HEADSCALE_DIR`), and `JUMPBOX_TS_KEY_DIR` (where
-`jumpbox_configure.sh --tailscale` places the one-run auth-key file). All three
-are in `scripts/site.env.example`, with their defaults.
+Two settings that are real, if rarely changed: `HEADSCALE_DB` (where
+`term_changeover.sh` finds the SQLite database inside `HEADSCALE_DIR`) and
+`JUMPBOX_TS_KEY_DIR` (where `jumpbox_configure.sh --tailscale` places the
+one-run auth-key file). Both are in `scripts/site.env.example`, with their
+defaults.
 
 ## Troubleshooting
 

@@ -12,6 +12,50 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,
+rc.2 and rc.3 sections of `CHANGELOG.md`, plus the fixes below.
+
+### Fixed
+
+- `scripts/term_changeover.sh` ran whatever `headscale_term_changeover.sh`
+  an operator had installed in `HEADSCALE_DIR` on the Headscale host, so a
+  site that upgraded kept running the old helper and none of its fixes.
+  Each call now sends the checkout's own helper and the roster over one SSH
+  connection; the Headscale host checks the helper's SHA-256 in memory,
+  refuses before anything changes when it differs, and runs it from a
+  sealed memory file. No copy of the helper or the roster is ever written
+  to the Headscale host's disk, so a hard kill leaves nothing there. Stage
+  1 prints the hash it verified.
+- The changeover's dry run of a changed roster stopped at stage 2 with "The
+  Headscale key file cannot build a complete portal roster", because stage
+  1 issues the new keys only under `--apply`. Whenever stage 1 changes
+  Headscale (including a term where users only depart), stages 2-4 now
+  report that they wait for stage 1's new keys and what they will do, and
+  the dry run exits 0 with `Changes pending; run --apply.` A dry run with
+  nothing to do still ends with `Changeover complete. Every stage has
+  nothing to do.`
+- The dry run read a directory, symbolic link or unreadable file at
+  `students_with_keys.csv` as a missing key file. It now refuses them, as
+  `--apply`'s preflight does.
+
+### Upgrade notes
+
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes in `CHANGELOG.md`, as
+  corrected by the rc.2 and rc.3 notes, then the points in this list.
+- **From 2.0.0-rc.1, rc.2 or rc.3:** no schema migration and no new
+  setting. Pull the new image and restart the portal. From rc.1 or rc.2,
+  also apply the rc.3 notes on the term changeover.
+- The Headscale host needs Linux and Python 3.8 or later with
+  `os.memfd_create`; without it the changeover refuses before stage 1.
+- 2.0.0 no longer uses the copy of `headscale_term_changeover.sh` in
+  `HEADSCALE_DIR` on the Headscale host. A 1.1.0 or release-candidate
+  checkout still runs it, so keep it until you no longer need to roll back,
+  then delete it.
+- The `HEADSCALE_SCRIPT` setting is removed. A value left in
+  `scripts/site.env` has no effect.
+
 ## [2.0.0-rc.3] - 2026-12-12
 
 ### Changed
@@ -977,7 +1021,10 @@ that runs a checkout of the older repository this one replaced follows
   failed-deploy survivor files; see the rollback step in
   `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.3...v2.0.0
+[2.0.0-rc.3]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.2...v2.0.0-rc.3
+[2.0.0-rc.2]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.1...v2.0.0-rc.2
 [2.0.0-rc.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.1.0...v2.0.0-rc.1
 [1.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/releases/tag/v1.0.0

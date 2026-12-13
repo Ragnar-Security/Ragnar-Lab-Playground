@@ -100,9 +100,8 @@ scripts/term_changeover.sh <canvas-export>.csv
 
 The dry run is the default.
 
-It reads Headscale and the production portal.
-
-It does not create temporary remote files.
+It reads Headscale and the production portal and writes nothing, on either
+host.
 
 It reports these counts:
 
@@ -111,6 +110,21 @@ It reports these counts:
 - Local and production roster files to replace.
 - Whitelist rows to delete.
 - Whitelist rows to seed.
+
+A real term change needs new keys, and stage 1 issues them only under
+`--apply`, so a dry run cannot build the new portal roster yet. Stage 1 then
+reports its plan (`would replace keys for all <N> roster users.`), and stages
+2-4 report `waits for stage 1's new keys` with what they will do. That holds
+whenever stage 1 changes Headscale, including a term where users only depart
+and everyone staying already has a key: stage 1 still issues new keys for
+every roster user. Stage 2
+builds the `<N>`-row roster and replaces both files, stage 3 backs up,
+purges, seeds and restarts the portal, and stage 4 previews the policy from
+the roster the portal holds now. The run exits 0 and ends with `Changes
+pending; run --apply.`, never with `complete`. A dry run that finds an error
+still exits non-zero: a `students_with_keys.csv` on the Headscale host that is
+a directory, a symbolic link or unreadable (only a missing one counts as no
+keys yet, as in `--apply`), or a failing policy stage.
 
 Review every count before applying the change.
 
@@ -150,7 +164,21 @@ The script reads the current Headscale users and protected key file.
 It preserves the infrastructure user from `HEADSCALE_KEEP_USER` and every
 comma-separated staff user in `HEADSCALE_STAFF`.
 
-It runs `headscale_term_changeover.sh` from `HEADSCALE_DIR` for changes.
+It runs this checkout's `scripts/headscale_term_changeover.sh` for changes,
+never a copy installed on the Headscale host, and never from a file there.
+Each call sends the helper and the roster over one SSH connection to a small
+Python runner on the host. The runner checks the helper's SHA-256 against
+the local file's in memory and refuses, with `nothing was changed`, when it
+differs; then it puts the helper and the roster into sealed Linux memory files
+(`memfd_create`) and runs the helper from there in `HEADSCALE_DIR`, where the
+helper writes `students_with_keys.csv`. Stage 1 prints the hash it verified
+(`helper: ... sha256 <hash> (verified on the Headscale host)`). Nothing of
+this reaches the Headscale host's disk, so even a hard kill of the run leaves
+no copy of the helper or the roster behind.
+
+The Headscale host needs Linux and Python 3.8 or later with
+`os.memfd_create`. Without it the run refuses before stage 1, with
+`nothing was changed`; there is no fallback to a file on disk.
 
 The orchestrator skips that apply call when Headscale already matches.
 
