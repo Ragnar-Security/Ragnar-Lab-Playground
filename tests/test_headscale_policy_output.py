@@ -7,10 +7,16 @@ files written along the way are owner-only.
 """
 
 import json
+import os
+import re
 import stat
+import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 from scripts.headscale_policy import canonical, policy_inputs, policy_summary, render
 from tests.test_ops_scripts import (
@@ -194,3 +200,118 @@ def test_apply_policy_removes_the_staged_policy_when_the_check_fails(tmp_path):
     assert result.returncode != 0
     assert policy.read_text() == original
     assert sorted(p.name for p in policy.parent.iterdir()) == ["acl.json"]
+
+
+def _uploads(policy: Path):
+    return sorted(p.name for p in policy.parent.iterdir() if ".upload" in p.name)
+
+
+# Catches a staged upload left on the Headscale host when the remote shell is
+# terminated (a dropped session, Ctrl-C) while it holds the file.
+def test_apply_policy_removes_the_staged_policy_when_the_remote_shell_is_terminated(tmp_path):
+    env, policy, original, _ = _policy_rig(tmp_path)
+    spy_dir = tmp_path / "spy"
+    spy_dir.mkdir()
+    _executable(spy_dir / "docker",
+                "#!/bin/sh\n"
+                'case "$*" in *"policy check"*) kill -TERM "$PPID"; exit 1 ;; esac\n'
+                f'exec "{tmp_path}/bin/docker" "$@"\n')
+    env["PATH"] = f"{spy_dir}:{env['PATH']}"
+
+    result = _apply_policy(env, "--apply")
+
+    assert result.returncode != 0
+    assert policy.read_text() == original
+    assert sorted(p.name for p in policy.parent.iterdir()) == ["acl.json"]
+
+
+# Catches a truncated upload (a cut connection) being checked and installed.
+def test_apply_policy_installs_nothing_from_an_incomplete_upload(tmp_path):
+    env, policy, original, _ = _policy_rig(tmp_path)
+    spy_dir = tmp_path / "spy"
+    spy_dir.mkdir()
+    _executable(spy_dir / "ssh",
+                "#!/bin/bash\n"
+                'case "$*" in *mktemp*) head -c 40 | exec "' + str(tmp_path) + '/bin/ssh" "$@" ;; esac\n'
+                f'exec "{tmp_path}/bin/ssh" "$@"\n')
+    env["PATH"] = f"{spy_dir}:{env['PATH']}"
+
+    result = _apply_policy(env, "--apply")
+
+    assert result.returncode != 0
+    assert "did not reach headscale-host intact" in result.stderr
+    assert policy.read_text() == original
+    assert sorted(p.name for p in policy.parent.iterdir()) == ["acl.json"]
+    assert "policy check" not in Path(env["DOCKER_LOG"]).read_text()
+
+
+# Catches upload files an interrupted run left behind accumulating beside the
+# live policy, and a sweep that removes a fresh upload or anything else.
+def test_apply_policy_removes_only_upload_files_older_than_an_hour(tmp_path):
+    env, policy, _, _ = _policy_rig(tmp_path)
+    old = time.time() - 2 * 3600
+    names = {".acl.json.upload-Ab12Cd": True, "acl.json.20261201T000000Z.upload": True,
+             "acl.json.20261201T000000Z.tmp": True, ".acl.json.upload-Ef34Gh": False,
+             ".acl.json.backup": False, "acl.json.20261201T000000Z": False}
+    for name, stale in names.items():
+        path = policy.parent / name
+        path.write_text("{}")
+        if stale or name in (".acl.json.backup", "acl.json.20261201T000000Z"):
+            os.utime(path, (old, old))
+
+    result = _apply_policy(env, "--apply")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    left = {p.name for p in policy.parent.iterdir()}
+    for name, stale in names.items():
+        assert (name in left) != stale, name
+
+
+# Catches a backup that takes a directory's default ACL (wider than 0600)
+# because its mode was never set explicitly before the policy was copied in.
+def test_apply_policy_backup_is_owner_only_under_a_default_acl(tmp_path):
+    env, policy, original, _ = _policy_rig(tmp_path)
+    # The default ACL u::rw,g::r,o::r in the kernel's POSIX ACL xattr format
+    # (version 2; entries of tag, permissions, id), as setfacl -d writes it.
+    entries = [(0x01, 6), (0x04, 4), (0x20, 4)]
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, perm, 0xFFFFFFFF)
+                                          for tag, perm in entries)
+    try:
+        os.setxattr(policy.parent, "system.posix_acl_default", acl)
+    except OSError:
+        pytest.skip("the filesystem does not support default ACLs")
+
+    result = _apply_policy(env, "--apply")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    [backup] = [p for p in policy.parent.iterdir() if re.fullmatch(r"acl\.json\.\d{8}T\d{6}Z", p.name)]
+    assert backup.read_text() == original
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+
+# Catches the peer check naming students' devices and logins in an apply's
+# default output, which ends up in shared logs.
+def test_apply_policy_counts_missing_devices_unless_verbose(tmp_path):
+    env, _, _, _ = _policy_rig(tmp_path, PEERS="never")
+
+    result = _apply_policy(env, "--apply")
+
+    assert result.returncode != 0
+    output = result.stdout + result.stderr
+    assert "2 device(s) (--verbose to name them)" in output
+    assert "alice" not in output and "bob" not in output
+
+
+# Catches the watchdog naming students' devices in the journal by default.
+def test_watchdog_counts_missing_devices_unless_its_setting_names_them(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path, PEERS="after-restart")
+
+    result = _watchdog(env)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 device(s) (HEADSCALE_WATCHDOG_VERBOSE=1 in scripts/site.env to name them)" \
+        in result.stdout
+    assert "alice" not in result.stdout + result.stderr
+
+    env["HEADSCALE_WATCHDOG_VERBOSE"] = "yes"
+    assert _watchdog(env).returncode != 0

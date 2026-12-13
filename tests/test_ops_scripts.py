@@ -791,7 +791,7 @@ def test_apply_policy_checks_the_jumpbox_peers_without_a_restart_when_present(tm
 
 def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_peers(tmp_path):
     env, _, _, _ = _policy_rig(tmp_path, PEERS="after-restart")
-    result = _apply_policy(env, "--apply")
+    result = _apply_policy(env, "--apply", "--verbose")
     assert result.returncode == 0, result.stderr
     docker = _log(env, "DOCKER_LOG").splitlines()
     assert docker.count("restart headscale") == 1
@@ -822,7 +822,7 @@ def _with_portal_node(env):
 def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_a_staff_device(tmp_path):
     env, _, _, _ = _policy_rig(tmp_path)
     _with_portal_node(env)
-    result = _apply_policy(env, "--apply")
+    result = _apply_policy(env, "--apply", "--verbose")
     assert result.returncode == 0, result.stderr
     assert "portal-host (portal)" in result.stdout
     assert _log(env, "DOCKER_LOG").splitlines().count("restart headscale") == 1
@@ -834,14 +834,14 @@ def test_apply_policy_fails_when_a_staff_device_stays_missing(tmp_path):
     env, _, _, _ = _policy_rig(tmp_path)
     _with_portal_node(env)
     env["PEERS_HIDDEN_FOREVER"] = "1"
-    result = _apply_policy(env, "--apply")
+    result = _apply_policy(env, "--apply", "--verbose")
     assert result.returncode != 0
     assert "portal-host (portal)" in result.stderr
 
 
 def test_apply_policy_fails_closed_when_peers_are_still_missing_after_one_restart(tmp_path):
     env, _, _, _ = _policy_rig(tmp_path, PEERS="never")
-    result = _apply_policy(env, "--apply")
+    result = _apply_policy(env, "--apply", "--verbose")
     assert result.returncode != 0
     assert "alice-laptop (alice)" in result.stderr and "bob-laptop (bob)" in result.stderr
     assert "cannot reach their labs" in result.stderr
@@ -1220,7 +1220,7 @@ def test_watchdog_does_nothing_while_the_jumpbox_lists_every_roster_device(tmp_p
 # Catches the peerless-jumpbox failure (Headscale v0.27.1 after a jumpbox
 # reconnect) persisting until someone notices that no student reaches a lab.
 def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
-    env, policy, original = _watchdog_rig(tmp_path, PEERS="after-restart")
+    env, policy, original = _watchdog_rig(tmp_path, PEERS="after-restart", HEADSCALE_WATCHDOG_VERBOSE="1")
     result = _watchdog(env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert _restarts(env) == 1
@@ -1239,7 +1239,7 @@ def test_watchdog_fails_after_one_restart_for_a_staff_address_without_a_node(tmp
 
 
 def test_watchdog_restarts_headscale_once_for_a_missing_staff_device(tmp_path):
-    env, _, _ = _watchdog_rig(tmp_path)
+    env, _, _ = _watchdog_rig(tmp_path, HEADSCALE_WATCHDOG_VERBOSE="1")
     _with_portal_node(env)
     result = _watchdog(env)
     assert result.returncode == 0, result.stdout + result.stderr

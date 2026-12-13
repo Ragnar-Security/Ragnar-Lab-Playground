@@ -1055,8 +1055,9 @@ knows, and every node holding a `JUMPBOX_TAILNET_STAFF_IPS` address, must be
 one of its peers, because a device that is not cannot reach any lab.
 Headscale v0.27.1 has reloaded a policy and left the jumpbox with no peers at
 all. The script waits up to `JUMPBOX_PEER_WAIT` seconds,
-restarts Headscale once if a device is still missing, and fails, naming the
-devices, if one is missing after that. Without the proxmox backend there is no
+restarts Headscale once if a device is still missing, and fails if one is
+missing after that. It reports how many devices are missing; `--verbose` names
+them, and their logins. Without the proxmox backend there is no
 jumpbox: the check is skipped, and says so (`Proxmox jumpbox peer check
 skipped: proxmox backend not enabled`), and `JUMPBOX_SSH` is not needed.
 

@@ -11,8 +11,9 @@
 # owner-only (umask 077). The caller sets SSH_OPTIONS, PYTHON,
 # POLICY_TOOL (scripts/headscale_policy.py), TMP_DIR, PORTAL_HOST,
 # PORTAL_APP_CONTAINER, HEADSCALE_HOST, HEADSCALE_DIR, JUMPBOX_PEER_WAIT and,
-# on a Proxmox site, JUMPBOX_SSH and optionally JUMPBOX_TAILNET_STAFF_IPS, and
-# defines die().
+# on a Proxmox site, JUMPBOX_SSH and optionally JUMPBOX_TAILNET_STAFF_IPS,
+# PEERS_VERBOSE (1 names missing devices, 0 counts them), PEERS_VERBOSE_HINT
+# (how to name them), and defines die().
 
 # The node list, the roster export and the jumpbox's status name every
 # student and device.
@@ -89,6 +90,33 @@ missing_peers() {
 has_staff_peers() {
     local staff="${JUMPBOX_TAILNET_STAFF_IPS:-}"
     [[ -n "${staff//[[:space:],]/}" ]]
+}
+
+# Prints the devices of the last wait_for_peers, one per line, for a log:
+# with PEERS_VERBOSE=1 each device and its login, else only how many there
+# are (each device names a roster login or a staff member). Every
+# JUMPBOX_TAILNET_STAFF_IPS address no node holds is printed either way: it
+# is the site's own setting and names no one.
+describe_missing() {
+    local line devices=0
+    while IFS= read -r line; do
+        case "$line" in
+            "") ;;
+            "JUMPBOX_TAILNET_STAFF_IPS "*) printf '%s\n' "$line" ;;
+            *) devices=$((devices + 1))
+               if ((PEERS_VERBOSE)); then printf '%s\n' "$line"; fi ;;
+        esac
+    done <<< "$missing"
+    if ((devices && !PEERS_VERBOSE)); then
+        printf '%s device(s) (%s to name them)\n' "$devices" "$PEERS_VERBOSE_HINT"
+    fi
+}
+
+# describe_missing on one line, for an error message.
+missing_line() {
+    local text
+    text="$(describe_missing)"
+    printf '%s' "${text//$'\n'/; }"
 }
 
 # Polls for up to JUMPBOX_PEER_WAIT seconds; leaves the last result in $missing.
