@@ -12,6 +12,57 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Security
+
+- The production database healthcheck passed the MySQL root password to
+  `mysqladmin` as a `-p` argument every 10 seconds, where any local user on
+  the host could read it from the process table. It now goes through
+  `MYSQL_PWD`, expanded inside the container. No shipped Compose file puts a
+  password in a process argument.
+- `setup-production.sh` regenerated `SECRET_KEY` and both MySQL passwords
+  even when the operator chose to keep an existing `.env`, locking the app
+  out of an initialized database and ending every session. Keeping `.env`
+  now changes none of its values. Every answer is collected before the file
+  is written, in one atomic step, with values quoted so Compose reads them
+  literally. The script asks for a Proxmox API token first and accepts a
+  password only as a fallback, with a warning.
+- A Proxmox token copied with a trailing line break or space could put the
+  token secret into logged error messages and tracebacks. Startup now
+  refuses a malformed `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET` or token
+  `PROXMOX_USER`, and a token ID without its secret or the reverse, naming
+  the setting but never its value. The Proxmox service and the orphan reaper
+  redact credentials from every error they log.
+- `scripts/init_db.py` refuses `SEED_TEST_STUDENT=1` in production, before
+  it touches the database: that account has a published password.
+- `scripts/import_students.py`, `scripts/init_db.py` and
+  `scripts/convert_canvas_roster.py` print counts instead of student logins
+  and SIS user IDs. The first and last list them with `--verbose`;
+  `init_db.py`, which runs at every container start, never does. A database
+  error during `import_students.py` is reported by class only, without
+  parameters that can hold pre-auth keys.
+- `scripts/deploy_auth.sh` makes `.env` owner-only before adding a secret
+  to it, and passes the roster to the import on standard input instead of
+  leaving a copy in the container.
+- `scripts/preflight_env.py` checks the Proxmox token settings and warns
+  when `.env` is readable or writable by other users.
+
+### Upgrade notes
+
+- Recreate the database container so it picks up the new healthcheck:
+  `docker compose -f docker-compose.prod.yml up -d db`. If nothing on the
+  host connects to `127.0.0.1:3306`, consider removing that publish
+  (`docs/PRODUCTION_DEPLOYMENT.md`, "Database port").
+- With a Proxmox API token, `PROXMOX_TOKEN_ID` must hold the token name only
+  (the part after `!`), `PROXMOX_USER` the token's owner, and
+  `PROXMOX_TOKEN_SECRET` the UUID Proxmox generated. Run
+  `python3 scripts/preflight_env.py .env` before upgrading; the app refuses
+  to start on any problem it reports.
+- Remove `SEED_TEST_STUDENT` from a production `.env`. If a test student
+  account was ever seeded on live storage, disable it
+  (`docs/PRODUCTION_DEPLOYMENT.md`, "First-Time Setup").
+- `python scripts/import_students.py` takes `--verbose` to list students,
+  and `-` to read the roster from standard input.
+
 ## [2.0.0] - 2026-12-12
 
 The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,
