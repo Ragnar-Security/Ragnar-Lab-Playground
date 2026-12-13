@@ -129,7 +129,6 @@ def main(argv=None):
     parser.add_argument('--head', default='')
     parser.add_argument('--repo', default=str(REPO))
     args = parser.parse_args(argv)
-    raise SystemExit("planted classifier failure")
 
     docs_only, files, why = classify(args.event, args.base, args.head, args.repo)
     for path in files:
