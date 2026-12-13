@@ -623,9 +623,16 @@ docker compose -f docker-compose.prod.yml down && \
   docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-The migrations in this release only ADD columns, an index and a table. The old
-code ignores them. A code rollback alone is therefore sufficient, and the
-database restore is only for a migration that changes existing data. The old
+**A rollback from 2.0.0 to 1.1.0 is not a code rollback alone.** Follow
+`docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5: drain the staff-only
+(`admin_only`) labs and switch to a catalog without `admin_only` groups
+first, keep the migrated database (no restore) and `data/`, and restore
+`JUMPBOX_VLAN_BANDS` in `.env` and `scripts/site.env`. Within one major
+version, where a release's migrations only add columns, indexes and tables,
+the old code ignores them: a code rollback alone is sufficient, and the
+database restore is only for a migration that changes existing data. In
+every case leave the survivor files in `data/` where they are; the steps
+below say when to drain them. The old
 code does not deliver alerts still queued in `alert_outbox`
 (`SELECT * FROM alert_outbox WHERE status = 'pending'`), so read those by hand
 after a rollback.
@@ -995,6 +1002,7 @@ and exist nowhere else. Keep the archive private.
     templates.yaml \
     config/headscale-acl.json \
     data/students_merged.csv \
+    $(find data -maxdepth 1 -name 'untracked-survivors.jsonl*' ! -name '*.lock') \
     scripts/site.env \
     /root/backups/ )
 
@@ -1003,7 +1011,11 @@ scp backup-*.tar.gz backup-server:/backups/proxmox-vm-automation/
 ```
 
 Omit `scripts/site.env` if that file lives on a separate workstation. Do not
-use `data/` wholesale unless you also want application-generated files.
+use `data/` wholesale unless you also want application-generated files. The
+failed-deploy survivor files are in the archive because each line names a
+guest that may still run with no record; on the host, leave them in `data/`
+through an upgrade, a rollback and a database restore (see
+[Failed-deploy survivors](#failed-deploy-survivors-recorded-during-a-database-outage)).
 
 ### Recovery Procedure
 

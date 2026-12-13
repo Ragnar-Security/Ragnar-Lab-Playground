@@ -334,7 +334,7 @@ Defaults live in `app/config.py`; per-game overrides are editable in the admin U
 | `KOTH_TEAM_COLORS` | 24 distinct names | Auto-assigned in order of selection; caps teams per game. |
 
 Override any default by setting the matching environment variable (e.g.
-`KOTH_DEFAULT_SCAN_INTERVAL_SEC=20`). **`docker-compose.prod.yml` does not pass the `KOTH_*` variables into the container**, so a value in `.env` changes nothing under that stack: add the ones you set to the `environment:` of a Compose override (`docker-compose.hub.yml` reads `.env` whole through `env_file`). An unknown `KOTH_DEFAULT_CLAIM_MODE` falls back to `both`.
+`KOTH_DEFAULT_SCAN_INTERVAL_SEC=20`). Every Compose file the repository ships passes them from `.env` into the container: `docker-compose.prod.yml` (and so the release bundle, whose override builds on it) and `docker-compose.yml` name each one, and `docker-compose.hub.yml` reads `.env` whole through `env_file`. One left unset keeps the default above. An unknown `KOTH_DEFAULT_CLAIM_MODE` falls back to `both`.
 
 ---
 

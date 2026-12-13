@@ -97,6 +97,14 @@ To run it nightly, install the units in `scripts/systemd/` and set
 `COMPOSE_DIR=/opt/lab-playground` in `/etc/default/vm-automation-backup`
 (see `vm-automation-backup.env.example`).
 
+## Term changeover
+
+The roster changeover (`scripts/term_changeover.sh`) and the Headscale policy
+scripts are not in this bundle. Run them on an operator machine from a git
+checkout of the same release tag as this portal, as
+`docs/TERM_CHANGEOVER.md` in the repository describes; that checkout's
+`scripts/site.env` points at this host.
+
 ## Upgrading to a later release
 
 1. Read every `### Upgrade notes` section in the new `CHANGELOG.md` between
@@ -120,7 +128,13 @@ To run it nightly, install the units in `scripts/systemd/` and set
 
 To roll back, set `LAB_PLAYGROUND_VERSION` to the previous version and run
 `docker compose up -d`. Restore the database backup only when the upgrade
-notes say the migrations cannot be undone by a code rollback alone. A version
+notes say the migrations cannot be undone by a code rollback alone. **A
+rollback from 2.0.0 to 1.1.0 needs more than the version:** follow
+`docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5, in the repository. It
+drains the staff-only (`admin_only`) labs and switches to a catalog without
+`admin_only` groups first, keeps the database (no restore) and `data/`, and
+restores `JUMPBOX_VLAN_BANDS` in `.env` and in the operator checkout's
+`scripts/site.env`. A version
 without cloud backends (v1.0.0) ignores the backend columns but never destroys
 a cloud machine, and sets a cloud line in the failed-deploy survivor files
 aside as corrupt. A cloud guest left by a failed deploy during a database

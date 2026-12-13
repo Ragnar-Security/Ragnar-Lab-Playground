@@ -181,6 +181,27 @@ def test_the_merge_tool_reads_the_cap_from_the_site_file_it_is_given(tmp_path):
     assert unnamed.returncode != 0 and "--site-env" in unnamed.stderr
 
 
+# Catches the merge tool writing live pre-auth keys readable by other
+# accounts, including over a roster an older run left world-readable.
+@pytest.mark.parametrize("existing", [False, True])
+def test_the_merge_tool_writes_the_roster_owner_only(tmp_path, existing):
+    import os
+    import stat
+    import subprocess
+    import sys
+    out = tmp_path / "out.csv"
+    if existing:
+        out.write_text("old\n")
+        out.chmod(0o664)
+    tool = [sys.executable, str(ROOT / "scripts" / "build_students_merged.py")]
+    result = subprocess.run(
+        ["bash", "-c", 'umask 002 && exec "$@"', "umask", *tool, "--bands", "",
+         _roster(tmp_path / "c.csv", 2), _keys(tmp_path / "k.csv", 2), str(out)],
+        env=dict(os.environ), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
 def test_a_custom_layout_drives_the_seed(app, tmp_path, custom):
     from scripts.init_db import import_student_whitelist
     with app.app_context():

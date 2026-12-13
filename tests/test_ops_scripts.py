@@ -255,14 +255,15 @@ def test_term_changeover_delivers_roster_readable_only_by_owner_and_app_group(tm
     delivery = next(
         call
         for call in ssh_log.read_text().split("\n=====\n")
-        if "mv '" in call and "students_merged.csv" in call
+        if "mv -f --" in call and "students_merged.csv" in call
     )
-    tmp = next(word for word in delivery.split() if word.endswith(".tmp'"))
-    assert f"chgrp 1000 {tmp}" in delivery
-    assert f"chmod 640 {tmp}" in delivery
-    # Match the mode, not the digits: temp names carry a timestamp and PID.
+    # The roster is staged in a new mktemp file (0600), widened to 0640 with
+    # group 1000 only just before it replaces the live file.
+    assert "mktemp" in delivery
+    assert 'chgrp 1000 "$staged"' in delivery
+    assert 'chmod 640 "$staged"' in delivery
     assert not re.search(r"chmod\s+0?644\b", delivery), delivery
-    assert delivery.index("chmod 640") < delivery.index("mv '")
+    assert delivery.index("mktemp") < delivery.index("chmod 640") < delivery.index("mv -f --")
 
 
 def test_setup_production_passes_proxmox_credentials_via_environment(tmp_path):
@@ -1331,6 +1332,7 @@ elif "sha256sum" in command:
     out(os.environ["DESIRED_HASH"])
 elif "mysqldump" in command:
     event("DB BACKUP")
+    out("/var/backups/lab-playground/pre-term-changeover-x\\n")
 elif "restart vm-automation" in command:
     event("PORTAL RESTART")
     if flag("purged"):
@@ -1385,6 +1387,7 @@ def _term_rig(tmp_path: Path):
     writer.writerow(["SIS User ID", "SIS Login ID", "email", "headscale_key"])
     writer.writerow(["1001", "student1", "student1@example.edu", "fake-key"])
     (repo / "data" / "students_merged.csv").write_bytes(merged.getvalue().encode())
+    (repo / "data" / "students_merged.csv").chmod(0o600)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -1411,6 +1414,27 @@ def _term_rig(tmp_path: Path):
 
 def _events(env):
     return Path(env["EVENT_LOG"]).read_text().splitlines()
+
+
+# Catches credential files written where POSIX modes do not hold: Git Bash
+# and MSYS shells, and a checkout on a Windows drive under WSL (9p/drvfs).
+@pytest.mark.parametrize("stub, value, message", [
+    ("uname", "MINGW64_NT-10.0-26300", "Git Bash"),
+    ("uname", "CYGWIN_NT-10.0", "Git Bash"),
+    ("findmnt", "9p", "Windows-backed filesystem (9p)"),
+    ("findmnt", "drvfs", "Windows-backed filesystem (drvfs)"),
+    ("findmnt", "fuseblk", "Windows-backed filesystem (fuseblk)"),
+])
+@pytest.mark.parametrize("mode", [[], ["--apply"]])
+def test_term_changeover_refuses_a_windows_shell_or_filesystem(tmp_path, stub, value, message, mode):
+    repo, env, config, roster = _term_rig(tmp_path)
+    _executable(Path(env["PATH"].split(":", 1)[0]) / stub, f"#!/bin/sh\necho '{value}'\n")
+    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), *mode, str(roster)],
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "Linux filesystem" in result.stderr
+    assert not Path(env["EVENT_LOG"]).exists()
 
 
 # Catches the policy stage running before the database stage it depends on.
@@ -1664,9 +1688,9 @@ if "python3 -c" in command:
             keys.write("student1,student1@example.edu,new-key\\n")
         set_flag("hs-applied")
     else:
-        out("to remove: 1 users\\n")
+        out("to remove: 0 users\\n" if flag("hs-applied") else "to remove: 1 users\\n")
 elif "mysqldump" in command:
-    pass
+    sys.exit(subprocess.run(["bash", "-c", command]).returncode)
 elif "restart vm-automation" in command:
     if flag("purged"):
         set_flag("seeded")
@@ -1684,6 +1708,8 @@ else:
 """
 LOCAL_DOCKER_STUB = """#!/usr/bin/env python3
 import json, os, sys
+if "mysqldump" in " ".join(sys.argv[1:]):
+    print("-- dump of the outgoing database")
 if "users list" in " ".join(sys.argv[1:]):
     applied = os.path.exists(os.path.join(os.environ["TERM_STATE"], "hs-applied"))
     names = ["keep-user", "student1" if applied else "olduser"]
@@ -1710,22 +1736,35 @@ OUTGOING = {"keys": "olduser,olduser@example.edu,old-key\n", "local": "outgoing 
 
 
 def _changeover_with_local_hosts(tmp_path: Path, prior: str):
+    result, live, hs = _run_with_local_hosts(tmp_path, prior)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()
+             if line.strip().startswith(("backup: ", "absent-before: "))]
+    return lines, live, hs
+
+
+def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal_data=True,
+                          umask=None, stubs=None, setup=None):
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True)
-    (repo / "data").mkdir()
+    if local_data:
+        (repo / "data").mkdir()
     _copy_changeover_tools(repo)
     _executable(repo / "scripts" / "apply_headscale_policy.sh", POLICY_STAGE_STUB)
     hs, portal = tmp_path / "headscale-host", tmp_path / "portal-host"
     (hs / "headscale" / "data").mkdir(parents=True)
     (hs / "headscale" / "data" / "db.sqlite").write_text("outgoing-db\n")
     _executable(hs / "headscale_term_changeover.sh", "#!/bin/sh\n")
-    (portal / "data").mkdir(parents=True)
+    portal.mkdir(parents=True)
+    if portal_data:
+        (portal / "data").mkdir()
     (portal / "docker-compose.prod.yml").write_text("services: {}\n")
     live = {"keys": hs / "students_with_keys.csv", "local": repo / "data" / "students_merged.csv",
             "portal": portal / "data" / "students_merged.csv"}
     if prior == "present":
         for name, path in live.items():
-            path.write_text(OUTGOING[name])
+            if path.parent.exists():
+                path.write_text(OUTGOING[name])
     config = tmp_path / "site.env"
     config.write_text("\n".join([
         "PORTAL_HOST=portal-host", f"PORTAL_DIR={portal}", "PORTAL_COMPOSE=docker-compose.prod.yml",
@@ -1747,16 +1786,188 @@ def _changeover_with_local_hosts(tmp_path: Path, prior: str):
                 "assert sys.argv[1] == '-w0', sys.argv\n"
                 "data = open(sys.argv[2], 'rb').read() if len(sys.argv) > 2 else sys.stdin.buffer.read()\n"
                 "sys.stdout.write(base64.b64encode(data).decode())\n")
+    for name, body in (stubs or {}).items():
+        _executable(bin_dir / name, body)
     (tmp_path / "state").mkdir()
     env = _clean_env(tmp_path, PATH=f"{bin_dir}:{os.environ['PATH']}", SITE_ENV_FILE=str(config),
                      TERM_STATE=str(tmp_path / "state"), EVENT_LOG=str(tmp_path / "events.log"),
                      HS_DIR=str(hs))
-    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), "--apply", str(roster)],
-                            env=env, capture_output=True, text=True, timeout=120)
+    if setup is not None:
+        setup(repo=repo, hs=hs, portal=portal, backups=tmp_path / "backups")
+
+    def run(*args):
+        command = ["bash", str(repo / "scripts" / "term_changeover.sh"), *args, str(roster)]
+        if umask is not None:
+            command = ["bash", "-c", f'umask {umask:04o} && exec "$@"', "umask", *command]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=120)
+    result = run("--apply")
+    result.rerun = run
+    return result, live, hs
+
+
+# A fixed STAMP, so a file planted at a name the changeover would derive from
+# it is in place before the run.
+FIXED_DATE_STUB = "#!/bin/sh\necho 20990101-000000\n"
+
+
+# Catches a backup, transfer or staging file written through a name someone
+# could create first: a symlink planted at each name the old code derived
+# from the timestamp received the roster or the keys.
+def test_term_changeover_never_writes_through_a_planted_name(tmp_path):
+    leak = tmp_path / "leak"
+    planted = []
+
+    def plant(repo, hs, portal, backups):
+        backups.mkdir(mode=0o700)
+        (repo / "data" / ".changeover").mkdir(mode=0o700)
+        (repo / ".git").mkdir()
+        local_backups = repo / ".git" / "term-changeover-backups" / "20990101-000000"
+        local_backups.mkdir(parents=True)
+        for path in (backups / "headscale-db-20990101-000000.sqlite",
+                     backups / "headscale-keys-20990101-000000.csv",
+                     backups / "students_merged-20990101-000000.csv",
+                     backups / "pre-term-changeover-20990101-000000.sql",
+                     portal / "data" / ".students_merged-20990101-000000.tmp",
+                     repo / "data" / "students_merged.csv.20990101-000000.tmp",
+                     local_backups / "students_merged.csv"):
+            path.symlink_to(leak)
+            planted.append(path)
+        leak.write_text("")
+        leak.chmod(0o644)
+
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", stubs={"date": FIXED_DATE_STUB},
+                                            setup=plant)
     assert result.returncode == 0, result.stdout + result.stderr
-    lines = [line.strip() for line in result.stdout.splitlines()
-             if line.strip().startswith(("backup: ", "absent-before: "))]
-    return lines, live, hs
+    assert leak.read_text() == ""
+    assert all(path.is_symlink() for path in planted)
+    assert live["portal"].read_text() == live["local"].read_text() != OUTGOING["local"]
+
+
+# Catches a failed delivery leaving the incoming roster in a temporary file
+# on the portal host.
+def test_term_changeover_removes_its_staging_file_when_the_delivery_fails(tmp_path):
+    failing_chgrp = ('#!/bin/sh\ncase "$*" in *students_merged*) exit 1 ;; esac\nexit 0\n')
+    result, live, _ = _run_with_local_hosts(tmp_path, "present", stubs={"chgrp": failing_chgrp})
+    assert result.returncode != 0
+    assert live["portal"].read_text() == OUTGOING["portal"]
+    leftovers = [p for p in live["portal"].parent.rglob("*") if p.is_file() and p != live["portal"]]
+    assert leftovers == []
+
+
+# Catches a roster with the right content and the wrong mode (a world-readable
+# copy an older version left) being reported as done.
+def test_term_changeover_replaces_a_matching_roster_with_the_wrong_mode(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent")
+    assert result.returncode == 0, result.stdout + result.stderr
+    live["local"].chmod(0o664)
+    live["portal"].chmod(0o644)
+    dry = result.rerun()
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    assert "local file to replace: 1 (mode 664, not 600)" in dry.stdout
+    assert "production file to replace: 1 (mode 644, not 640)" in dry.stdout
+    assert "Every stage has nothing to do" not in dry.stdout
+    applied = result.rerun("--apply")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert stat.S_IMODE(live["local"].stat().st_mode) == 0o600
+    assert stat.S_IMODE(live["portal"].stat().st_mode) == 0o640
+
+
+# Catches stage 2 failing on a fresh checkout, which has no data/ directory
+# (it is not in git), after stage 1 has already replaced the Headscale keys.
+def test_term_changeover_creates_the_local_data_directory_before_stage_1(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent", local_data=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert live["local"].read_text() == live["portal"].read_text()
+    assert live["local"].parent.stat().st_mode & 0o777 == 0o755
+    assert result.stdout.index("created") < result.stdout.index("[1/4]")
+
+
+# Catches a roster or key file the changeover writes being readable by other
+# accounts: under a permissive umask the local roster came out 0664.
+@pytest.mark.parametrize("prior", ["absent", "present"])
+def test_term_changeover_writes_credentials_owner_only_under_a_permissive_umask(tmp_path, prior):
+    if prior == "present":
+        # A roster left world-readable by an older run must not stay so.
+        (tmp_path / "repo" / "data").mkdir(parents=True)
+        old = tmp_path / "repo" / "data" / "students_merged.csv"
+        old.write_text(OUTGOING["local"])
+        old.chmod(0o664)
+    result, live, hs = _run_with_local_hosts(tmp_path, prior, local_data=prior == "absent",
+                                             umask=0o002)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert stat.S_IMODE(live["local"].stat().st_mode) == 0o600
+    # The portal container reads its copy through group 1000.
+    assert stat.S_IMODE(live["portal"].stat().st_mode) == 0o640
+    written = [p for p in (tmp_path / "backups").rglob("*") if p.is_file()]
+    written += [p for p in (tmp_path / "repo").rglob("term-changeover-backups/**/*") if p.is_file()]
+    assert written
+    assert {str(p): stat.S_IMODE(p.stat().st_mode) for p in written} == {str(p): 0o600 for p in written}
+
+
+def _symlinked_local_data(repo, hs, portal, backups):
+    elsewhere = repo.parent / "elsewhere"
+    (repo / "data").rename(elsewhere)
+    (repo / "data").symlink_to(elsewhere)
+
+
+def _directory_as_local_roster(repo, hs, portal, backups):
+    (repo / "data" / "students_merged.csv").unlink()
+    (repo / "data" / "students_merged.csv").mkdir()
+
+
+def _unreadable_local_roster(repo, hs, portal, backups):
+    (repo / "data" / "students_merged.csv").chmod(0)
+
+
+def _symlinked_portal_roster(repo, hs, portal, backups):
+    live = portal / "data" / "students_merged.csv"
+    live.rename(portal / "elsewhere.csv")
+    live.symlink_to(portal / "elsewhere.csv")
+
+
+def _symlinked_key_file(repo, hs, portal, backups):
+    live = hs / "students_with_keys.csv"
+    live.rename(hs / "elsewhere.csv")
+    live.symlink_to(hs / "elsewhere.csv")
+
+
+# Catches an operation that must succeed in a later stage failing only after
+# stage 1 has replaced the Headscale keys: a symlinked data/ sending the
+# roster outside the checkout, a live file that is not a regular readable
+# file, or a portal account that cannot give the roster group 1000.
+@pytest.mark.parametrize("setup, stubs, message", [
+    (_symlinked_local_data, None, "is a symbolic link"),
+    (_directory_as_local_roster, None, "not a regular file"),
+    (_unreadable_local_roster, None, "cannot be read"),
+    (_symlinked_portal_roster, None, "not a regular file"),
+    (_symlinked_key_file, None, "not a regular file"),
+    (None, {"chgrp": "#!/bin/sh\nexit 1\n"}, "group 1000"),
+], ids=["local-data-symlink", "local-roster-directory", "local-roster-unreadable",
+        "portal-roster-symlink", "key-file-symlink", "portal-chgrp"])
+def test_term_changeover_probes_every_later_write_before_stage_1(tmp_path, setup, stubs, message):
+    if os.geteuid() == 0 and setup is _unreadable_local_roster:
+        pytest.skip("root reads a mode-0 file")
+    result, live, hs = _run_with_local_hosts(tmp_path, "present", setup=setup, stubs=stubs)
+    assert result.returncode != 0
+    assert message in result.stderr, result.stderr
+    assert "nothing was changed" in result.stderr
+    assert "[1/4]" not in result.stdout
+    assert not (tmp_path / "state" / "hs-applied").exists()
+    assert not (tmp_path / "backups").exists() or not [
+        p for p in (tmp_path / "backups").iterdir() if not p.name.startswith(".probe")]
+    assert live["portal"].read_text() == OUTGOING["portal"]
+
+
+# Catches a portal host whose data/ directory is missing being found only in
+# stage 2, after the Headscale keys were replaced.
+def test_term_changeover_refuses_a_portal_without_data_before_stage_1(tmp_path):
+    result, live, _ = _run_with_local_hosts(tmp_path, "absent", portal_data=False)
+    assert result.returncode != 0
+    assert "nothing was changed" in result.stderr
+    assert f"{live['portal'].parent}" in result.stderr
+    assert "[1/4]" not in result.stdout
+    assert not (tmp_path / "state" / "hs-applied").exists()
+    assert not live["keys"].exists()
 
 
 # Catches a rollback that cannot tell "there was no file" from "here is the
@@ -1867,3 +2078,24 @@ def test_documented_undo_accepts_exact_host_lines_and_keeps_owner_and_mode(tmp_p
     assert _undo(f"absent-before: [2001:db8::1]:{live}", live, "[2001:db8::1]").returncode == 0
     assert not live.exists()
     assert _undo("", live, "portal-host").returncode == 0
+
+
+# Catches the rollback writing the backup's content through a name someone
+# could create first, or into a file with the live file's (possibly wider)
+# mode before it is complete.
+def test_documented_undo_never_writes_through_a_planted_name(tmp_path):
+    live = tmp_path / "srv" / "students_merged.csv"
+    backup = tmp_path / "backups" / "students_merged-20261118-000000.csv"
+    leak = tmp_path / "leak"
+    live.parent.mkdir()
+    backup.parent.mkdir()
+    backup.write_text("outgoing\n")
+    live.write_text("incoming\n")
+    live.chmod(0o640)
+    leak.write_text("")
+    (live.parent / "students_merged.csv.restoring").symlink_to(leak)
+    assert _undo(f"backup: {backup}", live).returncode == 0
+    assert leak.read_text() == ""
+    assert live.read_text() == "outgoing\n" and stat.S_IMODE(live.stat().st_mode) == 0o640
+    assert sorted(p.name for p in live.parent.iterdir()) == ["students_merged.csv",
+                                                             "students_merged.csv.restoring"]

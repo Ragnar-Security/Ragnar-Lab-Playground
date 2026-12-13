@@ -12,14 +12,36 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0-rc.3] - 2026-12-12
+
 ### Changed
 
 - Publishing a release takes one approval instead of two. The GitHub Release
   job no longer waits for the `release` environment itself: it runs only
   after the approved image and attestation jobs succeed, with nothing but
   the workflow token's `contents: write`.
+
 ### Fixed
 
+- `docs/KING_OF_THE_HILL.md` and the README said `docker-compose.prod.yml`
+  does not pass the `KOTH_*` settings into the container. Every shipped
+  Compose file has passed them since 2.0.0-rc.1; one left unset keeps its
+  default.
+- `docs/PRODUCTION_DEPLOYMENT.md` and `docs/DEPLOY-FROM-RELEASE.md` said a
+  code rollback alone is enough. A rollback from 2.0.0 to 1.1.0 also drains
+  the staff-only labs, switches to a catalog without `admin_only` groups,
+  keeps the database and `data/`, and restores `JUMPBOX_VLAN_BANDS` in
+  `.env` and `scripts/site.env`. Both now point to one procedure,
+  `docs/INTERNAL_VLAN_ROLLOUT.md` section 8, item 5, and the 2.0.0-rc.1
+  upgrade notes name the `JUMPBOX_VLAN_BANDS` restore.
+- The backup archive in `docs/PRODUCTION_DEPLOYMENT.md` left out the
+  failed-deploy survivor files, which name guests that may still run with
+  no record. It now includes them, and the guide says to leave them in
+  `data/` through an upgrade, a rollback and a database restore.
+- `docs/INTERNAL_VLAN_ROLLOUT.md` now says that the changeover purges the
+  term's groups and KOTH games, so the group and KOTH protection is applied
+  after the new term's groups exist and re-applied whenever a group or game
+  is created later.
 - `docs/INTERNAL_VLAN_ROLLOUT.md` listed `scripts/apply_headscale_policy.sh
   --preflight` among the preconditions checked before the portal upgrade. It
   renders the policy from the portal's export, which a 1.1.0 portal makes
@@ -31,6 +53,88 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the jumpbox adoption. That section installs an empty protection, so the
   table then holds only the two vlan rules; the runbook now says so and checks
   the drops and staff sets after the protection apply in section 9.
+- `scripts/term_changeover.sh`, `scripts/headscale_term_changeover.sh`,
+  `scripts/sync_template.sh` and `setup-production.sh` were committed without
+  their executable bit, so running them as the docs show failed with
+  "Permission denied", and the changeover's `test -x` on the Headscale helper
+  failed on a checkout that kept the mode. They are executable now.
+- `scripts/term_changeover.sh --apply` on a fresh checkout, which has no
+  `data/` directory, failed in stage 2 after stage 1 had already replaced the
+  Headscale keys. Before stage 1 it now creates `data/` (mode 755, as the
+  portal's) and the local backup directory (also in a linked worktree, where
+  `.git` is a file), creates the portal host's backup directory, and refuses,
+  changing nothing, when the portal host has no writable `data/`.
+- `scripts/term_changeover.sh --apply` ended with an instruction to put
+  `data/students_merged.csv`, which holds live VPN pre-auth keys, into git,
+  although the docs require it to stay untracked and the repository is
+  public. It now says to keep the file untracked and never commit, push or
+  force-add it; students read their key on their dashboard.
+- Under a permissive umask, `scripts/term_changeover.sh` wrote the local
+  `data/students_merged.csv` (live VPN pre-auth keys) world-readable (0664
+  measured), and kept the mode of a roster an older run had left so.
+  `scripts/build_students_merged.py` and `scripts/convert_canvas_roster.py`
+  did the same. Every roster, key and backup file they write is now created
+  0600; the portal's copy stays 0640 with group 1000, which its container
+  needs to read it.
+- A failed whitelist seed at portal start printed the database driver's
+  error, whose bound parameters include the students' pre-auth keys, to the
+  container log. The seed now reports only the error class, without chaining
+  the driver exception, and the production and development database engines
+  hide bound parameters in every error.
+- `scripts/headscale_term_changeover.sh --apply` truncated the live
+  `students_with_keys.csv` and appended the new keys to it in place, so a
+  file another account could write kept its old permissions and received the
+  keys, and a failed user or key left a partial file. It now stages the keys
+  in a new 0600 file created before any user is removed, stops at the first
+  failure with the live file unchanged, and renames the complete file over it.
+- `scripts/term_changeover.sh` ran under Git Bash and from a checkout on a
+  Windows drive under WSL, where owner-only file modes do not protect the
+  VPN keys it writes. It now refuses to start there; the runbook requires a
+  Linux filesystem for the operator checkout (a Linux host, or WSL with the
+  checkout under the Linux home).
+- `scripts/term_changeover.sh` wrote its backups and staging copies to
+  names derived from the time, so a file or link someone created there first
+  received the roster or the keys, and a failed delivery left the incoming
+  roster in a temporary file. Every backup and staging file is now a new
+  owner-only file from `mktemp`, staged in a private `data/.changeover/` and
+  removed on failure. A roster with the right content but a wider mode is
+  replaced instead of reported as done, and the documented rollback writes
+  through a new owner-only file instead of reusing a `.restoring` name.
+- The changeover's preflight checked only that directories were writable,
+  so a symlinked `data/`, a live roster or key file that was a link or
+  unreadable, or a portal account unable to give the roster group 1000
+  failed only after stage 1 had replaced the Headscale keys. Before stage 1
+  it now refuses those, and creates and removes a probe file in every
+  staging and backup directory on each host, including a group-1000 probe on
+  the portal host.
+- `.gitignore` excluded the roster and key files but not the temporary,
+  partial and restore copies an interrupted run leaves (`.tmp`, `.restoring`
+  and staging files). It now excludes the changeover's `data/.changeover/`
+  and every such name the roster tools use, old and new.
+- `docs/TERM_CHANGEOVER.md` did not say where the changeover runs from, and
+  the deploy bundle does not ship it. The runbook and
+  `DEPLOY-FROM-RELEASE.md` now say: on an operator machine, from a git
+  checkout of the release tag the portal runs, with the commands.
+- `scripts/README.md` gave the VLAN pair audit with bare script names, which
+  do not run from the repository root; it now gives the full command the
+  runbooks use.
+
+### Upgrade notes
+
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes below, as corrected
+  by 2.0.0-rc.2 and this release: run `scripts/apply_headscale_policy.sh
+  --preflight` after the portal upgrade, not before it.
+- **From 2.0.0-rc.1 or 2.0.0-rc.2:** no schema migration and no new
+  setting. Pull the new image and restart the portal.
+- **Term changeover:** run `scripts/term_changeover.sh` on a Linux
+  filesystem, from a git checkout of this release tag
+  (`docs/TERM_CHANGEOVER.md`). It now refuses to start under Git Bash,
+  MSYS or Cygwin, or with its data, backup or temporary directory on a
+  Windows-backed filesystem, because owner-only file modes are not enforced
+  there. Roster and key files from earlier runs may be world-readable:
+  `chmod 600` the local `data/students_merged.csv` and any
+  `students_with_keys.csv` on the Headscale host; the next changeover also
+  replaces them owner-only.
 
 ## [2.0.0-rc.2] - 2026-12-12
 
@@ -617,7 +721,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
   Stop the portal for the switch. Keep the migrated database and `data/`;
   1.1.0 reads them. Restore the pre-upgrade backup only when a migration
-  itself failed and nothing has been written since.
+  itself failed and nothing has been written since. 1.1.0 reads the layout
+  as `JUMPBOX_VLAN_BANDS`: in `.env` and `scripts/site.env`, delete
+  `VLAN_BANDS` and restore `JUMPBOX_VLAN_BANDS` to the recorded pre-upgrade
+  layout. The full procedure is `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8,
+  item 5.
 
 ## [1.1.0] - 2026-11-14
 

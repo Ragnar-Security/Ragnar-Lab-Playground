@@ -14,6 +14,21 @@ follow `docs/INTERNAL_VLAN_ROLLOUT.md` for that one.
 
 ## Before you start
 
+The changeover runs on an operator machine, from a git checkout of the same
+release tag the portal runs (`/auth/health` reports its version), not from
+the release bundle: the bundle ships the portal stack only, without
+`scripts/term_changeover.sh`, its helpers or the policy stage. On a Linux
+filesystem ("Where it runs" below):
+
+```bash
+# Once:
+git clone https://github.com/Ragnar-Security/Ragnar-Lab-Playground.git ~/lab-playground
+# Before every changeover, with the portal's version:
+git -C ~/lab-playground fetch --tags
+git -C ~/lab-playground checkout --detach v<version>
+cd ~/lab-playground
+```
+
 1. Export the Canvas gradebook as CSV.
 2. Confirm that every real student has a SIS User ID.
 3. Copy `scripts/site.env.example` to the untracked `scripts/site.env`.
@@ -26,7 +41,7 @@ follow `docs/INTERNAL_VLAN_ROLLOUT.md` for that one.
    shell. Stage 4 checks the jumpbox's peers there, and `--apply` refuses
    before stage 1 without it. A cloud-only site needs neither `JUMPBOX_SSH`
    nor `JUMPBOX_PEER_WAIT`.
-5. Run the script from this repository root.
+5. Run the script from the root of that checkout.
 6. Confirm that SSH reaches both production hosts.
 7. The roster holds at most as many students as the `entry` band of
    `VLAN_BANDS` has tags (100 by default), because each student gets one VLAN
@@ -43,23 +58,28 @@ Exported environment variables override `scripts/site.env`. The scripts have
 no host, IP, or username defaults; they stop immediately and name a missing
 required variable.
 
-### The shell matters, and it bit us once
+### Where it runs
 
-If a checkout is on a Windows disk, WSL and Git Bash can both open it but
-resolve paths and interpreters differently. The script adapts to both.
+The changeover writes the roster, the Headscale key file and their backups,
+all holding live VPN pre-auth keys, as owner-only files. Only a Linux
+filesystem enforces those modes, so the operator checkout must be on one: a
+Linux host, or WSL with the checkout under the Linux home (for example
+`~/lab-playground`), never under `/mnt/c`. `term_changeover.sh` refuses to
+start under Git Bash, MSYS or Cygwin, and when the checkout's `data/`, its git
+directory or `TMPDIR` is on a Windows-backed filesystem (`9p`, `v9fs`,
+`drvfs`, `ntfs`, `fuseblk`, `vfat`, `exfat`; read with `findmnt`, else
+`stat -f`). The check is best effort: an unrecognised filesystem type is not
+refused, so keep the checkout on the Linux side yourself.
 
-**The path you paste.** A Canvas download may be on a Windows file system, so
-you can copy a path like `C:\Users\<operator>\Downloads\gradebook.csv` out of
-Explorer. WSL has no such path. The script converts a `C:\...` or `C:/...`
-path to `/mnt/c/...` for you.
+**The path you paste.** The Canvas export itself may stay on a Windows drive: it
+is only read. Under WSL you can paste a path like
+`C:\Users\<operator>\Downloads\gradebook.csv` out of Explorer; the script
+converts a `C:\...` or `C:/...` path to `/mnt/c/...` for you.
 
-**The interpreter.** The script picks `python3` when the shell has one, and the
-repository virtual environment when it does not. Do not force one. The Windows
-`python.exe` cannot open a `/mnt/c/...` path, so a forced choice breaks one shell.
+**The interpreter.** The script uses the shell's `python3`.
 
-**The SSH keys.** WSL and Git Bash keep separate `~/.ssh` directories. A key that
-works in one shell is unknown in the other. The script tells you the exact command
-when a host key is missing:
+**The SSH keys.** WSL keeps its own `~/.ssh`, separate from Windows. The script
+tells you the exact command when a host key is missing:
 
 ```bash
 ssh-keyscan -H <headscale-host> >> ~/.ssh/known_hosts
@@ -104,7 +124,18 @@ proxmox backend enabled, it also checks that `JUMPBOX_SSH` is set, answers over 
 `"BackendState": "Running"` (`[preflight] ... ready: the jumpbox (<JUMPBOX_SSH>) answers and its
 Tailscale is Running.`); a cloud-only site prints `Proxmox jumpbox peer check skipped: proxmox
 backend not enabled.` A failed preflight ends the run with `The policy stage's preflight failed;
-nothing was changed.` before stage 1 runs a single command.
+nothing was changed.` before stage 1 runs a single command. It then checks
+everything a later stage writes or reads by doing it (`[preflight] Paths the
+stages write`): it creates the checkout's `data/` (mode `755`, as on the
+portal host) when a fresh checkout has none, creates the private staging
+directories and the backup directories on each host and creates and removes
+a probe file in each, gives a probe file group `1000` on the portal host as
+the delivery will, and checks that every live file (both rosters, the key
+file, the Headscale database) is absent or a regular readable file. It
+refuses, again with `nothing was changed`, when any of that fails: a
+symlinked `data/`, a live file that is a link or a directory, an unreadable
+file, a portal host with no writable `<PORTAL_DIR>/data`, or an SSH account
+that cannot set group `1000`.
 
 Run the dry command again after the apply command.
 
@@ -151,12 +182,23 @@ It also rejects keys that do not belong to the roster.
 
 The script verifies the row count and file hash.
 
-It backs up the local file under `.git/term-changeover-backups/`, and the
+It backs up the local file under `.git/term-changeover-backups/` (the
+checkout's git directory, which in a linked worktree lies under the main
+repository's `.git/worktrees/`), and the
 production file under `REMOTE_BACKUP_DIR`. Each prints `backup: <path>` (the
 production one with a `<portal-host>:` prefix), or `absent-before: <path>` when
 that file did not exist before.
 
 It then replaces `data/students_merged.csv` locally and on the portal.
+
+Every backup is a new owner-only file `mktemp` creates under a name nobody
+can predict, and every new roster is staged in a new owner-only file in the
+private `data/.changeover/` directory (mode `700`, excluded by `.gitignore`)
+and renamed over the live file only once complete; a failed step removes the
+staging file and leaves the live file unchanged. A roster with the right
+content and the wrong mode (the local copy must be `0600`, the portal's
+`0640`) counts as one to replace: the dry run names the mode, and `--apply`
+replaces it.
 
 Production bind-mounts `./data` into `/app/data`.
 
@@ -345,8 +387,11 @@ with the incoming export must then report every stage, including stage 4, `nothi
 ### Undo one file
 
 Paste this function into the shell on each host you restore on. `undo_file check` only validates
-a line; `undo_file apply` validates it the same way and then copies the backup back over the live
-file (keeping the live file's owner and mode) or deletes a file that was absent before. An empty
+a line; `undo_file apply` validates it the same way and then puts the backup back, or deletes a
+file that was absent before. It writes the backup's content into a new file `mktemp` creates
+(owner-only, under a name nobody can create first) beside the live file, gives that file the live
+file's group and mode, and renames it over the live file; if any step fails it removes the new
+file and the live file is unchanged. An empty
 line is a file its stage did not print, and is left alone. Give the live file as an absolute
 path, and the host exactly as the script printed it: a line printed with a `<host>:` prefix needs
 that host, and a local line (the operator checkout's roster) needs none. It refuses, changing
@@ -380,8 +425,11 @@ undo_file() {   # undo_file check|apply '<printed line>' <live-file> [<host>]
         [[ -f "$path" ]] || { echo "undo_file: no backup at $path" >&2; return 1; }
         [[ -f "$live" ]] || { echo "undo_file: no live file at $live to restore over" >&2; return 1; }
         [[ "$mode" == check ]] && return 0
-        cp -p -- "$live" "$live.restoring" && cat -- "$path" > "$live.restoring" \
-            && mv -f -- "$live.restoring" "$live"
+        local staged
+        staged="$(umask 077 && mktemp "$(dirname -- "$live")/.undo.XXXXXXXXXX")" || return 1
+        cat -- "$path" > "$staged" && chgrp --reference="$live" -- "$staged" \
+            && chmod --reference="$live" -- "$staged" && mv -f -- "$staged" "$live" \
+            || { rm -f -- "$staged"; return 1; }
     fi
 }
 ```

@@ -30,6 +30,40 @@ def test_whitelist_seed_refuses_a_roster_larger_than_the_pool(app, tmp_path):
         assert StudentWhitelist.query.count() == 0
 
 
+SENTINEL_KEY = 'hskey-SENTINEL-0123456789abcdef'
+
+
+# Catches a failed seed insert printing the bound pre-auth keys: the raw
+# driver error lists every parameter, and the portal prints it to its log.
+def test_a_failed_whitelist_seed_never_shows_the_keys(app, tmp_path, monkeypatch, capsys, caplog):
+    import logging
+    import traceback
+    from scripts import init_db
+    path = tmp_path / 'r.csv'
+    path.write_text('SIS User ID,SIS Login ID,Student,headscale_key\n'
+                    f'9000,s000,Student 0,{SENTINEL_KEY}\n9001,s001,Student 1,{SENTINEL_KEY}-2\n')
+    # Two students on one pair: the unique VLAN columns refuse the insert.
+    monkeypatch.setattr(init_db, 'user_pair_for_index', lambda k: (100, 200))
+    caplog.set_level(logging.DEBUG)
+    with app.app_context():
+        with pytest.raises(RuntimeError) as raised:
+            import_student_whitelist(str(path))
+        assert StudentWhitelist.query.count() == 0
+    error = raised.value
+    assert error.__cause__ is None and error.__suppress_context__
+    shown = ''.join(traceback.format_exception(error)) + capsys.readouterr().out + caplog.text
+    assert 'IntegrityError' in shown
+    assert SENTINEL_KEY not in shown
+
+
+# Catches the portal's engines printing bound parameters (pre-auth keys,
+# password hashes) in any database error.
+def test_the_portal_engines_hide_bound_parameters():
+    from app.config import DevelopmentConfig, ProductionConfig
+    assert ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS['hide_parameters'] is True
+    assert DevelopmentConfig.SQLALCHEMY_ENGINE_OPTIONS['hide_parameters'] is True
+
+
 def _seed_whitelist(app, count):
     with app.app_context():
         for i in range(count):

@@ -2,6 +2,10 @@
 # Run one roster changeover across Headscale and the production portal.
 # Dry-run mode reads both hosts and makes no changes.
 set -euo pipefail
+# Every file this script writes holds keys, the roster or a database dump:
+# created owner-only, whatever the caller's umask. The portal's copy is
+# widened to its documented 0640 (group 1000, the app container) on delivery.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -34,22 +38,17 @@ SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=10)
 # The app container runs as uid/gid 1000 (Dockerfile.prod pins both); the
 # mounted roster is delivered as mode 0640 with this group so it can read it.
 APP_GID=1000
-# The interpreter must live in the same path universe as this shell. Under WSL
-# every path here is /mnt/c/..., and the Windows python.exe cannot open such a
-# path. Under Git Bash the repository venv is the right answer. Both helpers
-# this script runs use the standard library only, so either interpreter works.
-# Prefer a POSIX python3 when one exists, and fall back to the venv.
-if command -v python3 >/dev/null 2>&1; then
-    PYTHON="$(command -v python3)"
-elif [[ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]]; then
-    PYTHON="$REPO_ROOT/.venv/Scripts/python.exe"
-else
-    PYTHON="$(command -v python || true)"
-fi
+# The helpers this script runs use the standard library only. It runs on a
+# Linux filesystem (refuse_windows_filesystems), so a POSIX python3 is it.
+PYTHON="$(command -v python3 || true)"
 BUILD_MERGED="$SCRIPT_DIR/build_students_merged.py"
 PURGE_SQL="$SCRIPT_DIR/purge_roster.sql"
 APPLY_POLICY="$SCRIPT_DIR/apply_headscale_policy.sh"
 LOCAL_MERGED="$REPO_ROOT/data/students_merged.csv"
+# Private (0700) staging for files on their way to a live path, next to it
+# so the final rename is atomic; .gitignore excludes it.
+LOCAL_STAGING="$REPO_ROOT/data/.changeover"
+LOCAL_BACKUP_ROOT="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || printf '%s/.git' "$REPO_ROOT")/term-changeover-backups"
 APPLY=0
 CANVAS=""
 TMP_DIR=""
@@ -81,6 +80,34 @@ EOF
 die() {
     printf 'ERROR: %s\n' "$*" >&2
     exit 1
+}
+
+# The roster, the key file and their backups hold live VPN keys, and only a
+# Linux filesystem enforces the owner-only modes they are written with: a
+# Windows drive under WSL (9p/drvfs) or Git Bash/MSYS/Cygwin maps them to
+# Windows ACLs instead. Best effort: the filesystem type comes from findmnt,
+# else stat -f, and an unknown type is not refused.
+WINDOWS_FILESYSTEMS=" 9p v9fs drvfs ntfs ntfs3 fuseblk vfat msdos exfat "
+filesystem_type() {
+    local path="$1"
+    while [[ ! -e "$path" && "$path" != / ]]; do
+        path="$(dirname "$path")"
+    done
+    findmnt -T "$path" -no FSTYPE 2>/dev/null | head -n1 \
+        || stat -f -c %T "$path" 2>/dev/null || true
+}
+refuse_windows_filesystems() {
+    local system path type
+    system="$(uname -s 2>/dev/null || true)"
+    case "$system" in
+        MINGW*|MSYS*|CYGWIN*)
+            die "This is Git Bash, MSYS or Cygwin ($system). Run the changeover from a Linux filesystem: a Linux host, or WSL with the checkout under the Linux home (never /mnt/c). docs/TERM_CHANGEOVER.md, \"Where it runs\"." ;;
+    esac
+    for path in "$REPO_ROOT/data" "$LOCAL_BACKUP_ROOT" "${TMPDIR:-/tmp}"; do
+        type="$(filesystem_type "$path")"
+        [[ -z "$type" || "$WINDOWS_FILESYSTEMS" != *" $type "* ]] \
+            || die "$path is on a Windows-backed filesystem ($type), where owner-only modes do not protect the VPN keys. Run the changeover from a Linux filesystem: a Linux host, or WSL with the checkout under the Linux home (never /mnt/c). docs/TERM_CHANGEOVER.md, \"Where it runs\"."
+    done
 }
 
 cleanup() {
@@ -116,6 +143,7 @@ while (($#)); do
 done
 
 [[ -n "$CANVAS" ]] || { usage >&2; exit 2; }
+refuse_windows_filesystems
 # Canvas downloads to the Windows file system, so the operator copies a path
 # like C:\Users\<you>\Downloads\...csv out of Explorer. This shell is WSL, where
 # that path does not exist. Translate it instead of failing. A backslash form
@@ -217,6 +245,91 @@ check_host() {
     fi
 }
 
+# Shell functions every remote probe below starts with. A failed check names
+# what failed on stderr and exits non-zero.
+PROBE_SH='fail() { printf "%s\n" "$*" >&2; exit 1; }
+live_file() {
+    if test -L "$1" || { test -e "$1" && ! test -f "$1"; }; then fail "$1 is not a regular file"; fi
+    if test -e "$1" && ! test -r "$1"; then fail "$1 cannot be read"; fi
+}
+probe_dir() {
+    probe=$(umask 077 && mktemp "$1/.probe.XXXXXXXXXX") || fail "cannot create a file in $1"
+    mode=$(stat -c %a "$probe"); rm -f -- "$probe"
+    test "$mode" = 600 || fail "a new file in $1 gets mode $mode, not 600"
+}
+backup_dir() {
+    test ! -L "$1" || fail "$1 is a symbolic link"
+    (umask 077 && mkdir -p "$1") && chmod 700 "$1" || fail "cannot create the backup directory $1"
+    probe_dir "$1"
+}'
+
+# Everything a later stage writes or reads, checked before stage 1 changes
+# Headscale, by doing it: each directory gets a probe file created and
+# removed. --apply only, so a dry run writes nothing.
+# - data/ is not in git, so a fresh checkout has none: it is created with the
+#   mode the portal's own data/ has (docs/PRODUCTION_DEPLOYMENT.md, 755). A
+#   symlinked data/ would send the roster outside the checkout: refused.
+# - Each live file (local and portal roster, key file, Headscale database) is
+#   absent or a regular, readable file, never a link.
+# - The private staging directories and the backup directories accept a new
+#   owner-only file, and on the portal host a file can be given group
+#   APP_GID, as the delivery does.
+# - On the portal host, data/ must already exist: the running portal
+#   bind-mounts it, so a missing one is a wrong PORTAL_DIR, not something to
+#   create.
+prepare_apply_paths() {
+    local probe
+    [[ ! -L "$REPO_ROOT/data" ]] \
+        || die "$REPO_ROOT/data is a symbolic link; the roster must stay in the checkout; nothing was changed."
+    if [[ ! -d "$REPO_ROOT/data" ]]; then
+        mkdir -m 755 "$REPO_ROOT/data" \
+            || die "Could not create $REPO_ROOT/data for the local roster; nothing was changed."
+        printf '  created %s (mode 755, as the portal'"'"'s data/)\n' "$REPO_ROOT/data"
+    fi
+    [[ -w "$REPO_ROOT/data" ]] || die "$REPO_ROOT/data is not writable; nothing was changed."
+    if [[ -L "$LOCAL_MERGED" || ( -e "$LOCAL_MERGED" && ! -f "$LOCAL_MERGED" ) ]]; then
+        die "$LOCAL_MERGED is not a regular file; nothing was changed."
+    fi
+    [[ ! -e "$LOCAL_MERGED" || -r "$LOCAL_MERGED" ]] \
+        || die "$LOCAL_MERGED cannot be read; nothing was changed."
+    [[ ! -L "$LOCAL_STAGING" ]] || die "$LOCAL_STAGING is a symbolic link; nothing was changed."
+    mkdir -p -m 700 "$LOCAL_STAGING" && chmod 700 "$LOCAL_STAGING" \
+        || die "Could not create the private staging directory $LOCAL_STAGING; nothing was changed."
+    probe="$(mktemp "$LOCAL_STAGING/.probe.XXXXXXXXXX")" \
+        || die "Could not create a file in $LOCAL_STAGING; nothing was changed."
+    rm -f -- "$probe"
+    mkdir -p "$LOCAL_BACKUP_ROOT" && probe="$(mktemp -d "$LOCAL_BACKUP_ROOT/.probe.XXXXXXXXXX")" \
+        || die "Could not create a backup in $LOCAL_BACKUP_ROOT; nothing was changed."
+    rmdir -- "$probe"
+
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PROBE_SH
+        d='$PORTAL_DIR/data'
+        { test -d \"\$d\" && ! test -L \"\$d\"; } || fail \"\$d must be a directory, not a link: the portal's bind mount\"
+        test -w \"\$d\" || fail \"\$d is not writable\"
+        live_file \"\$d/students_merged.csv\"
+        test ! -L \"\$d/.changeover\" || fail \"\$d/.changeover is a symbolic link\"
+        (umask 077 && mkdir -p \"\$d/.changeover\") && chmod 700 \"\$d/.changeover\" \
+            || fail \"cannot create \$d/.changeover\"
+        probe_dir \"\$d/.changeover\"
+        probe=\$(umask 077 && mktemp \"\$d/.changeover/.probe.XXXXXXXXXX\") || fail \"cannot create a file in \$d/.changeover\"
+        if ! { chgrp $APP_GID \"\$probe\" && chmod 640 \"\$probe\"; }; then
+            rm -f -- \"\$probe\"
+            fail \"cannot give a file group $APP_GID (the app container's) in \$d\"
+        fi
+        rm -f -- \"\$probe\"
+        backup_dir '$REMOTE_BACKUP_DIR'" \
+        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount), its roster a regular readable file, and staging, group $APP_GID and $REMOTE_BACKUP_DIR must work (above); nothing was changed."
+
+    ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$PROBE_SH
+        cd '$HEADSCALE_DIR' || fail 'cannot enter $HEADSCALE_DIR'
+        test -e '$HEADSCALE_DB' || fail '$HEADSCALE_DIR/$HEADSCALE_DB is missing'
+        live_file '$HEADSCALE_DB'
+        live_file students_with_keys.csv
+        probe_dir .
+        backup_dir '$REMOTE_BACKUP_DIR'" \
+        || die "On $HEADSCALE_HOST, the Headscale database and key file must be regular readable files, and $HEADSCALE_DIR and $REMOTE_BACKUP_DIR must accept new owner-only files (above); nothing was changed."
+}
+
 require_remote_access() {
     check_host "$HEADSCALE_HOST" "Headscale" \
         "cd '$HEADSCALE_DIR' && test -x '$HEADSCALE_SCRIPT' && docker compose exec -T headscale headscale users list -o json"
@@ -290,38 +403,47 @@ report_artifact() {
     esac
 }
 
+# A backup is a new file mktemp creates (exclusively, 0600) under a name
+# nobody can predict, never a timestamped name someone could create first.
+# The remote side prints `db=<file>` and `keys=<file>` or `keys=absent`.
 backup_headscale() {
-    local db_backup="$REMOTE_BACKUP_DIR/headscale-db-$STAMP.sqlite"
-    local keys_backup="$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.csv"
-    local result
+    local result db_backup keys_backup
     result="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
         umask 077
         mkdir -p '$REMOTE_BACKUP_DIR'
         chmod 700 '$REMOTE_BACKUP_DIR'
         cd '$HEADSCALE_DIR'
+        db=\$(mktemp --suffix=.sqlite '$REMOTE_BACKUP_DIR/headscale-db-$STAMP.XXXXXXXXXX')
+        keys=''
+        trap 'rm -f -- \"\$db\" \"\$keys\"' EXIT
         docker compose stop headscale >/dev/null
-        trap 'docker compose start headscale >/dev/null 2>&1 || true' EXIT
+        trap 'docker compose start headscale >/dev/null 2>&1 || true; rm -f -- \"\$db\" \"\$keys\"' EXIT
         test -s '$HEADSCALE_DB'
-        cp '$HEADSCALE_DB' '$db_backup'
-        chmod 600 '$db_backup'
+        cat -- '$HEADSCALE_DB' > \"\$db\"
         if test -f students_with_keys.csv; then
-            cp students_with_keys.csv '$keys_backup'
-            chmod 600 '$keys_backup'
-            echo keys=present
-        else
-            echo keys=absent
+            keys=\$(mktemp --suffix=.csv '$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.XXXXXXXXXX')
+            cat -- students_with_keys.csv > \"\$keys\"
         fi
         docker compose start headscale >/dev/null
+        test -s \"\$db\"
         trap - EXIT
-        test -s '$db_backup'
+        echo \"db=\$db\"
+        if test -n \"\$keys\"; then echo \"keys=\$keys\"; else echo keys=absent; fi
         for attempt in \$(seq 1 30); do
             docker compose exec -T headscale headscale users list -o json >/dev/null 2>&1 && exit 0
             sleep 1
         done
         exit 1")" || die "The Headscale backup or restart failed."
+    db_backup="$(sed -n 's/^db=//p' <<< "$result")"
+    keys_backup="$(sed -n 's/^keys=//p' <<< "$result")"
+    [[ "$db_backup" == /* ]] || die "The Headscale backup did not report its file."
     report_artifact present "$HEADSCALE_HOST:$db_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/$HEADSCALE_DB"
-    report_artifact "$(sed -n 's/^keys=//p' <<< "$result")" "$HEADSCALE_HOST:$keys_backup" \
-        "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    if [[ "$keys_backup" == absent ]]; then
+        report_artifact absent "" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    else
+        [[ "$keys_backup" == /* ]] || die "The Headscale backup did not report its key file."
+        report_artifact present "$HEADSCALE_HOST:$keys_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
+    fi
 }
 
 portal_mysql() {
@@ -358,15 +480,43 @@ file_hash_local() {
     "$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }
 
+# A live roster's state: its SHA-256 when it is a regular file with the mode
+# it must have, else `missing`, `not-a-regular-file` or `mode-<octal>`. A
+# file with the right content and a wider mode is therefore replaced, not
+# reported as done.
+local_roster_state() {
+    "$PYTHON" -c 'import hashlib, os, stat, sys
+try:
+    info = os.lstat(sys.argv[1])
+except FileNotFoundError:
+    raise SystemExit(print("missing"))
+if not stat.S_ISREG(info.st_mode):
+    raise SystemExit(print("not-a-regular-file"))
+mode = stat.S_IMODE(info.st_mode)
+if mode != 0o600:
+    raise SystemExit(print(f"mode-{mode:o}"))
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$LOCAL_MERGED"
+}
+
 file_hash_portal() {
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
-        "test -f '$PORTAL_DIR/data/students_merged.csv' && sha256sum '$PORTAL_DIR/data/students_merged.csv' | cut -d' ' -f1 || printf missing"
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "f='$PORTAL_DIR/data/students_merged.csv'
+        if test -L \"\$f\" || { test -e \"\$f\" && ! test -f \"\$f\"; }; then printf not-a-regular-file
+        elif ! test -e \"\$f\"; then printf missing
+        elif test \"\$(stat -c %a \"\$f\")\" != 640; then printf 'mode-%s' \"\$(stat -c %a \"\$f\")\"
+        else sha256sum \"\$f\" | cut -d' ' -f1; fi"
+}
+
+# Why a roster state is not the desired one, for the dry-run report.
+state_reason() {
+    case "$1" in
+        mode-*) printf ' (mode %s, not %s)' "${1#mode-}" "$2" ;;
+        missing|not-a-regular-file) printf ' (%s)' "${1//-/ }" ;;
+    esac
 }
 
 build_merged_file() {
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/term-changeover.XXXXXX")"
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cat '$HEADSCALE_DIR/students_with_keys.csv'" > "$TMP_DIR/students_with_keys.csv"
-    chmod 600 "$TMP_DIR/students_with_keys.csv"
     # VLAN_BANDS as load_site_env resolved it (environment, else site.env);
     # empty means the default bands, as jumpbox_configure.sh reads it.
     "$PYTHON" "$BUILD_MERGED" --bands "${VLAN_BANDS:-}" "$CANVAS" "$TMP_DIR/students_with_keys.csv" "$TMP_DIR/students_merged.csv"
@@ -377,64 +527,86 @@ build_merged_file() {
         || die "The merged file does not match the inspected roster."
 }
 
+# Every file written here is new: a backup or staging file mktemp creates
+# (exclusively, 0600), renamed over the live file only once complete, and
+# removed if anything fails first. Only the portal's final copy is widened,
+# to 0640 with group APP_GID so its container can read it.
 replace_roster_files() {
     local new_file="$TMP_DIR/students_merged.csv"
-    local local_hash="missing"
-    local remote_hash
-    [[ -f "$LOCAL_MERGED" ]] && local_hash="$(file_hash_local "$LOCAL_MERGED")"
-    remote_hash="$(file_hash_portal)"
+    local local_state remote_state staged backup_dir
+    local_state="$(local_roster_state)"
+    remote_state="$(file_hash_portal)"
 
-    if [[ "$local_hash" != "$DESIRED_HASH" ]]; then
-        local local_backup="$REPO_ROOT/.git/term-changeover-backups/$STAMP/students_merged.csv"
+    if [[ "$local_state" != "$DESIRED_HASH" ]]; then
         if [[ -f "$LOCAL_MERGED" ]]; then
-            mkdir -p "$(dirname "$local_backup")"
-            cp "$LOCAL_MERGED" "$local_backup"
-            chmod 600 "$local_backup"
-            report_artifact present "$local_backup" "$LOCAL_MERGED"
+            backup_dir="$(mktemp -d "$LOCAL_BACKUP_ROOT/$STAMP.XXXXXXXXXX")" \
+                || die "Could not create the local roster backup directory."
+            cat -- "$LOCAL_MERGED" > "$backup_dir/students_merged.csv" \
+                || die "The local roster backup failed."
+            report_artifact present "$backup_dir/students_merged.csv" "$LOCAL_MERGED"
         else
-            report_artifact absent "$local_backup" "$LOCAL_MERGED"
+            report_artifact absent "" "$LOCAL_MERGED"
         fi
-        cp "$new_file" "$LOCAL_MERGED"
+        staged="$(mktemp "$LOCAL_STAGING/students_merged.XXXXXXXXXX")" \
+            || die "Could not stage the local roster."
+        if ! { cat -- "$new_file" > "$staged" && mv -f -- "$staged" "$LOCAL_MERGED"; }; then
+            rm -f -- "$staged"
+            die "Replacing the local roster failed; the live file is unchanged."
+        fi
     fi
 
-    if [[ "$remote_hash" != "$DESIRED_HASH" ]]; then
-        local remote_backup="$REMOTE_BACKUP_DIR/students_merged-$STAMP.csv"
-        local remote_tmp="$PORTAL_DIR/data/.students_merged-$STAMP.tmp"
-        local remote_state
-        remote_state="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+    if [[ "$remote_state" != "$DESIRED_HASH" ]]; then
+        local remote_live="$PORTAL_DIR/data/students_merged.csv" remote_backup
+        remote_backup="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
             umask 077
             mkdir -p '$REMOTE_BACKUP_DIR'
             chmod 700 '$REMOTE_BACKUP_DIR'
-            if test -f '$PORTAL_DIR/data/students_merged.csv'; then
-                cp '$PORTAL_DIR/data/students_merged.csv' '$remote_backup'
-                chmod 600 '$remote_backup'
-                echo present
+            if test -f '$remote_live'; then
+                backup=\$(mktemp --suffix=.csv '$REMOTE_BACKUP_DIR/students_merged-$STAMP.XXXXXXXXXX')
+                cat -- '$remote_live' > \"\$backup\" || { rm -f -- \"\$backup\"; exit 1; }
+                echo \"\$backup\"
             else
                 echo absent
             fi")" || die "The portal roster backup failed."
-        report_artifact "$remote_state" "$PORTAL_HOST:$remote_backup" "$PORTAL_HOST:$PORTAL_DIR/data/students_merged.csv"
-        scp "${SSH_OPTIONS[@]}" "$new_file" "$PORTAL_HOST:$remote_tmp" >/dev/null
+        if [[ "$remote_backup" == absent ]]; then
+            report_artifact absent "" "$PORTAL_HOST:$remote_live"
+        else
+            [[ "$remote_backup" == /* ]] || die "The portal roster backup did not report its file."
+            report_artifact present "$PORTAL_HOST:$remote_backup" "$PORTAL_HOST:$remote_live"
+        fi
         # The roster carries reusable VPN keys: readable by its owner and by the
         # app container's group (APP_GID), not by other accounts on the host.
         ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
-            chgrp $APP_GID '$remote_tmp'
-            chmod 640 '$remote_tmp'
-            mv '$remote_tmp' '$PORTAL_DIR/data/students_merged.csv'
-            test \"\$(sha256sum '$PORTAL_DIR/data/students_merged.csv' | cut -d' ' -f1)\" = '$DESIRED_HASH'"
+            umask 077
+            test ! -L '$PORTAL_DIR/data/.changeover'
+            mkdir -p '$PORTAL_DIR/data/.changeover'
+            chmod 700 '$PORTAL_DIR/data/.changeover'
+            staged=\$(mktemp '$PORTAL_DIR/data/.changeover/students_merged.XXXXXXXXXX')
+            trap 'rm -f -- \"\$staged\"' EXIT
+            cat > \"\$staged\"
+            test \"\$(sha256sum \"\$staged\" | cut -d' ' -f1)\" = '$DESIRED_HASH'
+            chgrp $APP_GID \"\$staged\"
+            chmod 640 \"\$staged\"
+            mv -f -- \"\$staged\" '$remote_live'
+            trap - EXIT" < "$new_file" \
+            || die "Delivering the portal roster failed; its live file is unchanged."
     fi
 }
 
 backup_portal_database() {
-    DB_BACKUP="$REMOTE_BACKUP_DIR/pre-term-changeover-$STAMP.sql"
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+    DB_BACKUP="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
         umask 077
         cd '$PORTAL_DIR'
         mkdir -p '$REMOTE_BACKUP_DIR'
         chmod 700 '$REMOTE_BACKUP_DIR'
+        dump=\$(mktemp --suffix=.sql '$REMOTE_BACKUP_DIR/pre-term-changeover-$STAMP.XXXXXXXXXX')
+        trap 'rm -f -- \"\$dump\"' EXIT
         docker compose -f '$PORTAL_COMPOSE' exec -T db sh -c \
-          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > '$DB_BACKUP'
-        test -s '$DB_BACKUP'
-        chmod 600 '$DB_BACKUP'" || die "The production database backup failed."
+          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > \"\$dump\"
+        test -s \"\$dump\"
+        trap - EXIT
+        echo \"\$dump\"")" || die "The production database backup failed."
+    [[ "$DB_BACKUP" == /* ]] || die "The production database backup did not report its file."
     report_artifact present "$PORTAL_HOST:$DB_BACKUP" "MySQL"
 }
 
@@ -487,6 +659,11 @@ if ((APPLY == 1)); then
     printf '%s\n\n' "$preflight_output"
 fi
 require_remote_access
+if ((APPLY == 1)); then
+    printf '[preflight] Paths the stages write\n'
+    prepare_apply_paths
+    printf '  ready: data/ and the backup directories exist and are writable.\n\n'
+fi
 
 read_headscale_summary
 helper_output="$(run_headscale_helper)" || die "The Headscale helper dry run failed."
@@ -513,20 +690,21 @@ fi
 [[ "$DESIRED_HASH" != "unavailable" ]] \
     || { printf '\n'; die "The Headscale key file cannot build a complete portal roster."; }
 
-local_hash="missing"
-[[ -f "$LOCAL_MERGED" ]] && local_hash="$(file_hash_local "$LOCAL_MERGED")"
+local_hash="$(local_roster_state)"
 remote_hash="$(file_hash_portal)"
 printf '\n[2/4] Mounted roster file\n'
 if [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" ]]; then
-    printf '  nothing to do: local and production files match %s rows.\n' "$ROSTER_COUNT"
+    printf '  nothing to do: local and production files match %s rows, modes 600 and 640.\n' "$ROSTER_COUNT"
 else
-    [[ "$local_hash" == "$DESIRED_HASH" ]] || printf '  local file to replace: 1\n'
-    [[ "$remote_hash" == "$DESIRED_HASH" ]] || printf '  production file to replace: 1\n'
+    [[ "$local_hash" == "$DESIRED_HASH" ]] \
+        || printf '  local file to replace: 1%s\n' "$(state_reason "$local_hash" 600)"
+    [[ "$remote_hash" == "$DESIRED_HASH" ]] \
+        || printf '  production file to replace: 1%s\n' "$(state_reason "$remote_hash" 640)"
     if ((APPLY == 1)); then
         [[ -n "$STAMP" ]] || STAMP="$(date +%Y%m%d-%H%M%S)"
         build_merged_file
         replace_roster_files
-        [[ "$(file_hash_local "$LOCAL_MERGED")" == "$DESIRED_HASH" ]] \
+        [[ "$(local_roster_state)" == "$DESIRED_HASH" ]] \
             || die "The local roster verification failed."
         [[ "$(file_hash_portal)" == "$DESIRED_HASH" ]] \
             || die "The production roster verification failed."
@@ -583,5 +761,5 @@ if ((APPLY == 0)); then
 else
     printf 'Automated changeover complete. No VM, template, or dojo was changed.\n'
     printf 'Human action: Review data/students_merged.csv.\n'
-    printf 'Human action: Commit and push that credential file only to this private repository.\n'
+    printf 'Human action: It holds live VPN pre-auth keys. Keep it untracked: never commit, push or force-add it (.gitignore excludes it; docs/TERM_CHANGEOVER.md). The portal now holds the same copy; students read their key on their dashboard.\n'
 fi

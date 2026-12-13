@@ -428,9 +428,15 @@ class Config:
     SELF_SERVICE_PASSWORD_RESET = _env_bool('SELF_SERVICE_PASSWORD_RESET', False)
     PASSWORD_RESET_TOKEN_TTL_MINUTES = _reset_token_ttl_minutes()
 
+# A database error must never print its bound parameters: they include the
+# students' pre-auth keys and password hashes.
+HIDE_PARAMETERS = {'hide_parameters': True}
+
+
 class DevelopmentConfig(Config):
     """Development configuration"""
     DEBUG = True
+    SQLALCHEMY_ENGINE_OPTIONS = dict(HIDE_PARAMETERS)
 
 class ProductionConfig(Config):
     """Production configuration"""
@@ -459,6 +465,7 @@ class ProductionConfig(Config):
         'pool_pre_ping': True,
         'pool_recycle': 3600,
         'pool_timeout': 10,
+        **HIDE_PARAMETERS,
     }
 
 class TestingConfig(Config):
