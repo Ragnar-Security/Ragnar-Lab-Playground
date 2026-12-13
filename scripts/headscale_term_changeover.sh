@@ -11,9 +11,8 @@
 # "SIS User ID" and a "SIS Login ID"; every other row (Canvas's "Test Student"
 # and "Points Possible" rows have no SIS User ID) is dropped. A login must
 # match LOGIN_PATTERN (letters, digits, ".", "_" and "-") and may appear
-# once; anything else is refused. These are the rules
-# scripts/build_students_merged.py applies, so both read the same students
-# from the same file.
+# once; anything else is refused. The merge tool, build_students_merged.py,
+# applies the same rules, so both read the same students from the same file.
 #
 # Output names counts, not logins. --verbose adds the logins.
 #
