@@ -12,6 +12,15 @@ With --summary it first prints, on stdout, which VPN mode is active and,
 per enabled backend, whether a router is used and which client networks the
 labs admit (network ranges are not secrets).
 
+The file is read the way Compose reads it (scan_env): `export` prefixes,
+` #` comments after unquoted values, single-quoted values taken literally
+apart from an escaped quote, double-quoted values with the escapes \\n, \\r,
+\\t, \\\\, \\" and \\$, quoted values spanning several lines, and `$NAME`,
+`${NAME}` and `${NAME:-default}`-style references in unquoted and
+double-quoted values, resolved from earlier assignments in the file and
+then from this process's environment. setup-production.sh uses the same
+reader to decide what to change.
+
 The rules are the ones the app enforces at startup (app/production_policy.py
 and the backend checks of app/config.py:validate_config(), mirrored here),
 plus MYSQL_ROOT_PASSWORD, which only the MySQL container reads and the app
@@ -60,15 +69,70 @@ policy = _load('production_policy', 'app/production_policy.py')
 slots = _load('_preflight_network_slots', 'app/backends/network_slots.py')
 
 
-def _single_quoted(value):
-    """The contents of a single-quoted value as Compose reads them: literal,
-    except that a backslash before a quote escapes it. None when unterminated."""
+class Assignment:
+    """One logical assignment: its key, its value as Compose reads it, and
+    the span text[start:end] it occupies, from the start of its first line
+    to the end of its last, without the final line break."""
+
+    __slots__ = ('key', 'value', 'start', 'end')
+
+    def __init__(self, key, value, start, end):
+        self.key = key
+        self.value = value
+        self.start = start
+        self.end = end
+
+
+_ENV_KEY = re.compile(r'[A-Za-z0-9_.\-\[\]]+')
+_REFERENCE = re.compile(
+    r'\$(?:(\$)|([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-?+])([^}]*))?\})')
+_DOUBLE_QUOTE_ESCAPES = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', '"': '"',
+                         # Kept as $$ so the interpolation below yields one literal $.
+                         '$': '$$'}
+
+
+def _interpolate(value, known):
+    """Resolve $NAME, ${NAME} and ${NAME<op>word} (op one of -, :-, +, :+, ?,
+    :?) against `known`, then this process's environment; $$ is a literal $."""
+    def resolve(match):
+        if match.group(1):
+            return '$'
+        name = match.group(2) or match.group(3)
+        if name in known:
+            present, current = True, known[name]
+        else:
+            present, current = name in os.environ, os.environ.get(name, '')
+        operator, word = match.group(4), match.group(5) or ''
+        if operator == ':-':
+            return current if current else word
+        if operator == '-':
+            return current if present else word
+        if operator == ':+':
+            return word if current else ''
+        if operator == '+':
+            return word if present else ''
+        return current
+    return _REFERENCE.sub(resolve, value)
+
+
+def _double_quote_escapes(raw):
+    return re.sub(r'\\(.)', lambda match: _DOUBLE_QUOTE_ESCAPES.get(
+        match.group(1), match.group(0)), raw, flags=re.DOTALL)
+
+
+def _quoted(text, opening):
+    """(raw contents, index of the closing quote) of the quoted value whose
+    opening quote is text[opening], or (None, None) when it never closes.
+    A backslash keeps the next character, and before the quote character
+    it stands for the quote itself, as in Compose's parser."""
+    quote = text[opening]
     chars = []
     escaped = False
-    for char in value[1:]:
-        if char == "'" and not escaped:
-            return ''.join(chars)
-        if char == "'":
+    for index in range(opening + 1, len(text)):
+        char = text[index]
+        if char == quote and not escaped:
+            return ''.join(chars), index
+        if char == quote:
             chars.append(char)
         elif escaped:
             chars.append('\\')
@@ -79,39 +143,64 @@ def _single_quoted(value):
         else:
             chars.append(char)
         escaped = False
-    return None
+    return None, None
 
 
-def _unquote(raw):
-    """Value of one assignment the way Compose reads an .env file: quotes
-    delimit the value, and an unquoted value ends at a ` #` comment."""
+def _unquoted(raw, known):
     value = raw.strip()
-    if value[:1] == "'":
-        inner = _single_quoted(value)
-        if inner is not None:
-            return inner
-    if value[:1] == '"':
-        end = value.find('"', 1)
-        if end != -1:
-            return value[1:end].replace('\\"', '"')
     for marker in (' #', '\t#'):
         cut = value.find(marker)
         if cut != -1:
             value = value[:cut]
-    return value.strip()
+    return _interpolate(value.strip(), known)
+
+
+def scan_env(text):
+    """Every assignment in .env text, in order, as Compose reads them. A
+    quoted value may span lines; the lines inside it are part of that value,
+    never assignments of their own."""
+    assignments = []
+    known = {}
+    position = 0
+    while position < len(text):
+        line_end = text.find('\n', position)
+        if line_end == -1:
+            line_end = len(text)
+        line = text[position:line_end]
+        body = line.lstrip()
+        if body.startswith('export '):
+            body = body[len('export '):].lstrip()
+        key, separator, raw = body.partition('=')
+        key = key.strip()
+        if body.startswith('#') or not separator or not _ENV_KEY.fullmatch(key):
+            position = line_end + 1
+            continue
+        value_start = line_end - len(raw) + (len(raw) - len(raw.lstrip(' \t')))
+        end = line_end
+        if text[value_start:value_start + 1] in ('"', "'"):
+            contents, closing = _quoted(text, value_start)
+        else:
+            contents, closing = None, None
+        if closing is None:
+            value = _unquoted(raw, known)
+        else:
+            if text[value_start] == "'":
+                value = contents
+            else:
+                value = _interpolate(_double_quote_escapes(contents), known)
+            # Whatever follows the closing quote on its line is a comment.
+            end = text.find('\n', closing)
+            if end == -1:
+                end = len(text)
+        known[key] = value
+        assignments.append(Assignment(key, value, position, end))
+        position = end + 1
+    return assignments
 
 
 def parse_env(text):
-    values = {}
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith('#') or '=' not in line:
-            continue
-        if line.startswith('export '):
-            line = line[len('export '):]
-        key, raw = line.split('=', 1)
-        values[key.strip()] = _unquote(raw)  # later assignments win, as in Compose
-    return values
+    """{key: value} as Compose reads the file; later assignments win."""
+    return {assignment.key: assignment.value for assignment in scan_env(text)}
 
 
 def _enabled_backends(raw):

@@ -1,6 +1,8 @@
 """scripts/preflight_env.py as an operator runs it on the Docker host: a
 bare interpreter, a .env file, and one line per problem."""
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -515,4 +517,104 @@ def test_tailnet_range_is_reserved_only_under_headscale(tmp_path):
     assert result.stderr.startswith('AWS_LAB_CIDR: overlaps reserved range 100.64.0.0/10')
     result = _run(str(_write_env(tmp_path / 'ext.env', _external_aws(
         AWS_LAB_CIDR='100.64.0.0/16'))))
+    assert result.returncode == 0, result.stderr
+
+
+def _module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_preflight_reader', PREFLIGHT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MULTILINE = (
+    "MYSQL_PASSWORD=live-app-password\n"
+    "VPN_INSTRUCTIONS='Connect to the VPN first.\n"
+    "MYSQL_PASSWORD=\n"
+    "SECRET_KEY=\n"
+    "Then sign in.'\n"
+    'VPN_NAME="Lab VPN\n'
+    'ADMIN_PASSWORD=decoy"\n'
+    "AFTER=kept\n"
+)
+
+
+# Catches a line inside a multi-line quoted value being read as an
+# assignment of its own, as Compose never does.
+def test_a_multiline_quoted_value_is_one_assignment():
+    module = _module()
+
+    values = module.parse_env(MULTILINE)
+
+    assert values['MYSQL_PASSWORD'] == 'live-app-password'
+    assert values['VPN_INSTRUCTIONS'] == ('Connect to the VPN first.\nMYSQL_PASSWORD=\n'
+                                          'SECRET_KEY=\nThen sign in.')
+    assert values['VPN_NAME'] == 'Lab VPN\nADMIN_PASSWORD=decoy'
+    assert 'SECRET_KEY' not in values and 'ADMIN_PASSWORD' not in values
+    assert values['AFTER'] == 'kept'
+    spans = [(a.key, MULTILINE[a.start:a.end]) for a in module.scan_env(MULTILINE)]
+    assert [key for key, _text in spans] == [
+        'MYSQL_PASSWORD', 'VPN_INSTRUCTIONS', 'VPN_NAME', 'AFTER']
+    assert spans[1][1].endswith("Then sign in.'")
+
+
+def _compose_available():
+    import shutil
+    if shutil.which('docker') is None:
+        return False
+    return subprocess.run(['docker', 'compose', 'version'], capture_output=True,
+                          check=False).returncode == 0
+
+
+ALIGNMENT = (
+    "# comment line\n"
+    "export EXPORTED=plain\n"
+    "PLAIN=value with spaces   # trailing comment\n"
+    "HASH=no#comment\n"
+    "SINGLE='literal ${PLAIN} $$ \\'quote\\' \\\\ back'\n"
+    'DOUBLE="tab\\there \\"q\\" \\\\ ${PLAIN} \\$PLAIN $$"\n'
+    "MULTI_SINGLE='line one\n"
+    "NOT_A_KEY=x\n"
+    "line three'\n"
+    'MULTI_DOUBLE="first\n'
+    'second"\n'
+    "REFERENCE=${PLAIN}-and-$EXPORTED\n"
+    "DEFAULTED=${MISSING_SETTING:-fallback}\n"
+    "UUID_REFERENCE=${TOKEN_PART}\n"
+    "TOKEN_PART=3f2b8c1e-7a4d-4e6f-9b0a-5c8d2e1f4a7b\n"
+    "LATER_REFERENCE=${TOKEN_PART}\n"
+    "EMPTY=\n"
+)
+
+
+# Catches the preflight and setup-production.sh reading a value differently
+# from the Compose that hands it to the app.
+@pytest.mark.skipif(not _compose_available(), reason='docker compose not available')
+def test_the_reader_agrees_with_compose(tmp_path):
+    env_file = tmp_path / 'aligned.env'
+    env_file.write_text(ALIGNMENT, newline='\n')
+    expected = _module().parse_env(ALIGNMENT)
+    compose = tmp_path / 'compose.yml'
+    compose.write_text('services:\n  probe:\n    image: scratch\n    environment:\n' + ''.join(
+        f'      {key}: ${{{key}}}\n' for key in expected))
+    clean_env = {key: value for key, value in os.environ.items()
+                 if key in ('PATH', 'HOME', 'DOCKER_CONFIG', 'DOCKER_HOST', 'SYSTEMROOT',
+                            'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA')}
+
+    rendered = subprocess.run(
+        ['docker', 'compose', '--project-directory', str(tmp_path), '--env-file',
+         str(env_file), '-f', str(compose), 'config', '--format', 'json'],
+        capture_output=True, text=True, check=False, env=clean_env)
+
+    assert rendered.returncode == 0, rendered.stderr
+    # `config` prints a Compose file, so it writes each literal $ as $$.
+    actual = {key: value.replace('$$', '$') for key, value in
+              json.loads(rendered.stdout)['services']['probe']['environment'].items()}
+    assert actual == {key: value for key, value in expected.items()}
+
+
+def test_a_token_owner_proxmox_accepts_passes(tmp_path):
+    result = _run(str(_with_token(tmp_path / '.env', PROXMOX_USER="'svc!ops@pve'")))
+
     assert result.returncode == 0, result.stderr

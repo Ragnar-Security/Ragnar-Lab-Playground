@@ -263,3 +263,49 @@ def test_a_failed_connection_test_prints_no_credential(site):
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'Failed to connect to Proxmox' in result.stdout
     assert SECRET not in result.stdout + result.stderr
+
+
+MULTILINE_INSTRUCTIONS = (
+    "VPN_INSTRUCTIONS='Connect to the VPN first.\n"
+    "MYSQL_PASSWORD=\n"
+    "SECRET_KEY=\n"
+    "Then sign in.'\n"
+)
+
+
+# Catches keep mode reading a line inside a multi-line value as an empty
+# secret and rotating the live one it then finds.
+def test_keeping_an_env_with_assignment_text_in_a_multiline_value_changes_nothing(site):
+    original = EXISTING + MULTILINE_INSTRUCTIONS
+    site.env.write_text(original)
+
+    result = site('n\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert site.env.read_text() == original
+    assert 'nothing was changed' in result.stdout
+    assert parse_env(site.env)['MYSQL_PASSWORD'] == 'app-pw-that-is-live'
+
+
+def test_keep_fills_an_empty_secret_and_leaves_a_multiline_value_intact(site):
+    original = (EXISTING.replace('MYSQL_PASSWORD=app-pw-that-is-live\n', 'MYSQL_PASSWORD=\n')
+                + MULTILINE_INSTRUCTIONS)
+    site.env.write_text(original)
+
+    result = site('n\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = parse_env(site.env)
+    assert len(values['MYSQL_PASSWORD']) >= 24
+    assert values['VPN_INSTRUCTIONS'] == ('Connect to the VPN first.\nMYSQL_PASSWORD=\n'
+                                          'SECRET_KEY=\nThen sign in.')
+    assert site.env.read_text().endswith(MULTILINE_INSTRUCTIONS)
+    assert values['SECRET_KEY'] == 'keep-this-signing-key-0123456789abcdef0123456789'
+
+
+def test_a_token_owner_proxmox_accepts_is_accepted(site):
+    result = site(f'pve.example.test\nsvc!ops@pve\nportal\n{SECRET}\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert parse_env(site.env)['PROXMOX_USER'] == 'svc!ops@pve'
+    assert result.seen['user'] == 'svc!ops@pve'

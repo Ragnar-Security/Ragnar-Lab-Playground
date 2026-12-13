@@ -101,7 +101,6 @@ SETUP_PROXMOX_PASSWORD="$PROXMOX_PASSWORD" \
 python3 - "$ENV_PARSER" <<'PY'
 import importlib.util
 import os
-import re
 import secrets
 import sys
 import tempfile
@@ -117,7 +116,6 @@ GENERATED = {
 }
 PROXMOX_KEYS = ('PROXMOX_HOST', 'PROXMOX_USER', 'PROXMOX_TOKEN_ID',
                 'PROXMOX_TOKEN_SECRET', 'PROXMOX_PASSWORD')
-ASSIGNMENT = re.compile(r'\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=')
 
 
 def problems_with(answers):
@@ -145,8 +143,11 @@ def quoted(value):
 
 
 mode = os.environ['SETUP_MODE']
-text = open('.env' if mode == 'keep' else '.env.example', encoding='utf-8').read()
-current = preflight.parse_env(text)
+text = open('.env' if mode == 'keep' else '.env.example', encoding='utf-8', newline='').read()
+# The reader follows Compose's assignment boundaries: a line inside a
+# multi-line quoted value is part of that value, never an assignment.
+assignments = preflight.scan_env(text)
+current = {assignment.key: assignment.value for assignment in assignments}
 
 if mode == 'keep':
     # Only a secret that is absent or empty is generated: one with a value
@@ -167,25 +168,36 @@ if not updates:
     print('✓ .env already holds every generated secret; nothing was changed')
     sys.exit(0)
 
-lines = []
+# Replace each updated key's assignments, and nothing else: every other byte
+# of the file is kept as it was.
+pieces = []
+position = 0
 written = set()
-for line in text.splitlines():
-    match = ASSIGNMENT.match(line)
-    if match and match.group(1) in updates:
-        key = match.group(1)
-        # Compose lets a later assignment win, so drop any repeat.
-        if key not in written:
-            lines.append(f'{key}={quoted(updates[key])}')
-            written.add(key)
+for assignment in assignments:
+    if assignment.key not in updates:
         continue
-    lines.append(line)
-lines += [f'{key}={quoted(value)}' for key, value in updates.items() if key not in written]
+    pieces.append(text[position:assignment.start])
+    position = assignment.end
+    if assignment.key in written:
+        # Compose lets a later assignment win, so drop any repeat with its
+        # line break.
+        if text[position:position + 1] == '\n':
+            position += 1
+        continue
+    pieces.append(f'{assignment.key}={quoted(updates[assignment.key])}')
+    written.add(assignment.key)
+pieces.append(text[position:])
+result = ''.join(pieces)
+missing = [f'{key}={quoted(value)}\n' for key, value in updates.items() if key not in written]
+if missing and result and not result.endswith('\n'):
+    result += '\n'
+result += ''.join(missing)
 
 # mkstemp creates the file 0600; the rename replaces .env in one step.
 fd, temporary = tempfile.mkstemp(dir='.', prefix='.env.', suffix='.tmp')
 try:
-    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
-        handle.write('\n'.join(lines) + '\n')
+    with os.fdopen(fd, 'w', encoding='utf-8', newline='') as handle:
+        handle.write(result)
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(temporary, '.env')
