@@ -166,10 +166,11 @@ touches an existing VMID.
 ## 2. Configure routing and DHCP
 
 Copy the scripts to the VM and run a dry run. It prints a diff of every file
-it would write and every command it would run. A file that is not
-world-readable, by its target mode or as it is now (the netplan file, mode
-0600), may hold secrets such as Wi-Fi passwords: for it the dry run prints
-only the SHA-256 digests of the current and the generated file, never their
+it would write and every command it would run. Only generated files that
+hold no secret (sysctl, dnsmasq, the nftables tables and units, the sshd
+drop-in, the monitoring files) are shown as a diff. Any other file, such as
+the netplan file (mode 0600, which can hold Wi-Fi passwords), is reported
+only as a new file, a content change or a mode change, never with its
 content:
 
 ```bash
@@ -339,8 +340,8 @@ the management NIC, the generated file defines it too. Leases survive the
 dnsmasq restart because they are kept in `/var/lib/misc/dnsmasq.leases`. If a
 hand-built config differs from the plan above, for example a pool ending at
 `.255` or ranges for VLANs that have no interface, the dry-run diff shows the
-difference for the dnsmasq file. For the netplan file it shows only digests;
-compare the content yourself with
+difference for the dnsmasq file. For the netplan file it says only that the
+content changes; compare the content yourself, in a private terminal, with
 `sudo diff /root/jumpbox-before/netplan/<file>.yaml <(python3 jumpbox/jumpbox_netgen.py netplan --bands "$VLAN_BANDS" --mgmt-if <mgmt> --trunk-if <trunk>)`.
 
 ## 3. Join Headscale as the subnet router
@@ -363,16 +364,20 @@ Without passwordless sudo, create the key on the Headscale host and paste it
 at the hidden prompt of
 `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`, run
 from an interactive session on the jumpbox. That prints the key on the
-Headscale host's terminal, so do not record that session. Never put the key
-on a command line, such as `sudo JUMPBOX_TS_AUTHKEY=<key> jumpbox/...`: that
-puts it in sudo's argv, sudo's log and the shell history. Never put the key in
-`site.env`.
+Headscale host's terminal, so do not record that session. stdin is the only
+way in: the script refuses `JUMPBOX_TS_AUTHKEY` in its environment, since a
+key there has passed through a command line (sudo's argv and log, the shell's
+history). Never put the key in `site.env`.
 The script installs Tailscale (snap) and writes the key to a mode-0600 file in
-a root-only directory (`jumpbox-ts-authkey/` under `JUMPBOX_TS_KEY_DIR`, else
-under the snap's common directory). `tailscale up --auth-key=file:<path>` reads
-the file, and the script deletes it when it exits, even after a failure, an
-interrupt or a dropped session. A key file an earlier run left behind is
-removed at the next `--apply --tailscale`. It joins with:
+one fixed directory, `jumpbox-ts-authkey/` (mode 0700) in `JUMPBOX_TS_KEY_DIR`,
+else in `/var/snap/tailscale/common` for the snap, else in `/run`. That
+directory and every directory above it must be owned by root and writable by
+no one else, or the script refuses. `tailscale up --auth-key=file:<path>`
+reads the file, and the script deletes it when it exits, even after a
+failure, an interrupt or a dropped session. Each `--apply --tailscale` holds
+the directory's lock (`flock`) for the whole join, so two runs never overlap,
+and first removes key files an interrupted run left behind (only regular
+files named as the script names them). It joins with:
 
 ```
 --login-server=$HEADSCALE_URL --advertise-routes=<one /24 per VLAN in VLAN_BANDS> --advertise-tags=tag:jumpbox
@@ -527,7 +532,9 @@ runs the same check on a timer and never writes or reloads the policy.
 The check covers every roster device and every node holding a
 `JUMPBOX_TAILNET_STAFF_IPS` address: the portal host was once left out of the
 jumpbox's peers the same way (staging), and its KOTH probes then saw every
-service closed.
+service closed. The journal gets only how many devices are missing, since a
+device name carries the student's login; set `HEADSCALE_WATCHDOG_VERBOSE=1` in
+`scripts/site.env` to name each one.
 
 - If every one of those devices is a peer of the jumpbox, it logs `ok` and exits 0.
 - If the jumpbox's Tailscale is not `Running`, it logs that and exits 1
@@ -811,20 +818,27 @@ other courses:
 sudo jumpbox/jumpbox_accounts.sh create students.csv
 ```
 
-The CSV needs a header row with a `SIS Login ID` column, as a Canvas export
-has; other columns are ignored. Every login must be a valid account name
-(`^[a-z_][a-z0-9_-]{0,31}$`). If any is not, the script names the line numbers
-and creates nothing. Each account gets its own random password, which must be
-changed at first login. The passwords are written only to a new credentials
-file, never to the terminal or a command line:
-`/root/jumpbox-credentials/jumpbox-credentials-<timestamp>-<random>.csv`, mode 0600, in
-a directory that must be owned by root with mode 0700 (the script creates
-it; `JUMPBOX_CREDENTIALS_DIR` picks another). `JUMPBOX_CREDENTIALS_FILE` names
-the file instead; it must not exist yet, and its directory must meet the same
-rule. Each password is flushed to that file before it is set, so no account
-gets a password the file does not hold. An account whose password could not be
-set is locked and reported, and running `create` again gives it a new one.
-Deliver each password privately.
+The CSV needs a header row with exactly one `SIS Login ID` column, as a Canvas
+export has; other columns are ignored. Every login must be a valid account
+name (`^[a-z_][a-z0-9_-]{0,31}$`). If any is not, the script names the line
+numbers and creates nothing. Each account gets its own random password, which
+must be changed at first login. The passwords are written only to a new
+credentials file, never to the terminal or a command line:
+`/root/jumpbox-credentials/jumpbox-credentials-<timestamp>-<random>.csv`,
+mode 0600, in a directory with mode 0700 (the script creates it;
+`JUMPBOX_CREDENTIALS_DIR` picks another). `JUMPBOX_CREDENTIALS_FILE` names the
+file instead; it must not exist yet, and its directory must have mode 0700
+too. That directory and every directory above it must be owned by root and
+writable by no one else. Only one `create` runs at a time.
+
+Each account is created locked (password and account expiry, which also
+blocks SSH keys). Its password is first recorded in the run's pending journal
+(`<credentials file>.pending`, mode 0600), then set while the account is still
+locked; only then is the account unlocked and its row written to the
+credentials file. An account that fails at any step stays locked and is
+reported, and running `create` again gives it a new password. The journal is
+deleted when every account succeeded; otherwise it is kept, and holds every
+password the run set. Deliver each password privately.
 
 When the course ends, lock the accounts that were never used:
 

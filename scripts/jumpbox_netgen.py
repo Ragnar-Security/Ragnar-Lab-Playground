@@ -29,7 +29,6 @@ Ubuntu jumpbox.
 
 import argparse
 import difflib
-import hashlib
 import ipaddress
 import json
 import re
@@ -595,20 +594,6 @@ def unified_diff(path, current, generated):
         fromfile=f"{path} (current)", tofile=f"{path} (generated)"))
 
 
-def digest_summary(path, current, generated):
-    """What a dry run shows for a file that may hold secrets: its digests only.
-
-    `current` and `generated` are bytes; `current` is None when the file does
-    not exist yet. Neither file's content is printed, so a password or key
-    the live file carries never reaches a terminal or a log.
-    """
-    before = hashlib.sha256(current).hexdigest() if current is not None else "absent"
-    after = hashlib.sha256(generated).hexdigest()
-    return (f"  {path}: content not shown (the file may hold secrets)\n"
-            f"  sha256 current:   {before}\n"
-            f"  sha256 generated: {after}\n")
-
-
 def _split(value, separators=r"[\s,]+"):
     return [v for v in re.split(separators, value or "") if v]
 
@@ -634,8 +619,6 @@ def main(argv=None):
     parser.add_argument("--nft-file")
     parser.add_argument("--allow-vlans", default="", help="isolate-vlans: tags/ranges exempt from the drop")
     parser.add_argument("--label", help="diff: path shown in the header")
-    parser.add_argument("--hash-only", action="store_true",
-                        help="diff: print SHA-256 digests instead of content (secret-bearing files)")
     parser.add_argument("files", nargs="*", help="diff: CURRENT GENERATED")
     # Callers put options between WHAT and the files (`diff --label L CUR GEN`).
     # Ubuntu 24.04's Python 3.12.3, the jumpbox's python3, matches the empty
@@ -647,18 +630,13 @@ def main(argv=None):
         if args.what == "diff":
             current_path, generated_path = args.files
             try:
-                with open(current_path, "rb") as fh:
+                with open(current_path) as fh:
                     current = fh.read()
             except FileNotFoundError:
-                current = None
-            with open(generated_path, "rb") as fh:
+                current = ""
+            with open(generated_path) as fh:
                 generated = fh.read()
-            label = args.label or current_path
-            if args.hash_only:
-                sys.stdout.write(digest_summary(label, current, generated))
-            else:
-                sys.stdout.write(unified_diff(label, (current or b"").decode(errors="replace"),
-                                              generated.decode(errors="replace")))
+            sys.stdout.write(unified_diff(args.label or current_path, current, generated))
             return 0
         if args.what == "sysctl":
             out = render_sysctl()
