@@ -12,6 +12,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,
+rc.2 and rc.3 sections of `CHANGELOG.md`, plus the fixes below.
+
 ### Fixed
 
 - `scripts/term_changeover.sh` ran whatever `headscale_term_changeover.sh`
@@ -37,6 +42,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+- **From 1.1.0:** follow the 2.0.0-rc.1 upgrade notes in `CHANGELOG.md`, as
+  corrected by the rc.2 and rc.3 notes, then the points in this list.
+- **From 2.0.0-rc.1, rc.2 or rc.3:** no schema migration and no new
+  setting. Pull the new image and restart the portal. From rc.1 or rc.2,
+  also apply the rc.3 notes on the term changeover.
 - The Headscale host needs Linux and Python 3.8 or later with
   `os.memfd_create`; without it the changeover refuses before stage 1.
 - 2.0.0 no longer uses the copy of `headscale_term_changeover.sh` in
@@ -1011,7 +1021,10 @@ that runs a checkout of the older repository this one replaced follows
   failed-deploy survivor files; see the rollback step in
   `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.3...v2.0.0
+[2.0.0-rc.3]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.2...v2.0.0-rc.3
+[2.0.0-rc.2]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.1...v2.0.0-rc.2
 [2.0.0-rc.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.1.0...v2.0.0-rc.1
 [1.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/releases/tag/v1.0.0
