@@ -107,12 +107,21 @@ def admin_password_problem(value):
 # proxmoxer sends a token as `Authorization: PVEAPIToken=<user>!<name>=<secret>`.
 # A space, newline or control character in any part makes that header invalid,
 # and the HTTP stack's error message then repeats the whole header, secret
-# included. Token names follow Proxmox's own rule; secrets are the UUIDs
-# Proxmox generates.
-_PROXMOX_TOKEN_NAME = re.compile(r'[A-Za-z][A-Za-z0-9._-]*')
-_PROXMOX_TOKEN_USER = re.compile(r'[!-~]+@[A-Za-z][A-Za-z0-9._-]*')
+# included. The user and token name follow Proxmox's own schema
+# (pve-access-control: user_regex, realm_regex, token_subid_regex): the user
+# part may hold anything but whitespace, ':' and '/', '!' included, because
+# Proxmox splits a token ID at its last '!'. Secrets are the UUIDs Proxmox
+# generates.
+_PROXMOX_REALM = r'[A-Za-z][A-Za-z0-9._-]+'
+_PROXMOX_TOKEN_NAME = re.compile(_PROXMOX_REALM)
+_PROXMOX_USER_ID = re.compile(r'[^\s:/]+@' + _PROXMOX_REALM)
+_PROXMOX_USER_ID_LENGTH = range(3, 65)
 _HEADER_SAFE = re.compile(r'[!-~]+')
 _UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
+
+def _has_control_character(value):
+    return any(ord(char) < 0x20 or 0x7f <= ord(char) < 0xa0 for char in value)
 
 
 def proxmox_token_problems(user, token_id, token_secret, production):
@@ -131,7 +140,8 @@ def proxmox_token_problems(user, token_id, token_secret, production):
     problems = []
     if not _PROXMOX_TOKEN_NAME.fullmatch(token_id):
         problems.append(('PROXMOX_TOKEN_ID', "must be the token name only: a letter, then "
-                         "letters, digits, '.', '-' or '_' (the user goes in PROXMOX_USER)"))
+                         "at least one letter, digit, '.', '-' or '_' (the user goes in "
+                         "PROXMOX_USER)"))
     if not _HEADER_SAFE.fullmatch(token_secret):
         problems.append(('PROXMOX_TOKEN_SECRET', 'contains whitespace, control or non-ASCII '
                          'characters; check for a copied space or line break'))
@@ -139,9 +149,11 @@ def proxmox_token_problems(user, token_id, token_secret, production):
         problems.append(('PROXMOX_TOKEN_SECRET', 'is not a Proxmox token secret, which is '
                          'a UUID such as 01234567-89ab-cdef-0123-456789abcdef'))
     user = user or ''
-    if '!' in user or not _PROXMOX_TOKEN_USER.fullmatch(user):
-        problems.append(('PROXMOX_USER', 'must be user@realm, without whitespace, control '
-                         "characters or '!', when an API token is set"))
+    if (len(user) not in _PROXMOX_USER_ID_LENGTH or _has_control_character(user)
+            or not _PROXMOX_USER_ID.fullmatch(user)):
+        problems.append(('PROXMOX_USER', "must be a Proxmox user ID, user@realm, of 3 to 64 "
+                         "characters without whitespace, control characters, ':' or '/', "
+                         'when an API token is set'))
     return problems
 
 

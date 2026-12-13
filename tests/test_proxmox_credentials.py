@@ -151,3 +151,127 @@ def test_the_orphan_reaper_logs_no_credential(app, monkeypatch, caplog, entry):
         assert SECRET not in rendered
     assert SECRET not in handler_text
     assert 'Invalid header value' in handler_text
+
+
+# ---- every user and token Proxmox itself accepts ---------------------------
+#
+# Proxmox's user schema allows any character but whitespace, ':' and '/' in
+# the user part, '!' included; it splits a token ID at the last '!'.
+
+
+@pytest.mark.parametrize('user', ['svc!ops@pve', 'a@b@pve', 'jdoe@my-ldap.1'])
+def test_every_proxmox_user_id_passes(monkeypatch, user):
+    reload_config(monkeypatch, **{**VALID, 'PROXMOX_USER': user}).validate_config()
+
+
+def test_a_token_owner_with_an_exclamation_mark_can_connect(monkeypatch):
+    monkeypatch.setattr(proxmox_service, 'PROXMOX_USER', 'svc!ops@pve')
+    monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_ID', 'portal')
+    monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_SECRET', SECRET)
+    with patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
+        proxmox_service.get_proxmox_connection()
+
+    assert proxmox_api.call_args.kwargs['user'] == 'svc!ops@pve'
+
+
+@pytest.mark.parametrize('key, value', [
+    ('PROXMOX_USER', 'svc:ops@pve'),
+    ('PROXMOX_USER', 'svc/ops@pve'),
+    ('PROXMOX_USER', 'svc@1realm'),
+    ('PROXMOX_USER', 'svc\x01@pve'),
+    ('PROXMOX_TOKEN_ID', 'p'),
+])
+def test_what_proxmox_refuses_is_refused(monkeypatch, key, value):
+    assert key in _startup_error(monkeypatch, **{key: value})
+
+
+# ---- the cluster inventory -------------------------------------------------
+
+
+class _FailingInventory:
+    """A client whose cluster/resources call fails quoting its header."""
+
+    def __init__(self):
+        self.cluster = self
+        self.resources = self
+
+    def get(self, **_kwargs):
+        error = ValueError(f"Invalid header value b'PVEAPIToken=svc@pve!portal={SECRET}\\r\\n'")
+        error.status_code = 404
+        raise error
+
+
+def _every_text(error):
+    """Message and traceback of `error` and of everything chained to it."""
+    seen = []
+    while error is not None and error not in seen:
+        seen.append(error)
+        error = error.__cause__ or error.__context__
+    return ''.join(str(item) + ''.join(traceback.format_exception(
+        type(item), item, item.__traceback__)) for item in seen)
+
+
+@pytest.fixture
+def cold_inventory(monkeypatch):
+    monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_SECRET', SECRET)
+    proxmox_service.reset_cluster_vm_index()
+    yield _FailingInventory()
+    proxmox_service.reset_cluster_vm_index()
+
+
+@pytest.mark.parametrize('allow_stale', [True, False])
+def test_a_cold_inventory_failure_is_raised_without_the_credential(cold_inventory, allow_stale):
+    with pytest.raises(Exception) as caught:
+        proxmox_service.get_cluster_vm_index(cold_inventory, allow_stale=allow_stale)
+
+    assert SECRET not in _every_text(caught.value)
+    assert 'Invalid header value' in str(caught.value)
+    # What callers decide on survives: a 404 still reads as "may be absent".
+    assert proxmox_service.is_proxmox_not_found(caught.value)
+
+
+def test_the_backend_logs_a_cold_inventory_failure_without_the_credential(
+        cold_inventory, caplog):
+    from app.backends.proxmox import ProxmoxBackend
+    backend = ProxmoxBackend(client=cold_inventory)
+    caplog.set_level(logging.DEBUG)
+
+    assert backend._display_index() is None
+    with pytest.raises(Exception) as listing:
+        backend.list_managed()
+    from app.backends.base import ManagedResource
+    with pytest.raises(Exception) as deleting:
+        backend.delete_resource(ManagedResource(
+            backend=backend.name, kind='instance', provider_id='700', name='x', vmid=700))
+
+    assert 'cluster inventory unavailable' in caplog.text
+    assert SECRET not in caplog.text
+    assert SECRET not in _every_text(listing.value)
+    assert SECRET not in _every_text(deleting.value)
+
+
+def test_a_route_logs_a_cold_inventory_failure_without_the_credential(cold_inventory, caplog):
+    from app.routes import utils
+
+    class _Unreadable(_FailingInventory):
+        def nodes(self, _node):
+            return self
+
+        def qemu(self, _vmid):
+            return self
+
+        @property
+        def config(self):
+            return self
+
+        def get(self, **kwargs):
+            if 'type' in kwargs:
+                return super().get(**kwargs)
+            raise RuntimeError("500 Internal Server Error: Configuration file "
+                               "'nodes/pve/qemu-server/700.conf' does not exist")
+
+    caplog.set_level(logging.DEBUG)
+    utils._verify_vm_exists(_Unreadable(), 'pve', 700, 'qemu')
+
+    assert 'inventory is unavailable' in caplog.text
+    assert SECRET not in caplog.text
