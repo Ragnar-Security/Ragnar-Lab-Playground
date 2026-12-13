@@ -4,7 +4,8 @@
 set -euo pipefail
 # Every file this script writes holds keys, the roster or a database dump:
 # created owner-only, whatever the caller's umask. The portal's copy is
-# widened to its documented 0640 (group 1000, the app container) on delivery.
+# widened to its documented 0640 (group PORTAL_ROSTER_GID, the app
+# container's) on delivery.
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +17,7 @@ load_site_env "$SITE_ENV_FILE" \
     PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER \
     HEADSCALE_HOST HEADSCALE_DIR HEADSCALE_KEEP_USER HEADSCALE_STAFF \
     EMAIL_DOMAIN REMOTE_BACKUP_DIR KEY_DAYS HEADSCALE_DB \
-    HEADSCALE_BASE_POLICY HEADSCALE_POLICY_FILE VLAN_BANDS
+    HEADSCALE_BASE_POLICY HEADSCALE_POLICY_FILE VLAN_BANDS PORTAL_ROSTER_GID
 for name in PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER \
     HEADSCALE_HOST HEADSCALE_DIR HEADSCALE_KEEP_USER HEADSCALE_STAFF \
     EMAIL_DOMAIN REMOTE_BACKUP_DIR KEY_DAYS; do
@@ -34,9 +35,17 @@ for name in PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER HEADSCALE_DIR \
         || { printf "ERROR: %s must not contain an apostrophe\n" "$name" >&2; exit 1; }
 done
 SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=10)
-# The app container runs as uid/gid 1000 (Dockerfile.prod pins both); the
-# mounted roster is delivered as mode 0640 with this group so it can read it.
-APP_GID=1000
+# The mounted roster is delivered as mode 0640 with this group so the app
+# container can read it. The container runs as uid/gid 1000 (Dockerfile.prod
+# pins both), hence the default. On the portal host it must be a dedicated
+# service group (docs/TERM_CHANGEOVER.md, "The roster's group").
+PORTAL_ROSTER_GID="${PORTAL_ROSTER_GID:-1000}"
+[[ "$PORTAL_ROSTER_GID" =~ ^[0-9]+$ ]] \
+    || { printf 'ERROR: PORTAL_ROSTER_GID must be a numeric group ID\n' >&2; exit 1; }
+# Key rotation (rotate_headscale_keys.py) takes the same lock, a directory
+# with this name in HEADSCALE_DIR and in PORTAL_DIR/data, so the two never
+# change the rosters at the same time.
+LOCK_NAME=.roster.lock
 # The helpers this script runs use the standard library only. It runs on a
 # Linux filesystem (refuse_windows_filesystems), so a POSIX python3 is it.
 PYTHON="$(command -v python3 || true)"
@@ -53,13 +62,25 @@ LOCAL_MERGED="$REPO_ROOT/data/students_merged.csv"
 LOCAL_STAGING="$REPO_ROOT/data/.changeover"
 LOCAL_BACKUP_ROOT="$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null || printf '%s/.git' "$REPO_ROOT")/term-changeover-backups"
 APPLY=0
+VERBOSE=0
 CANVAS=""
 TMP_DIR=""
 STAMP=""
+# The private copy of the Canvas export every stage reads, and its SHA-256.
+ROSTER=""
+ROSTER_HASH=""
+LOCK_TOKEN=""
+HELD_LOCKS=()
+# Shell lines that stop a remote command unless this run still holds the
+# lock on that host; empty in a dry run, which takes no lock.
+HS_FENCE=""
+PORTAL_FENCE=""
+# Local staging files a failure or an interrupt must not leave behind.
+CLEANUP_FILES=()
 
 usage() {
     cat <<'EOF'
-Usage: scripts/term_changeover.sh [--apply] CANVAS_EXPORT.csv
+Usage: scripts/term_changeover.sh [--apply] [--verbose] CANVAS_EXPORT.csv
 
 Change the Headscale and portal rosters for a new semester.
 
@@ -73,8 +94,12 @@ ends with "Changes pending; run --apply."
 
 Use --apply to create backups and perform the changeover. It first runs the
 policy stage's preflight (apply_headscale_policy.sh --preflight) and refuses
-before changing anything if the policy stage could not complete. The script
-never changes a Proxmox VM, a template, or a dojo repository.
+before changing anything if the policy stage could not complete. Once the
+portal holds the new roster, it expires every pre-auth key that was active
+before the run and is not in the new roster. The script never changes a
+Proxmox VM, a template, or a dojo repository.
+
+Output names counts, not students; --verbose adds the logins.
 
 Examples:
   scripts/term_changeover.sh ~/Downloads/canvas-gradebook.csv
@@ -115,7 +140,21 @@ refuse_windows_filesystems() {
     done
 }
 
+# Remove this run's lock on host $1 at path $2, only while it is still ours.
+release_lock() {
+    ssh "${SSH_OPTIONS[@]}" "$1" "if [ \"\$(sed -n 's/^token=//p' '$2/owner' 2>/dev/null)\" = '$LOCK_TOKEN' ]; then rm -rf -- '$2'; fi" \
+        >/dev/null 2>&1 \
+        || printf 'WARNING: could not release the roster lock %s:%s; once no rotation or changeover runs, remove it by hand.\n' "$1" "$2" >&2
+}
+
 cleanup() {
+    local file entry
+    for file in "${CLEANUP_FILES[@]}"; do
+        rm -f -- "$file"
+    done
+    for entry in "${HELD_LOCKS[@]}"; do
+        release_lock "${entry%%|*}" "${entry#*|}"
+    done
     if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
         rm -rf -- "$TMP_DIR"
     fi
@@ -126,6 +165,9 @@ while (($#)); do
     case "$1" in
         --apply)
             APPLY=1
+            ;;
+        --verbose)
+            VERBOSE=1
             ;;
         -h|--help)
             usage
@@ -171,27 +213,33 @@ fi
 [[ -f "$HEADSCALE_HELPER" ]] || die "Headscale helper not found: $HEADSCALE_HELPER"
 
 # Runs on the Headscale host with one framed stdin: the helper's length in
-# bytes on a line, the helper, then the roster. It checks the helper's
-# SHA-256 (argv[1]) in memory, puts helper and roster into sealed Linux
-# memory files and runs `bash /proc/self/fd/<helper> /proc/self/fd/<roster>
-# [--apply]`. Nothing touches the host's disk, so no file can be swapped
-# between the check and the run, and a killed run leaves nothing behind.
-# The helper takes its roster as a path it reads more than once, hence a
-# memory file for the roster too. Exit 3: wrong helper; exit 4: no memfd.
+# bytes on a line, the helper, the input's length on a line, then the input
+# (the roster snapshot, or for --retire the key IDs to expire). It checks
+# both SHA-256 digests (argv[1] and argv[2]) and lengths in memory, puts
+# helper and input into sealed Linux memory files and runs
+# `bash /proc/self/fd/<helper> /proc/self/fd/<input> [mode...]`. Nothing
+# touches the host's disk, so no file can be swapped between the check and
+# the run, and a killed run leaves nothing behind. The helper takes its
+# roster as a path it reads more than once, hence a memory file for the
+# roster too. Exit 3: wrong helper; exit 4: no memfd; exit 5: wrong input.
 HEADSCALE_MEMFD_RUNNER='import hashlib, os, subprocess, sys
 def refuse(code, text):
     sys.stderr.write("ERROR: on the Headscale host, " + text + "; nothing was changed.\n")
     sys.exit(code)
 if not hasattr(os, "memfd_create"):
     refuse(4, "Python has no os.memfd_create (it needs Linux and Python 3.8 or later)")
-expected, mode = sys.argv[1], sys.argv[2:]
+expected, roster_expected, mode = sys.argv[1], sys.argv[2], sys.argv[3:]
 stream = sys.stdin.buffer
 size = int(stream.readline())
 helper = stream.read(size)
-roster = stream.read()
 digest = hashlib.sha256(helper).hexdigest()
 if len(helper) != size or digest != expected:
     refuse(3, "the helper received has SHA-256 %s, not %s" % (digest, expected))
+roster_size = int(stream.readline())
+roster = stream.read(roster_size)
+roster_digest = hashlib.sha256(roster).hexdigest()
+if len(roster) != roster_size or stream.read(1) or roster_digest != roster_expected:
+    refuse(5, "the roster received has SHA-256 %s, not %s" % (roster_digest, roster_expected))
 def sealed(name, content):
     fd = os.memfd_create(name, os.MFD_CLOEXEC | getattr(os, "MFD_ALLOW_SEALING", 0))
     view = memoryview(content)
@@ -212,21 +260,118 @@ child = subprocess.run(["bash", "/proc/self/fd/%d" % helper_fd, "/proc/self/fd/%
                        pass_fds=(helper_fd, roster_fd), stdin=subprocess.DEVNULL)
 sys.exit(child.returncode if child.returncode >= 0 else 128 - child.returncode)'
 
-HEADSCALE_SUMMARY_PY='import base64,contextlib,csv,hashlib,io,json,sys
+# The roster snapshot, checked once before anything else runs: real
+# students only (read_canvas), no repeated login, none of the protected
+# identities, which never get a student key. Writes the logins to argv[6]
+# and prints the student count.
+ROSTER_CHECK_PY='import contextlib,sys
 sys.path.insert(0, sys.argv[2])
 from scripts.build_students_merged import read_canvas
 with contextlib.redirect_stdout(sys.stderr):
+    students = read_canvas(sys.argv[1], sys.argv[3], verbose=sys.argv[5] == "1")
+if not students:
+    raise SystemExit("Canvas export has no real students")
+logins = [login for _, login in students]
+protected = {item.strip().lower(): item.strip() for item in sys.argv[4].split(",") if item.strip()}
+hits = sorted({protected[login] for login in logins if login in protected})
+if hits:
+    raise SystemExit("the Canvas export lists the protected login(s) %s (HEADSCALE_KEEP_USER or "
+                     "HEADSCALE_STAFF), which never get a student key; remove them from the export"
+                     % ", ".join(hits))
+with open(sys.argv[6], "w", encoding="utf-8") as out:
+    out.write("".join(login + "\n" for login in logins))
+print(len(students))'
+
+# Runs on the Headscale host in HEADSCALE_DIR; stdin holds the roster's
+# logins. Prints one JSON line: every user, the pre-auth keys of each roster
+# user that exists (ID, whether Headscale still accepts it, and the SHA-256
+# of its value: key values never leave the host this way), and the key file
+# with its mode. The key file must be a regular file owned by this account.
+HEADSCALE_INVENTORY_PY='import base64, hashlib, json, os, stat, subprocess, sys, time
+from datetime import datetime
+def headscale_inventory():
+    def fail(text):
+        sys.stderr.write("ERROR: " + text + "\n")
+        sys.exit(1)
+    def headscale(*args):
+        proc = subprocess.run(["docker", "compose", "exec", "-T", "headscale", "headscale", *args, "-o", "json"],
+                              stdin=subprocess.DEVNULL, capture_output=True)
+        if proc.returncode != 0:
+            fail("headscale %s %s failed on the Headscale host" % args[:2])
+        try:
+            return json.loads(proc.stdout or b"null") or []
+        except ValueError:
+            fail("headscale %s %s did not return JSON" % args[:2])
+    def epoch(value):
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            return int(value.get("seconds", 0))
+        text = str(value).replace("Z", "+00:00")
+        if "." in text:
+            head, _, tail = text.partition(".")
+            digits = "".join(c for c in tail if c.isdigit())
+            text = head + "." + digits[:6] + tail[len(digits):]
+        return int(datetime.fromisoformat(text).timestamp())
+    def live(key, now):
+        if not key.get("reusable") and key.get("used"):
+            return False
+        expiry = epoch(key.get("expiration"))
+        return expiry is None or expiry > now
+    path = os.path.join(os.getcwd(), "students_with_keys.csv")
+    content, mode = None, None
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if stat.S_ISLNK(info.st_mode):
+            fail(path + " is a symbolic link, not a regular file.")
+        if not stat.S_ISREG(info.st_mode):
+            fail(path + " is not a regular file.")
+        try:
+            with open(path, "rb") as handle:
+                content = handle.read()
+        except PermissionError:
+            fail(path + " cannot be read.")
+        if info.st_uid != os.getuid():
+            fail("%s is owned by uid %d, not by this account (uid %d)." % (path, info.st_uid, os.getuid()))
+        mode = "%o" % stat.S_IMODE(info.st_mode)
+    wanted = set(sys.stdin.read().split())
+    users = [{"id": user["id"], "name": user["name"]} for user in headscale("users", "list")]
+    now = time.time()
+    keys = {}
+    for user in users:
+        if user["name"] in wanted:
+            keys[user["name"]] = [
+                {"id": str(key["id"]), "live": live(key, now),
+                 "sha256": hashlib.sha256(str(key.get("key") or "").encode()).hexdigest()}
+                for key in headscale("preauthkeys", "list", "-u", str(user["id"]))]
+    print(json.dumps({"users": users, "keys": keys, "key_file_mode": mode,
+                      "key_file": None if content is None else base64.b64encode(content).decode()}))
+headscale_inventory()'
+
+# Compares the roster snapshot with that inventory. Writes every live key of
+# a roster user to argv[5] as "<user id> TAB <key id> TAB <1 if the key file
+# holds it, else 0>", and prints the counts, both plans (a count and the
+# SHA-256 of the sorted logins, as the helper prints them), the key file's
+# state and the SHA-256 of the portal roster the key file builds.
+HEADSCALE_SUMMARY_PY='import base64,contextlib,csv,hashlib,io,json,sys
+sys.path.insert(0, sys.argv[2])
+from scripts.build_students_merged import read_canvas
+with contextlib.redirect_stdout(io.StringIO()):
     students = read_canvas(sys.argv[1], sys.argv[4])
 if not students:
     raise SystemExit("Canvas export has no real students")
 logins = [login for _, login in students]
-if len(logins) != len(set(logins)):
-    raise SystemExit("Canvas export has duplicate SIS Login IDs")
-lines = sys.stdin.buffer.read().splitlines()
-if len(lines) != 2:
+try:
+    inventory = json.loads(sys.stdin.buffer.read())
+    user_ids = {user["name"]: user["id"] for user in inventory["users"]}
+    listed_keys = inventory["keys"]
+    key_text = base64.b64decode(inventory["key_file"]).decode("utf-8") if inventory["key_file"] else ""
+    key_file_mode = inventory["key_file_mode"]
+except (ValueError, KeyError, TypeError):
     raise SystemExit("Headscale inventory returned an invalid payload")
-users = json.loads(base64.b64decode(lines[0]))
-key_text = base64.b64decode(lines[1]).decode("utf-8") if lines[1] else ""
 keys = {}
 for number, row in enumerate(csv.reader(io.StringIO(key_text)), 1):
     if not row:
@@ -239,11 +384,34 @@ for number, row in enumerate(csv.reader(io.StringIO(key_text)), 1):
     keys[login] = (row[1].strip(), row[2].strip())
 roster = set(logins)
 protected = {item.strip() for item in sys.argv[3].split(",") if item.strip()}
-names = {item["name"] for item in users}
+names = set(user_ids)
 remove = names - roster - protected
 create = roster - names
 missing_keys = roster - set(keys)
 extra_keys = set(keys) - roster
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def plan(logins):
+    logins = sorted(logins)
+    return "%d %s" % (len(logins), sha("".join(login + "\n" for login in logins)))
+dead_keys = retire_now = retire_all = 0
+with open(sys.argv[5], "w", encoding="utf-8") as active:
+    for login in sorted(roster & names):
+        file_key = sha(keys[login][1]) if login in keys else None
+        live = [key for key in listed_keys.get(login, []) if key["live"]]
+        if file_key is not None and file_key not in {key["sha256"] for key in live}:
+            dead_keys += 1
+        for key in live:
+            in_file = int(key["sha256"] == file_key)
+            active.write("%s\t%s\t%d\n" % (user_ids[login], key["id"], in_file))
+            retire_all += 1
+            retire_now += 1 - in_file
+if key_file_mode is None:
+    key_file_state = "absent"
+elif key_file_mode == "600":
+    key_file_state = "ok"
+else:
+    key_file_state = "mode-" + key_file_mode
 out = io.StringIO(newline="")
 writer = csv.writer(out)
 writer.writerow(["SIS User ID", "SIS Login ID", "email", "headscale_key"])
@@ -251,8 +419,10 @@ if not missing_keys:
     for uid, login in students:
         email, key = keys[login]
         writer.writerow([uid, login, email, key])
-digest = hashlib.sha256(out.getvalue().encode("utf-8")).hexdigest() if not missing_keys else "unavailable"
-print("\t".join(map(str, [len(students), len(remove), len(create), len(missing_keys), len(extra_keys), digest])))'
+digest = sha(out.getvalue()) if not missing_keys else "unavailable"
+print("\t".join(map(str, [len(students), len(remove), len(create), len(missing_keys), len(extra_keys),
+                          dead_keys, retire_now, retire_all, plan(remove), plan(create),
+                          key_file_state, digest])))'
 
 DB_SUMMARY_PY='import base64,contextlib,csv,io,sys
 sys.path.insert(0, sys.argv[2])
@@ -274,16 +444,21 @@ print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact e
 
 # A missing host key is the usual first failure on a new machine. BatchMode
 # turns it into "Host key verification failed", which does not say what to do.
-# Name the host and give the exact command that fixes it.
+# Name the host and say how to trust its key safely: the SSH channel carries
+# every pre-auth key, so a key is trusted only once its fingerprint matches
+# the one read on the host's own console, never as whatever answers first.
 check_host() {
     local host="$1" label="$2" probe="$3"
     if ! ssh "${SSH_OPTIONS[@]}" "$host" "$probe" >/dev/null 2>&1; then
         if ! ssh "${SSH_OPTIONS[@]}" "$host" true >/dev/null 2>&1; then
             die "Cannot reach $label on $host.
-  Check the host key first. This shell may not have it yet:
-      ssh-keyscan -H ${host#*@} >> ~/.ssh/known_hosts
-  Then check that your key is loaded:
-      ssh $host true"
+  Check the host key first. This shell may not trust it yet. On the host's
+  console (not over the network), read its fingerprint:
+      ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+  Then connect once by hand and answer yes only if the fingerprint shown is
+  the same:
+      ssh $host true
+  That also checks that your key is loaded."
         fi
         die "Reached $host, but $label did not answer.
   The host is up and your key works, so look at the service itself."
@@ -318,7 +493,9 @@ backup_dir() {
 #   absent or a regular, readable file, never a link.
 # - The private staging directories and the backup directories accept a new
 #   owner-only file, and on the portal host a file can be given group
-#   APP_GID, as the delivery does.
+#   PORTAL_ROSTER_GID, as the delivery does, and then has it.
+# - The Headscale key file, when present, is owned by the SSH account (the
+#   helper replaces it as that account).
 # - On the portal host, data/ must already exist: the running portal
 #   bind-mounts it, so a missing one is a wrong PORTAL_DIR, not something to
 #   create.
@@ -357,22 +534,102 @@ prepare_apply_paths() {
             || fail \"cannot create \$d/.changeover\"
         probe_dir \"\$d/.changeover\"
         probe=\$(umask 077 && mktemp \"\$d/.changeover/.probe.XXXXXXXXXX\") || fail \"cannot create a file in \$d/.changeover\"
-        if ! { chgrp $APP_GID \"\$probe\" && chmod 640 \"\$probe\"; }; then
+        if ! { chgrp $PORTAL_ROSTER_GID \"\$probe\" && chmod 640 \"\$probe\" \
+               && test \"\$(stat -c %g \"\$probe\")\" = $PORTAL_ROSTER_GID; }; then
             rm -f -- \"\$probe\"
-            fail \"cannot give a file group $APP_GID (the app container's) in \$d\"
+            fail \"cannot give a file group $PORTAL_ROSTER_GID (PORTAL_ROSTER_GID, the app container's) in \$d\"
         fi
         rm -f -- \"\$probe\"
         backup_dir '$REMOTE_BACKUP_DIR'" \
-        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount), its roster a regular readable file, and staging, group $APP_GID and $REMOTE_BACKUP_DIR must work (above); nothing was changed."
+        || die "On $PORTAL_HOST, $PORTAL_DIR/data must be a writable directory (the portal's bind mount), its roster a regular readable file, and staging, group $PORTAL_ROSTER_GID and $REMOTE_BACKUP_DIR must work (above); nothing was changed."
 
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$PROBE_SH
         cd '$HEADSCALE_DIR' || fail 'cannot enter $HEADSCALE_DIR'
         test -e '$HEADSCALE_DB' || fail '$HEADSCALE_DIR/$HEADSCALE_DB is missing'
         live_file '$HEADSCALE_DB'
         live_file students_with_keys.csv
+        if test -e students_with_keys.csv && test \"\$(stat -c %u students_with_keys.csv)\" != \"\$(id -u)\"; then
+            fail \"\$PWD/students_with_keys.csv is owned by uid \$(stat -c %u students_with_keys.csv), not by this account (uid \$(id -u))\"
+        fi
         probe_dir .
         backup_dir '$REMOTE_BACKUP_DIR'" \
-        || die "On $HEADSCALE_HOST, the Headscale database and key file must be regular readable files, and $HEADSCALE_DIR and $REMOTE_BACKUP_DIR must accept new owner-only files (above); nothing was changed."
+        || die "On $HEADSCALE_HOST, the Headscale database and key file must be regular readable files, the key file owned by the SSH account, and $HEADSCALE_DIR and $REMOTE_BACKUP_DIR must accept new owner-only files (above); nothing was changed."
+}
+
+# A line that stops a remote command unless this run still holds its lock in
+# directory $1 on that host (exit 75): a run whose lock was broken stops
+# instead of racing the run that broke it.
+fence_line() {
+    local lock="${1%/}/$LOCK_NAME"
+    printf '%s' "[ \"\$(sed -n 's/^token=//p' '$lock/owner' 2>/dev/null)\" = '$LOCK_TOKEN' ] || { echo 'the roster lock $lock is no longer held by this run; stopping' >&2; exit 75; }"
+}
+
+# Take the roster lock in directory $2 on host $1; $3 names it in messages.
+# The format (a directory made with mkdir, holding token= and by= lines) is
+# the one rotate_headscale_keys.py uses, so each sees the other's lock.
+acquire_lock() {
+    local host="$1" lock="${2%/}/$LOCK_NAME" label="$3" by_q out owner
+    printf -v by_q '%q' "$LOCK_BY"
+    out="$(ssh "${SSH_OPTIONS[@]}" "$host" "lock='$lock'
+        if mkdir -m 700 \"\$lock\" 2>/dev/null; then
+            if printf 'token=%s\nby=%s\n' '$LOCK_TOKEN' $by_q > \"\$lock/owner\"; then echo ACQUIRED; exit 0; fi
+            rm -rf -- \"\$lock\"
+            exit 1
+        fi
+        echo HELD
+        sed -n 's/^by=//p' \"\$lock/owner\" 2>/dev/null
+        exit 3")" || true
+    if [[ "$out" == ACQUIRED* ]]; then
+        HELD_LOCKS+=("$host|$lock")
+        return 0
+    fi
+    if [[ "$out" == HELD* ]]; then
+        owner="${out#HELD}"
+        owner="${owner#$'\n'}"
+        die "Another roster change (a key rotation or a term changeover) holds the $label lock $host:$lock (held by ${owner:-an unknown run}); nothing was changed. Wait for it to finish. If that run died, confirm that no rotation or changeover runs, then remove the lock by hand: rm -r $lock"
+    fi
+    die "Could not take the $label lock $host:$lock; nothing was changed."
+}
+
+acquire_locks() {
+    LOCK_TOKEN="$("$PYTHON" -c 'import secrets; print(secrets.token_hex(16))')"
+    LOCK_BY="$(id -un 2>/dev/null || echo unknown)@$(hostname 2>/dev/null || echo unknown) pid=$$ term changeover"
+    acquire_lock "$HEADSCALE_HOST" "$HEADSCALE_DIR" Headscale
+    acquire_lock "$PORTAL_HOST" "$PORTAL_DIR/data" portal
+    HS_FENCE="$(fence_line "$HEADSCALE_DIR")"
+    PORTAL_FENCE="$(fence_line "$PORTAL_DIR/data")"
+}
+
+# Under the lock, so no other run can still be using them: remove staging
+# files an interrupted run left (this script's, the helper's and the key
+# rotation's), and give the Headscale key file mode 600 even when nothing
+# else changes.
+sweep_and_tighten() {
+    local count=0 found
+    found="$(find "$LOCAL_STAGING" -maxdepth 1 -type f -name 'students_merged.*' -print -delete | wc -l)"
+    count=$((count + ${found:-0}))
+    found="$(find "$REPO_ROOT/data" -maxdepth 1 -type f -name '.students_merged-*.tmp' -print -delete | wc -l)"
+    count=$((count + ${found:-0}))
+    found="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+        set -e
+        d='$PORTAL_DIR/data'
+        a=\$(find \"\$d/.changeover\" -maxdepth 1 -type f -name 'students_merged.*' -print -delete | wc -l)
+        b=\$(find \"\$d\" -maxdepth 1 -type f -name '.students_merged-rotation-*.tmp' -print -delete | wc -l)
+        echo \$((a + b))")" \
+        || die "Could not remove stale staging files on $PORTAL_HOST; nothing was changed."
+    count=$((count + ${found:-0}))
+    found="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$HS_FENCE
+        set -e
+        cd '$HEADSCALE_DIR'
+        n=\$(find . -maxdepth 1 -type f -name '.students_with_keys.*' -print -delete | wc -l)
+        k=students_with_keys.csv
+        if test -f \"\$k\" && ! test -L \"\$k\"; then chmod 600 \"\$k\"; fi
+        echo \$n")" \
+        || die "Could not remove stale staging files or tighten the key file on $HEADSCALE_HOST; nothing was changed."
+    count=$((count + ${found:-0}))
+    if ((count > 0)); then
+        printf '  removed %s staging file(s) an interrupted run left.\n' "$count"
+    fi
 }
 
 require_remote_access() {
@@ -396,12 +653,11 @@ elif test -e "$k"; then
     base64 -w0 students_with_keys.csv
 fi'
 
-fetch_headscale_payload() {
-    ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cd '$HEADSCALE_DIR' &&
-        set -o pipefail &&
-        docker compose exec -T headscale headscale users list -o json | base64 -w0 && printf '\n' &&
-        { $KEY_FILE_B64_SH
-        } && printf '\n'"
+fetch_headscale_inventory() {
+    local inventory_q
+    printf -v inventory_q '%q' "$HEADSCALE_INVENTORY_PY"
+    ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cd '$HEADSCALE_DIR' && python3 -c $inventory_q" \
+        < "$TMP_DIR/logins"
 }
 
 fetch_headscale_keys_b64() {
@@ -413,58 +669,74 @@ fetch_headscale_keys_b64() {
     printf '%s\n' "$payload"
 }
 
+# Also writes every live key of a roster user to $TMP_DIR/active-keys.
 read_headscale_summary() {
     local summary
-    summary="$(fetch_headscale_payload | "$PYTHON" -c "$HEADSCALE_SUMMARY_PY" \
-        "$CANVAS" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "${VLAN_BANDS:-}")" \
+    summary="$(fetch_headscale_inventory | "$PYTHON" -c "$HEADSCALE_SUMMARY_PY" \
+        "$ROSTER" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "${VLAN_BANDS:-}" \
+        "$TMP_DIR/active-keys")" \
         || die "Could not compare the Canvas and Headscale rosters (above); nothing was changed by this step."
-    IFS=$'\t' read -r ROSTER_COUNT USERS_REMOVE USERS_CREATE KEYS_MISSING KEYS_EXTRA DESIRED_HASH <<< "$summary"
+    IFS=$'\t' read -r ROSTER_COUNT USERS_REMOVE USERS_CREATE KEYS_MISSING KEYS_EXTRA KEYS_DEAD \
+        RETIRE_NOW RETIRE_ALL PLAN_REMOVE PLAN_CREATE KEY_FILE_STATE DESIRED_HASH <<< "$summary"
 }
 
+# Run this checkout's helper on the Headscale host with input file $1 (the
+# roster snapshot, or the key IDs to retire) and the helper options after it.
 run_headscale_helper() {
-    local mode=""
-    local runner_q keep_user_q staff_q domain_q key_days_q
-    [[ "${1:-}" == "--apply" ]] && mode="--apply"
+    local input="$1"
+    shift
+    local runner_q keep_user_q staff_q domain_q key_days_q input_hash
+    local -a options=("$@")
+    ((VERBOSE == 0)) || options+=(--verbose)
+    input_hash="$(file_hash_local "$input")" || die "Could not hash $input."
     printf -v runner_q '%q' "$HEADSCALE_MEMFD_RUNNER"
     printf -v keep_user_q '%q' "$HEADSCALE_KEEP_USER"
     printf -v staff_q '%q' "$HEADSCALE_STAFF"
     printf -v domain_q '%q' "$EMAIL_DOMAIN"
     printf -v key_days_q '%q' "$KEY_DAYS"
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" \
-        "cd '$HEADSCALE_DIR' &&
+        "$HS_FENCE
+        cd '$HEADSCALE_DIR' &&
         HEADSCALE_KEEP_USER=$keep_user_q HEADSCALE_STAFF=$staff_q \
         EMAIL_DOMAIN=$domain_q KEY_DAYS=$key_days_q \
-        python3 -c $runner_q $HELPER_HASH $mode" \
-        < <(wc -c < "$HEADSCALE_HELPER" | tr -d ' '; cat -- "$HEADSCALE_HELPER" "$CANVAS")
+        python3 -c $runner_q $HELPER_HASH $input_hash ${options[*]}" \
+        < <(wc -c < "$HEADSCALE_HELPER" | tr -d ' '; cat -- "$HEADSCALE_HELPER"
+            wc -c < "$input" | tr -d ' '; cat -- "$input")
 }
 
 # Stage 1 changes Headscale (and so issues new keys for every roster user)
-# when any user or key differs. The apply and the dry-run preview both ask
-# this, so the preview never says stages 2-4 are done while stage 1 is not.
+# when any user differs, or a key is missing, extra, or no longer accepted
+# by Headscale (expired or unknown). The apply and the dry-run preview both
+# ask this, so the preview never says stages 2-4 are done while stage 1 is not.
 headscale_changes_pending() {
-    ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA > 0))
+    ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA + KEYS_DEAD > 0))
 }
 
-verify_helper_count() {
-    local output="$1"
-    local helper_remove
-    if [[ "$output" =~ to\ remove:\ ([0-9]+)\ users ]]; then
-        helper_remove="${BASH_REMATCH[1]}"
-    else
-        die "The Headscale helper did not report its removal count."
-    fi
-    [[ "$helper_remove" == "$USERS_REMOVE" ]] \
-        || die "Headscale counts disagree: helper=$helper_remove orchestrator=$USERS_REMOVE."
+# The helper's dry run must plan exactly the removals and creations this
+# script computed: the same users, not only the same number of them.
+verify_helper_plan() {
+    local output="$1" remove create
+    remove="$(sed -n 's/^plan: remove //p' <<< "$output")"
+    create="$(sed -n 's/^plan: create //p' <<< "$output")"
+    [[ -n "$remove" && -n "$create" ]] \
+        || die "The Headscale helper did not report its plan; nothing was changed."
+    [[ "$remove" == "$PLAN_REMOVE" && "$create" == "$PLAN_CREATE" ]] \
+        || die "Headscale plans disagree: the helper would remove ${remove%% *} and create ${create%% *} users, this script expects ${PLAN_REMOVE%% *} and ${PLAN_CREATE%% *} (equal counts mean different users); nothing was changed."
 }
 
 # Every artifact a stage replaces is reported in exactly one of two forms:
 #   backup: <host>:<backup file>          a copy of the old file was written
 #   absent-before: <host>:<original>      there was no old file; a rollback deletes it
 # so a rollback restores by copy or by delete, never by guessing.
+# A backup line is followed by a reminder: every backup holds live VPN
+# pre-auth keys until they expire.
 report_artifact() {
     local state="$1" location="$2" original="$3"
     case "$state" in
-        present) printf '  backup: %s\n' "$location" ;;
+        present)
+            printf '  backup: %s\n' "$location"
+            printf '    retention: holds live VPN pre-auth keys until they expire (KEY_DAYS=%s); delete it then (docs/TERM_CHANGEOVER.md, "Backup retention").\n' "$KEY_DAYS"
+            ;;
         absent) printf '  absent-before: %s\n' "$original" ;;
         *) die "Could not tell whether $original existed before the change." ;;
     esac
@@ -475,7 +747,8 @@ report_artifact() {
 # The remote side prints `db=<file>` and `keys=<file>` or `keys=absent`.
 backup_headscale() {
     local result db_backup keys_backup
-    result="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
+    result="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$HS_FENCE
+        set -e
         umask 077
         mkdir -p '$REMOTE_BACKUP_DIR'
         chmod 700 '$REMOTE_BACKUP_DIR'
@@ -522,7 +795,8 @@ portal_mysql() {
 
 portal_mysql_file() {
     local file="$1"
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "cd '$PORTAL_DIR' &&
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+        cd '$PORTAL_DIR' &&
         docker compose -f '$PORTAL_COMPOSE' exec -T db sh -c \
         'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysql --batch -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"'" < "$file"
 }
@@ -538,7 +812,7 @@ fetch_portal_whitelist_b64() {
 read_db_summary() {
     local summary
     summary="$({ fetch_headscale_keys_b64; fetch_portal_whitelist_b64; } \
-        | "$PYTHON" -c "$DB_SUMMARY_PY" "$CANVAS" "$REPO_ROOT" "${VLAN_BANDS:-}")" \
+        | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}")" \
         || die "Could not compare the portal whitelist with the roster."
     IFS=$'\t' read -r WHITELIST_CURRENT WHITELIST_DELETE WHITELIST_SEED WHITELIST_EXACT <<< "$summary"
 }
@@ -565,11 +839,14 @@ if mode != 0o600:
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$LOCAL_MERGED"
 }
 
+# The portal roster's state, as local_roster_state, plus `group-<gid>` when
+# its group is not PORTAL_ROSTER_GID.
 file_hash_portal() {
     ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "f='$PORTAL_DIR/data/students_merged.csv'
         if test -L \"\$f\" || { test -e \"\$f\" && ! test -f \"\$f\"; }; then printf not-a-regular-file
         elif ! test -e \"\$f\"; then printf missing
         elif test \"\$(stat -c %a \"\$f\")\" != 640; then printf 'mode-%s' \"\$(stat -c %a \"\$f\")\"
+        elif test \"\$(stat -c %g \"\$f\")\" != $PORTAL_ROSTER_GID; then printf 'group-%s' \"\$(stat -c %g \"\$f\")\"
         else sha256sum \"\$f\" | cut -d' ' -f1; fi"
 }
 
@@ -577,16 +854,19 @@ file_hash_portal() {
 state_reason() {
     case "$1" in
         mode-*) printf ' (mode %s, not %s)' "${1#mode-}" "$2" ;;
+        group-*) printf ' (group %s, not %s)' "${1#group-}" "$PORTAL_ROSTER_GID" ;;
         missing|not-a-regular-file) printf ' (%s)' "${1//-/ }" ;;
     esac
 }
 
 build_merged_file() {
-    TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/term-changeover.XXXXXX")"
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cat '$HEADSCALE_DIR/students_with_keys.csv'" > "$TMP_DIR/students_with_keys.csv"
     # VLAN_BANDS as load_site_env resolved it (environment, else site.env);
     # empty means the default bands, as jumpbox_configure.sh reads it.
-    "$PYTHON" "$BUILD_MERGED" --bands "${VLAN_BANDS:-}" "$CANVAS" "$TMP_DIR/students_with_keys.csv" "$TMP_DIR/students_merged.csv"
+    local -a verbose=()
+    ((VERBOSE == 0)) || verbose=(--verbose)
+    "$PYTHON" "$BUILD_MERGED" --bands "${VLAN_BANDS:-}" "${verbose[@]}" "$ROSTER" \
+        "$TMP_DIR/students_with_keys.csv" "$TMP_DIR/students_merged.csv"
     local count
     count="$("$PYTHON" -c 'import csv,sys; print(sum(1 for _ in csv.DictReader(open(sys.argv[1], encoding="utf-8"))))' "$TMP_DIR/students_merged.csv")"
     [[ "$count" == "$ROSTER_COUNT" ]] || die "The merged file has $count rows, not $ROSTER_COUNT."
@@ -597,7 +877,8 @@ build_merged_file() {
 # Every file written here is new: a backup or staging file mktemp creates
 # (exclusively, 0600), renamed over the live file only once complete, and
 # removed if anything fails first. Only the portal's final copy is widened,
-# to 0640 with group APP_GID so its container can read it.
+# to 0640 with group PORTAL_ROSTER_GID so its container can read it, and its
+# owner, group and mode are checked before it replaces the live file.
 replace_roster_files() {
     local new_file="$TMP_DIR/students_merged.csv"
     local local_state remote_state staged backup_dir
@@ -616,6 +897,7 @@ replace_roster_files() {
         fi
         staged="$(mktemp "$LOCAL_STAGING/students_merged.XXXXXXXXXX")" \
             || die "Could not stage the local roster."
+        CLEANUP_FILES+=("$staged")
         if ! { cat -- "$new_file" > "$staged" && mv -f -- "$staged" "$LOCAL_MERGED"; }; then
             rm -f -- "$staged"
             die "Replacing the local roster failed; the live file is unchanged."
@@ -624,7 +906,8 @@ replace_roster_files() {
 
     if [[ "$remote_state" != "$DESIRED_HASH" ]]; then
         local remote_live="$PORTAL_DIR/data/students_merged.csv" remote_backup
-        remote_backup="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+        remote_backup="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+            set -e
             umask 077
             mkdir -p '$REMOTE_BACKUP_DIR'
             chmod 700 '$REMOTE_BACKUP_DIR'
@@ -642,8 +925,10 @@ replace_roster_files() {
             report_artifact present "$PORTAL_HOST:$remote_backup" "$PORTAL_HOST:$remote_live"
         fi
         # The roster carries reusable VPN keys: readable by its owner and by the
-        # app container's group (APP_GID), not by other accounts on the host.
-        ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+        # app container's group (PORTAL_ROSTER_GID), not by other accounts on
+        # the host. What chgrp and chmod produced is checked, not assumed.
+        ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+            set -e
             umask 077
             test ! -L '$PORTAL_DIR/data/.changeover'
             mkdir -p '$PORTAL_DIR/data/.changeover'
@@ -652,16 +937,26 @@ replace_roster_files() {
             trap 'rm -f -- \"\$staged\"' EXIT
             cat > \"\$staged\"
             test \"\$(sha256sum \"\$staged\" | cut -d' ' -f1)\" = '$DESIRED_HASH'
-            chgrp $APP_GID \"\$staged\"
+            chgrp $PORTAL_ROSTER_GID \"\$staged\"
             chmod 640 \"\$staged\"
+            got=\$(stat -c '%u %g %a' \"\$staged\")
+            if test \"\$got\" != \"\$(id -u) $PORTAL_ROSTER_GID 640\"; then
+                echo \"the staged roster has owner, group and mode \$got, not \$(id -u) $PORTAL_ROSTER_GID 640\" >&2
+                exit 1
+            fi
             mv -f -- \"\$staged\" '$remote_live'
             trap - EXIT" < "$new_file" \
             || die "Delivering the portal roster failed; its live file is unchanged."
     fi
 }
 
+# The dump counts as a backup only once it ends with mysqldump's completion
+# trailer: a truncated dump (a full disk, a cut stream) is refused before
+# the purge. --no-tablespaces, as scripts/backup-database.sh: the
+# application account has no PROCESS privilege.
 backup_portal_database() {
-    DB_BACKUP="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "set -e
+    DB_BACKUP="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+        set -e
         umask 077
         cd '$PORTAL_DIR'
         mkdir -p '$REMOTE_BACKUP_DIR'
@@ -669,10 +964,11 @@ backup_portal_database() {
         dump=\$(mktemp --suffix=.sql '$REMOTE_BACKUP_DIR/pre-term-changeover-$STAMP.XXXXXXXXXX')
         trap 'rm -f -- \"\$dump\"' EXIT
         docker compose -f '$PORTAL_COMPOSE' exec -T db sh -c \
-          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > \"\$dump\"
-        test -s \"\$dump\"
+          'export MYSQL_PWD=\"\$MYSQL_PASSWORD\"; exec mysqldump --single-transaction --no-tablespaces -u\"\$MYSQL_USER\" \"\$MYSQL_DATABASE\"' > \"\$dump\"
+        tail -n 1 \"\$dump\" | grep -q '^-- Dump completed' \
+            || { echo \"the dump does not end with mysqldump's '-- Dump completed' line, so it is incomplete\" >&2; exit 1; }
         trap - EXIT
-        echo \"\$dump\"")" || die "The production database backup failed."
+        echo \"\$dump\"")" || die "The production database backup failed (above); nothing was purged."
     [[ "$DB_BACKUP" == /* ]] || die "The production database backup did not report its file."
     report_artifact present "$PORTAL_HOST:$DB_BACKUP" "MySQL"
 }
@@ -707,15 +1003,65 @@ purge_and_seed_database() {
     # Replace the mounted CSV before this restart. Otherwise init_db restores the old roster.
     [[ "$(file_hash_portal)" == "$DESIRED_HASH" ]] \
         || die "The production roster changed before the restart."
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "cd '$PORTAL_DIR' && docker compose -f '$PORTAL_COMPOSE' restart vm-automation >/dev/null"
+    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
+        cd '$PORTAL_DIR' && docker compose -f '$PORTAL_COMPOSE' restart vm-automation >/dev/null"
     wait_for_portal
     read_db_summary
     [[ "$WHITELIST_EXACT" == 1 ]] \
         || die "The restarted portal did not seed the exact $ROSTER_COUNT-row whitelist."
 }
 
+# The keys of $TMP_DIR/pre-active-keys (live before this run) that are still
+# live and not in the key file, per $TMP_DIR/active-keys, written to $1 as
+# "<user id> <key id>" lines.
+keys_to_retire() {
+    awk -F'\t' 'NR == FNR { before[$1 " " $2] = 1; next }
+                $3 == 0 && (($1 " " $2) in before) { print $1 " " $2 }' \
+        "$TMP_DIR/pre-active-keys" "$TMP_DIR/active-keys" > "$1"
+}
+
+# Once the portal holds the new roster (stage 2's files and stage 3's
+# whitelist both verified), expire every pre-auth key that was live before
+# this run and is not the one the roster now carries: the keys stage 1
+# replaced, and any other key a roster user still had. Only key IDs leave
+# this workstation; the helper looks each one up on the Headscale host and
+# never expires a key the live key file holds.
+retire_old_keys() {
+    local retire="$TMP_DIR/retire-keys" count output
+    read_headscale_summary
+    keys_to_retire "$retire"
+    count="$(wc -l < "$retire" | tr -d ' ')"
+    if ((count == 0)); then
+        printf '  old keys: none of the keys live before this run is still live outside the roster.\n'
+        return 0
+    fi
+    output="$(run_headscale_helper "$retire" --retire)" \
+        || { printf '%s\n' "$output"; die "Expiring the old keys failed (above). The portal and Headscale hold the new keys; the key IDs named above still work. Re-run --apply to expire them."; }
+    printf '  %s\n' "$output"
+    read_headscale_summary
+    keys_to_retire "$retire"
+    [[ ! -s "$retire" ]] \
+        || die "$(wc -l < "$retire" | tr -d ' ') old key(s) still work after the expiry. Re-run --apply to expire them."
+    printf '  verified: the %s old key(s) live before this run no longer work.\n' "$count"
+}
+
+# Every stage reads this private copy of the export, never the export
+# itself: an export edited or replaced during the run cannot change what a
+# later stage acts on. Stage 1's helper checks its SHA-256 on the Headscale
+# host before it reads it.
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/term-changeover.XXXXXX")" \
+    || die "Could not create a private temporary directory."
+ROSTER="$TMP_DIR/roster.csv"
+cat -- "$CANVAS" > "$ROSTER" || die "Could not read the Canvas export $CANVAS."
+ROSTER_HASH="$(file_hash_local "$ROSTER")" || die "Could not hash the Canvas export."
+
 printf 'Mode: %s\n' "$([[ "$APPLY" == 1 ]] && printf APPLY || printf 'DRY RUN (read-only)')"
-printf 'Canvas export: %s\n\n' "$CANVAS"
+printf 'Canvas export: %s\n' "$CANVAS"
+printf 'roster snapshot: sha256 %s (every stage reads this copy)\n' "$ROSTER_HASH"
+roster_students="$("$PYTHON" -c "$ROSTER_CHECK_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" \
+    "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "$VERBOSE" "$TMP_DIR/logins")" \
+    || die "The Canvas export cannot be used (above); nothing was changed."
+printf 'students: %s\n\n' "$roster_students"
 # Stage 4 runs after stages 1-3 have replaced the roster, so whatever it needs
 # (on a Proxmox site: JUMPBOX_SSH, SSH to the jumpbox and a Running Tailscale
 # there) is checked before stage 1 can change anything.
@@ -729,29 +1075,42 @@ require_remote_access
 if ((APPLY == 1)); then
     printf '[preflight] Paths the stages write\n'
     prepare_apply_paths
-    printf '  ready: data/ and the backup directories exist and are writable.\n\n'
+    printf '  ready: data/ and the backup directories exist and are writable.\n'
+    # Held from here until the run ends, on both hosts: no key rotation or
+    # other changeover can change the rosters in between.
+    acquire_locks
+    printf '  locked: %s on both hosts.\n' "$LOCK_NAME"
+    sweep_and_tighten
+    printf '\n'
 fi
 
 HELPER_HASH="$(file_hash_local "$HEADSCALE_HELPER")" \
     || die "Could not hash $HEADSCALE_HELPER; nothing was changed."
 read_headscale_summary
-helper_output="$(run_headscale_helper)" \
+# The keys live before this run, by ID: the ones retire_old_keys expires.
+cp -- "$TMP_DIR/active-keys" "$TMP_DIR/pre-active-keys"
+helper_output="$(run_headscale_helper "$ROSTER")" \
     || die "The Headscale helper dry run failed (above); nothing was changed."
-verify_helper_count "$helper_output"
+verify_helper_plan "$helper_output"
+((VERBOSE == 0)) || printf '%s\n\n' "$helper_output"
 
 printf '[1/4] Headscale roster\n'
 printf "  helper: this checkout's scripts/headscale_term_changeover.sh, sha256 %s (verified on the Headscale host)\n" "$HELPER_HASH"
 printf '  users to remove: %s\n' "$USERS_REMOVE"
 printf '  users to create: %s\n' "$USERS_CREATE"
 printf '  roster rows: %s\n' "$ROSTER_COUNT"
+((KEYS_DEAD == 0)) \
+    || printf '  keys in the key file Headscale no longer accepts (expired or unknown): %s\n' "$KEYS_DEAD"
+[[ "$KEY_FILE_STATE" != mode-* ]] \
+    || printf '  key file mode %s: --apply sets it to 600.\n' "${KEY_FILE_STATE#mode-}"
 if ! headscale_changes_pending; then
-    printf '  nothing to do: users and the protected key file match.\n'
+    printf '  nothing to do: users and the protected key file match, and Headscale accepts every key in it.\n'
 elif ((APPLY == 0)); then
     printf '  would replace keys for all %s roster users.\n' "$ROSTER_COUNT"
 else
     STAMP="$(date +%Y%m%d-%H%M%S)"
     backup_headscale
-    run_headscale_helper --apply || die "The Headscale helper failed (above)."
+    run_headscale_helper "$ROSTER" --apply || die "The Headscale helper failed (above)."
     read_headscale_summary
     ! headscale_changes_pending || die "Headscale did not reach the requested state."
     printf '  verified: users and keys match the %s-row roster.\n' "$ROSTER_COUNT"
@@ -816,6 +1175,13 @@ else
     purge_and_seed_database
     printf '  verified: the whitelist has the exact %s rows.\n' "$ROSTER_COUNT"
 fi
+if ((APPLY == 1)); then
+    retire_old_keys
+elif ((PENDING_KEYS == 1)); then
+    printf '  old keys to expire once the portal holds the new roster: %s (every key live now for a roster user)\n' "$RETIRE_ALL"
+else
+    printf '  old keys to expire once the portal holds the new roster: %s\n' "$RETIRE_NOW"
+fi
 
 # Last: the policy is rendered from the portal's roster, which --apply has
 # just purged and reseeded above.
@@ -846,7 +1212,8 @@ printf '\n'
 if ((APPLY == 0 && PENDING_KEYS == 1)); then
     printf "Changes pending; run --apply. No changes were made; stages 2-4 wait for stage 1's new keys.\n"
 elif ((APPLY == 0)); then
-    if ! headscale_changes_pending && ((POLICY_CURRENT == 1)) \
+    if ! headscale_changes_pending && ((POLICY_CURRENT == 1 && RETIRE_NOW == 0)) \
+       && [[ "$KEY_FILE_STATE" == ok ]] \
        && [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" && "$WHITELIST_EXACT" == 1 ]]; then
         printf 'Changeover complete. Every stage has nothing to do.\n'
     else
