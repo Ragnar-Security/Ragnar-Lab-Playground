@@ -293,7 +293,24 @@ def is_proxmox_not_found(exc: Exception) -> bool:
     )
 
 
-class ProxmoxConnectionError(Exception):
+class ProxmoxClientError(Exception):
+    """A Proxmox client error whose message has its credentials removed.
+
+    The original exception is not chained: a printed traceback includes a
+    chained exception's message, unredacted. Its `status_code` is kept,
+    because callers decide on it (is_proxmox_not_found).
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+    @classmethod
+    def from_error(cls, error: BaseException) -> 'ProxmoxClientError':
+        return cls(describe_error(error), getattr(error, 'status_code', None))
+
+
+class ProxmoxConnectionError(ProxmoxClientError):
     """The Proxmox API client could not be created. The message never holds a
     credential."""
 
@@ -357,6 +374,7 @@ def get_proxmox_connection() -> ProxmoxAPI:
         raise ProxmoxConnectionError("Refusing to connect to Proxmox: " + "; ".join(
             f"{key} {problem}" for key, problem in token_problems))
     verify = proxmox_tls_verify()
+    failure = None
     try:
         if PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET:
             proxmox = ProxmoxAPI(
@@ -377,10 +395,10 @@ def get_proxmox_connection() -> ProxmoxAPI:
             )
         return proxmox
     except Exception as e:
-        # `from None`: the original exception would print, unredacted, as the
-        # cause in any traceback that is logged.
-        raise ProxmoxConnectionError(
-            f"Failed to connect to Proxmox: {describe_error(e)}") from None
+        failure = describe_error(e)
+    # Raised outside the handler so the client's exception, which would print
+    # unredacted, is not attached even as context.
+    raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}")
 
 
 # --- cluster VM inventory ---------------------------------------------------
@@ -428,16 +446,21 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
         if (_vm_index_cache is not None
                 and now - _vm_index_fetched_at < max_age):
             return _vm_index_cache
+    failure = None
     try:
         rows = proxmox.cluster.resources.get(type='vm')
     except Exception as e:
+        failure = ProxmoxClientError.from_error(e)
+    if failure is not None:
+        # Raised here, outside the handler, so the client's exception is not
+        # even attached as context: every caller logs or wraps this one.
         if not allow_stale:
-            raise
+            raise failure
         with _vm_index_lock:
             age = now - _vm_index_fetched_at
             if _vm_index_cache is not None and age < VM_INDEX_STALE_CEILING:
                 logger.warning("cluster/resources failed (%s); using a %.1fs-old "
-                               "snapshot", describe_error(e), age)
+                               "snapshot", failure, age)
                 return _vm_index_cache
             if _vm_index_cache is not None:
                 # Past the ceiling the snapshot stops being a useful answer
@@ -448,9 +471,9 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
                 # age keeps growing for as long as the outage lasts.
                 logger.error("cluster/resources failed (%s) and the cached "
                              "snapshot is %.0fs old, past the %.0fs ceiling; "
-                             "reporting the outage instead", describe_error(e), age,
+                             "reporting the outage instead", failure, age,
                              VM_INDEX_STALE_CEILING)
-        raise
+        raise failure
     index: Dict[int, Dict[str, Any]] = {}
     for row in rows or []:
         try:
