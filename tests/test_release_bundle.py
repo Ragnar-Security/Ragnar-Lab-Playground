@@ -88,10 +88,10 @@ def clone(tmp_path_factory):
 
 def _build(clone_root, outdir, *args):
     return subprocess.run(
-        [sys.executable, '-I', '-S',
+        [sys.executable, '-X', 'utf8', '-I', '-S',
          str(clone_root / 'scripts' / 'build_release_bundle.py'),
          VERSION, str(outdir), *args],
-        capture_output=True, text=True, check=False, cwd=clone_root)
+        capture_output=True, encoding='utf-8', check=False, cwd=clone_root)
 
 
 @pytest.fixture(scope='module')
@@ -193,9 +193,9 @@ def test_extracted_preflight_runs_without_a_checkout(bundle, tmp_path):
         'ADMIN_PASSWORD=Ad-7gFs2kL9pXv5MuC1q\n'
         'SESSION_COOKIE_SAMESITE=Lax\nPROXMOX_VERIFY_SSL=true\n')
     result = subprocess.run(
-        [sys.executable, '-I', '-S',
+        [sys.executable, '-X', 'utf8', '-I', '-S',
          str(tmp_path / PREFIX / 'scripts' / 'preflight_env.py'), str(env)],
-        capture_output=True, text=True, check=False)
+        capture_output=True, encoding='utf-8', check=False)
 
     assert result.returncode == 0, result.stderr
 
@@ -203,10 +203,10 @@ def test_extracted_preflight_runs_without_a_checkout(bundle, tmp_path):
 @pytest.mark.parametrize('version', ['1.0', 'v1.0.0', '../1.0.0', '1.0.0/x'])
 def test_rejects_a_malformed_version(clone, tmp_path, version):
     result = subprocess.run(
-        [sys.executable, '-I', '-S',
+        [sys.executable, '-X', 'utf8', '-I', '-S',
          str(clone / 'scripts' / 'build_release_bundle.py'), version,
          str(tmp_path)],
-        capture_output=True, text=True, check=False, cwd=clone)
+        capture_output=True, encoding='utf-8', check=False, cwd=clone)
 
     assert result.returncode == 2
     assert list(tmp_path.iterdir()) == []

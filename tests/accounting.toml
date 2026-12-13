@@ -1,0 +1,174 @@
+# Test tiers and the skips each tier may report. CI reads this file through
+# .github/scripts/account_tests.py:
+#
+# - `args <tier>` is the pytest selection CI runs for the tier;
+# - `tiers` fails when a test collected from the repository root belongs to
+#   no tier or to more than one, or when a tier collects nothing;
+# - `report <tier>` fails on any skip that is not listed below with exactly
+#   that test id and reason.
+#
+# Both tiers are mandatory: "Unit Tests" and "Integration Tests" are the
+# required checks. tests/live runs inside the unit tier, where every live
+# contract test skips until its provider is opted in (tests/live/README.md).
+
+[tiers.unit]
+paths = ["tests"]
+ignore = ["tests/integration"]
+
+[tiers.integration]
+# The Playwright flows, against the stack docker-compose.test.yml starts.
+paths = ["tests/integration"]
+
+# ---- Skips the unit tier may report on the CI runner ----
+#
+# The live contract runs: each creates real resources and needs its own
+# opt-in and credentials (tests/live/README.md). CI never opts in.
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_aws_contract.py::test_lifecycle_against_real_ec2"
+reason = "live AWS contract run is opt-in: set LIVE_AWS=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_aws_contract.py::test_private_launch_has_instance_security_groups_and_no_public_association"
+reason = "live AWS contract run is opt-in: set LIVE_AWS=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_aws_contract.py::test_run_instances_client_token_replays_after_a_lost_response"
+reason = "live AWS contract run is opt-in: set LIVE_AWS=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_aws_contract.py::test_attached_security_group_delete_is_refused_and_reaches_the_caller"
+reason = "live AWS contract run is opt-in: set LIVE_AWS=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_aws_contract.py::test_stop_router_while_pending_waits_for_running_then_stops"
+reason = "live AWS contract run is opt-in: set LIVE_AWS=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_lifecycle_against_real_compute"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_deployment_firewall_is_accepted_unchanged"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_aggregated_list_name_filter_is_exact_and_literal"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_aggregated_list_reports_only_no_results_on_page_as_benign"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_wait_blocks_less_than_the_read_cap_and_returns_the_finished_operation"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_wait_may_return_an_unfinished_operation"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_read_timeout_while_waiting_fails_the_call_and_a_retry_completes"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_insert_into_a_missing_subnetwork_is_refused_and_creates_nothing"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_request_id_reuse_after_a_failed_operation_replays_the_failure"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_gcp_contract.py::test_router_is_discovered_by_its_labels_but_never_listed_as_managed"
+reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_proxmox_contract.py::test_cluster_resources_list_the_fields_inventory_reads"
+reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_proxmox_contract.py::test_node_status_carries_the_memory_fields_admission_reads[unconfigured]"
+reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_proxmox_contract.py::test_clone_start_stop_destroy_round_trip[unconfigured]"
+reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_proxmox_contract.py::test_full_clone_lands_on_the_configured_storage[unconfigured]"
+reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
+
+[[skip]]
+tier = "unit"
+test = "tests/live/test_proxmox_contract.py::test_cleanup_removes_guests_after_an_injected_failure[unconfigured]"
+reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
+
+# Behaviour that differs on MySQL 8, checked against a disposable server named
+# by KOTH_TEST_MYSQL_URL. CI has no MySQL service; SQLite cannot show these.
+
+[[skip]]
+tier = "unit"
+test = "tests/test_create_lock_snapshot_mysql.py::test_delayed_acquire_sees_committed_competitor"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_koth_flag_index_mysql.py::test_a_team_can_guess_wrong_twice_then_score_on_a_create_all_schema"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_koth_flag_index_mysql.py::test_repair_migration_fixes_a_pre_fix_table_and_keeps_its_rows"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_koth_flag_index_mysql.py::test_repair_migration_refuses_while_a_game_is_active"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_staff_managed_migration_mysql.py::test_v110_shaped_insert_succeeds_after_migration"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_staff_managed_migration_mysql.py::test_migration_is_a_no_op_on_a_create_all_schema"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+# Needs a host clock that is not UTC; the runner's is UTC, where the local and
+# UTC conventions give the same time and there is nothing to detect.
+
+[[skip]]
+tier = "unit"
+test = "tests/test_koth_timebox.py::TimeboxTestCase::test_utc_written_started_at_would_overrun"
+reason = "host runs on UTC; the two conventions coincide"
+
+# A capability probe of the pinned moto: it skips while moto does not model
+# the attached-ENI security group dependency, and starts running when it does.
+
+[[skip]]
+tier = "unit"
+test = "tests/backends/test_aws_backend.py::test_moto_attached_security_group_dependency_capability"
+reason = "selected moto does not model attached-ENI SG dependency"

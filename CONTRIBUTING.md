@@ -49,10 +49,36 @@ README edit can skip the review. Anything else gets one.
 | Apply a migration | `docker compose -f docker-compose.prod.yml exec vm-automation python scripts/migrate_<name>.py` (all idempotent) |
 | Tail prod logs | `docker compose -f docker-compose.prod.yml logs -f vm-automation` |
 
-CI on a pull request whose changes are all documentation (Markdown files,
-`docs/`, `.gitignore`, `LICENSE`) runs only the unit tests that read
-documentation and skips the integration job; both checks still report. A push
-to `main` that touches only those files runs no CI.
+The full unit suite needs Linux, WSL or a Linux container: the application
+imports `fcntl` and `termios`. On native Windows, a handful of files pass
+from a real Git checkout (they read the index, so an extracted archive will
+not do):
+
+```bash
+uv run python -m pytest -q \
+  "tests/test_audit_vlan_pairs.py" "tests/test_headscale_policy.py" \
+  "tests/test_public_repository.py" \
+  "tests/test_ci_change_classifier.py" "tests/test_ci_test_accounting.py" \
+  "tests/test_script_modes.py::test_every_directly_run_script_is_committed_executable" \
+  "tests/test_script_modes.py::test_the_pair_audit_entry_points_are_committed_executable"
+```
+
+CI on a pull request whose changes are all prose (Markdown files and
+`docs/`) runs only the unit tests that read documentation and skips the
+integration suite; both required checks still report. Runbooks
+(`docs/*ROLLOUT*`, `docs/TERM_CHANGEOVER.md`, `docs/STAGING.md`,
+`docs/PRODUCTION_DEPLOYMENT.md`, `docs/DEPLOY-FROM-RELEASE.md`,
+`docs/JUMPBOX.md`), `CHANGELOG.md`, `.gitignore` and every file the release
+bundle ships (including `LICENSE`) are not prose and run everything, and so
+does any doubt: an unknown event, an empty diff, a missing base or a git
+error. A push to `main` that touches only prose runs no CI.
+The rules live in `classify_changes.py` under `.github/scripts/`.
+
+Every collected test belongs to exactly one CI tier, and a skip that is not
+on the allowlist fails its tier: both live in `tests/accounting.toml` (see
+`tests/README.md`, "Tiers and skips in CI"). A new push to a pull request
+cancels that pull request's older run; pushes to `main`, release runs and
+tags are never cancelled.
 
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.

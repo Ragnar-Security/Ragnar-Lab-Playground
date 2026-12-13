@@ -3,16 +3,26 @@ name: CI
 on:
   push:
     branches: [main, features/*]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.gitignore'
-      - 'LICENSE'
-  # No paths-ignore here: "Unit Tests" and "Integration Tests" are required
-  # status checks on main, and a skipped workflow never reports, which would
-  # leave docs-only pull requests blocked forever. The `changes` job below
-  # trims a docs-only pull request instead: a job skipped by its `if` still
-  # reports, as success.
+    # Prose alone runs no CI on a push. Runbooks, the changelog and the files
+    # the release bundle ships are not prose, and neither is .gitignore. The
+    # list matches .github/scripts/classify_changes.py, and
+    # tests/test_ci_change_classifier.py checks the two agree on every
+    # tracked file. A later pattern overrides an earlier one.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - 'CHANGELOG.md'
+      - 'docs/*ROLLOUT*'
+      - 'docs/TERM_CHANGEOVER.md'
+      - 'docs/STAGING.md'
+      - 'docs/PRODUCTION_DEPLOYMENT.md'
+      - 'docs/DEPLOY-FROM-RELEASE.md'
+      - 'docs/JUMPBOX.md'
+  # No path filter here: "Unit Tests" and "Integration Tests" are required
+  # status checks on main, and a workflow that never starts never reports,
+  # which would leave a prose-only pull request blocked forever. The
+  # `changes` job trims such a pull request instead.
   pull_request:
     branches: [main]
   # The release workflow runs this suite on the tagged commit before it
@@ -24,13 +34,20 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels that pull request's older run. Every
+# other run (a push to main or a feature branch, a release's call, a tag)
+# gets a group of its own and is never cancelled or queued.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  # Docs-only means every changed file matches the push trigger's
-  # paths-ignore: a Markdown file, docs/, .gitignore or LICENSE. Only a pull
-  # request can be docs-only; a release run (workflow_call) always runs all.
+  # Only a pull request can take the prose-only path; any doubt runs the full
+  # suite. The rules are in .github/scripts/classify_changes.py.
   changes:
     name: Changed files
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
     steps:
@@ -45,22 +62,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          docs_only=false
-          if [ "$EVENT" = pull_request ]; then
-            files="$(git diff --name-only "$BASE...$HEAD")"
-            if [ -n "$files" ] && ! printf '%s\n' "$files" \
-                | grep -v -E '(\.md$|^docs/|^\.gitignore$|^LICENSE$)' > /dev/null; then
-              docs_only=true
-            fi
-            printf '%s\n' "$files"
-          fi
-          echo "docs_only=$docs_only"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+        run: python3 .github/scripts/classify_changes.py --event "$EVENT" --base "$BASE" --head "$HEAD"
 
-  unit-tests:
-    name: Unit Tests
+  unit-suite:
+    name: Unit suite
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: changes
 
     steps:
@@ -93,7 +100,7 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --frozen --dev
 
-      # A docs-only change still runs the tests that read documentation
+      # A prose-only change still runs the tests that read documentation
       # (Markdown files, docs/, the README or the CHANGELOG), so a doc edit
       # cannot break a docs-versus-code check unnoticed.
       - name: Run unit tests
@@ -105,21 +112,39 @@ jobs:
         run: |
           if [ "$DOCS_ONLY" = true ]; then
             mapfile -t targets < <(grep -l -e '\.md' -e 'docs/' -e 'README' -e 'CHANGELOG' tests/test_*.py)
-            echo "Docs-only change: running ${targets[*]}"
+            echo "Prose-only change: running ${targets[*]}"
           else
-            targets=(tests/ --ignore=tests/integration)
+            # An assignment, not a process substitution, so a failure stops the step.
+            selection="$(python .github/scripts/account_tests.py args unit)"
+            mapfile -t targets <<< "$selection"
           fi
-          uv run --frozen python -m pytest "${targets[@]}" -q --tb=short -n auto
+          workers="$(nproc)"
+          echo "workers=$workers" >> "$GITHUB_ENV"
+          uv run --frozen python -m pytest "${targets[@]}" -q --tb=short -rs --durations=25 \
+            -n "$workers" --junit-xml=test-results/unit.xml
 
-  integration-tests:
-    name: Integration Tests
+      - name: Account for the unit tier
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/account_tests.py report unit test-results/unit.xml --workers "${workers:-unknown}"
+
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-unit
+          path: test-results/unit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Every test collected from the repository root must belong to exactly one
+  # tier (tests/accounting.toml), or a new test directory could sit outside
+  # every CI selection. A prose-only change cannot add a test.
+  test-tiers:
+    name: Test tiers
     runs-on: ubuntu-latest
-    # No `needs: unit-tests`: the two suites share nothing and run on separate
-    # runners, so they run in parallel. Every gate (the required checks, the
-    # Docker Hub job, release.yml's call of this workflow) waits for both.
-    # A docs-only pull request skips it: these flows read no documentation.
+    timeout-minutes: 15
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only == 'false'
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -131,28 +156,165 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install test dependencies
+      - name: Install uv
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+
+      - name: Install dev dependencies
+        run: uv sync --frozen --dev
+
+      - name: Check every collected test is in exactly one tier
+        env:
+          FLASK_ENV: testing
+          PROXMOX_HOST: fake-host
+          PROXMOX_PASSWORD: fake-password
+        run: uv run --frozen python .github/scripts/account_tests.py tiers
+
+  integration-suite:
+    name: Integration suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # No `needs: unit-suite`: the two suites share nothing and run on separate
+    # runners, so they run in parallel. A prose-only pull request skips it:
+    # these flows read no documentation.
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false'
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      # The image build and the browser install take about as long as each
+      # other and share nothing, so they run at the same time.
+      - name: Build and start the test stack, install test dependencies
         run: |
+          docker compose -f docker-compose.test.yml up -d --build > "$RUNNER_TEMP/compose-up.log" 2>&1 &
+          compose=$!
           pip install -r requirements.txt
           playwright install chromium --with-deps
+          status=0
+          wait "$compose" || status=$?
+          cat "$RUNNER_TEMP/compose-up.log"
+          exit "$status"
 
-      - name: Start test server
+      # Only a refused or dropped connection means "not up yet". Any HTTP
+      # status but 200 is a broken stack, and so is still waiting at the end.
+      - name: Wait for the test stack to report healthy
         run: |
-          docker compose -f docker-compose.test.yml up -d --build
-          # Wait for server to be ready
-          for _ in $(seq 1 30); do
-            if curl -s http://localhost:5099/auth/health > /dev/null 2>&1; then break; fi
+          for _ in $(seq 1 60); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:5099/auth/health)" || true
+            if [ "$code" = 200 ]; then
+              echo "Test stack healthy"
+              exit 0
+            fi
+            if [ -n "$code" ] && [ "$code" != 000 ]; then
+              echo "::error::/auth/health answered HTTP $code"
+              docker compose -f docker-compose.test.yml logs
+              exit 1
+            fi
             sleep 2
           done
+          echo "::error::/auth/health did not answer within 120 seconds"
+          docker compose -f docker-compose.test.yml ps
+          docker compose -f docker-compose.test.yml logs
+          exit 1
 
       - name: Run integration tests
         run: |
-          python -m pytest tests/integration/test_flows.py --base-url http://localhost:5099 -v --tb=short
+          selection="$(python .github/scripts/account_tests.py args integration)"
+          mapfile -t targets <<< "$selection"
+          python -m pytest "${targets[@]}" --base-url http://localhost:5099 -v --tb=short -rs \
+            --durations=25 --junit-xml=test-results/integration.xml
+
+      - name: Account for the integration tier
+        if: ${{ !cancelled() }}
+        run: python .github/scripts/account_tests.py report integration test-results/integration.xml
+
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-integration
+          path: test-results/integration.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Show the test stack's logs
+        if: failure()
+        run: docker compose -f docker-compose.test.yml logs
 
       - name: Stop test server
         if: always()
         run: |
           docker compose -f docker-compose.test.yml down
+
+  # The required checks. Each runs whatever happened upstream, so a failed or
+  # cancelled classifier, suite or tier check fails it instead of leaving it
+  # skipped, which branch protection would count as passing. The suites
+  # themselves keep their ordinary conditions, so cancelling a superseded
+  # run stops them.
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, unit-suite, test-tiers]
+    if: always()
+    steps:
+      - name: Require the classifier, the unit suite and the tier check
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          SUITE: ${{ needs.unit-suite.result }}
+          TIERS: ${{ needs.test-tiers.result }}
+        run: |
+          echo "Changed files: $CHANGES (docs_only=$DOCS_ONLY); unit suite: $SUITE; test tiers: $TIERS"
+          if [ "$CHANGES" != success ]; then
+            echo "::error::The change classifier did not succeed ($CHANGES)"
+            exit 1
+          fi
+          if [ "$SUITE" != success ]; then
+            echo "::error::The unit suite did not succeed ($SUITE)"
+            exit 1
+          fi
+          case "$DOCS_ONLY/$TIERS" in
+            false/success|true/skipped) ;;
+            *)
+              echo "::error::Unexpected tier check result $TIERS for docs_only=$DOCS_ONLY"
+              exit 1
+              ;;
+          esac
+
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [changes, integration-suite]
+    if: always()
+    steps:
+      - name: Require the classifier and the integration suite
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          SUITE: ${{ needs.integration-suite.result }}
+        run: |
+          echo "Changed files: $CHANGES (docs_only=$DOCS_ONLY); integration suite: $SUITE"
+          if [ "$CHANGES" != success ]; then
+            echo "::error::The change classifier did not succeed ($CHANGES)"
+            exit 1
+          fi
+          case "$DOCS_ONLY/$SUITE" in
+            false/success) ;;
+            true/skipped) echo "Prose-only change: the integration flows read no documentation" ;;
+            *)
+              echo "::error::Unexpected integration suite result $SUITE for docs_only=$DOCS_ONLY"
+              exit 1
+              ;;
+          esac
 
   docker-push:
     name: Push to Docker Hub

@@ -634,7 +634,7 @@ def test_rollback_survivor_check_blocks_any_cloud_line(tmp_path, pending, import
         (tmp_path / "survivors.jsonl.importing").write_text(importing)
     env = dict(os.environ, UNTRACKED_SURVIVORS_FILE=str(path),
                PROXMOX_HOST="fake-host", PROXMOX_PASSWORD="fake-password")
-    result = subprocess.run([sys.executable, "-"], input=_survivor_check(), text=True,
+    result = subprocess.run([sys.executable, '-X', 'utf8', "-"], input=_survivor_check(), encoding='utf-8',
                             capture_output=True, cwd=ROOT, env=env)
     assert result.returncode == (0 if safe else 1), result.stderr
     assert ("OK: no cloud survivor lines" in result.stdout) is safe
@@ -687,8 +687,8 @@ def _snapshot(overrides, blank):
         env.update({name: "" for name in CLOUD_ENV})
     env.update(overrides)
     result = subprocess.run(
-        [sys.executable, "-c", _SNAPSHOT, ",".join(sorted(CLOUD_ENV))],
-        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+        [sys.executable, '-X', 'utf8', "-c", _SNAPSHOT, ",".join(sorted(CLOUD_ENV))],
+        cwd=ROOT, env=env, capture_output=True, encoding='utf-8', timeout=120)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.splitlines()[-1])
 

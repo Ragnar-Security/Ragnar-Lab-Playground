@@ -52,8 +52,8 @@ def test_cross_kind_collisions_are_reported(groups, koth):
 def test_cli_exits_nonzero_and_names_each_problem(tmp_path):
     path = tmp_path / "slots.json"
     path.write_text(json.dumps(_slots([_user("zed", 200, 300)])))
-    result = subprocess.run([sys.executable, str(ROOT / "scripts" / "audit_vlan_pairs.py"), str(path)],
-                            capture_output=True, text=True, timeout=30)
+    result = subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / "scripts" / "audit_vlan_pairs.py"), str(path)],
+                            capture_output=True, encoding='utf-8', timeout=30)
     assert result.returncode == 1 and "zed" in result.stdout
 
 
@@ -76,8 +76,8 @@ EXPORT_1_1_0 = {
 
 
 def _cli(*args, stdin=None):
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "audit_vlan_pairs.py"), *args],
-                          input=stdin, capture_output=True, text=True, timeout=30)
+    return subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / "scripts" / "audit_vlan_pairs.py"), *args],
+                          input=stdin, capture_output=True, encoding='utf-8', timeout=30)
 
 
 # Catches the upgrade precondition being impossible: the pre-upgrade export

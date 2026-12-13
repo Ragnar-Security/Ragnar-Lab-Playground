@@ -17,6 +17,21 @@ from playwright.sync_api import Page, expect
 TEST_STUDENT_PASSWORD = 'student-pass-123'
 
 
+def expect_loaded(container):
+    """Wait until the container's loading spinner is gone. Every data panel
+    starts with one in its markup and replaces it when its fetch has answered
+    and rendered, so this waits for content rather than for a fixed time."""
+    expect(container.locator('.spinner-border')).to_have_count(0)
+
+
+def expect_my_labs_rendered(page: Page):
+    content = page.locator('#my-labs-content')
+    expect_loaded(content)
+    # Only meaningful after the load finished: an error renders as an alert.
+    expect(content.locator('.alert-danger')).to_have_count(0)
+    expect(content).to_be_visible()
+
+
 # ============ AUTH FLOW TESTS ============
 
 class TestLoginFlow:
@@ -109,14 +124,14 @@ class TestDashboardFlow:
     def test_my_labs_tab(self, page: Page):
         """My Labs tab loads without error (admin can also view their own labs)"""
         page.click('[data-tab="my-labs"]')
-        page.wait_for_timeout(2000)
-        # Should show either VMs or "No active labs" message
-        expect(page.locator('#my-labs-content')).to_be_visible()
+        expect_my_labs_rendered(page)
 
     def test_assignments_tab(self, page: Page):
         """Assignments tab loads with form elements"""
         page.click('[data-tab="assignments"]')
-        page.wait_for_timeout(2000)
+        expect_loaded(page.locator('#assignments-table-container'))
+        # The placeholder is in the markup; the fixture catalog's groups follow it.
+        expect(page.locator('#assign_group option').nth(1)).to_be_attached()
         expect(page.locator('#assign_group')).to_be_visible()
         expect(page.locator('#assign_students')).to_be_visible()
         expect(page.locator('#assign-btn')).to_be_visible()
@@ -124,7 +139,6 @@ class TestDashboardFlow:
     def test_students_tab(self, page: Page):
         """Students tab loads student table"""
         page.click('[data-tab="admin-students"]')
-        page.wait_for_timeout(2000)
         expect(page.locator('#student-search')).to_be_visible()
         # Should show at least the admin user in the table
         expect(page.locator('#students-table-container table')).to_be_visible()
@@ -132,7 +146,7 @@ class TestDashboardFlow:
     def test_all_vms_tab(self, page: Page):
         """All VMs tab loads with filters"""
         page.click('[data-tab="admin-vms"]')
-        page.wait_for_timeout(2000)
+        expect_loaded(page.locator('#admin-vms-table-container'))
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -189,6 +203,10 @@ class TestStudentPerspective:
 
     def test_student_does_not_see_admin_tabs(self, page: Page):
         """Student should NOT see Assignments, Students, All VMs, Test Alerts tabs"""
+        # The tabs are hidden in the markup until /auth/me reports an admin, so
+        # "hidden" proves nothing before the role is known. #userName shows
+        # "Loading..." from the start; the role badge is set by that answer.
+        expect(page.locator('#userRole')).to_have_text('Student')
         expect(page.locator('#assignments-tab')).to_be_hidden()
         expect(page.locator('#admin-students-tab')).to_be_hidden()
         expect(page.locator('#admin-vms-tab')).to_be_hidden()
@@ -202,10 +220,7 @@ class TestStudentPerspective:
     def test_student_my_labs_tab(self, page: Page):
         """Student can navigate to My Labs tab"""
         page.click('[data-tab="my-labs"]')
-        page.wait_for_timeout(2000)
-        # Should show either VMs or "No active labs" message
-        content = page.locator('#my-labs-content')
-        expect(content).to_be_visible()
+        expect_my_labs_rendered(page)
 
 
 # ============ LOGIN VALIDATION TESTS ============
@@ -252,21 +267,20 @@ class TestAdminWorkflows:
         page.wait_for_selector('#students-table-container table', timeout=5000)
         # Type in search
         page.fill('#student-search', 'admin')
-        page.wait_for_timeout(500)
-        # Table should still be visible (search is client-side)
-        expect(page.locator('#students-table-container table')).to_be_visible()
+        # The search is client-side: the matching row stays in the table.
+        expect(page.locator('#students-table-container tbody tr', has_text='admin').first).to_be_visible()
 
     def test_assignments_tab_assign_button_exists(self, page: Page):
         """Assignments tab has the full-width assign button"""
         page.click('[data-tab="assignments"]')
-        page.wait_for_timeout(2000)
+        expect_loaded(page.locator('#assignments-table-container'))
         expect(page.locator('#assign-btn')).to_be_visible()
         expect(page.locator('#assign_group')).to_be_visible()
 
     def test_all_vms_filter_controls(self, page: Page):
         """All VMs tab has filter dropdowns and buttons"""
         page.click('[data-tab="admin-vms"]')
-        page.wait_for_timeout(2000)
+        expect_loaded(page.locator('#admin-vms-table-container'))
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -301,8 +315,17 @@ class TestHostileDataRendering:
 
     @staticmethod
     def _assert_inert(page: Page):
-        # Give a pending image error or SVG load event time to fire.
-        page.wait_for_timeout(500)
+        # A payload parsed as markup runs when its image fails to load (an
+        # SVG onload fires on insertion, sooner). Load a canary image from
+        # the same URL, after the payloads rendered, and wait for its error:
+        # by then a payload image would have reported its own.
+        page.evaluate("""() => {
+            window.__canary = false;
+            const canary = new Image();
+            canary.onerror = canary.onload = () => { window.__canary = true; };
+            canary.src = 'x';
+        }""")
+        page.wait_for_function('window.__canary === true', timeout=10000)
         assert page.evaluate('window.__xss') is None, 'payload executed'
 
     def test_student_table_shows_names_as_text(self, page: Page):

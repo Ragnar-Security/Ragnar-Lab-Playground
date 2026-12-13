@@ -17,6 +17,14 @@ from app.backends import reset_backends_for_tests
 from app.models import db
 
 
+def pytest_collection_modifyitems(items):
+    """Record each test's id on its JUnit test case. JUnit names a test by a
+    dotted class path that cannot always be mapped back to a file, and CI's
+    skip allowlist (.github/scripts/account_tests.py) matches exact ids."""
+    for item in items:
+        item.user_properties.append(('nodeid', item.nodeid))
+
+
 @pytest.fixture
 def app():
     """Create application for testing, backed by its own SQLite file.

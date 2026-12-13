@@ -220,8 +220,8 @@ def test_the_jumpbox_advertises_one_slash24_per_routed_vlan():
     for tag in (100, 200, 300, 400, 500):
         assert str(ipaddress.ip_interface(ng.gateway(tag, bands)).network) in routes
     assert all(ipaddress.ip_network(r).prefixlen == 24 for r in routes)
-    out = subprocess.run(["python3", str(NETGEN), "routes", "--bands", ng.DEFAULT_BANDS],
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "routes", "--bands", ng.DEFAULT_BANDS],
+                         capture_output=True, encoding='utf-8', check=True).stdout
     assert out == ",".join(routes) + "\n"
 
 
@@ -686,11 +686,11 @@ def test_ssh_filter_unit_loads_before_the_network_and_sshd_and_removes_its_table
 
 def test_netgen_cli_emits_the_filter_and_unit():
     out = subprocess.run(
-        ["python3", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--staff-ips", STAFF],
-        capture_output=True, text=True, check=True).stdout
+        ["python3", "-X", "utf8", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--staff-ips", STAFF],
+        capture_output=True, encoding='utf-8', check=True).stdout
     assert "100.64.0.11" in out and "fd7a:115c:a1e0::b" in out
-    unit = subprocess.run(["python3", str(NETGEN), "ssh-filter-unit"],
-                          capture_output=True, text=True, check=True).stdout
+    unit = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "ssh-filter-unit"],
+                          capture_output=True, encoding='utf-8', check=True).stdout
     assert "jumpbox-ssh.nft" in unit
 
 
@@ -812,11 +812,11 @@ def test_ssh_filter_rejects_invalid_ports(bad):
 
 
 def test_netgen_cli_ports_are_validated():
-    ok = subprocess.run(["python3", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--ports", "22,2222"],
-                        capture_output=True, text=True)
+    ok = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--ports", "22,2222"],
+                        capture_output=True, encoding='utf-8')
     assert ok.returncode == 0 and "tcp dport { 22, 2222 } counter drop" in ok.stdout
-    bad = subprocess.run(["python3", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--ports", "22,70000"],
-                         capture_output=True, text=True)
+    bad = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "ssh-filter", "--mgmt-if", "ens18", "--ports", "22,70000"],
+                         capture_output=True, encoding='utf-8')
     assert bad.returncode == 2 and "port" in bad.stderr
 
 
@@ -954,7 +954,7 @@ def test_ssh_staff_only_refuses_a_malformed_ssh_connection(tmp_path, session):
 
 
 def test_netgen_staff_has_never_reads_an_address_as_an_option():
-    run = lambda *a: subprocess.run(["python3", str(NETGEN), *a], capture_output=True, text=True)
+    run = lambda *a: subprocess.run(["python3", "-X", "utf8", str(NETGEN), *a], capture_output=True, encoding='utf-8')
     assert run("staff-has", "--staff-ips", STAFF, "--", "100.64.0.10").returncode == 0
     assert run("staff-has", "--staff-ips", STAFF, "--", "::ffff:100.64.0.10").returncode == 0
     assert run("staff-has", "--staff-ips", STAFF, "--", "100.64.0.99").returncode == 1
@@ -1200,15 +1200,15 @@ def test_protection_data_parses_and_an_empty_set_protects_nothing():
 def test_netgen_cli_renders_the_lab_egress_table_from_a_protection_file(tmp_path):
     good = tmp_path / "protection.json"
     good.write_text('{"vlans": [250, 400], "staff_ips": ["100.64.0.10"]}')
-    out = subprocess.run(["python3", str(NETGEN), "lab-egress", "--protection", str(good)],
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "lab-egress", "--protection", str(good)],
+                         capture_output=True, encoding='utf-8', check=True).stdout
     assert _nft_structure(out)[3] == TAILNET_RULES + EGRESS_RULES
     sets = _nft_sets(out)
     assert sets["tailnet_internal"] == ["vlan250", "vlan400"]
     assert sets["tailnet_staff_v4"] == ["100.64.0.10"]
     for args in ([], ["--protection", str(tmp_path / "absent.json")]):
-        bad = subprocess.run(["python3", str(NETGEN), "lab-egress", *args],
-                             capture_output=True, text=True)
+        bad = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "lab-egress", *args],
+                             capture_output=True, encoding='utf-8')
         assert bad.returncode == 2 and "ERROR" in bad.stderr, args
 
 
@@ -1329,17 +1329,17 @@ def test_the_vlan_isolation_unit_loads_before_forwarding_and_never_touches_it():
 
 
 def test_netgen_cli_emits_the_isolation_table_and_unit():
-    out = subprocess.run(["python3", str(NETGEN), "isolate-vlans", "--allow-vlans", "300-301"],
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "isolate-vlans", "--allow-vlans", "300-301"],
+                         capture_output=True, encoding='utf-8', check=True).stdout
     assert _nft_structure(out)[3][0] == 'iifname "vlan*" oifname { "vlan300", "vlan301" } accept'
-    unit = subprocess.run(["python3", str(NETGEN), "isolate-vlans-unit"],
-                          capture_output=True, text=True, check=True).stdout
+    unit = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "isolate-vlans-unit"],
+                          capture_output=True, encoding='utf-8', check=True).stdout
     assert "jumpbox-vlan-isolation.nft" in unit and "jumpbox-ssh" not in unit
-    bad = subprocess.run(["python3", str(NETGEN), "isolate-vlans", "--allow-vlans", "1"],
-                         capture_output=True, text=True)
+    bad = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "isolate-vlans", "--allow-vlans", "1"],
+                         capture_output=True, encoding='utf-8')
     assert bad.returncode == 2 and "ERROR" in bad.stderr
-    unit = subprocess.run(["python3", str(NETGEN), "lab-egress-unit"],
-                          capture_output=True, text=True, check=True).stdout
+    unit = subprocess.run(["python3", "-X", "utf8", str(NETGEN), "lab-egress-unit"],
+                          capture_output=True, encoding='utf-8', check=True).stdout
     assert "jumpbox-lab-egress.nft" in unit
 
 
