@@ -25,9 +25,14 @@ student tries to connect, which is the worst time to find it.
 Canvas puts synthetic rows in the export. A row is synthetic when it has no
 SIS User ID. The real example is "Student, Test", whose login is a 40-character
 hex digest. Such rows are dropped, and the script says how many it dropped.
+A login that appears twice is refused. scripts/headscale_term_changeover.sh
+reads the export by the same rules.
+
+Output gives counts, not students: logins go to logs that may leave the
+host. --verbose adds the logins behind each count.
 
 Usage:
-    python scripts/build_students_merged.py (--site-env PATH | --bands SPEC) CANVAS KEYS OUT_CSV
+    python scripts/build_students_merged.py (--site-env PATH | --bands SPEC) [--verbose] CANVAS KEYS OUT_CSV
 
 The roster may hold at most as many students as the entry band of the VLAN
 layout has tags. Name the layout explicitly: --site-env reads VLAN_BANDS
@@ -98,9 +103,10 @@ def bands_from_site_env(path):
     return site_env_value(path, 'VLAN_BANDS')
 
 
-def read_canvas(path, bands):
+def read_canvas(path, bands, verbose=False):
     """Return [(uid, login)] for the real students in a Canvas export, refusing
-    more than the VLAN layout `bands` can number (see roster_max)."""
+    a repeated login and more than the VLAN layout `bands` can number (see
+    roster_max). `verbose` names the dropped rows, not only their count."""
     with open(path, 'r', encoding='utf-8-sig', newline='') as handle:
         reader = csv.DictReader(handle)
         have = set(reader.fieldnames or [])
@@ -119,7 +125,12 @@ def read_canvas(path, bands):
             students.append((uid, login))
 
     if dropped:
-        print(f"Dropped {len(dropped)} row(s) with no SIS User ID: {', '.join(dropped)}")
+        named = f": {', '.join(dropped)}" if verbose else ""
+        print(f"Dropped {len(dropped)} row(s) with no SIS User ID{named}.")
+    logins = [login for _, login in students]
+    if len(logins) != len(set(logins)):
+        sys.exit(f"Error: {path} repeats a SIS Login ID "
+                 f"({len(logins) - len(set(logins))} repeated row(s))")
     cap = roster_max(bands)
     if len(students) > cap:
         sys.exit(f"Error: {path} has {len(students)} students; the portal numbers "
@@ -165,28 +176,34 @@ def main():
     layout = parser.add_mutually_exclusive_group(required=True)
     layout.add_argument('--site-env', help='site.env whose VLAN_BANDS sets the roster cap')
     layout.add_argument('--bands', help='the VLAN_BANDS string (empty: the default bands)')
+    parser.add_argument('--verbose', action='store_true',
+                        help='name the logins behind each count')
     parser.add_argument('canvas', help='Canvas gradebook export')
     parser.add_argument('keys', help='headscale key file: login,email,key')
     parser.add_argument('out_csv', help='where to write students_merged.csv')
     args = parser.parse_args()
 
     bands = args.bands if args.bands is not None else bands_from_site_env(args.site_env)
-    students = read_canvas(args.canvas, bands)
+    students = read_canvas(args.canvas, bands, verbose=args.verbose)
     if not students:
         sys.exit(f"Error: {args.canvas} holds no student with a SIS User ID")
     keys = read_keys(args.keys)
     print(f"Roster: {len(students)} students. Keys: {len(keys)}.")
+
+    def listing(logins):
+        if args.verbose:
+            return "\n  " + "\n  ".join(logins)
+        return "\n  Re-run with --verbose to list them."
 
     logins = {login for _, login in students}
     no_key = sorted(logins - set(keys))
     no_student = sorted(set(keys) - logins)
     if no_key:
         sys.exit(f"Error: {len(no_key)} student(s) have no headscale key. "
-                 "No CSV was written.\n  " + "\n  ".join(no_key))
+                 "No CSV was written." + listing(no_key))
     if no_student:
         sys.exit(f"Error: {len(no_student)} key(s) belong to nobody on the roster. "
-                 "The key file is from another term. No CSV was written.\n  "
-                 + "\n  ".join(no_student))
+                 "The key file is from another term. No CSV was written." + listing(no_student))
 
     with _owner_only(args.out_csv) as handle:
         writer = csv.writer(handle)
