@@ -59,3 +59,5 @@ The tool that builds lab VM images (Proxmox, AWS, GCP and Azure) is its own
 repository, [`Ragnar-Security/lab-image-builder`](https://github.com/Ragnar-Security/lab-image-builder).
 This repository only keeps `../scripts/sync_template.sh`, which that builder's Proxmox backend
 also calls. The portal itself places labs on Proxmox, AWS and GCP only.
+
+This line exists only to exercise the prose-only CI path.
