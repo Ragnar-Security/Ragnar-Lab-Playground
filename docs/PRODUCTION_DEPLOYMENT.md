@@ -1045,9 +1045,28 @@ the application container directly.
 
 #### Database port
 
-MySQL is published only on `127.0.0.1:3306` for host-local clients. Keep this
-loopback binding. Docker-published ports bypass `ufw`, so never publish MySQL
-on `0.0.0.0`; the loopback bind is the database's host-network boundary.
+MySQL is published only on `127.0.0.1:3306` for host-local clients. Docker-published
+ports bypass `ufw`, so never publish MySQL on `0.0.0.0`; the loopback bind is the
+database's host-network boundary.
+
+A loopback port is still reachable by every local user on the host. The shipped
+backup script (`scripts/backup-database.sh`) and the maintenance commands in this
+guide use `docker compose exec`, not the port. If nothing on the host connects to
+`127.0.0.1:3306`, remove the publish with a Compose override, named last in
+`COMPOSE_FILE` or with `-f`:
+
+```yaml
+# docker-compose.override.yml
+services:
+  db:
+    ports: !reset []
+```
+
+The database healthcheck passes the root password to `mysqladmin` through the
+`MYSQL_PWD` environment variable, expanded inside the container. Do not change it
+back to a `-p<password>` argument: process arguments are visible to every local
+user. Use the same form for any command you run by hand, for example
+`docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root'`.
 
 ### 2. Access Control
 
@@ -1068,14 +1087,12 @@ ls -ld data/          # Should be 755 (rwxr-xr-x)
 
 ### 4. Database Security
 
-```bash
-# Disable remote MySQL access if not needed
-# Edit docker-compose.prod.yml and remove ports exposure:
-# ports:
-#   - "3306:3306"  # Comment this out
+MySQL is reachable only from the host's loopback interface. To remove even that,
+add the `ports: !reset []` override from "Database port" above and recreate the
+database container:
 
-# Rebuild containers
-docker compose -f docker-compose.prod.yml up -d
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.override.yml up -d db
 ```
 
 ### 5. Regular Security Updates
