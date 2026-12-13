@@ -19,20 +19,32 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   every key that was live before the run and is not the key the roster now
   carries, and a dry run reports how many it would expire. Before, each kept
   student's previous key stayed valid until `KEY_DAYS` ran out.
-- The Headscale helper records each key it creates by server-side ID in an
-  owner-only journal. A failed run expires the keys it created; a run that
-  died leaves them in the journal, and the next `--apply` expires them
-  before creating any.
+  A key is expired only once its user's replacement is live and delivered.
+- When only keys change (the same students and SIS IDs), stage 3 puts the
+  new keys into the existing accounts in one transaction instead of purging
+  accounts, VM records, assignments and King of the Hill history; the purge
+  is kept for a changed set of students. Before the database changes, the
+  changeover checks that the app container can read the delivered roster.
+- Before asking Headscale for each key, the Headscale helper journals the
+  user's existing key IDs (never key values). A failed run expires every key
+  it made, including one whose reply never arrived; a run that died leaves
+  the journal, and the next `--apply` expires those keys before creating any.
 - Stage 1 compares the key file with the keys Headscale still accepts, not
   just with their presence: a key Headscale reports expired or unknown is
-  reissued.
+  reissued. A Headscale listing of an unexpected shape, or none, stops the
+  run without printing it.
 - Key rotation now also replaces the Headscale host's `students_with_keys.csv`
   (backed up, staged owner-only, renamed), so a changeover after a rotation
-  no longer reseeds the portal with expired keys. Rotation and changeover
-  share one lock on both hosts (`.roster.lock`), so they never run at once.
+  no longer reseeds the portal with expired keys. Rotation, the changeover,
+  the Headscale helper and the changeover's policy stage share the
+  `.rotate.lock` lock on both hosts and check it before each change; the
+  helper run by hand takes it itself. Breaking a stale lock is now atomic.
 - The changeover refuses, before anything changes, an export that lists
   `HEADSCALE_KEEP_USER` or a `HEADSCALE_STAFF` login, so those identities
-  never get a student key; the helper refuses them too.
+  never get a student key, or a login with characters other than letters,
+  digits, `.`, `_` and `-`; the helper and the merge tool refuse them too.
+- The Headscale host refuses to run the helper from memory files it cannot
+  seal.
 - Every stage reads one private snapshot of the Canvas export, whose SHA-256
   the Headscale host checks before the helper reads it. The helper and the
   merge tool read the export by the same rules (a row without a SIS User ID
@@ -78,8 +90,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   set `PORTAL_ROSTER_GID` in `scripts/site.env` to a dedicated group and add
   it to the `vm-automation` service with `group_add`
   (`docs/TERM_CHANGEOVER.md`, "The roster's group").
-- The rotation lock moved from `.rotate.lock` to `.roster.lock`. Do not run
-  an older checkout's rotation at the same time as this release's tools.
+- A Canvas export whose SIS Login IDs hold other characters than letters,
+  digits, `.`, `_` and `-` is now refused.
+- After changing the app container's groups for `PORTAL_ROSTER_GID`,
+  recreate the service (`docker compose up -d vm-automation`); a restart
+  keeps its old groups.
 - Review existing backups under `REMOTE_BACKUP_DIR` and
   `.git/term-changeover-backups/`, and delete those older than `KEY_DAYS`.
 

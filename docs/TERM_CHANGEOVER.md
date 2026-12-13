@@ -116,7 +116,9 @@ prints the copy's SHA-256 (`roster snapshot: sha256 <hash>`). Every stage,
 in both modes, reads that copy, never the export itself: an export edited or
 replaced while the run is going cannot change what a later stage does. It
 then checks the copy before anything else: real students only (a row with no
-SIS User ID is dropped, as Canvas's test student is), no login twice, and no
+SIS User ID is dropped, as Canvas's test student is), logins of letters,
+digits, `.`, `_` and `-` only (anything else, such as a space, an `@` or a
+line break inside a quoted field, is refused), no login twice, and no
 login that is `HEADSCALE_KEEP_USER` or in `HEADSCALE_STAFF` (compared without
 case). Those identities never get a student key, so an export that lists one
 is refused with `nothing was changed`; remove the row from the export.
@@ -178,11 +180,17 @@ directory, an unreadable file, a key file another account owns, a portal host
 with no writable `<PORTAL_DIR>/data`, or an SSH account that cannot give a
 file group `PORTAL_ROSTER_GID`.
 
-It then takes the roster lock on both hosts (`<HEADSCALE_DIR>/.roster.lock`
-and `<PORTAL_DIR>/data/.roster.lock`) and holds it until the run ends. Key
+It then takes the roster lock on both hosts (`<HEADSCALE_DIR>/.rotate.lock`
+and `<PORTAL_DIR>/data/.rotate.lock`) and holds it until the run ends. Key
 rotation takes the same lock ("Rotation lock" below), so a rotation and a
 changeover never change the rosters at the same time; one that finds the
-other's lock refuses with `nothing was changed` and names its holder. Under
+other's lock refuses with `nothing was changed` and names its holder. Every
+change on either host checks first that this run still holds the lock: the
+script's own commands (again just before a roster file is renamed into
+place), the Headscale helper before each change it makes, and stage 4's
+policy stage before it installs or reloads the policy, restarts Headscale or
+records the protected VLANs in the portal. The jumpbox is a third host the
+lock does not cover; stage 4's jumpbox install is not checked. Under
 the lock it removes the staging files an interrupted run of either tool left
 (`data/.changeover/students_merged.*` on both sides, the Headscale host's
 `.students_with_keys.*`) and gives the Headscale key file mode `600`, even
@@ -201,7 +209,9 @@ The script reads the current Headscale users, the pre-auth keys of every
 roster user and the protected key file. Key values do not leave the Headscale
 host this way: it reports each key's ID, whether Headscale still accepts it
 (not expired) and a SHA-256 of its value, which the script compares with the
-key file's.
+key file's. Each listing must be a JSON list of users or keys with their
+fields (or `null`, Headscale's empty list); missing output or any other
+shape stops the run without printing it.
 
 It preserves the infrastructure user from `HEADSCALE_KEEP_USER` and every
 comma-separated staff user in `HEADSCALE_STAFF`.
@@ -241,13 +251,24 @@ The orchestrator skips that apply call when Headscale already matches.
 
 This skip prevents a second run from rotating working keys.
 
-Before the helper creates any key, it records the key's server-side ID (never
-its value) in the owner-only `<HEADSCALE_DIR>/.changeover-key-journal`. A
-failed run expires the keys it created and removes the journal. A run that
-died before it could (power loss, `kill -9`, a dropped session) leaves them in
-the journal, and the next `--apply` expires them before it creates any, so a
-rerun never leaves two undelivered keys live. A successful run removes the
-journal once every key is in the key file.
+Before the helper asks Headscale for each key, it records in the owner-only
+`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs of the
+keys that user already has (never a key value). Any other key the user has
+afterwards was made by this run, even when Headscale's reply never arrived.
+A failed run expires those keys and removes the journal. A run that died
+before it could (power loss, `kill -9`, a dropped session) leaves the
+journal, and the next `--apply` expires them before it creates any, so a
+rerun never leaves two undelivered keys live. A key the live key file holds
+was delivered and is kept. A successful run removes the journal once every
+key is in the key file.
+
+The helper changes Headscale only under the roster lock. Run by the
+changeover it checks the changeover's lock token before each change; run by
+hand with `--apply`, it takes `.rotate.lock` itself and removes it at the
+end, and refuses while a rotation or changeover holds it.
+
+The runner also refuses, with `nothing was changed`, when it cannot seal the
+memory files against changes.
 
 Before a change, the script stops Headscale and copies its SQLite database.
 
@@ -336,6 +357,16 @@ services:
       - "<gid>"
 ```
 
+A container's groups are fixed when it is created, so after changing
+`group_add` (or the image's user) recreate the service; a restart keeps the
+old groups:
+
+```bash
+docker compose -f docker-compose.prod.yml -f <override>.yml up -d vm-automation
+```
+
+The changeover checks the result before it changes the database (stage 3).
+
 A roster delivered by an older version of these scripts is world-readable
 (`0644`). Tighten it once on the portal host; the container reads it either way:
 
@@ -346,15 +377,38 @@ chmod 640 /opt/lab-playground/data/students_merged.csv
 
 ### 3. Purge and seed the production database
 
-The script first compares the live whitelist with the requested roster.
+The script first compares the live whitelist and the registered student
+accounts with the requested roster. It compares the students themselves
+(login and SIS User ID) apart from their keys.
 
-An exact whitelist makes this stage a no-op.
+An exact whitelist, with every account holding its key, makes this stage a
+no-op.
 
 This rule protects students who register after the changeover.
 
-A mismatch means the database still represents another roster.
+**Same students, new keys: no purge.** When the students and SIS IDs are
+unchanged and only keys differ (for example after stage 1 reissued keys
+because Headscale stopped accepting one), the portal keeps its accounts, VM
+records, lab assignments and King of the Hill history. The script backs up
+the database (the same `pre-term-changeover-*.sql` dump as below) and puts
+each roster login's new key into both `student_whitelist.headscale_key` and
+`users.headscale_key` in one transaction, with the image's
+`scripts/update_headscale_keys.py`, as key rotation does. It prints `keys to
+update in place: <N> (the students and SIS IDs are unchanged; no purge)` and
+verifies the result: `verified: the whitelist and every account hold the
+<N>-row roster's keys.` A failed update rolls back and leaves the old keys,
+which still work.
+
+A different set of students means the database still represents another
+roster. Only then does the script purge and reseed.
 
 The script prints the delete count and seed count.
+
+Before it changes the database either way, the script checks that the
+running app container reads the delivered roster as its own user and sees
+the bytes delivered (`sha256sum /app/data/students_merged.csv` inside the
+`vm-automation` service). A group the container's processes lack ("The
+roster's group") stops the run here, before the database changes.
 
 Before the purge, the script creates a MySQL dump under
 `REMOTE_BACKUP_DIR`. It prints the dump path as `backup: <portal-host>:<path>`
@@ -391,18 +445,29 @@ It then compares every whitelist login, SIS ID, and Headscale key.
 #### Retire the old keys
 
 Once the portal holds the new roster (stage 2's files and stage 3's
-whitelist both verified, or already matching), `--apply` expires every
-pre-auth key that Headscale accepted before the run and that is not the key
-the roster now carries: each kept student's replaced key, and any other key a
-roster user still had. Removed users' keys go with the users; a user the
-helper fails to remove has its keys expired there and then. A dry run
-reports the count (`old keys to expire once the portal holds the new roster:
-<N>`) and never reads complete while it is not `0`.
+whitelist and accounts all verified, or already matching), `--apply` expires
+every pre-auth key that Headscale accepted before the run and that is not the
+key the roster now carries: each kept student's replaced key, and any other
+key a roster user still had. Removed users' keys go with the users; a user the
+helper fails to remove has its keys expired there and then, except a key the
+live key file holds. A dry run reports the count (`old keys to expire once
+the portal holds the new roster: <N>`) and never reads complete while it is
+not `0`.
+
+A key is retired only once its replacement works. The script first reads
+Headscale and the portal again and stops, expiring nothing, unless every
+roster user's key in the key file is one Headscale accepts and the portal
+roster and database hold those keys; it retires keys only of users whose
+key-file key Headscale accepts. On the Headscale host the helper checks the
+same again for each user before it expires anything.
 
 Only key IDs leave the workstation: the helper, run the same verified way as
 in stage 1, looks each one up on the Headscale host and never expires a key
-the live key file holds. The run ends `verified: the <N> old key(s) live
-before this run no longer work.` If an expiry fails, the run stops and names
+the live key file holds. The helper reads the live key file with one strict
+parser on every path; a file it cannot read (a link, a directory, an
+unreadable file, a line that is not `login,email,key`) stops the run. The
+run ends `verified: the <N> old key(s) live before this run no longer
+work.` If an expiry fails, the run stops and names
 the key IDs that still work; rerun `--apply`, which expires them.
 
 Headscale 0.27's `preauthkeys expire` takes the key itself as an argument;
@@ -820,8 +885,8 @@ exit 0; the summary still names them.
 
 `--apply` takes an exclusive lock on both hosts before it reads the roster and
 holds it until the old keys are expired:
-`HEADSCALE_DIR/.roster.lock` on the Headscale host and
-`PORTAL_DIR/data/.roster.lock` on the portal. The term changeover's `--apply`
+`HEADSCALE_DIR/.rotate.lock` on the Headscale host and
+`PORTAL_DIR/data/.rotate.lock` on the portal. The term changeover's `--apply`
 takes the same lock, so neither runs while the other changes the rosters.
 Each is a directory created with
 `mkdir`, which is atomic, holding an `owner` file with the operator, workstation,
@@ -834,8 +899,13 @@ run takes no lock.
 A run killed outright (power loss, `kill -9`) leaves its lock behind. Once the
 lock directory is more than 6 hours old, measured on that host,
 `--break-stale-lock` replaces it and prints whose lock it broke; it never breaks
-a younger lock. To retry sooner, confirm that no rotation or changeover is
-running and remove the directory by hand.
+a younger lock. Breaking it is atomic: the stale lock is renamed aside under
+a name only this run uses, checked to be the stale lock it saw (same owner,
+still stale) and not one another run took meanwhile (which is put back), and
+the new lock is checked to hold this run's token. Each key creation, expiry
+and key-file replacement on the Headscale host checks the token again first.
+To retry sooner, confirm that no rotation or changeover is running and
+remove the directory by hand.
 
 ## Human decisions
 
