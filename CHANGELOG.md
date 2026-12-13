@@ -12,6 +12,77 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Security
+
+- The term changeover now expires the pre-auth keys it replaces. Once the
+  portal holds the new roster, `scripts/term_changeover.sh --apply` expires
+  every key that was live before the run and is not the key the roster now
+  carries, and a dry run reports how many it would expire. Before, each kept
+  student's previous key stayed valid until `KEY_DAYS` ran out.
+- The Headscale helper records each key it creates by server-side ID in an
+  owner-only journal. A failed run expires the keys it created; a run that
+  died leaves them in the journal, and the next `--apply` expires them
+  before creating any.
+- Stage 1 compares the key file with the keys Headscale still accepts, not
+  just with their presence: a key Headscale reports expired or unknown is
+  reissued.
+- Key rotation now also replaces the Headscale host's `students_with_keys.csv`
+  (backed up, staged owner-only, renamed), so a changeover after a rotation
+  no longer reseeds the portal with expired keys. Rotation and changeover
+  share one lock on both hosts (`.roster.lock`), so they never run at once.
+- The changeover refuses, before anything changes, an export that lists
+  `HEADSCALE_KEEP_USER` or a `HEADSCALE_STAFF` login, so those identities
+  never get a student key; the helper refuses them too.
+- Every stage reads one private snapshot of the Canvas export, whose SHA-256
+  the Headscale host checks before the helper reads it. The helper and the
+  merge tool read the export by the same rules (a row without a SIS User ID
+  is dropped by both; a repeated login is refused by both), and the dry-run
+  check compares the full sets of users to remove and create, not only a
+  count.
+- The roster purge runs as one transaction, and the pre-purge dump must end
+  with mysqldump's `-- Dump completed` trailer (it now passes
+  `--no-tablespaces`).
+- Key rotation never prints Headscale's output from a failed key creation
+  (it could carry the new key), reports a failed expiry by key ID, delivers
+  the portal roster through a remote `mktemp` file whose hash is checked
+  before the rename, and removes its staging file on failure.
+- Both tools remove staging files an interrupted run left, under the lock.
+- The portal roster's group is a site setting, `PORTAL_ROSTER_GID` (default
+  `1000`), and both tools check the delivered file's owner, group and mode,
+  not only that `chgrp` succeeded.
+- The changeover requires the Headscale key file to be owned by the SSH
+  account and sets its mode to `0600`, even on an otherwise no-op run.
+- Every `backup:` line is followed by a reminder that the backup holds live
+  keys until `KEY_DAYS` pass; `docs/TERM_CHANGEOVER.md` ("Backup retention")
+  gives the prune commands.
+- The missing-host-key advice compares the fingerprint read on the host's
+  console instead of appending whatever `ssh-keyscan` returns.
+- `build_students_merged.py`, the Headscale helper and the changeover print
+  counts; `--verbose` names the logins.
+- `docs/TERM_CHANGEOVER.md`: the MySQL restore passes the password through
+  `MYSQL_PWD`, the restore commands are chained so the first failure stops
+  the rest, and the rollback says that a dropped session leaves the result
+  unknown, with the checks that tell which steps finished.
+
+### Upgrade notes
+
+- Headscale 0.27's `preauthkeys expire` takes the key as an argument, so a
+  key being expired is on that one command line inside the Headscale
+  container for the length of the call, after it has been replaced. Keys
+  are chosen by ID; nothing prints them.
+- The first `--apply` changeover after upgrading expires old keys of roster
+  users still live from earlier runs or rotations. Run the dry run first; it
+  reports the count.
+- Check the portal host's group `1000` (`getent group 1000`): it must be a
+  dedicated service group, not the first human account's group. Otherwise
+  set `PORTAL_ROSTER_GID` in `scripts/site.env` to a dedicated group and add
+  it to the `vm-automation` service with `group_add`
+  (`docs/TERM_CHANGEOVER.md`, "The roster's group").
+- The rotation lock moved from `.rotate.lock` to `.roster.lock`. Do not run
+  an older checkout's rotation at the same time as this release's tools.
+- Review existing backups under `REMOTE_BACKUP_DIR` and
+  `.git/term-changeover-backups/`, and delete those older than `KEY_DAYS`.
+
 ## [2.0.0] - 2026-12-12
 
 The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,
