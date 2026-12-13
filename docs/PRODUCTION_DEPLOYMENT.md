@@ -291,8 +291,35 @@ After starting the containers, the system will automatically:
 2. Create the admin account from `ADMIN_LOGIN_ID` and `ADMIN_PASSWORD` (skipped when `SEED_ADMIN_ACCOUNT=false`)
 3. Start background VM monitoring
 
-The test student is created only when `SEED_TEST_STUDENT=1`. Production must
-leave this variable unset because that account has a known password.
+The test student is created only when `SEED_TEST_STUDENT=1`, for the integration
+suite. That account has a published password, so in production `init_db` refuses
+the setting and stops before it touches the database; remove it from `.env`.
+
+Removing the setting does not remove an account it seeded earlier, for example
+before this refusal existed or on a database copied from a test stack. Check for
+one and disable it (the default login is `teststudent`, or the value of
+`TEST_STUDENT_LOGIN_ID`):
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
+  vm-automation python - <<'PY'
+from app import create_app
+from app.models import User, db
+app = create_app(start_background_tasks=False)
+with app.app_context():
+    user = User.query.filter_by(login_id='teststudent').first()
+    if user is None:
+        print('no test student account')
+    else:
+        user.disabled = True
+        user.session_version += 1
+        db.session.commit()
+        print('test student account disabled')
+PY
+```
+
+This is what `PUT /admin/students/<id>` with `{"disabled": true}` does from an
+admin session: the account can no longer sign in, and its open sessions end.
 
 Production startup refuses to seed the admin when `ADMIN_PASSWORD` is
 missing, a known default, or shorter than 16 characters. Set a unique password

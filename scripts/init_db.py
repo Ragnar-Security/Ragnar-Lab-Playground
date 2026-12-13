@@ -25,9 +25,21 @@ class AdminConfigurationError(RuntimeError):
     """Raised when privileged account seeding would use unsafe configuration."""
 
 
+def _refuse_test_student_in_production():
+    """The test student has a published password. Production refuses the flag
+    that seeds it, before anything touches the database."""
+    if os.getenv('SEED_TEST_STUDENT') == '1' and is_production():
+        raise AdminConfigurationError(
+            'Refusing SEED_TEST_STUDENT=1 in production: it seeds an account with a '
+            'published password. Remove the setting. An account it created earlier '
+            'stays until an admin disables it (docs/PRODUCTION_DEPLOYMENT.md).'
+        )
+
+
 
 def init_database():
     """Initialize the database by creating all tables with retries"""
+    _refuse_test_student_in_production()
     max_retries = 30
     retry_count = 0
     
@@ -218,6 +230,7 @@ def create_test_student():
     if os.getenv('SEED_TEST_STUDENT') != '1':
         print("✓ Test student not requested; skipping")
         return
+    _refuse_test_student_in_production()
 
     test_login = os.getenv('TEST_STUDENT_LOGIN_ID', 'teststudent')
     test_password = os.getenv('TEST_STUDENT_PASSWORD', 'test123')
@@ -304,8 +317,6 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
             headscale_key=headscale_key or None,
         )
         db.session.add(student)
-        key_info = f", headscale key: {'yes' if headscale_key else 'no'}"
-        print(f"  Added {login_id} (entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan}{key_info})")
 
     try:
         db.session.commit()
@@ -319,7 +330,11 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
             f"Importing {len(new_rows)} students from {csv_path} failed with "
             f"{type(error).__name__} ({orig}); the whitelist was left empty. "
             "Parameters are not shown because they hold pre-auth keys.") from None
-    print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path}")
+    # Counts only: this runs at every container start, and container logs
+    # leave the host. Student logins are never printed here.
+    with_keys = sum(1 for _login, row in new_rows if row.get('headscale_key', '').strip())
+    print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path} "
+          f"({with_keys} with a headscale key)")
     if pairs:
         print(f"  VLAN range: entry {pairs[0][0]}-{pairs[-1][0]}, internal {pairs[0][1]}-{pairs[-1][1]}")
 
