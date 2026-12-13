@@ -7,26 +7,35 @@ the plan. --apply then works in an order chosen so that a failure at any step
 leaves every student with a key that still works:
 
   1. create a new reusable key per student on Headscale;
-  2. write the new data/students_merged.csv locally (mode 0600);
-  3. back up the portal's roster file and replace it atomically (mode 0640,
-     group APP_GID: the app container's group, see Dockerfile.prod);
-  4. store the new keys in the portal database
+  2. back up the Headscale host's students_with_keys.csv and replace it
+     atomically (mode 0600) with the new keys, so the term changeover, which
+     reads that file, agrees with the portal;
+  3. write the new data/students_merged.csv locally (mode 0600);
+  4. back up the portal's roster file and replace it atomically (mode 0640,
+     group PORTAL_ROSTER_GID: the app container's group, see Dockerfile.prod);
+  5. store the new keys in the portal database
      (scripts/update_headscale_keys.py inside the app container);
-  5. only then expire the keys that were active before step 1.
+  6. only then expire the keys that were active before step 1.
 
 --apply holds an exclusive lock on both hosts from before it reads the roster
-until after step 5, so two rotations never interleave. Each lock is a
-directory made with mkdir (atomic) holding an owner file with a random token;
-every mutating command first checks that the token is still this run's, so a
-run whose lock was broken stops instead of racing the run that broke it. A
-login the portal database does not know keeps its old key and fails the run
-unless --allow-partial is given.
+until after step 6, so two rotations never interleave, and the term
+changeover takes the same lock. Each lock is a directory made with mkdir
+(atomic) holding an owner file with a random token; every mutating command
+first checks that the token is still this run's, so a run whose lock was
+broken stops instead of racing the run that broke it. A login the portal
+database does not know keeps its old key and fails the run unless
+--allow-partial is given.
 
 Expiring a pre-auth key does not disconnect a node that already registered
 with it; it only stops new registrations. Students who reinstall or add a
 device after the rotation need the new key, which the portal now shows them.
 
-Key values travel over SSH stdin/stdout only, never in arguments or output.
+Key values travel over SSH stdin/stdout only, never in workstation arguments
+or in output. One exception, on the Headscale host: Headscale 0.27's
+`preauthkeys expire` takes the key itself as an argument (expiry by ID
+arrived in 0.28), so each key being expired is on that one command line,
+inside the container, for the length of the call. By then it has already
+been replaced. Keys are chosen for expiry by their server-side ID.
 
 The same file also runs on the Headscale host: the orchestrator sends its own
 source as `python3 -c <source> --remote <step>`, so the Headscale host needs
@@ -44,6 +53,7 @@ import os
 import secrets
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -55,11 +65,15 @@ FIELDNAMES = ['SIS User ID', 'SIS Login ID', 'email', 'headscale_key']
 APP_SERVICE = 'vm-automation'
 UPDATE_SCRIPT = 'scripts/update_headscale_keys.py'
 SSH_OPTIONS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10']
-# The app container runs as uid/gid 1000 (Dockerfile.prod pins both). The live
-# roster carries reusable VPN keys, so it is delivered as mode 0640 with this
-# group: the container can read it, other accounts on the portal host cannot.
-APP_GID = 1000
-LOCK_NAME = '.rotate.lock'
+# The live roster carries reusable VPN keys, so it is delivered as mode 0640
+# with the group PORTAL_ROSTER_GID names: the app container can read it,
+# other accounts on the portal host cannot. The container runs as uid/gid
+# 1000 (Dockerfile.prod pins both), hence the default.
+DEFAULT_ROSTER_GID = '1000'
+# Shared with scripts/term_changeover.sh, so a rotation and a changeover
+# never change the rosters at the same time.
+LOCK_NAME = '.roster.lock'
+KEY_FILE = 'students_with_keys.csv'
 # A lock this old belongs to a run that died; --break-stale-lock may take it.
 # No real rotation comes close: it takes minutes, plus the confirmation prompt.
 STALE_LOCK_HOURS = 6
@@ -147,11 +161,12 @@ def remote_create(request):
             key = json.loads(proc.stdout)['key'] if proc.returncode == 0 else ''
         except (ValueError, KeyError, TypeError):
             key = ''
-        if not key:
+        if not isinstance(key, str) or not key or any(c in key for c in ',\r\n'):
             # Stop at the first failure: every extra key would be a live
-            # credential that nobody receives.
-            print(f"creating a key for {login} failed: "
-                  + scrub(proc.stderr.strip() or proc.stdout.strip(), keys.values()),
+            # credential that nobody receives. Headscale's own output is not
+            # shown: whatever its shape, it can carry the new key.
+            print(f"creating a key for {login} failed (headscale exit status "
+                  f"{proc.returncode}; its output is not shown because it can hold a key)",
                   file=sys.stderr)
             return {'keys': keys, 'failed': login}
         keys[login] = key
@@ -172,23 +187,86 @@ def remote_expire(request):
         for key in current:
             if str(key['id']) not in wanted or not _active(key, now):
                 continue
+            # Headscale 0.27 expires a key by its value only (see the module
+            # docstring); the key is chosen by its ID.
             proc = _headscale('preauthkeys', 'expire', '-u', str(item['id']), key['key'])
             if proc.returncode != 0:
-                failed[login] = scrub(proc.stderr.strip() or 'expire failed', [key['key']])
+                failed[login] = f"key ID {key['id']} (headscale exit status {proc.returncode})"
                 break
             count += 1
         expired[login] = count
     return {'expired': expired, 'failed': failed}
 
 
-REMOTE_STEPS = {'inventory': remote_inventory, 'create': remote_create, 'expire': remote_expire}
+def remote_keyfile(request):
+    """Put the new keys into the Headscale host's key file: back it up, then
+    replace it with a new owner-only file by rename. A row for a login not
+    yet in the file is added. Returns counts and the backup path, never keys."""
+    path = os.path.join(os.getcwd(), KEY_FILE)
+    rows = request['rows']
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    lines = []
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"{path} is not a regular file")
+        if info.st_uid != os.getuid():
+            raise RuntimeError(f"{path} is owned by uid {info.st_uid}, not by this account")
+        with open(path, encoding='utf-8', newline='') as handle:
+            lines = handle.read().splitlines()
+    out, seen = [], set()
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        parts = line.split(',')
+        if len(parts) != 3:
+            raise RuntimeError(f"{path} line {number} does not have three fields")
+        login = parts[0].strip().lower()
+        if login in rows:
+            out.append(f"{parts[0].strip()},{parts[1].strip()},{rows[login][1]}")
+            seen.add(login)
+        else:
+            out.append(line)
+    for login in sorted(set(rows) - seen):
+        out.append(f"{login},{rows[login][0]},{rows[login][1]}")
+    content = ''.join(line + '\n' for line in out).encode('utf-8')
+
+    backup = None
+    if info is not None:
+        backup_dir = request['backup_dir']
+        os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+        os.chmod(backup_dir, 0o700)
+        fd, backup = tempfile.mkstemp(dir=backup_dir, suffix='.csv',
+                                      prefix=f"headscale-keys-pre-rotation-{request['stamp']}.")
+        with os.fdopen(fd, 'wb') as handle, open(path, 'rb') as live:
+            handle.write(live.read())
+    fd, staged = tempfile.mkstemp(dir=os.getcwd(), prefix='.students_with_keys.')
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staged, path)
+    except BaseException:
+        os.unlink(staged)
+        raise
+    return {'updated': len(seen), 'added': len(rows) - len(seen), 'backup': backup}
+
+
+REMOTE_STEPS = {'inventory': remote_inventory, 'create': remote_create,
+                'keyfile': remote_keyfile, 'expire': remote_expire}
 
 
 def remote_main(step):
     try:
         result = REMOTE_STEPS[step](json.load(sys.stdin))
-    except Exception as error:  # report, never a traceback that may quote a key
-        print(f"{step} failed: {type(error).__name__}: {error}", file=sys.stderr)
+    except RuntimeError as error:  # this file's own messages, which never quote a key
+        print(f"{step} failed: {error}", file=sys.stderr)
+        return 1
+    except Exception as error:  # report the class only: the text may quote a key
+        print(f"{step} failed: {type(error).__name__}", file=sys.stderr)
         return 1
     print(json.dumps(result))
     return 0
@@ -199,6 +277,20 @@ def remote_main(step):
 def _ssh(host, command, stdin_text=''):
     return subprocess.run(['ssh', *SSH_OPTIONS, host, command],
                           input=stdin_text, capture_output=True, text=True)
+
+
+def _ssh_bytes(host, command, data):
+    """As _ssh, with stdin passed byte for byte (a file whose hash matters)."""
+    proc = subprocess.run(['ssh', *SSH_OPTIONS, host, command], input=data, capture_output=True)
+    proc.stdout = proc.stdout.decode('utf-8', 'replace')
+    proc.stderr = proc.stderr.decode('utf-8', 'replace')
+    return proc
+
+
+def _retention(env):
+    return (f"    retention: holds live VPN pre-auth keys until they expire "
+            f"(KEY_DAYS={env['KEY_DAYS']}); delete it then "
+            f"(docs/TERM_CHANGEOVER.md, \"Backup retention\").")
 
 
 def _relay(stderr, secrets=()):
@@ -274,15 +366,16 @@ class HostLock:
             _relay(proc.stderr)
             raise Abort(f"could not take the rotation lock {self.where()}. Nothing was changed.")
         state, owner = lines[markers[-1]], self._owner(lines[markers[-1] + 1:])
-        message = (f"another key rotation holds the {self.label} lock {self.where()} "
-                   f"({owner}). Nothing was changed. ")
+        message = (f"another roster change (a key rotation or a term changeover) holds the "
+                   f"{self.label} lock {self.where()} ({owner}). Nothing was changed. ")
         if state == 'STALE':
             message += (f"The lock is older than {STALE_LOCK_HOURS} hours. If that run is no "
                         "longer running, re-run with --break-stale-lock.")
         else:
             message += (f"Wait for it to finish. A lock left by a run that died can be broken "
                         f"with --break-stale-lock once it is {STALE_LOCK_HOURS} hours old, or "
-                        f"removed by hand (rm -r {self.path}) after confirming no rotation runs.")
+                        f"removed by hand (rm -r {self.path}) after confirming no rotation or "
+                        "changeover runs.")
         raise Abort(message)
 
     @staticmethod
@@ -318,7 +411,9 @@ class Rotation:
         self.q = {name: shlex.quote(env[name]) for name in REQUIRED}
         self.repo_root = Path(__file__).resolve().parent.parent
         self.local_csv = self.repo_root / 'data' / 'students_merged.csv'
-        self.portal_csv = env['PORTAL_DIR'].rstrip('/') + '/data/students_merged.csv'
+        self.portal_data = env['PORTAL_DIR'].rstrip('/') + '/data'
+        self.portal_csv = self.portal_data + '/students_merged.csv'
+        self.gid = env.get('PORTAL_ROSTER_GID') or DEFAULT_ROSTER_GID
         self.new_keys = {}
         # One token for both hosts identifies this run in each lock's owner file.
         token = secrets.token_hex(16)
@@ -337,6 +432,8 @@ class Rotation:
         'inventory': "Nothing was changed.",
         'create': ("Nothing was distributed and no key was expired; the next successful "
                    "run expires any unused new keys."),
+        'keyfile': ("The Headscale key file is unchanged, nothing was distributed and no key "
+                    "was expired; the next successful run expires the unused new keys."),
         'expire': ("Students already have their new keys; old keys not yet expired still "
                    "work. Re-run --apply to finish."),
     }
@@ -381,10 +478,52 @@ class Rotation:
         proc = _ssh(self.env['PORTAL_HOST'], self.compose_exec('test', '-f', UPDATE_SCRIPT))
         return proc.returncode == 0
 
+    def sweep(self):
+        """Remove staging files an interrupted run left. Runs under both
+        locks, so no other rotation or changeover can still be using them."""
+        removed = 0
+        for path in self.local_csv.parent.glob('.students_merged-*.tmp'):
+            path.unlink()
+            removed += 1
+        staging = shlex.quote(self.portal_data + '/.changeover')
+        data = shlex.quote(self.portal_data)
+        for lock, host, command in (
+            (self.portal_lock, self.env['PORTAL_HOST'],
+             f"set -e\n"
+             f"a=$(find {staging} -maxdepth 1 -type f -name 'students_merged.*' -print -delete 2>/dev/null | wc -l)\n"
+             f"b=$(find {data} -maxdepth 1 -type f -name '.students_merged-rotation-*.tmp' -print -delete | wc -l)\n"
+             f"echo $((a + b))"),
+            (self.headscale_lock, self.env['HEADSCALE_HOST'],
+             f"set -e\ncd {self.q['HEADSCALE_DIR']}\n"
+             f"find . -maxdepth 1 -type f -name '.students_with_keys.*' -print -delete | wc -l"),
+        ):
+            proc = _ssh(host, self.fenced(lock, command))
+            if proc.returncode != 0:
+                _relay(proc.stderr)
+                raise Abort(f"could not remove stale staging files on {host}. Nothing was changed.")
+            removed += int(proc.stdout.strip() or 0)
+        if removed:
+            print(f"  removed {removed} staging file(s) an interrupted run left")
+
+    def update_key_file(self, rows, stamp):
+        """Step 2: the Headscale host's key file gets the new keys too."""
+        emails = {row['SIS Login ID'].strip().lower(): row['email'].strip() for row in rows}
+        result = self.headscale('keyfile', {
+            'rows': {login: [emails[login], key] for login, key in self.new_keys.items()},
+            'backup_dir': self.env['REMOTE_BACKUP_DIR'],
+            'stamp': stamp,
+        })
+        if result['backup']:
+            print(f"  Headscale key file backup: {self.env['HEADSCALE_HOST']}:{result['backup']}")
+            print(_retention(self.env))
+        print(f"  updated {result['updated']} and added {result['added']} row(s) in "
+              f"{self.env['HEADSCALE_HOST']}:{self.env['HEADSCALE_DIR'].rstrip('/')}/{KEY_FILE} "
+              "(mode 0600)")
+
     def deliver(self, data, digest, stamp):
         backup_dir = self.env['REMOTE_BACKUP_DIR']
         backup = f"{backup_dir.rstrip('/')}/students_merged-pre-rotation-{stamp}.csv"
-        remote_tmp = f"{self.env['PORTAL_DIR'].rstrip('/')}/data/.students_merged-rotation-{stamp}.tmp"
+        staging = shlex.quote(self.portal_data + '/.changeover')
         live, q_backup = shlex.quote(self.portal_csv), shlex.quote(backup)
         proc = _ssh(self.env['PORTAL_HOST'], self.fenced(self.portal_lock, f"""set -e
             umask 077
@@ -397,21 +536,34 @@ class Rotation:
             raise Abort("backing up the portal roster failed. Headscale has unused new keys; "
                         "nothing else changed and no key was expired.")
         print(f"  portal roster backup: {self.env['PORTAL_HOST']}:{backup}")
-        scp = subprocess.run(['scp', *SSH_OPTIONS, str(data), f"{self.env['PORTAL_HOST']}:{remote_tmp}"],
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True)
-        tmp = shlex.quote(remote_tmp)
-        # The same temp-then-mv as term_changeover.sh: the container never sees
-        # a half-written roster, and the hash proves the bytes arrived intact.
-        # chgrp needs the SSH account to own the file and belong to APP_GID
-        # (or be root); if it cannot, set -e stops before the live file changes.
+        print(_retention(self.env))
+        # The same staging as term_changeover.sh: a new mktemp file in the
+        # private data/.changeover, its hash checked before anything else,
+        # then its group and mode set and checked, and only then renamed
+        # over the live file. The container never sees a half-written roster,
+        # and a failure at any step removes the staged file. chgrp needs the
+        # SSH account to own the file and belong to the group (or be root).
+        gid = self.gid
         replace = f"""set -e
-            trap {shlex.quote('rm -f ' + tmp)} EXIT
-            chgrp {APP_GID} {tmp}
-            chmod 640 {tmp}
-            mv {tmp} {live}
-            test "$(sha256sum {live} | cut -d' ' -f1)" = {digest}"""
-        proc = scp if scp.returncode != 0 else _ssh(
-            self.env['PORTAL_HOST'], self.fenced(self.portal_lock, replace, cleanup=f"rm -f {tmp}"))
+            umask 077
+            test ! -L {staging}
+            mkdir -p {staging}
+            chmod 700 {staging}
+            staged=$(mktemp {staging}/students_merged.XXXXXXXXXX)
+            trap 'rm -f -- "$staged"' EXIT
+            cat > "$staged"
+            test "$(sha256sum "$staged" | cut -d' ' -f1)" = {digest}
+            chgrp {gid} "$staged"
+            chmod 640 "$staged"
+            got=$(stat -c '%u %g %a' "$staged")
+            if [ "$got" != "$(id -u) {gid} 640" ]; then
+                echo "the staged roster has owner, group and mode $got, not $(id -u) {gid} 640" >&2
+                exit 1
+            fi
+            mv -f -- "$staged" {live}
+            trap - EXIT"""
+        proc = _ssh_bytes(self.env['PORTAL_HOST'], self.fenced(self.portal_lock, replace),
+                          Path(data).read_bytes())
         if proc.returncode != 0:
             _relay(proc.stderr, self.new_keys.values())
             raise Abort("replacing the portal roster failed. The database still holds the old "
@@ -444,12 +596,17 @@ class Rotation:
             handle = tempfile.NamedTemporaryFile(
                 'w', dir=self.local_csv.parent, prefix='.students_merged-', suffix='.tmp',
                 delete=False, encoding='utf-8', newline='')
-            with handle:
-                writer = csv.DictWriter(handle, fieldnames=fields)
-                writer.writeheader()
-                writer.writerows(rows)
-            os.chmod(handle.name, 0o600)
-            os.replace(handle.name, self.local_csv)
+            try:
+                with handle:
+                    writer = csv.DictWriter(handle, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                os.chmod(handle.name, 0o600)
+                os.replace(handle.name, self.local_csv)
+            except BaseException:
+                # The staged copy holds every new key: never leave it behind.
+                Path(handle.name).unlink(missing_ok=True)
+                raise
         finally:
             os.umask(previous)
         return hashlib.sha256(self.local_csv.read_bytes()).hexdigest()
@@ -522,11 +679,12 @@ class Rotation:
             return
         if not yes:
             self.confirm(len(targets))
+        self.sweep()
 
         # pid + randomness: two runs in the same second never share a temp
         # file or overwrite each other's backup.
         stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}-{secrets.token_hex(4)}"
-        print("\n[1/5] Creating new keys on Headscale")
+        print("\n[1/6] Creating new keys on Headscale")
         created = self.headscale('create', {
             'users': {login: users[login]['id'] for login in targets},
             'expiration': self.env['KEY_DAYS'],
@@ -537,7 +695,10 @@ class Rotation:
                         "no key was expired; the next successful run expires the unused new keys.")
         print(f"  created {len(self.new_keys)} reusable keys")
 
-        print("[2/5] Writing the new roster locally")
+        print("[2/6] Replacing the Headscale key file")
+        self.update_key_file(rows, stamp)
+
+        print("[3/6] Writing the new roster locally")
         for row in rows:
             login = row['SIS Login ID'].strip().lower()
             if login in self.new_keys:
@@ -545,16 +706,16 @@ class Rotation:
         digest = self.write_local(fields, rows)
         print(f"  wrote {self.local_csv} (mode 0600)")
 
-        print("[3/5] Replacing the portal roster file")
+        print("[4/6] Replacing the portal roster file")
         self.deliver(self.local_csv, digest, stamp)
         print("  verified: the portal roster matches the local file")
 
-        print("[4/5] Updating the portal database")
+        print("[5/6] Updating the portal database")
         result = self.update_database(targets)
         print(f"  updated {len(result['updated'])}, already current {len(result['unchanged'])}, "
               f"not in the database {len(result['unknown'])}")
 
-        print("[5/5] Expiring the old keys")
+        print("[6/6] Expiring the old keys")
         stored = set(result['updated']) | set(result['unchanged'])
         expire = {login: {'id': users[login]['id'], 'key_ids': users[login]['active_key_ids']}
                   for login in targets if login in stored and users[login]['active_key_ids']}
@@ -579,7 +740,8 @@ class Rotation:
                     "this with --allow-partial")
         if outcome['failed']:
             failures.append(
-                "expiring old keys failed for: " + ', '.join(sorted(outcome['failed']))
+                "expiring old keys failed for: "
+                + ', '.join(f"{login} ({outcome['failed'][login]})" for login in sorted(outcome['failed']))
                 + ". Those students already have new keys; their old keys still work. "
                 "Re-run --apply --only <logins> to finish")
         if failures:
@@ -618,6 +780,9 @@ def main(argv):
     if missing:
         print(f"ERROR: required configuration variable {missing[0]} is unset; "
               "set it in the environment or scripts/site.env", file=sys.stderr)
+        return 1
+    if not (os.environ.get('PORTAL_ROSTER_GID') or DEFAULT_ROSTER_GID).isdigit():
+        print("ERROR: PORTAL_ROSTER_GID must be a numeric group ID", file=sys.stderr)
         return 1
     # Refuse before contacting any host: an unattended --apply must be explicit.
     if args.apply and not args.yes and not sys.stdin.isatty():
