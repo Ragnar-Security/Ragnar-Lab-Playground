@@ -12,6 +12,25 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Security
+
+- A student could deploy a lab the launch page hid from them by posting its
+  name to `/create`: a disabled lab (one not yet opened, for example), a lab
+  assigned to other students, a KOTH arena's boxes as a personal lab, or a
+  group lab while in no group. `/create` now applies the launch page's rule
+  and refuses every such lab with 403 "This lab is not available to you.",
+  the same answer a student gets for a name that does not exist, so guessing
+  a name no longer reveals that a hidden lab exists. Staff-only labs get the
+  same answer instead of "This lab is deployed by staff only.". Anonymous
+  visitors of `/templates` now see only the labs a student with no
+  assignments and no group sees. Admins keep their access unchanged.
+
+### Upgrade notes
+
+- No migration or configuration change. Scripts or clients that post a
+  hidden lab's name to `/create` for a student now get 403 instead of a
+  deployment or a "not found" error.
+
 ## [2.0.0] - 2026-12-12
 
 The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,

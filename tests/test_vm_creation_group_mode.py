@@ -83,9 +83,9 @@ class GroupModeCreationTestCase(unittest.TestCase):
         self._login('bob')
         with patch('app.routes.vm_creation.load_template_config', return_value=FAKE_CONFIG):
             r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
-        body = json.loads(r.data)
-        self.assertFalse(body.get('success'))
-        self.assertIn('group', body.get('error', '').lower())
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(json.loads(r.data), {
+            'success': False, 'error': 'This lab is not available to you.'})
 
     def test_group_slot_already_occupied(self):
         self._record_vm(owner_group_id=self.group.id, created_by_user_id=self.alice.id)
