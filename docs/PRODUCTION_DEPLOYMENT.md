@@ -61,16 +61,28 @@ cp .env.example .env
 nano .env
 ```
 
+Or run `./setup-production.sh`. It writes `.env` (mode 600) from `.env.example`
+with a generated `SECRET_KEY` and MySQL passwords, and asks for the Proxmox host
+and an API token, falling back to a password with a warning. It collects every
+answer before writing and replaces the file in one step, so an interrupted run
+changes nothing. On a host that already has `.env`, answering No to "overwrite"
+keeps every value in it: only a generated secret that is absent or empty is
+filled in, because the database volume and live sessions depend on the others.
+The connection test reads the values from the written file.
+
 **Critical settings to configure:**
 
 ```bash
 # Generate a strong secret key
 SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 
-# Set Proxmox connection details
+# Set Proxmox connection details. An API token is preferred; set
+# PROXMOX_PASSWORD only when no token is used.
 PROXMOX_HOST=<proxmox-host>
-PROXMOX_USER=root@pam
-PROXMOX_PASSWORD=<choose-a-password>
+PROXMOX_USER=<token-owner>@pve
+PROXMOX_TOKEN_ID=<token-name>
+PROXMOX_TOKEN_SECRET=<token-uuid>
+PROXMOX_PASSWORD=
 
 # Production refuses a missing or known-default admin password
 ADMIN_PASSWORD=<choose-a-password>
@@ -1160,17 +1172,11 @@ docker compose -f docker-compose.prod.yml restart vm-automation
 ### Proxmox Connection Issues
 
 ```bash
-# Test Proxmox API from container
+# Test Proxmox API from the container with the app's own client, which uses
+# the token when one is set and keeps credentials out of its error messages
 docker exec proxmox-vm-automation-prod python -c "
-from proxmoxer import ProxmoxAPI
-import os
-px = ProxmoxAPI(
-    os.getenv('PROXMOX_HOST'),
-    user=os.getenv('PROXMOX_USER'),
-    password=os.getenv('PROXMOX_PASSWORD'),
-    verify_ssl=(os.getenv('PROXMOX_CA_BUNDLE') or os.getenv('PROXMOX_VERIFY_SSL', 'true').lower() != 'false')
-)
-print('Proxmox version:', px.version.get())
+from app.proxmox_service import get_proxmox_connection
+print('Proxmox version:', get_proxmox_connection().version.get())
 "
 ```
 
