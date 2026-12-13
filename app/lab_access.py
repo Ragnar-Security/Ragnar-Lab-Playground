@@ -16,46 +16,53 @@ hold:
   arena's boxes must not run as anyone's personal lab.
 
 Admins may use every group. The listing still shows only enabled ones.
+
+Nobody may use a group whose display name another group repeats, ignoring
+case, until the catalog is fixed: a name must never pick one of two labs.
+
+Assignments restrict launching only. A lab already running stays with its
+owners when it is hidden later, so they can still extend and destroy it.
 """
 
-from functools import cached_property
-
 from .models import db, StudentGroupMember, StudentLabAssignment
-from .template_manager import get_group_mode, is_admin_only
+from .template_manager import (
+    ambiguous_display_names, get_group_mode, is_admin_only, is_ambiguous,
+)
 
 
 class LabAccess:
-    """One user's access to deployment groups.
+    """One user's access to the deployment groups of one catalog.
 
-    Database lookups run at most once each, and only when a group gets past
-    the catalog checks.
+    A non-admin's database lookups all run here, whatever is asked later, so
+    a refusal does the same database work for a hidden lab as for a name
+    that does not exist. Assignment names are compared in Python, exactly:
+    MySQL's collations would match names that differ only in case.
     """
 
-    def __init__(self, user):
+    def __init__(self, user, config):
         self.user = user
         self.is_admin = bool(user is not None and user.is_admin)
-
-    @cached_property
-    def _restricted_names(self):
-        rows = db.session.query(StudentLabAssignment.deployment_group_name).distinct()
-        return {name for (name,) in rows}
-
-    @cached_property
-    def _assigned_names(self):
-        if self.user is None:
-            return set()
-        rows = StudentLabAssignment.query.filter_by(user_id=self.user.id)
-        return {row.deployment_group_name for row in rows}
-
-    @cached_property
-    def _in_a_group(self):
-        if self.user is None:
-            return False
-        return StudentGroupMember.query.filter_by(user_id=self.user.id).first() is not None
+        self._catalog = config.get('deployment_groups', []) or []
+        self._ambiguous = ambiguous_display_names(config)
+        self._restricted_names = set()
+        self._assigned_names = set()
+        self._in_a_group = False
+        if self.is_admin:
+            return
+        user_id = user.id if user is not None else None
+        rows = db.session.query(StudentLabAssignment.user_id,
+                                StudentLabAssignment.deployment_group_name)
+        for owner_id, name in rows:
+            self._restricted_names.add(name)
+            if owner_id == user_id:
+                self._assigned_names.add(name)
+        if user_id is not None:
+            self._in_a_group = StudentGroupMember.query.filter_by(
+                user_id=user_id).first() is not None
 
     def allows(self, group) -> bool:
         """True when this user may see and deploy `group`; None is never allowed."""
-        if group is None:
+        if group is None or is_ambiguous(group, self._ambiguous):
             return False
         if self.is_admin:
             return True
@@ -69,3 +76,15 @@ class LabAccess:
         if get_group_mode(group) and not self._in_a_group:
             return False
         return True
+
+    def groups(self):
+        """The catalog's groups this user may use, in catalog order."""
+        return [group for group in self._catalog if self.allows(group)]
+
+    def resolve(self, display_name):
+        """The group this user may use whose display name is exactly
+        `display_name`, or None."""
+        for group in self.groups():
+            if group.get('display_name') == display_name:
+                return group
+        return None

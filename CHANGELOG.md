@@ -20,16 +20,37 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   group lab while in no group. `/create` now applies the launch page's rule
   and refuses every such lab with 403 "This lab is not available to you.",
   the same answer a student gets for a name that does not exist, so guessing
-  a name no longer reveals that a hidden lab exists. Staff-only labs get the
-  same answer instead of "This lab is deployed by staff only.". Anonymous
-  visitors of `/templates` now see only the labs a student with no
-  assignments and no group sees. Admins keep their access unchanged.
+  a name no longer reveals that a hidden lab exists; the refusal also does
+  the same database work either way. Staff-only labs get the same answer
+  instead of "This lab is deployed by staff only.". Access is decided again
+  after the deploy lock, so a lab assigned to others or disabled while the
+  request waited is refused. Anonymous visitors of `/templates` now see only
+  the labs a student with no assignments and no group sees. Admins keep
+  their access unchanged.
+- On MySQL, an assignment row whose name differed from a lab's only in case
+  could make that restricted lab look unrestricted to every student.
+  Assignment names are now compared exactly.
+- `templates.yaml` display names must be unique, ignoring case. A repeated
+  name is reported in the admin template listing, and neither group is
+  listed or deployed until it is fixed.
+- Extend and Destroy matched the submitted lab name as a pattern, so `_` or
+  `%` in it, or a different case, could select another lab of the student's.
+  They now act only on the deployment whose name matches exactly, take the
+  extension length from that deployment's own lab, and never act on a KoTH
+  machine for a student.
+- The KoTH player page no longer receives the arena's deployment group name.
 
 ### Upgrade notes
 
 - No migration or configuration change. Scripts or clients that post a
   hidden lab's name to `/create` for a student now get 403 instead of a
   deployment or a "not found" error.
+- Check the admin template listing for display names that differ only in
+  case; rename one of each pair, moving its assignments first, or neither
+  can be deployed.
+- Renaming a lab in `templates.yaml` leaves its assignments on the old name
+  and the renamed lab unrestricted: assign the students to the new name
+  before renaming, then clear the old one.
 
 ## [2.0.0] - 2026-12-12
 

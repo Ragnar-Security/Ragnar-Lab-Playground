@@ -196,6 +196,57 @@ def admin_only_group_names(config) -> FrozenSet[str]:
         if is_admin_only(group))
 
 
+def _display_name_key(group):
+    """The name lab assignments match, or None for a group without one.
+
+    MySQL compares assignment names ignoring case, and its unique key on
+    (user, name) cannot hold two names that differ only in case.
+    """
+    name = group.get('display_name')
+    return name.casefold() if isinstance(name, str) else None
+
+
+def display_name_errors(config) -> List[str]:
+    """One error for each group whose display name repeats an earlier one,
+    ignoring case."""
+    errors = []
+    first = {}
+    for group in config.get('deployment_groups', []) or []:
+        key = _display_name_key(group)
+        if key is None:
+            continue
+        if key in first:
+            errors.append(
+                f"deployment_group {group['display_name']!r}: display name "
+                f"collides with {first[key]!r} (display names must be unique, "
+                "ignoring case)")
+        else:
+            first[key] = group['display_name']
+    return errors
+
+
+def ambiguous_display_names(config) -> FrozenSet[str]:
+    """Casefolded display names that more than one group uses.
+
+    Until the catalog is fixed, no request acts on any of these groups, so a
+    name never picks one of two labs it could mean.
+    """
+    seen = set()
+    repeated = set()
+    for group in config.get('deployment_groups', []) or []:
+        key = _display_name_key(group)
+        if key in seen:
+            repeated.add(key)
+        seen.add(key)
+    repeated.discard(None)
+    return frozenset(repeated)
+
+
+def is_ambiguous(group, ambiguous) -> bool:
+    """True when `group`'s display name is in `ambiguous_display_names()`."""
+    return _display_name_key(group) in ambiguous
+
+
 def _machine_names(group):
     """The sanitized machine names a group-mode deploy of `group` creates."""
     return {sanitize_name(str(template.get('name', 'vm')))
@@ -258,6 +309,7 @@ def validate_template_config(config):
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - Proxmox node names that are reserved cloud backend names
         - admin_only rules (admin_only_errors)
+        - display names that repeat, ignoring case (display_name_errors)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
@@ -285,6 +337,7 @@ def validate_template_config(config):
         errors.extend(validate_group_backends(group, enabled))
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
+    errors.extend(display_name_errors(config))
     return errors, warnings
 
 

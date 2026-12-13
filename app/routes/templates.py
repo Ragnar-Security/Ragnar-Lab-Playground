@@ -12,8 +12,7 @@ from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
 from ..lab_access import LabAccess
 from ..template_manager import (
-    load_template_config, get_enabled_deployment_groups, get_group_mode,
-    validate_template_config,
+    load_template_config, get_group_mode, validate_template_config,
 )
 
 # Create templates blueprint
@@ -42,9 +41,8 @@ def get_templates_list():
     try:
         config = load_template_config()
         user = get_authenticated_user()
-        access = LabAccess(user)
-        enabled_groups = [g for g in get_enabled_deployment_groups(config)
-                          if access.allows(g)]
+        enabled_groups = [g for g in LabAccess(user, config).groups()
+                          if g.get('enabled', False)]
 
         response = {
             'success': True,

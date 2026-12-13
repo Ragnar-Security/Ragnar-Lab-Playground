@@ -39,7 +39,7 @@ from ..backends.template_spec import (
 from ..utils import sanitize_name
 from ..lab_access import LabAccess
 from ..template_manager import (
-    admin_only_errors, get_deployment_group_by_name, get_group_mode,
+    admin_only_errors, ambiguous_display_names, get_group_mode,
     load_template_config,
 )
 from ..models import StudentGroup, StudentGroupMember, User
@@ -1534,17 +1534,20 @@ def create_vm():
     try:
         # Load deployment group configuration
         config = load_template_config()
-        deployment_group = get_deployment_group_by_name(config, deployment_group_name)
 
-        if deployment_group is None and user.is_admin:
+        # The name is looked up only among the labs this user may use, before
+        # anything else about it is decided or touched. A student gets the
+        # same answer, after the same database work, for a hidden lab as for
+        # a missing one, so a guessed name does not reveal that it exists.
+        deployment_group = LabAccess(user, config).resolve(deployment_group_name)
+        if deployment_group is None:
+            if not user.is_admin:
+                return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
+            if deployment_group_name.casefold() in ambiguous_display_names(config):
+                return jsonify({'success': False, 'error': (
+                    f'Deployment group {deployment_group_name} cannot be deployed: '
+                    'display names must be unique, ignoring case')})
             return jsonify({'success': False, 'error': f'Deployment group {deployment_group_name} not found'})
-
-        # A lab the launch page hides from this user is refused straight
-        # after the lookup, before anything else about it is decided or
-        # touched. A student gets the same answer for a hidden lab as for a
-        # missing one, so a guessed name does not reveal that it exists.
-        if not LabAccess(user).allows(deployment_group):
-            return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
         catalog_errors = admin_only_errors(config, deployment_group)
         if catalog_errors:
             return jsonify({'success': False, 'error': '; '.join(catalog_errors)})
@@ -1828,6 +1831,11 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         # The role decided whose group (the member's or the named one) this
         # deploy targets.
         return jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409
+    # Access is decided again on the assignments and the catalog as they are
+    # now: the lab may have been assigned to others, disabled or removed
+    # while the request waited.
+    if LabAccess(user, load_template_config()).resolve(deployment_group_name) is None:
+        return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
 
     if not group_mode:
         if not user.is_admin:
