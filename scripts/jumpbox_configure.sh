@@ -169,21 +169,44 @@ fi
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "${TMP_BASE%/}/jumpbox.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+# KEYFILE is the auth key's file while it exists: an interrupted or failed
+# `tailscale up` must not leave a live pre-auth key on disk.
+KEYFILE=""
+cleanup() {
+    if [ -n "$KEYFILE" ]; then
+        rm -f -- "$KEYFILE"
+    fi
+    rm -rf -- "$TMP"
+}
+trap cleanup EXIT
+# A dropped SSH session (HUP), Ctrl-C or a kill exits through cleanup too.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- staging ------------------------------------------------------------------
 
 CHANGED=""   # space-separated targets whose content or mode differs
 # stage <target> <mode> <staged-file>: diff against the live file and record a change.
+# A file that is not world-readable, by its target mode or as it is now, may
+# hold secrets (a netplan file can carry Wi-Fi passwords): its change is shown
+# as SHA-256 digests, never as content, so a dry run's log holds no secret.
 stage() {
-    local target="$1" mode="$2" staged="$3" live="$R$1"
+    local target="$1" mode="$2" staged="$3" live="$R$1" show=()
     if [ -f "$live" ] && cmp -s "$live" "$staged" && [ -n "$(find "$live" -prune -perm "$mode")" ]; then
         say "unchanged: $target"
         return 0
     fi
     CHANGED="$CHANGED $target"
     say "changes:   $target (mode $mode)"
-    python3 "$NETGEN" diff --label "$target" "$live" "$staged"
+    case "$mode" in
+        *[4567]) ;;
+        *) show=(--hash-only) ;;
+    esac
+    if [ -e "$live" ] && [ -z "$(find "$live" -prune -perm -o=r)" ]; then
+        show=(--hash-only)
+    fi
+    python3 "$NETGEN" diff "${show[@]}" --label "$target" "$live" "$staged"
 }
 changed() { case " $CHANGED " in *" $1 "*) return 0 ;; esac; return 1; }
 # install_file <target> <mode> <staged-file>: atomic replace.
@@ -295,9 +318,9 @@ except ValueError:
     say "tailscale: state ${TS_STATE:-not installed}"
     if [ "$TS_STATE" != "Running" ] && [ -z "$TS_KEY" ]; then
         if [ "$APPLY" -eq 1 ]; then
-            block "joining Headscale needs a pre-auth key: export JUMPBOX_TS_AUTHKEY or pass --authkey-stdin"
+            block "joining Headscale needs a pre-auth key: pipe it to --authkey-stdin (docs/JUMPBOX.md, section 3)"
         else
-            say "tailscale: --apply will need a pre-auth key (JUMPBOX_TS_AUTHKEY or --authkey-stdin)"
+            say "tailscale: --apply will need a pre-auth key on stdin (--authkey-stdin)"
         fi
     fi
 }
@@ -319,12 +342,44 @@ ts_approve_hint() {
     printf 'Approve the routes in Headscale unless autoApprovers covers %s with 10.0.0.0/8 or the bands (docs/JUMPBOX.md, step 3).' "$TS_TAG"
 }
 
+# The directory for the auth key's file: a root-only subdirectory of
+# JUMPBOX_TS_KEY_DIR, else of the snap's common directory (the snap's CLI
+# cannot read the host /tmp), else of this run's private temporary
+# directory. Refuses a parent or key directory that another user could
+# write, swap or read. With --apply, removes key files an interrupted earlier
+# run left behind. Prints the directory, and nothing else on stdout.
+ts_key_dir() {
+    local base dir stale
+    base="${JUMPBOX_TS_KEY_DIR:-}"
+    if [ -z "$base" ]; then
+        case "$(command -v tailscale || true)" in
+            /snap/*) base=/var/snap/tailscale/common ;;
+            *) base="$TMP" ;;
+        esac
+    fi
+    dir="${base%/}/jumpbox-ts-authkey"
+    [ "$APPLY" -eq 1 ] || { printf '%s\n' "$dir"; return 0; }
+    [ -d "$base" ] && [ ! -L "$base" ] || die "auth key directory $base is not a directory"
+    [ "$(stat -c %u "$base")" = "$EUID" ] && [ -z "$(find "$base" -prune -perm /022)" ] \
+        || die "auth key directory $base must be owned by root and writable by no one else"
+    if [ ! -e "$dir" ]; then
+        mkdir -m 700 "$dir"
+    fi
+    [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %u "$dir")" = "$EUID" ] \
+        && [ -z "$(find "$dir" -prune -perm /077)" ] \
+        || die "auth key directory $dir must be a directory owned by root with mode 0700"
+    stale="$(find "$dir" -mindepth 1 -maxdepth 1 -name 'ts-authkey.*' -print -delete | wc -l)"
+    [ "$stale" -eq 0 ] || say "tailscale: removed $stale auth key file(s) an interrupted run left in $dir" >&2
+    printf '%s\n' "$dir"
+}
+
 apply_tailscale() {
-    local keydir keyfile cmd
+    local keydir cmd
     if ! command -v tailscale >/dev/null; then
         run snap install tailscale
         hash -r
     fi
+    keydir="$(ts_key_dir)" || exit 1
     if [ "$TS_STATE" = "Running" ]; then
         if tailscale_prefs_match; then
             say "unchanged: tailscale advertises the $(ts_route_count) lab VLAN routes without SNAT"
@@ -335,14 +390,6 @@ apply_tailscale() {
         fi
         return 0
     fi
-    # The snap's CLI cannot read the host /tmp; its common directory it can.
-    keydir="${JUMPBOX_TS_KEY_DIR:-}"
-    if [ -z "$keydir" ]; then
-        case "$(command -v tailscale || true)" in
-            /snap/*) keydir=/var/snap/tailscale/common ;;
-            *) keydir="$TMP" ;;
-        esac
-    fi
     cmd=(tailscale up --login-server="$HEADSCALE_URL" --advertise-routes="$TS_ROUTES"
          --advertise-tags="$TS_TAG" --snat-subnet-routes=false --stateful-filtering=false)
     [ -n "${JUMPBOX_TS_HOSTNAME:-}" ] && cmd+=(--hostname="$JUMPBOX_TS_HOSTNAME")
@@ -350,15 +397,15 @@ apply_tailscale() {
         run "${cmd[@]}" --auth-key=file:"$keydir/<auth-key-file>"
         return 0
     fi
-    keyfile="$(umask 077; mktemp "$keydir/ts-authkey.XXXXXX")"
+    KEYFILE="$(umask 077; mktemp "$keydir/ts-authkey.XXXXXX")"
     # printf is a builtin: the key is in no process's argv.
-    printf '%s' "$TS_KEY" > "$keyfile"
+    printf '%s' "$TS_KEY" > "$KEYFILE"
     TS_KEY=""
-    if ! run "${cmd[@]}" --auth-key=file:"$keyfile"; then
-        rm -f "$keyfile"
+    if ! run "${cmd[@]}" --auth-key=file:"$KEYFILE"; then
         die "tailscale up failed"
     fi
-    rm -f "$keyfile"
+    rm -f -- "$KEYFILE"
+    KEYFILE=""
     say "tailscale: joined, advertising $(ts_route_count) lab VLAN routes. $(ts_approve_hint)"
 }
 

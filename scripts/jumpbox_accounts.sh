@@ -8,10 +8,15 @@
 #
 # Usage:
 #   jumpbox_accounts.sh create <students.csv>
-#       One account per "SIS Login ID" in a Canvas export, each with its own
-#       random password that must be changed at first login. Passwords go to
-#       JUMPBOX_CREDENTIALS_FILE (mode 0600, default ./jumpbox-credentials.csv)
-#       and are never printed or passed on a command line.
+#       One account per "SIS Login ID" column value in a CSV with a header row
+#       (a Canvas export), each with its own random password that must be
+#       changed at first login. Every login must match
+#       ^[a-z_][a-z0-9_-]{0,31}$ or nothing is created. Passwords go to a new
+#       file (mode 0600) in JUMPBOX_CREDENTIALS_DIR (root-owned, mode 0700,
+#       default /root/jumpbox-credentials), or to JUMPBOX_CREDENTIALS_FILE,
+#       which must not exist yet. They are never printed or passed on a
+#       command line. An account whose password could not be set is locked;
+#       run create again to give it one.
 #   jumpbox_accounts.sh lock-stale [--apply] [--keep user,user]
 #       Lock (passwd -l) and expire (chage -E 0) every login account that has
 #       never logged in. Expiry also blocks SSH key logins. Accounts that are
@@ -27,7 +32,7 @@ set -euo pipefail
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '3,25p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,30p' "$0" | sed 's/^# \{0,1\}//'; }
 
 [ $# -ge 1 ] || { usage >&2; exit 2; }
 MODE="$1"
@@ -52,37 +57,125 @@ run() {
     if [ "$APPLY" -eq 1 ]; then "$@"; else say "would run: $*"; fi
 }
 
-create_accounts() {
-    local csv="$1" creds="${JUMPBOX_CREDENTIALS_FILE:-./jumpbox-credentials.csv}"
-    local created=0 skipped=0 login_id password
-    [ -f "$csv" ] || die "file not found: $csv"
-    # Owner-only: this file holds the one-time initial passwords.
-    (umask 077; touch "$creds")
-    chmod 600 "$creds"
-    say "Creating accounts from $csv (password change forced at first login)"
-    while IFS=, read -r _ login_id || [ -n "$login_id" ]; do
-        login_id="$(printf '%s' "$login_id" | tr -d '\r' | xargs)"
-        [ -n "$login_id" ] && [ "$login_id" != "SIS Login ID" ] || continue
-        if id "$login_id" >/dev/null 2>&1; then
-            say "SKIP: $login_id already exists"
-            skipped=$((skipped + 1))
-            continue
-        fi
-        if ! useradd -m -s /bin/bash "$login_id"; then
-            say "ERROR: could not create $login_id"
-            continue
-        fi
-        password="$(openssl rand -base64 12)"
-        # printf is a builtin, so the password is in no process listing.
-        printf '%s:%s\n' "$login_id" "$password" | chpasswd
-        chage -d 0 "$login_id"
-        printf '%s,%s\n' "$login_id" "$password" >> "$creds"
+# The GECOS comment an account carries from its creation until its password
+# is recorded and set. A later create run gives such an account a password
+# instead of skipping it as already existing.
+PENDING_COMMENT="jumpbox-accounts password pending"
+
+# Prints "<line>\t<login>" for each row of the CSV, by its "SIS Login ID"
+# column. A row whose login is not a valid account name is reported by line
+# number only (the row may hold a key, a name or an ID) and fails the parse,
+# so a bad file creates no account at all.
+PARSE_LOGINS_PY='import csv, re, sys
+valid = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+try:
+    with open(sys.argv[1], encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        if "SIS Login ID" not in (reader.fieldnames or []):
+            sys.exit("the CSV has no \"SIS Login ID\" column in its header row")
+        seen, rows, bad = set(), [], []
+        for row in reader:
+            login = (row.get("SIS Login ID") or "").strip().lower()
+            if not login:
+                continue
+            if not valid.fullmatch(login):
+                bad.append(reader.line_num)
+            elif login not in seen:
+                seen.add(login)
+                rows.append(f"{reader.line_num}\t{login}")
+except (OSError, UnicodeDecodeError, csv.Error) as exc:
+    sys.exit(f"cannot read the CSV: {type(exc).__name__}")
+if bad:
+    sys.exit("not a valid login name (^[a-z_][a-z0-9_-]{0,31}$) on line(s) "
+             + ", ".join(map(str, bad)) + "; nothing was created")
+print("\n".join(rows))'
+
+# private_dir <dir>: creates <dir> with mode 0700 if absent, then refuses it
+# unless it is a real directory owned by this (root) user that no one else
+# can enter, so no other account can read, replace or pre-create the
+# credentials file.
+private_dir() {
+    local dir="$1"
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+        mkdir -m 700 -- "$dir"
+    fi
+    [ -d "$dir" ] && [ ! -L "$dir" ] || die "$dir is not a directory"
+    [ "$(stat -c %u -- "$dir")" = "$EUID" ] || die "$dir is not owned by root"
+    [ -z "$(find "$dir" -prune -perm /077)" ] || die "$dir must have mode 0700"
+}
+
+# set_password <login> <creds>: records a new random password in the open
+# credentials file (fd 3) and flushes it to disk before setting it, so no
+# account ever has a password that was not recorded.
+set_password() {
+    local login="$1" creds="$2" password
+    password="$(openssl rand -base64 12)" || return 1
+    [ -n "$password" ] || return 1
+    # printf is a builtin, so the password is in no process listing.
+    if ! printf '%s,%s\n' "$login" "$password" >&3 || ! sync -- "$creds"; then
         password=""
-        say "CREATED: $login_id"
-        created=$((created + 1))
-    done < "$csv"
-    say "Created: $created  Skipped: $skipped"
+        return 1
+    fi
+    if ! printf '%s:%s\n' "$login" "$password" | chpasswd; then
+        password=""
+        return 1
+    fi
+    password=""
+    chage -d 0 "$login" || return 1
+    usermod -c "" "$login" || return 1
+}
+
+create_accounts() {
+    local csv="$1" dir creds logins line login entry
+    local created=0 skipped=0 failed=0
+    [ -f "$csv" ] || die "file not found: $csv"
+    command -v python3 >/dev/null || die "python3 is required to read the CSV"
+    logins="$(python3 -c "$PARSE_LOGINS_PY" "$csv")" || die "$csv was not used"
+    if [ -n "${JUMPBOX_CREDENTIALS_FILE:-}" ]; then
+        creds="$JUMPBOX_CREDENTIALS_FILE"
+        dir="$(dirname -- "$creds")"
+        private_dir "$dir"
+        # Created exclusively: an existing file or symlink at that path is refused.
+        (set -o noclobber; umask 077; : > "$creds") 2>/dev/null \
+            || die "$creds already exists; choose a new file (each run writes its own)"
+    else
+        dir="${JUMPBOX_CREDENTIALS_DIR:-/root/jumpbox-credentials}"
+        private_dir "$dir"
+        # mktemp creates a new file, mode 0600, under a name no one can predict.
+        creds="$(mktemp --suffix=.csv "$dir/jumpbox-credentials-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
+    fi
+    exec 3>> "$creds"
+    sync -- "$dir"
+    say "Creating accounts from $csv (password change forced at first login)"
+    while IFS=$'\t' read -r line login; do
+        [ -n "$login" ] || continue
+        entry="$(getent passwd "$login" || true)"
+        if [ -n "$entry" ]; then
+            if [ "$(printf '%s\n' "$entry" | cut -d: -f5)" != "$PENDING_COMMENT" ]; then
+                say "SKIP: $login already exists"
+                skipped=$((skipped + 1))
+                continue
+            fi
+            say "RESUME: $login has no recorded password yet"
+        elif ! useradd -m -s /bin/bash -c "$PENDING_COMMENT" "$login"; then
+            say "ERROR: could not create the account on line $line"
+            failed=$((failed + 1))
+            continue
+        fi
+        if set_password "$login" "$creds"; then
+            say "CREATED: $login"
+            created=$((created + 1))
+        else
+            # Locked until a later create run records and sets a password.
+            passwd -l "$login" >/dev/null 2>&1 || true
+            say "ERROR: $login is locked: its password was not set; any row for it in $creds is not valid. Run create again."
+            failed=$((failed + 1))
+        fi
+    done <<< "$logins"
+    exec 3>&-
+    say "Created: $created  Skipped: $skipped  Failed: $failed"
     say "Initial passwords: $creds (mode 0600). Deliver each one privately."
+    [ "$failed" -eq 0 ] || exit 1
 }
 
 # Login accounts (UID 1000-59999 with a real shell) that never logged in and

@@ -298,7 +298,8 @@ def test_configure_dry_run_shows_the_change_and_writes_nothing(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert _tree(sysroot) == before
     assert _mutations(_calls(tmp_path)) == []
-    assert "+    vlan100:" in result.stdout
+    assert f"/{NETPLAN}: content not shown (the file may hold secrets)" in result.stdout
+    assert "vlan100:" not in result.stdout
     assert "+dhcp-range=10.199.4.50,10.199.4.254,255.255.255.0,12h" in result.stdout
     assert "+net.ipv4.conf.all.rp_filter = 2" in result.stdout
     assert "--apply" in result.stdout
@@ -1565,6 +1566,7 @@ def test_create_accounts_uses_unique_random_passwords_via_stdin(tmp_path):
     _tool(bin_dir, "useradd", LOG_CALL)
     _tool(bin_dir, "chage", LOG_CALL)
     _tool(bin_dir, "chpasswd", LOG_CALL + 'cat >> "$STDIN_LOG"\n')
+    _tool(bin_dir, "usermod", LOG_CALL)
     env.update(STDIN_LOG=str(stdin_log), JUMPBOX_CREDENTIALS_FILE=str(creds))
 
     result = _run(ACCOUNTS, ["create", str(csv)], env)

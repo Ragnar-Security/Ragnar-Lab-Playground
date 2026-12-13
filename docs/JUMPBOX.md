@@ -166,7 +166,11 @@ touches an existing VMID.
 ## 2. Configure routing and DHCP
 
 Copy the scripts to the VM and run a dry run. It prints a diff of every file
-it would write and every command it would run:
+it would write and every command it would run. A file that is not
+world-readable, by its target mode or as it is now (the netplan file, mode
+0600), may hold secrets such as Wi-Fi passwords: for it the dry run prints
+only the SHA-256 digests of the current and the generated file, never their
+content:
 
 ```bash
 scp scripts/site_env.sh scripts/site.env scripts/jumpbox_configure.sh scripts/jumpbox_netgen.py \
@@ -335,21 +339,40 @@ the management NIC, the generated file defines it too. Leases survive the
 dnsmasq restart because they are kept in `/var/lib/misc/dnsmasq.leases`. If a
 hand-built config differs from the plan above, for example a pool ending at
 `.255` or ranges for VLANs that have no interface, the dry-run diff shows the
-difference.
+difference for the dnsmasq file. For the netplan file it shows only digests;
+compare the content yourself with
+`sudo diff /root/jumpbox-before/netplan/<file>.yaml <(python3 jumpbox/jumpbox_netgen.py netplan --bands "$VLAN_BANDS" --mgmt-if <mgmt> --trunk-if <trunk>)`.
 
 ## 3. Join Headscale as the subnet router
 
+Run the network part (`--apply` without `--tailscale`) first, from an
+interactive session, so that `netplan try` can be confirmed. Then pipe a
+tagged pre-auth key straight from Headscale into the script's stdin, from the
+operator workstation, so that the key is never printed to a terminal, kept
+in shell history, or put on a command line:
+
 ```bash
-# On the Headscale host: a tagged pre-auth key for a user that tagOwners lets own tag:jumpbox
-headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox
-# On the jumpbox: the key is read from stdin and never appears in argv
-sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin
+# The user must be one that tagOwners lets own tag:jumpbox. sudo -n: the
+# jumpbox account needs passwordless sudo, because stdin carries the key.
+ssh <headscale-host> "cd <headscale-dir> && docker compose exec -T headscale \
+    headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox" \
+  | ssh ubuntu@<jumpbox-mgmt-address> sudo -n jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin
 ```
 
-Alternatively, export `JUMPBOX_TS_AUTHKEY` for that one command. Never put
-the key in `site.env`. The script installs Tailscale (snap), writes the key to
-a mode-0600 file that `tailscale up --auth-key=file:<path>` reads, and deletes
-the file afterwards. It joins with:
+Without passwordless sudo, create the key on the Headscale host and paste it
+at the hidden prompt of
+`sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`, run
+from an interactive session on the jumpbox. That prints the key on the
+Headscale host's terminal, so do not record that session. Never put the key
+on a command line, such as `sudo JUMPBOX_TS_AUTHKEY=<key> jumpbox/...`: that
+puts it in sudo's argv, sudo's log and the shell history. Never put the key in
+`site.env`.
+The script installs Tailscale (snap) and writes the key to a mode-0600 file in
+a root-only directory (`jumpbox-ts-authkey/` under `JUMPBOX_TS_KEY_DIR`, else
+under the snap's common directory). `tailscale up --auth-key=file:<path>` reads
+the file, and the script deletes it when it exits, even after a failure, an
+interrupt or a dropped session. A key file an earlier run left behind is
+removed at the next `--apply --tailscale`. It joins with:
 
 ```
 --login-server=$HEADSCALE_URL --advertise-routes=<one /24 per VLAN in VLAN_BANDS> --advertise-tags=tag:jumpbox
@@ -466,14 +489,15 @@ management address, not over the tailnet.
    9 step 4, that is `10.0.0.0/8`: it must be advertised and approved again
    after the rejoin (step 5 below), because the script's own join advertises
    only the per-VLAN list.
-2. On the Headscale host, create a tagged pre-auth key, as in section 3 above:
-   `headscale preauthkeys create --user <infrastructure-user-id> --expiration
-   1h --tags tag:jumpbox`.
+2. Have a tagged pre-auth key ready to create as in section 3 above
+   (`headscale preauthkeys create --user <infrastructure-user-id> --expiration
+   1h --tags tag:jumpbox`), piped into step 4 so that it is never printed.
 3. On the jumpbox, log out: `sudo tailscale logout`. `sudo tailscale status
    --json` must then report a `BackendState` other than `Running` (for
    example `NeedsLogin`), which is what makes the script run `tailscale up`.
-4. Join again with the tagged key, which the script reads from stdin:
-   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`.
+4. Join again with the tagged key, which the script reads from stdin, as in
+   section 3 above (piped from Headscale, or pasted at the hidden prompt of
+   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`).
 5. Restore the route transition to where it was. If step 1 recorded the
    aggregate, advertise it beside the per-VLAN list, as the section 9 step 4
    staging does: `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3
@@ -784,13 +808,23 @@ SSH filter above, which keeps student accounts from logging in at all. For
 other courses:
 
 ```bash
-sudo JUMPBOX_CREDENTIALS_FILE=/root/jumpbox-credentials.csv \
-    jumpbox/jumpbox_accounts.sh create students.csv
+sudo jumpbox/jumpbox_accounts.sh create students.csv
 ```
 
-Each account gets its own random password, which must be changed at first
-login. The passwords are written only to the credentials file (mode 0600),
-never to the terminal or a command line. Deliver each one privately.
+The CSV needs a header row with a `SIS Login ID` column, as a Canvas export
+has; other columns are ignored. Every login must be a valid account name
+(`^[a-z_][a-z0-9_-]{0,31}$`). If any is not, the script names the line numbers
+and creates nothing. Each account gets its own random password, which must be
+changed at first login. The passwords are written only to a new credentials
+file, never to the terminal or a command line:
+`/root/jumpbox-credentials/jumpbox-credentials-<timestamp>-<random>.csv`, mode 0600, in
+a directory that must be owned by root with mode 0700 (the script creates
+it; `JUMPBOX_CREDENTIALS_DIR` picks another). `JUMPBOX_CREDENTIALS_FILE` names
+the file instead; it must not exist yet, and its directory must meet the same
+rule. Each password is flushed to that file before it is set, so no account
+gets a password the file does not hold. An account whose password could not be
+set is locked and reported, and running `create` again gives it a new one.
+Deliver each password privately.
 
 When the course ends, lock the accounts that were never used:
 
