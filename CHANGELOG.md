@@ -17,21 +17,32 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - `scripts/term_changeover.sh` ran whatever `headscale_term_changeover.sh`
   an operator had installed in `HEADSCALE_DIR` on the Headscale host, so a
   site that upgraded kept running the old helper and none of its fixes.
-  Each run now copies the checkout's own helper into a new `0700` temporary
-  directory on the Headscale host, checks its SHA-256 there before stage 1
-  changes anything, prints the hash it ran, and removes the copy when it
-  exits.
+  Each call now sends the checkout's own helper and the roster over one SSH
+  connection; the Headscale host checks the helper's SHA-256 in memory,
+  refuses before anything changes when it differs, and runs it from a
+  sealed memory file. No copy of the helper or the roster is ever written
+  to the Headscale host's disk, so a hard kill leaves nothing there. Stage
+  1 prints the hash it verified.
 - The changeover's dry run of a changed roster stopped at stage 2 with "The
   Headscale key file cannot build a complete portal roster", because stage
-  1 issues the new keys only under `--apply`. Stages 2-4 now report that
-  they wait for stage 1's new keys and what they will do, and the dry run
-  exits 0 with `Changes pending; run --apply.` A dry run with nothing to do
-  still ends with `Changeover complete. Every stage has nothing to do.`
+  1 issues the new keys only under `--apply`. Whenever stage 1 changes
+  Headscale (including a term where users only depart), stages 2-4 now
+  report that they wait for stage 1's new keys and what they will do, and
+  the dry run exits 0 with `Changes pending; run --apply.` A dry run with
+  nothing to do still ends with `Changeover complete. Every stage has
+  nothing to do.`
+- The dry run read a directory, symbolic link or unreadable file at
+  `students_with_keys.csv` as a missing key file. It now refuses them, as
+  `--apply`'s preflight does.
 
 ### Upgrade notes
 
-- The copy of `headscale_term_changeover.sh` in `HEADSCALE_DIR` on the
-  Headscale host is no longer used; you can delete it.
+- The Headscale host needs Linux and Python 3.8 or later with
+  `os.memfd_create`; without it the changeover refuses before stage 1.
+- 2.0.0 no longer uses the copy of `headscale_term_changeover.sh` in
+  `HEADSCALE_DIR` on the Headscale host. A 1.1.0 or release-candidate
+  checkout still runs it, so keep it until you no longer need to roll back,
+  then delete it.
 - The `HEADSCALE_SCRIPT` setting is removed. A value left in
   `scripts/site.env` has no effect.
 
