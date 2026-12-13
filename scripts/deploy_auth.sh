@@ -4,6 +4,9 @@
 # Run this script to apply all authentication changes
 
 set -e
+# .env holds SECRET_KEY and the database and admin passwords: anything this
+# script creates is owner-only.
+umask 077
 
 echo "========================================="
 echo "User Authentication System Deployment"
@@ -18,6 +21,10 @@ NC='\033[0m' # No Color
 
 # Check if .env has required variables
 echo "1. Checking environment configuration..."
+# An existing .env may have been created world-readable; narrow it before a
+# secret is added to it.
+touch .env
+chmod 600 .env
 if ! grep -q "SECRET_KEY=" .env; then
     echo -e "${YELLOW}⚠️  SECRET_KEY not found in .env${NC}"
     echo "Generating SECRET_KEY..."
@@ -96,17 +103,17 @@ echo ""
 
 # Check if students.csv exists
 echo "7. Checking for student whitelist..."
+# The roster goes in on stdin, so no copy of it is left in the container's
+# filesystem.
 if [ -f "students.csv" ]; then
     echo "Found students.csv, importing..."
-    docker cp students.csv proxmox-vm-automation:/app/
-    docker exec proxmox-vm-automation python scripts/import_students.py students.csv
+    docker exec -i proxmox-vm-automation python scripts/import_students.py - < students.csv
     echo -e "${GREEN}✓ Student whitelist imported${NC}"
 else
     echo -e "${YELLOW}⚠️  students.csv not found. You'll need to import students manually:${NC}"
     echo "   1. Export Canvas roster as CSV"
     echo "   2. Copy to project directory"
-    echo "   3. Run: docker cp students.csv proxmox-vm-automation:/app/"
-    echo "   4. Run: docker exec proxmox-vm-automation python scripts/import_students.py students.csv"
+    echo "   3. Run: docker exec -i proxmox-vm-automation python scripts/import_students.py - < students.csv"
 fi
 
 echo ""
