@@ -12,6 +12,29 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/term_changeover.sh` ran whatever `headscale_term_changeover.sh`
+  an operator had installed in `HEADSCALE_DIR` on the Headscale host, so a
+  site that upgraded kept running the old helper and none of its fixes.
+  Each run now copies the checkout's own helper into a new `0700` temporary
+  directory on the Headscale host, checks its SHA-256 there before stage 1
+  changes anything, prints the hash it ran, and removes the copy when it
+  exits.
+- The changeover's dry run of a changed roster stopped at stage 2 with "The
+  Headscale key file cannot build a complete portal roster", because stage
+  1 issues the new keys only under `--apply`. Stages 2-4 now report that
+  they wait for stage 1's new keys and what they will do, and the dry run
+  exits 0 with `Changes pending; run --apply.` A dry run with nothing to do
+  still ends with `Changeover complete. Every stage has nothing to do.`
+
+### Upgrade notes
+
+- The copy of `headscale_term_changeover.sh` in `HEADSCALE_DIR` on the
+  Headscale host is no longer used; you can delete it.
+- The `HEADSCALE_SCRIPT` setting is removed. A value left in
+  `scripts/site.env` has no effect.
+
 ## [2.0.0-rc.3] - 2026-12-12
 
 ### Changed

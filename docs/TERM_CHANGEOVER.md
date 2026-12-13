@@ -100,9 +100,9 @@ scripts/term_changeover.sh <canvas-export>.csv
 
 The dry run is the default.
 
-It reads Headscale and the production portal.
-
-It does not create temporary remote files.
+It reads Headscale and the production portal. The only file it writes is the
+temporary copy of this checkout's Headscale helper (stage 1 below), which it
+removes when it exits.
 
 It reports these counts:
 
@@ -111,6 +111,16 @@ It reports these counts:
 - Local and production roster files to replace.
 - Whitelist rows to delete.
 - Whitelist rows to seed.
+
+A real term change needs new keys, and stage 1 issues them only under
+`--apply`, so a dry run cannot build the new portal roster yet. Stage 1 then
+reports its plan (`would replace keys for all <N> roster users.`), and stages
+2-4 report `waits for stage 1's new keys` with what they will do: stage 2
+builds the `<N>`-row roster and replaces both files, stage 3 backs up,
+purges, seeds and restarts the portal, and stage 4 previews the policy from
+the roster the portal holds now. The run exits 0 and ends with `Changes
+pending; run --apply.`, never with `complete`. A dry run that finds an error
+(an unreadable key file, a failing policy stage) still exits non-zero.
 
 Review every count before applying the change.
 
@@ -150,7 +160,15 @@ The script reads the current Headscale users and protected key file.
 It preserves the infrastructure user from `HEADSCALE_KEEP_USER` and every
 comma-separated staff user in `HEADSCALE_STAFF`.
 
-It runs `headscale_term_changeover.sh` from `HEADSCALE_DIR` for changes.
+It runs this checkout's `scripts/headscale_term_changeover.sh` for changes,
+never a copy installed on the Headscale host: before stage 1 it copies the
+file into a new `0700` directory `mktemp -d` makes in the host's temp
+directory (the file is `0700` before any content is written), checks that
+the copy's SHA-256 on the host is the local file's, and refuses, with
+`nothing was changed`, when it is not. Stage 1 prints the hash it ran
+(`helper: ... sha256 <hash>`), and the directory is removed when the run
+ends, whether it succeeded or failed. The helper runs in `HEADSCALE_DIR`, where
+it writes `students_with_keys.csv`.
 
 The orchestrator skips that apply call when Headscale already matches.
 

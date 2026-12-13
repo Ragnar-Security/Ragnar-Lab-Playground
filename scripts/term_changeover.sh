@@ -15,7 +15,7 @@ SITE_ENV_FILE="${SITE_ENV_FILE:-$SCRIPT_DIR/site.env}"
 load_site_env "$SITE_ENV_FILE" \
     PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER \
     HEADSCALE_HOST HEADSCALE_DIR HEADSCALE_KEEP_USER HEADSCALE_STAFF \
-    EMAIL_DOMAIN REMOTE_BACKUP_DIR KEY_DAYS HEADSCALE_SCRIPT HEADSCALE_DB \
+    EMAIL_DOMAIN REMOTE_BACKUP_DIR KEY_DAYS HEADSCALE_DB \
     HEADSCALE_BASE_POLICY HEADSCALE_POLICY_FILE VLAN_BANDS
 for name in PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER \
     HEADSCALE_HOST HEADSCALE_DIR HEADSCALE_KEEP_USER HEADSCALE_STAFF \
@@ -23,14 +23,13 @@ for name in PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER \
     require_site_var "$name"
 done
 
-HEADSCALE_SCRIPT="${HEADSCALE_SCRIPT:-./headscale_term_changeover.sh}"
 HEADSCALE_DB="${HEADSCALE_DB:-headscale/data/db.sqlite}"
 for name in PORTAL_DIR HEADSCALE_DIR REMOTE_BACKUP_DIR; do
     [[ "${!name}" == /* ]] \
         || { printf 'ERROR: %s must be an absolute path\n' "$name" >&2; exit 1; }
 done
 for name in PORTAL_DIR PORTAL_COMPOSE PORTAL_APP_CONTAINER HEADSCALE_DIR \
-    HEADSCALE_SCRIPT HEADSCALE_DB REMOTE_BACKUP_DIR; do
+    HEADSCALE_DB REMOTE_BACKUP_DIR; do
     [[ "${!name}" != *"'"* ]] \
         || { printf "ERROR: %s must not contain an apostrophe\n" "$name" >&2; exit 1; }
 done
@@ -44,6 +43,12 @@ PYTHON="$(command -v python3 || true)"
 BUILD_MERGED="$SCRIPT_DIR/build_students_merged.py"
 PURGE_SQL="$SCRIPT_DIR/purge_roster.sql"
 APPLY_POLICY="$SCRIPT_DIR/apply_headscale_policy.sh"
+# Stage 1's helper is this checkout's own, copied to the Headscale host for
+# each run (install_headscale_helper), never a copy installed there earlier.
+HEADSCALE_HELPER="$SCRIPT_DIR/headscale_term_changeover.sh"
+REMOTE_HELPER_DIR=""
+REMOTE_HELPER=""
+HELPER_HASH=""
 LOCAL_MERGED="$REPO_ROOT/data/students_merged.csv"
 # Private (0700) staging for files on their way to a live path, next to it
 # so the final rename is atomic; .gitignore excludes it.
@@ -60,11 +65,14 @@ Usage: scripts/term_changeover.sh [--apply] CANVAS_EXPORT.csv
 
 Change the Headscale and portal rosters for a new semester.
 
-The default dry run reads both real hosts and writes nothing. It reports:
+The default dry run reads both real hosts and writes nothing but a temporary
+copy of the Headscale helper, removed on exit. It reports:
   - Headscale users to remove and create.
   - Roster files to replace.
   - Whitelist rows to delete and seed.
   - The Headscale policy change for the roster the portal holds now.
+When stage 1 has keys to issue, stages 2-4 wait for them; the dry run then
+ends with "Changes pending; run --apply."
 
 Use --apply to create backups and perform the changeover. It first runs the
 policy stage's preflight (apply_headscale_policy.sh --preflight) and refuses
@@ -111,6 +119,11 @@ refuse_windows_filesystems() {
 }
 
 cleanup() {
+    if [[ -n "$REMOTE_HELPER_DIR" ]]; then
+        ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "rm -rf -- '$REMOTE_HELPER_DIR'" </dev/null \
+            || printf 'WARNING: could not remove %s:%s; delete it by hand.\n' \
+                "$HEADSCALE_HOST" "$REMOTE_HELPER_DIR" >&2
+    fi
     if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
         rm -rf -- "$TMP_DIR"
     fi
@@ -163,6 +176,7 @@ fi
 [[ -f "$BUILD_MERGED" ]] || die "Merge tool not found: $BUILD_MERGED"
 [[ -f "$PURGE_SQL" ]] || die "Purge SQL not found: $PURGE_SQL"
 [[ -f "$APPLY_POLICY" ]] || die "Policy stage not found: $APPLY_POLICY"
+[[ -f "$HEADSCALE_HELPER" ]] || die "Headscale helper not found: $HEADSCALE_HELPER"
 
 # The helper needs a regular roster file. A Linux memory file keeps dry runs write-free.
 HEADSCALE_MEMFD_RUNNER='import os,sys; fd=os.memfd_create("incoming-roster.csv"); os.write(fd,sys.stdin.buffer.read()); os.lseek(fd,0,0); os.set_inheritable(fd,True); os.execv("/bin/bash",["bash",sys.argv[1],f"/proc/self/fd/{fd}",*sys.argv[2:]])'
@@ -332,7 +346,7 @@ prepare_apply_paths() {
 
 require_remote_access() {
     check_host "$HEADSCALE_HOST" "Headscale" \
-        "cd '$HEADSCALE_DIR' && test -x '$HEADSCALE_SCRIPT' && docker compose exec -T headscale headscale users list -o json"
+        "cd '$HEADSCALE_DIR' && docker compose exec -T headscale headscale users list -o json"
     check_host "$PORTAL_HOST" "the production portal" \
         "cd '$PORTAL_DIR' && test -f '$PORTAL_COMPOSE' &&
         docker compose -f '$PORTAL_COMPOSE' exec -T db sh -c \
@@ -362,6 +376,41 @@ read_headscale_summary() {
     IFS=$'\t' read -r ROSTER_COUNT USERS_REMOVE USERS_CREATE KEYS_MISSING KEYS_EXTRA DESIRED_HASH <<< "$summary"
 }
 
+# Copy this checkout's helper to the Headscale host, so the host runs the
+# helper of the same release as this script and never one an operator
+# installed there earlier. The copy goes into a new directory mktemp -d makes
+# in the host's temp directory: that exists in a dry run too (--apply alone
+# creates REMOTE_BACKUP_DIR), keeps an executable out of the backups, and is
+# cleared by the host if a dropped connection keeps cleanup() from removing
+# it. The directory is 0700 and the file is 0700 before any content is
+# written; the copy runs only when its SHA-256 on the host is this file's.
+install_headscale_helper() {
+    local reply remote_hash
+    HELPER_HASH="$(file_hash_local "$HEADSCALE_HELPER")" \
+        || die "Could not hash $HEADSCALE_HELPER; nothing was changed."
+    reply="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
+        umask 077
+        d=\$(mktemp -d \"\${TMPDIR:-/tmp}/term-changeover-helper.XXXXXXXXXX\")
+        trap 'rm -rf -- \"\$d\"' EXIT
+        chmod 700 \"\$d\"
+        f=\"\$d/headscale_term_changeover.sh\"
+        : > \"\$f\"
+        chmod 700 \"\$f\"
+        cat > \"\$f\"
+        h=\$(sha256sum \"\$f\")
+        trap - EXIT
+        printf '%s %s\n' \"\$d\" \"\${h%% *}\"" < "$HEADSCALE_HELPER")" \
+        || die "Could not copy the Headscale helper to $HEADSCALE_HOST; nothing was changed."
+    read -r REMOTE_HELPER_DIR remote_hash <<< "$reply"
+    if [[ ! "$REMOTE_HELPER_DIR" =~ ^/[A-Za-z0-9/._-]*/term-changeover-helper\.[A-Za-z0-9]{10}$ ]]; then
+        REMOTE_HELPER_DIR=""
+        die "Copying the Headscale helper to $HEADSCALE_HOST did not report its directory; nothing was changed."
+    fi
+    REMOTE_HELPER="$REMOTE_HELPER_DIR/headscale_term_changeover.sh"
+    [[ "$remote_hash" == "$HELPER_HASH" ]] \
+        || die "The Headscale helper copied to $HEADSCALE_HOST has SHA-256 ${remote_hash:-none}, not this checkout's $HELPER_HASH; nothing was changed."
+}
+
 run_headscale_helper() {
     local mode=""
     local runner_q keep_user_q staff_q domain_q key_days_q
@@ -375,7 +424,7 @@ run_headscale_helper() {
         "cd '$HEADSCALE_DIR' &&
         HEADSCALE_KEEP_USER=$keep_user_q HEADSCALE_STAFF=$staff_q \
         EMAIL_DOMAIN=$domain_q KEY_DAYS=$key_days_q \
-        python3 -c $runner_q '$HEADSCALE_SCRIPT' $mode" < "$CANVAS"
+        python3 -c $runner_q '$REMOTE_HELPER' $mode" < "$CANVAS"
 }
 
 verify_helper_count() {
@@ -665,11 +714,13 @@ if ((APPLY == 1)); then
     printf '  ready: data/ and the backup directories exist and are writable.\n\n'
 fi
 
+install_headscale_helper
 read_headscale_summary
 helper_output="$(run_headscale_helper)" || die "The Headscale helper dry run failed."
 verify_helper_count "$helper_output"
 
 printf '[1/4] Headscale roster\n'
+printf "  helper: this checkout's scripts/headscale_term_changeover.sh, sha256 %s\n" "$HELPER_HASH"
 printf '  users to remove: %s\n' "$USERS_REMOVE"
 printf '  users to create: %s\n' "$USERS_CREATE"
 printf '  roster rows: %s\n' "$ROSTER_COUNT"
@@ -687,13 +738,26 @@ else
     printf '  verified: users and keys match the %s-row roster.\n' "$ROSTER_COUNT"
 fi
 
-[[ "$DESIRED_HASH" != "unavailable" ]] \
-    || { printf '\n'; die "The Headscale key file cannot build a complete portal roster."; }
+# A dry run of a changed roster reaches here before stage 1 has issued the
+# new keys, so the portal roster cannot be built yet: stages 2-4 then report
+# what they will do once the keys exist. After --apply's stage 1, or with no
+# Headscale change pending, a missing key is an error.
+PENDING_KEYS=0
+if [[ "$DESIRED_HASH" == "unavailable" ]]; then
+    ((APPLY == 0 && USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA > 0)) \
+        || { printf '\n'; die "The Headscale key file cannot build a complete portal roster."; }
+    PENDING_KEYS=1
+fi
+WAITS="waits for stage 1's new keys"
 
-local_hash="$(local_roster_state)"
-remote_hash="$(file_hash_portal)"
+local_hash=""
+remote_hash=""
 printf '\n[2/4] Mounted roster file\n'
-if [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" ]]; then
+if ((PENDING_KEYS == 1)); then
+    printf '  %s: --apply builds the %s-row roster from them and replaces the local and production files (modes 600 and 640).\n' \
+        "$WAITS" "$ROSTER_COUNT"
+elif local_hash="$(local_roster_state)" && remote_hash="$(file_hash_portal)" \
+     && [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" ]]; then
     printf '  nothing to do: local and production files match %s rows, modes 600 and 640.\n' "$ROSTER_COUNT"
 else
     [[ "$local_hash" == "$DESIRED_HASH" ]] \
@@ -716,7 +780,10 @@ read_db_summary
 printf '\n[3/4] Production database\n'
 printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"
 printf '  whitelist rows to seed: %s\n' "$WHITELIST_SEED"
-if [[ "$WHITELIST_EXACT" == 1 ]]; then
+if ((PENDING_KEYS == 1)); then
+    printf '  %s: --apply backs up, purges, seeds the %s-row roster, restarts and verifies the portal after stage 2.\n' \
+        "$WAITS" "$ROSTER_COUNT"
+elif [[ "$WHITELIST_EXACT" == 1 ]]; then
     printf '  nothing to do: the whitelist has the exact %s rows.\n' "$ROSTER_COUNT"
 elif ((APPLY == 0)); then
     printf '  would back up, purge, restart, and verify the portal.\n'
@@ -731,8 +798,11 @@ fi
 # Last: the policy is rendered from the portal's roster, which --apply has
 # just purged and reseeded above.
 printf '\n[4/4] Headscale policy\n'
-((WHITELIST_EXACT == 1 || APPLY == 1)) \
-    || printf '  rendered from the roster the portal holds now; --apply renders it again after the reseed.\n'
+if ((PENDING_KEYS == 1)); then
+    printf '  %s: the preview below is rendered from the roster the portal holds now; --apply renders it again after the reseed.\n' "$WAITS"
+elif ((WHITELIST_EXACT != 1 && APPLY == 0)); then
+    printf '  rendered from the roster the portal holds now; --apply renders it again after the reseed.\n'
+fi
 policy_mode=""
 ((APPLY == 0)) || policy_mode="--apply"
 policy_output="$(SITE_ENV_FILE="$SITE_ENV_FILE" bash "$APPLY_POLICY" $policy_mode)" \
@@ -751,7 +821,9 @@ if [[ "$policy_output" == *$'\n  jumpbox protection: '* ]] \
 fi
 
 printf '\n'
-if ((APPLY == 0)); then
+if ((APPLY == 0 && PENDING_KEYS == 1)); then
+    printf "Changes pending; run --apply. No changes were made; stages 2-4 wait for stage 1's new keys.\n"
+elif ((APPLY == 0)); then
     if ((USERS_REMOVE == 0 && USERS_CREATE == 0 && KEYS_MISSING == 0 && KEYS_EXTRA == 0 && POLICY_CURRENT == 1)) \
        && [[ "$local_hash" == "$DESIRED_HASH" && "$remote_hash" == "$DESIRED_HASH" && "$WHITELIST_EXACT" == 1 ]]; then
         printf 'Changeover complete. Every stage has nothing to do.\n'
