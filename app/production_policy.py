@@ -104,6 +104,47 @@ def admin_password_problem(value):
     return None
 
 
+# proxmoxer sends a token as `Authorization: PVEAPIToken=<user>!<name>=<secret>`.
+# A space, newline or control character in any part makes that header invalid,
+# and the HTTP stack's error message then repeats the whole header, secret
+# included. Token names follow Proxmox's own rule; secrets are the UUIDs
+# Proxmox generates.
+_PROXMOX_TOKEN_NAME = re.compile(r'[A-Za-z][A-Za-z0-9._-]*')
+_PROXMOX_TOKEN_USER = re.compile(r'[!-~]+@[A-Za-z][A-Za-z0-9._-]*')
+_HEADER_SAFE = re.compile(r'[!-~]+')
+_UUID = re.compile(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}')
+
+
+def proxmox_token_problems(user, token_id, token_secret, production):
+    """(key, problem) pairs for the Proxmox API token settings, never echoing
+    a value. A token is optional, but its ID and secret come together."""
+    token_id = token_id or ''
+    token_secret = token_secret or ''
+    if not token_id and not token_secret:
+        return []
+    if not token_secret:
+        return [('PROXMOX_TOKEN_SECRET', 'is empty while PROXMOX_TOKEN_ID is set; '
+                 'set both or neither')]
+    if not token_id:
+        return [('PROXMOX_TOKEN_ID', 'is empty while PROXMOX_TOKEN_SECRET is set; '
+                 'set both or neither')]
+    problems = []
+    if not _PROXMOX_TOKEN_NAME.fullmatch(token_id):
+        problems.append(('PROXMOX_TOKEN_ID', "must be the token name only: a letter, then "
+                         "letters, digits, '.', '-' or '_' (the user goes in PROXMOX_USER)"))
+    if not _HEADER_SAFE.fullmatch(token_secret):
+        problems.append(('PROXMOX_TOKEN_SECRET', 'contains whitespace, control or non-ASCII '
+                         'characters; check for a copied space or line break'))
+    elif production and not _UUID.fullmatch(token_secret):
+        problems.append(('PROXMOX_TOKEN_SECRET', 'is not a Proxmox token secret, which is '
+                         'a UUID such as 01234567-89ab-cdef-0123-456789abcdef'))
+    user = user or ''
+    if '!' in user or not _PROXMOX_TOKEN_USER.fullmatch(user):
+        problems.append(('PROXMOX_USER', 'must be user@realm, without whitespace, control '
+                         "characters or '!', when an API token is set"))
+    return problems
+
+
 def seed_admin_account(raw):
     """Whether init_db seeds the generic admin account: True when unset or
     empty (the historical behavior), False/True when recognised, None for an

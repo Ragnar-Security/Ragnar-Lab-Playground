@@ -40,6 +40,8 @@ from .proxmox_service import (
     inspect_vm_guest,
     is_proxmox_not_found,
     is_vmid_reserved,
+    redact_credentials,
+    redacted_traceback,
     reset_cluster_vm_index,
     vm_lifecycle_lock,
     wait_for_proxmox_task,
@@ -81,15 +83,17 @@ def maybe_reap_orphaned_vms(proxmox=None, *, monotonic_now=None):
 
     try:
         return reap_orphaned_vms(proxmox)
-    except Exception:
+    except Exception as error:
         # A failed SQL statement leaves this scoped session unusable until it
         # is rolled back; without this, the normal expiry pass in the same
         # loop iteration would fail too.
         db.session.rollback()
         # An inventory or database outage is an unknown state, never evidence
         # that a guest is orphaned. Leave every VM alone and let the next
-        # scheduled sweep retry.
-        logger.exception("Orphan reaper sweep failed; no further guests considered")
+        # scheduled sweep retry. The traceback is redacted because a Proxmox
+        # client error can quote the request's Authorization header.
+        logger.error("Orphan reaper sweep failed; no further guests considered\n%s",
+                     redacted_traceback(error))
         return []
 
 
@@ -124,13 +128,13 @@ def reap_orphaned_vms(proxmox=None, *, now=None, grace_minutes=None, dry_run=Non
             _reap_proxmox_orphans(proxmox, reports, current_time, grace,
                                   is_dry_run, budget_seconds, budget_guests,
                                   monotonic, started)
-        except Exception:
+        except Exception as error:
             # Same rule as maybe_reap_orphaned_vms: an unknown state is never
             # evidence of an orphan. It ends the Proxmox pass only; the
             # clouds are other providers with their own inventories.
             db.session.rollback()
-            logger.exception("Orphan reaper Proxmox pass failed; no further "
-                             "guests considered")
+            logger.error("Orphan reaper Proxmox pass failed; no further "
+                         "guests considered\n%s", redacted_traceback(error))
 
     reports.extend(reap_orphaned_cloud_resources(
         now_epoch=current_time.timestamp(), grace_minutes=grace,
@@ -217,7 +221,7 @@ def _reap_proxmox_orphans(proxmox, reports, current_time, grace, is_dry_run,
                             vmid, name)
             else:
                 logger.error("Orphan reaper kept VM %s (%s): config read failed: %s",
-                             vmid, name, exc)
+                             vmid, name, redact_credentials(str(exc)))
             continue
 
         expires_at = _parse_expiration((vm_config or {}).get('description'))
@@ -293,9 +297,10 @@ def _recheck_and_reap(proxmox, guest, resource, vmid, node, name, vm_type,
             if confirm_proxmox_absence(proxmox, vmid, exc):
                 logger.info("Orphan reaper VM %s (%s) vanished before stop", vmid, name)
                 return {**report, 'status': 'not_found'}
+            message = redact_credentials(str(exc))
             logger.error("Orphan reaper failed to stop VM %s (%s): %s",
-                         vmid, name, exc)
-            return {**report, 'status': 'stop_failed', 'error': str(exc)}
+                         vmid, name, message)
+            return {**report, 'status': 'stop_failed', 'error': message}
         if not stop_result.get('success'):
             error = stop_result.get('error', stop_result.get('status', 'unknown'))
             logger.error("Orphan reaper stop task failed for VM %s (%s): %s",
@@ -313,9 +318,10 @@ def _recheck_and_reap(proxmox, guest, resource, vmid, node, name, vm_type,
         if confirm_proxmox_absence(proxmox, vmid, exc):
             logger.info("Orphan reaper VM %s (%s) was already deleted", vmid, name)
             return {**report, 'status': 'not_found'}
+        message = redact_credentials(str(exc))
         logger.error("Orphan reaper failed to request delete for VM %s (%s): %s",
-                     vmid, name, exc)
-        return {**report, 'status': 'delete_failed', 'error': str(exc)}
+                     vmid, name, message)
+        return {**report, 'status': 'delete_failed', 'error': message}
     if not delete_result.get('success'):
         error = delete_result.get('error', delete_result.get('status', 'unknown'))
         logger.error("Orphan reaper delete task failed for VM %s (%s): %s",
