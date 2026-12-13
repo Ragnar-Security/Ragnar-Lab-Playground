@@ -22,29 +22,36 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - `setup-production.sh` regenerated `SECRET_KEY` and both MySQL passwords
   even when the operator chose to keep an existing `.env`, locking the app
   out of an initialized database and ending every session. Keeping `.env`
-  now changes none of its values. Every answer is collected before the file
-  is written, in one atomic step, with values quoted so Compose reads them
-  literally. The script asks for a Proxmox API token first and accepts a
-  password only as a fallback, with a warning.
+  now changes none of its values. The script reads `.env` as Compose does,
+  so a line inside a multi-line quoted value is never taken for a setting,
+  and it rewrites only the assignments it changes. Every answer is collected
+  before the file is written, in one atomic step, with values quoted so
+  Compose reads them literally. The script asks for a Proxmox API token
+  first and accepts a password only as a fallback, with a warning.
 - A Proxmox token copied with a trailing line break or space could put the
   token secret into logged error messages and tracebacks. Startup now
-  refuses a malformed `PROXMOX_TOKEN_ID`, `PROXMOX_TOKEN_SECRET` or token
-  `PROXMOX_USER`, and a token ID without its secret or the reverse, naming
-  the setting but never its value. The Proxmox service and the orphan reaper
-  redact credentials from every error they log.
+  refuses a `PROXMOX_TOKEN_ID` or token `PROXMOX_USER` that Proxmox itself
+  would not accept or that holds whitespace or control characters, a
+  malformed `PROXMOX_TOKEN_SECRET`, and a token ID without its secret or the
+  reverse, naming the setting but never its value. The Proxmox service, the
+  orphan reaper and the callers of the cluster inventory redact credentials
+  from every error they log, and a failed connection or inventory read
+  raises an error that carries no credential and chains no other.
 - `scripts/init_db.py` refuses `SEED_TEST_STUDENT=1` in production, before
   it touches the database: that account has a published password.
 - `scripts/import_students.py`, `scripts/init_db.py` and
   `scripts/convert_canvas_roster.py` print counts instead of student logins
   and SIS user IDs. The first and last list them with `--verbose`;
   `init_db.py`, which runs at every container start, never does. A database
-  error during `import_students.py` is reported by class only, without
-  parameters that can hold pre-auth keys.
+  error during either import, and a failed rollback after it, is reported
+  by class only, without parameters that can hold pre-auth keys.
 - `scripts/deploy_auth.sh` makes `.env` owner-only before adding a secret
   to it, and passes the roster to the import on standard input instead of
   leaving a copy in the container.
-- `scripts/preflight_env.py` checks the Proxmox token settings and warns
-  when `.env` is readable or writable by other users.
+- `scripts/preflight_env.py` checks the Proxmox token settings, warns when
+  `.env` is readable or writable by other users, and reads `.env` as Compose
+  does: multi-line quoted values, escapes in double quotes, and `${NAME}`
+  references in unquoted and double-quoted values.
 
 ### Upgrade notes
 
@@ -53,7 +60,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   host connects to `127.0.0.1:3306`, consider removing that publish
   (`docs/PRODUCTION_DEPLOYMENT.md`, "Database port").
 - With a Proxmox API token, `PROXMOX_TOKEN_ID` must hold the token name only
-  (the part after `!`), `PROXMOX_USER` the token's owner, and
+  (the part after the last `!`), `PROXMOX_USER` the token's owner (any user ID
+  Proxmox accepts, `!` included), and
   `PROXMOX_TOKEN_SECRET` the UUID Proxmox generated. Run
   `python3 scripts/preflight_env.py .env` before upgrading; the app refuses
   to start on any problem it reports.
