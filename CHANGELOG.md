@@ -101,9 +101,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 #### Jumpbox and Headscale policy
 
 - The portal refuses Proxmox group and KoTH deploys when the jumpbox
-  protection file or loaded firewall no longer matches the last apply. It
-  also refuses them when it cannot verify the protection or the last check
-  is seven minutes old.
+  protection file or either firewall table no longer matches the last
+  apply. It also refuses them if the SSH filter or listening sockets are
+  unsafe, or if it has no successful check in the last eleven minutes.
 
 - `jumpbox_accounts.sh create` reads only the `SIS Login ID` column. Before,
   a roster with more columns put whole rows, pre-auth keys included, on
@@ -171,9 +171,11 @@ Do these steps when you upgrade from 2.0.0.
 4. Delete backups older than `KEY_DAYS` in `REMOTE_BACKUP_DIR` and
    `.git/term-changeover-backups/`.
 5. For Proxmox group or KoTH labs, update the operator checkout and run
-   `scripts/apply_headscale_policy.sh --apply`. Enable the five-minute
-   Headscale watchdog timer (`docs/JUMPBOX.md`, "Headscale peer watchdog").
-   New deployments of these labs stay closed without current verification.
+   `scripts/apply_headscale_policy.sh --apply`. This installs the read-only
+   protection reader on the jumpbox. Grant the watchdog account sudo for
+   that command only, then enable or update the five-minute timer. See
+   `docs/JUMPBOX.md`, "Headscale peer watchdog". New deployments of these
+   labs stay closed without current verification.
 
 #### Changed behavior
 

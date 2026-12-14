@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app import create_app
+from app import create_app, network_protection
 from app.backends import register_backend_factory
 from app.backends.proxmox import ProxmoxBackend
 from app.models import (
@@ -137,6 +137,25 @@ class GroupModeCreationTestCase(unittest.TestCase):
                       return_value=('already_deployed', [])):
             r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
         self.assertTrue(r.json['already_deployed'])
+
+
+    def test_group_protection_expiring_at_lock_acquisition_refuses_deploy(self):
+        from app.routes import vm_creation
+
+        self._login('alice')
+        acquire = vm_creation._acquire_deploy_lock
+
+        def acquire_after_expiry(prefix):
+            clock.return_value = 1660
+            return acquire(prefix)
+
+        with patch.object(network_protection, 'lease_clock', return_value=1000) as clock, \
+                patch.object(vm_creation, '_acquire_deploy_lock', side_effect=acquire_after_expiry), \
+                patch.object(vm_creation, 'load_template_config', return_value=FAKE_CONFIG):
+            record_verified_protection([400, 401])
+            r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('jumpbox protection check is too old', r.json['error'])
 
 
 # --- group-mode cloud deploys: the group's tags are the network slots -------

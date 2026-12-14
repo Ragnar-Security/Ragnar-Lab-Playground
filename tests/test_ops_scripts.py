@@ -353,7 +353,7 @@ view = os.environ.get("POLICY_VIEW", "live")
 record = os.environ["RECORD_FILE"]
 state = record + ".state"
 def protection_status():
-    return open(state).read() if os.path.exists(state) else "unverified"
+    return open(state).read() if os.path.exists(state) else "verified"
 def event(text):
     with open(os.environ["DOCKER_LOG"], "a") as log:
         log.write(text + "\\n")
@@ -381,7 +381,10 @@ elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
         open(state, "w").write("applying")
         print(json.dumps({"revision": "a" * 32}))
     elif command == "--snapshot":
-        print(json.dumps({"revision": "a" * 32, "status": protection_status(), "observed_at": 100}))
+        print(json.dumps({"revision": "a" * 32, "status": protection_status(), "observed_at": 100,
+                          "vlans": [], "problem": "the portal has no verified jumpbox protection"}))
+    elif command == "--refresh":
+        json.load(sys.stdin)
     elif command in {"--invalidate", "--cancel-apply"}:
         open(state, "w").write("unverified")
     else:
@@ -458,6 +461,10 @@ print(json.dumps({"BackendState": os.environ.get("TS_BACKEND", "Running"),
 # the listeners in SS_OUT.
 SUDO_STUB = """#!/bin/bash
 [ "$1" = -n ] && shift
+if [ "$1" = /usr/libexec/jumpbox-protection-state ]; then
+    [ "$#" = 1 ] && [ -x "$JUMPBOX_SYSROOT$1" ] || exit 1
+    exec python3 - < "$JUMPBOX_SYSROOT$1"
+fi
 exec "$@"
 """
 # `unshare --net`: the dry run loads the rendered table into a scratch network
@@ -550,9 +557,13 @@ udp UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:* users:((\\"systemd-resolve\\",pid=3,fd
 tcp LISTEN 0 4096 100.64.0.3:41641 0.0.0.0:* users:((\\"tailscaled\\",pid=4,fd=6))}"
 """
 JUMPBOX_SYSTEMCTL_STUB = """#!/bin/bash
+if [ "$*" = "is-active --quiet jumpbox-ssh-filter.service" ]; then
+    [ -z "${NO_SSH_FILTER:-}${SSH_FILTER_INACTIVE:-}" ] || exit 3
+    exit 0
+fi
 printf 'jumpbox systemctl %s\\n' "$*" >> "$DOCKER_LOG"
 case "$1" in
-    is-active) [ -f "$JUMPBOX_SYSROOT/egress-active" ] ;;
+    is-active) [ -f "$JUMPBOX_SYSROOT/egress-active" ] || exit 3 ;;
     enable) touch "$JUMPBOX_SYSROOT/egress-active" ;;
 esac
 """
@@ -1224,9 +1235,7 @@ def _restarts(env):
     return _log(env, "DOCKER_LOG").splitlines().count("restart headscale")
 
 
-def test_watchdog_closes_portal_admission_after_jumpbox_rollback(app, tmp_path):
-    from app import network_protection
-
+def _real_protection_portal(app, tmp_path):
     env, _, _ = _watchdog_rig(tmp_path)
     adapter = tmp_path / "portal.py"
     adapter.write_text(f'''import sys
@@ -1239,20 +1248,89 @@ record_protected_vlans.create_app = lambda **_: create_app(testing=True, test_co
 sys.exit(record_protected_vlans.main(sys.argv[1:]))
 ''')
     env["PROTECTION_PORTAL_ADAPTER"] = str(adapter)
+    return env
+
+
+@pytest.mark.parametrize("drift, refusal", [
+    ("rollback", "tailnet_internal"), ("ssh-inactive", "staff-only SSH filter"),
+    ("listener", "listening sockets"), ("reader-missing", "could not read"),
+])
+def test_watchdog_renews_then_rejects_jumpbox_drift(app, tmp_path, drift, refusal):
+    from app import network_protection
+
+    env = _real_protection_portal(app, tmp_path)
     result = _apply_policy(env, "--apply")
     assert result.returncode == 0, result.stderr
     with app.app_context():
         assert network_protection.deployment_refusal(300, 400) is None
 
-    protection = Path(env["JUMPBOX_SYSROOT"]) / "etc/jumpbox/tailnet-protection.json"
-    protection.write_text('{"staff_ips": [], "vlans": []}\n')
-    env["EGRESS_LIE"] = "1"
+    with app.app_context():
+        previous_check = _db_protection_time()
+    result = _watchdog(env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    with app.app_context():
+        assert _db_protection_time() > previous_check
+    ssh = _log(env, "SSH_LOG").splitlines()
+    assert "ssh jumpbox-host sudo -n /usr/libexec/jumpbox-protection-state" in ssh
+
+    if drift == "rollback":
+        protection = Path(env["JUMPBOX_SYSROOT"]) / "etc/jumpbox/tailnet-protection.json"
+        protection.write_text('{"staff_ips": [], "vlans": []}\n')
+        env["EGRESS_LIE"] = "1"
+    elif drift == "ssh-inactive":
+        env["SSH_FILTER_INACTIVE"] = "1"
+    elif drift == "reader-missing":
+        reader = Path(env["JUMPBOX_SYSROOT"]) / "usr/libexec/jumpbox-protection-state"
+        backup = reader.rename(reader.with_suffix(".saved"))
+    else:
+        env["SS_OUT"] = 'tcp LISTEN 0 128 0.0.0.0:3128 0.0.0.0:* users:(("proxy",pid=15,fd=3))'
 
     result = _watchdog(env)
     assert result.returncode != 0
     with app.app_context():
         reason = network_protection.deployment_refusal(300, 400)
-        assert reason and "tailnet-protection.json" in reason and "tailnet_internal" in reason
+        assert reason and refusal in reason
+        assert network_protection.protected_tags() == {400}
+
+    if drift == "ssh-inactive":
+        del env["SSH_FILTER_INACTIVE"]
+        result = _watchdog(env)
+        assert result.returncode != 0
+        with app.app_context():
+            assert refusal in network_protection.deployment_refusal(300, 400)
+    elif drift == "reader-missing":
+        backup.rename(reader)
+        result = _watchdog(env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        with app.app_context():
+            assert network_protection.deployment_refusal(300, 400) is None
+
+
+def _db_protection_time():
+    from app.models import ProtectedVlanVerification
+
+    return ProtectedVlanVerification.query.one().observed_at
+
+
+def test_invalidate_and_failed_apply_leave_admission_closed(app, tmp_path):
+    from app import network_protection
+
+    env = _real_protection_portal(app, tmp_path)
+    result = _apply_policy(env, "--apply")
+    assert result.returncode == 0, result.stderr
+    result = _apply_policy(env, "--invalidate-protection")
+    assert result.returncode == 0, result.stderr
+    result = _watchdog(env)
+    assert result.returncode != 0 and "no verified jumpbox protection" in result.stderr
+    with app.app_context():
+        assert network_protection.deployment_refusal(300, 400)
+
+    env["RELOAD_FAIL"] = "1"
+    result = _apply_policy(env, "--apply")
+    assert result.returncode != 0 and "signal Headscale" in result.stderr
+    with app.app_context():
+        assert network_protection.snapshot()["status"] == "unverified"
+        assert network_protection.deployment_refusal(300, 400)
         assert network_protection.protected_tags() == {400}
 
 

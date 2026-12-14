@@ -926,6 +926,7 @@ class ProtectedVlanVerification(db.Model):
     status = db.Column(db.String(24), nullable=False)
     file_sha256 = db.Column(db.String(64))
     table_sha256 = db.Column(db.String(64))
+    ssh_sha256 = db.Column(db.String(64))
     observed_at = db.Column(db.Double)
 
 

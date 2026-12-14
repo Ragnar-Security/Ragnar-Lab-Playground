@@ -904,8 +904,12 @@ operator host before changing the jumpbox or the policy. Stop if it fails.
 The current portal refuses new group and KOTH deployments until you
 successfully re-apply protection. On the jumpbox advertise `10.0.0.0/8`
 beside the list, approve it, then withdraw the list. Re-apply the previous
-release's policy with its own
-`apply_headscale_policy.sh`; write `{"vlans": [], "staff_ips": []}` to the
+release's policy with its own `apply_headscale_policy.sh`. If it reaches
+its final record step against the current portal, that step fails: the
+old script sends VLAN tags without live verification. If the policy and
+peer checks succeeded and only the record failed, this is expected. The
+portal keeps group and KOTH deploys closed. Stop on any earlier error.
+Then write `{"vlans": [], "staff_ips": []}` to the
 protection file and re-run `jumpbox_configure.sh --apply` (or reload the
 table rendered from it), which leaves the lab egress table without the
 tailnet drop; roll the portal back (`protected_vlans` is ignored by the

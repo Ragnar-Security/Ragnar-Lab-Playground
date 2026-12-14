@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app import create_app
+from app import create_app, network_protection
 from app.models import db, User, StudentGroup, KothGame
 from tests.backends.fake_backend import StaticInventoryBackend
 from tests.test_network_protection import record_verified_protection
@@ -1057,6 +1057,36 @@ def test_koth_deploy_waits_until_its_internal_vlan_is_protected(app, admin_clien
     assert response.status_code == 409, response.data
     assert '450' in response.get_json()['error']
     assert 'apply_headscale_policy.sh' in response.get_json()['error']
+    assert not deploy.called and not destroy.called
+    with app.app_context():
+        assert db.session.get(KothGame, game_id).status == status
+
+
+@pytest.mark.parametrize('action,status', [('deploy', 'draft'), ('redeploy', 'active')])
+def test_koth_refuses_jumpbox_drift_at_lock_acquisition(app, admin_client, action, status):
+    from app.routes import koth_admin
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status=status)
+    with app.app_context():
+        record_verified_protection([450])
+
+    acquire = koth_admin._acquire_game_lock
+
+    def acquire_after_drift(game_id):
+        with app.app_context():
+            snapshot = network_protection.snapshot()
+            network_protection.refresh(snapshot["revision"], snapshot["observed_at"],
+                                       'a' * 64, 'b' * 64, None,
+                                       readable=True, jumpbox_check_passed=False)
+        return acquire(game_id)
+
+    with patch.object(koth_admin, '_acquire_game_lock', side_effect=acquire_after_drift), \
+            patch.object(koth_admin, 'load_template_config', return_value=proxmox_koth_catalog()), \
+            patch.object(koth_admin, 'deploy_bundle') as deploy, \
+            patch.object(koth_admin, '_destroy_game_vms') as destroy:
+        response = admin_client.post(f'/koth/api/games/{game_id}/{action}')
+    assert response.status_code == 409
+    assert 'staff-only SSH filter' in response.json['error']
     assert not deploy.called and not destroy.called
     with app.app_context():
         assert db.session.get(KothGame, game_id).status == status

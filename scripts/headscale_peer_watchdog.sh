@@ -96,26 +96,36 @@ if ((proxmox == 0)); then
     exit 0
 fi
 check_protection() {
-    local status
-    portal_protection --snapshot </dev/null > "$TMP_DIR/protection-snapshot.json" || return 1
-    status="$("$PYTHON" -c 'import json, sys; print(json.load(sys.stdin)["status"])' \
-        < "$TMP_DIR/protection-snapshot.json")" || return 1
+    local status check=1 snapshot="$TMP_DIR/protection-snapshot.json" live="$TMP_DIR/jumpbox-installed.json"
+    portal_protection --snapshot </dev/null > "$snapshot" || return 1
+    status="$("$PYTHON" -c 'import json, sys
+data = json.load(sys.stdin)
+print("overdue" if data.get("apply_overdue") else data["status"])' < "$snapshot")" || return 1
     case "$status" in
-        applying|unverified) return 0 ;;
-        verified) ;;
-        *) log "jumpbox protection is unverified; run scripts/apply_headscale_policy.sh --apply."; return 1 ;;
+        applying) log "protection apply in progress; group and KOTH deployments are closed."; return 0 ;;
+        verified|unreachable) ;;
+        *)
+            "$PYTHON" -c 'import json, sys
+print("ERROR: " + json.load(sys.stdin)["problem"] + "; run scripts/apply_headscale_policy.sh --apply.")' \
+                < "$snapshot" >&2
+            return 1 ;;
     esac
-    if [[ -z "${JUMPBOX_SSH:-}" ]] || ! read_live_protection > "$TMP_DIR/jumpbox-installed.json"; then
-        : > "$TMP_DIR/jumpbox-installed.json"
+    if ((nodes_ok)) && [[ -n "${JUMPBOX_SSH:-}" ]] && \
+        ssh "${SSH_OPTIONS[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$JUMPBOX_SSH" \
+            "sudo -n $JUMPBOX_PROTECTION_READER" </dev/null > "$live"; then
+        jumpbox_access_check "$live" "$snapshot" && check=0
+    else
+        : > "$live"
     fi
-    protection_observation "$TMP_DIR/protection-snapshot.json" "$TMP_DIR/jumpbox-installed.json" \
-        | portal_protection --refresh
+    protection_observation "$snapshot" "$live" "$check" | portal_protection --refresh
 }
 
+nodes_ok=0
+fetch_nodes > "$TMP_DIR/nodes.json" && nodes_ok=1
 protection_status=0
 check_protection || protection_status=1
 require_site_var JUMPBOX_SSH
-fetch_nodes > "$TMP_DIR/nodes.json" || die "Could not list Headscale's nodes."
+((nodes_ok)) || die "Could not list Headscale's nodes."
 
 missing=""
 if wait_for_peers; then

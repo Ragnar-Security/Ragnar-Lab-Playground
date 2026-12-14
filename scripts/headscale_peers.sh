@@ -126,9 +126,11 @@ portal_protection() {
         "docker exec -i '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py${1:+ $1}"
 }
 
-read_live_protection() {
-    ssh "${SSH_OPTIONS[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$JUMPBOX_SSH" \
-        "sudo -n python3 -${1:+ $1}" < "$SCRIPT_DIR/jumpbox_protection_state.py"
+JUMPBOX_PROTECTION_READER=/usr/libexec/jumpbox-protection-state
+
+jumpbox_access_check() {
+    "$PYTHON" "$POLICY_TOOL" jumpbox-check "$1" "$TMP_DIR/nodes.json" \
+        "$TMP_DIR/slots.json" "$2"
 }
 
 # Keep the observation and its original revision/time together. A failed
@@ -143,10 +145,13 @@ try:
     data["live"] = read(sys.argv[2])
 except (OSError, ValueError):
     data["live"] = None
-if len(sys.argv) > 3:
+if len(sys.argv) == 5:
     if data["revision"] != sys.argv[4] or data["status"] != "applying":
         sys.exit("protection apply was interrupted or superseded")
     data.update(read(sys.argv[3]))
+elif len(sys.argv) == 4 and isinstance(data["live"], dict):
+    if isinstance(data["live"].get("listeners"), str):
+        data["jumpbox_check_passed"] = sys.argv[3] == "0"
 print(json.dumps(data))' "$@"
 }
 

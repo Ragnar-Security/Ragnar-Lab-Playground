@@ -452,17 +452,19 @@ def jumpbox_problems(facts: Mapping[str, Any], nodes: Any, slots: Mapping[str, A
         if _identity_or_none((node.get("user") or {}).get("name") or "") in assigned.proxmox:
             roster_ips.update(str(ipaddress.ip_address(ip)) for ip in node.get("ip_addresses") or [])
     problems = []
-    items = ((facts.get("ssh_table") or {}).get("nftables") or []) if isinstance(facts, Mapping) else []
+    facts = facts if isinstance(facts, Mapping) else {}
+    items = (facts.get("ssh_table") or {}).get("nftables") or []
     rules = [i["rule"] for i in items if isinstance(i, Mapping) and "rule" in i]
-    if not any(any("drop" in e for e in r.get("expr") or [] if isinstance(e, Mapping)) for r in rules):
-        problems.append("the staff-only SSH filter (table inet jumpbox_ssh) is not installed: "
+    if facts.get("ssh_active") is not True or not any(
+            any("drop" in e for e in r.get("expr") or [] if isinstance(e, Mapping)) for r in rules):
+        problems.append("the staff-only SSH filter (table inet jumpbox_ssh) is not installed or active: "
                         "run jumpbox_configure.sh --apply --ssh-staff-only")
     for item in items:
         elems = (item.get("set") or {}).get("elem") if isinstance(item, Mapping) else None
         for elem in elems or []:
             if isinstance(elem, str) and elem in roster_ips:
                 problems.append(f"the staff-only SSH filter admits roster device {elem}")
-    listing = facts.get("listeners") if isinstance(facts, Mapping) else None
+    listing = facts.get("listeners")
     if not isinstance(listing, str):
         problems.append("could not list the jumpbox's listening sockets")
     else:
@@ -540,7 +542,7 @@ def _table_structure(listing: Any) -> List[Any]:
     return structure
 
 
-def egress_fingerprint(listing: Any) -> str:
+def nft_table_fingerprint(listing: Any) -> str:
     """Identify a loaded table without its per-load handles or live counters."""
     return hashlib.sha256(canonical(_table_structure(listing)).encode()).hexdigest()
 

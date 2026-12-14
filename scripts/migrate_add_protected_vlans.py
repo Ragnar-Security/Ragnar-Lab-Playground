@@ -40,6 +40,7 @@ def _verification_table():
         Column('status', String(24), nullable=False),
         Column('file_sha256', String(64)),
         Column('table_sha256', String(64)),
+        Column('ssh_sha256', String(64)),
         Column('observed_at', Double),
     )
 

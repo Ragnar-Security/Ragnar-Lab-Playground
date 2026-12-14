@@ -296,31 +296,20 @@ reload_headscale() {
         || die "Could not signal Headscale to reload its policy."
 }
 
-# Facts the jumpbox check needs, read as root on the jumpbox (sudo -n): the
-# staff-only SSH table and the listening sockets.
-JUMPBOX_FACTS_PY='import json, subprocess
-def out(*args):
-    try:
-        run = subprocess.run(args, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return run.stdout if run.returncode == 0 else None
-ssh = out("nft", "-j", "list", "table", "inet", "jumpbox_ssh")
-print(json.dumps({"ssh_table": json.loads(ssh) if ssh else None,
-                  "listeners": out("ss", "-Hlntup")}))'
+# The privileged operator may also render an expected table in a scratch
+# namespace. The watchdog uses the separately installed, argumentless reader.
+read_jumpbox_protection() {
+    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 -${1:+ $1}" \
+        < "$SCRIPT_DIR/jumpbox_protection_state.py"
+}
 
 # The files the protection stage installs on the jumpbox: rendered name, path.
 JUMPBOX_PROTECTION_FILES=("protection.json:/etc/jumpbox/tailnet-protection.json"
                           "egress.nft:/etc/nftables.d/jumpbox-lab-egress.nft"
                           "egress.service:/etc/systemd/system/jumpbox-lab-egress.service")
 
-read_jumpbox_facts() {
-    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 -" <<< "$JUMPBOX_FACTS_PY" \
-        > "$TMP_DIR/jumpbox-facts.json" \
-        || die "Could not read the jumpbox's SSH filter and listeners as root ($JUMPBOX_SSH needs passwordless sudo)."
-}
-
-# One root shell script on the jumpbox: stage the three files, check the
+# One root shell script on the jumpbox: install the read-only watchdog
+# command, stage the three firewall files, check the
 # ruleset, move them into place, then start (forwarding goes on only after the
 # table loads) or reload the unit, and print the loaded table. The files
 # travel base64-encoded inside the script and are decoded by python3, which
@@ -330,6 +319,23 @@ install_jumpbox_protection() {
     local script=$'set -euo pipefail\nR="${JUMPBOX_SYSROOT:-}"\n'
     script+=$'install -d -m 755 "$R/etc/jumpbox" "$R/etc/nftables.d" "$R/etc/systemd/system"\n'
     local src dest encoded
+    encoded="$("$PYTHON" -c "$B64_PY" "$SCRIPT_DIR/jumpbox_protection_state.py")" || return 1
+    script+=$'check_reader_dir() {\n'
+    script+=$'    [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u -- "$1")" = 0 ] \\\n'
+    script+=$'        && (( (8#$(stat -c %a -- "$1") & 022) == 0 ))\n'
+    script+=$'}\n'
+    script+=$'if [[ -z "$R" ]]; then\n'
+    script+=$'    check_reader_dir /usr || { echo "/usr must be root-owned and not writable by other users" >&2; exit 1; }\n'
+    script+=$'    if [[ ! -e /usr/libexec && ! -L /usr/libexec ]]; then mkdir -m 0755 /usr/libexec; fi\n'
+    script+=$'    check_reader_dir /usr/libexec || { echo "/usr/libexec must be root-owned and not writable by other users" >&2; exit 1; }\n'
+    script+=$'else\n    install -d -m 0755 "$R/usr/libexec"\nfi\n'
+    script+=$'reader=""\ntrap \'[ -z "$reader" ] || rm -f -- "$reader"\' EXIT\n'
+    script+="reader=\$(mktemp \"\$R$JUMPBOX_PROTECTION_READER.XXXXXX\")"$'\n'
+    script+="python3 -c 'import base64, sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))'"
+    script+=" '$encoded' > \"\$reader\""$'\n'
+    script+=$'chmod 0755 "$reader"\n'
+    script+="mv -fT -- \"\$reader\" \"\$R$JUMPBOX_PROTECTION_READER\""$'\n'
+    script+=$'reader=""\n'
     for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
         src="${pair%%:*}" dest="${pair#*:}"
         encoded="$("$PYTHON" -c "$B64_PY" "$TMP_DIR/$src")" || return 1
@@ -359,7 +365,7 @@ jumpbox_differences() {
         files+=("${pair#*:}=$TMP_DIR/${pair%%:*}")
     done
     rendered="$("$PYTHON" -c "$B64_PY" "$TMP_DIR/egress.nft")" || die "Could not encode the rendered lab egress table."
-    read_live_protection "$rendered ${paths[*]}" > "$TMP_DIR/jumpbox-installed.json" \
+    read_jumpbox_protection "$rendered ${paths[*]}" > "$TMP_DIR/jumpbox-installed.json" \
         || die "Could not read the jumpbox's installed protection as root ($JUMPBOX_SSH needs passwordless sudo)."
     "$PYTHON" "$POLICY_TOOL" jumpbox-diff "$TMP_DIR/jumpbox-installed.json" \
         "$TMP_DIR/protection.json" "${files[@]}" \
@@ -424,9 +430,9 @@ protection_stage() {
         printf '  not checked: the jumpbox (JUMPBOX_SSH is unset).\n'
         return 0
     fi
-    read_jumpbox_facts
-    "$PYTHON" "$POLICY_TOOL" jumpbox-check "$TMP_DIR/jumpbox-facts.json" "$TMP_DIR/nodes.json" \
-        "$TMP_DIR/slots.json" "$TMP_DIR/protection.json" \
+    read_jumpbox_protection --access-only > "$TMP_DIR/jumpbox-facts.json" \
+        || die "Could not read the jumpbox's SSH filter and listeners as root ($JUMPBOX_SSH needs passwordless sudo)."
+    jumpbox_access_check "$TMP_DIR/jumpbox-facts.json" "$TMP_DIR/protection.json" \
         || die "The jumpbox may not carry protected group or KOTH networks yet (above): require staff-only SSH (docs/JUMPBOX.md) before enabling them."
     "$PYTHON" "$NETGEN" lab-egress --protection "$TMP_DIR/protection.json" > "$TMP_DIR/egress.nft" \
         || die "Could not render the lab egress table."
@@ -458,6 +464,8 @@ record_protection() {
         sed 's/^/  jumpbox: /' <<< "$differences" >&2
         die "The jumpbox no longer matches the rendered protection; re-run --apply."
     fi
+    jumpbox_access_check "$TMP_DIR/jumpbox-installed.json" "$TMP_DIR/protection.json" \
+        || die "The jumpbox no longer passes the SSH filter and listener check; re-run --apply."
     roster_fence_check portal
     protection_observation "$TMP_DIR/protection-snapshot.json" "$TMP_DIR/jumpbox-installed.json" \
         "$TMP_DIR/protection.json" "$APPLY_REVISION" | portal_protection \

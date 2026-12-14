@@ -303,7 +303,7 @@ default). Turn on `--ssh-staff-only` before
 enabling group or KOTH labs, and never run a proxy or a student login service
 there. The portal refuses Proxmox group and KOTH deploys unless the apply
 script has recorded their internal VLANs and the live jumpbox protection
-has been checked in the last seven minutes. Keep the Headscale watchdog
+has been checked in the last eleven minutes. Keep the Headscale watchdog
 running to renew that check (below).
 
 **Verify:** from a lab VM, a ping to the management gateway gets no reply,
@@ -537,10 +537,11 @@ restarts. `scripts/apply_headscale_policy.sh --apply` checks for this after
 every reload. A reconnect can happen at any time, though: a jumpbox reboot,
 a Tailscale upgrade, or a network blip. `scripts/headscale_peer_watchdog.sh`
 runs the same check on a timer and never writes or reloads the policy.
-It also checks the jumpbox's installed protection file and its active
-`jumpbox_lab_egress` table, including `tailnet_internal`, against the last
-successful apply. It needs non-interactive SSH and `sudo` to read the
-jumpbox. It does not give the portal SSH access.
+It also compares the jumpbox's protection file and both active firewall
+tables (`jumpbox_lab_egress`, including `tailnet_internal`, and
+`jumpbox_ssh`) with the last successful apply. It checks listening sockets
+and verifies that the SSH filter does not admit roster devices. The portal
+does not need SSH access.
 The peer check covers every roster device and every node holding a
 `JUMPBOX_TAILNET_STAFF_IPS` address: the portal host was once left out of the
 jumpbox's peers the same way (staging), and its KOTH probes then saw every
@@ -563,9 +564,24 @@ device name carries the student's login; set `HEADSCALE_WATCHDOG_VERBOSE=1` in
 
 It reads the same `scripts/site.env` as the policy script (`PORTAL_HOST`,
 `PORTAL_APP_CONTAINER`, `HEADSCALE_HOST`, `HEADSCALE_DIR`, `JUMPBOX_SSH`), so
-run it on the operator host that runs that script. As a systemd timer every
-5 minutes, with `<checkout>` the repository checkout and `<user>` the account
-whose SSH key reaches the three hosts:
+run it on the operator host that runs that script. Use a separate jumpbox
+SSH account for the watchdog. The privileged operator's `--apply` installs
+`/usr/libexec/jumpbox-protection-state`, owned by root with mode `0755`.
+On the jumpbox, add this sudoers entry with `visudo` (replace `watchdog`
+with the jumpbox SSH account):
+
+```sudoers
+watchdog ALL=(root) NOPASSWD: /usr/libexec/jumpbox-protection-state ""
+```
+
+The `""` limits the command to no arguments. Do not grant the watchdog
+account unrestricted sudo. It also needs to run `tailscale status --json`
+without sudo. Use `JUMPBOX_SSH=watchdog@<jumpbox>` in a separate private
+site environment for the timer if the apply uses a different account.
+
+As a systemd timer every 5 minutes, with `<checkout>` the repository
+checkout and `<user>` the local account whose SSH keys reach the three
+hosts:
 
 ```ini
 # /etc/systemd/system/headscale-peer-watchdog.service
@@ -589,6 +605,7 @@ Description=Check the jumpbox's Headscale peers every 5 minutes
 [Timer]
 OnBootSec=5min
 OnUnitActiveSec=5min
+AccuracySec=10s
 
 [Install]
 WantedBy=timers.target
@@ -602,16 +619,18 @@ journalctl -u headscale-peer-watchdog.service -n 20        # "ok: the jumpbox li
 
 A failed run leaves the service `failed`, which `systemctl --failed` and
 unit-failure alerts show. Read the journal to distinguish a peer failure
-from a protection failure. If the protection differs or cannot be read,
-the portal refuses new group and KOTH deploys. Restore connectivity or
-fix the cause of the difference, then run `scripts/apply_headscale_policy.sh
---apply`. If the watchdog cannot update the portal, the last check expires
-after seven minutes. An unplanned change can go undetected between checks;
-always invalidate before a planned rollback. The check does not stop
-already running labs.
+from a protection failure. If the protection cannot be read, restore
+connectivity or the reader, then run `scripts/headscale_peer_watchdog.sh`.
+A matching check reopens deployments. If the file, a firewall table or the
+listening-socket check differs, correct it and run
+`scripts/apply_headscale_policy.sh --apply`. If the watchdog cannot update
+the portal, the last check expires after eleven minutes. An unplanned
+change can go undetected between checks. Always invalidate before a
+planned rollback. The check does not stop already running labs.
 
-If an apply stops without cleaning up, make sure no apply is still running
-before using `--invalidate-protection` and then `--apply` to retry.
+The watchdog reports an apply that has not finished after 30 minutes. If
+the apply has stopped, use `--invalidate-protection` and then `--apply` to
+retry. Do not do this while another apply is still running.
 
 ## Recommended security settings
 
