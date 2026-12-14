@@ -111,11 +111,11 @@ def test_failure_on_the_users_table_leaves_the_whitelist_unchanged(engine):
 def _run_cli(tmp_path, stdin):
     env = dict(os.environ, DATABASE_URL=f"sqlite:///{tmp_path / 'portal.db'}")
     return subprocess.run(
-        [sys.executable, str(SCRIPT)],
+        [sys.executable, '-X', 'utf8', str(SCRIPT)],
         input=stdin,
         env=env,
         capture_output=True,
-        text=True,
+        encoding='utf-8',
         timeout=30,
     )
 
