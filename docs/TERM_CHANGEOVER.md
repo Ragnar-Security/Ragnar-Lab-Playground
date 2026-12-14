@@ -777,6 +777,8 @@ tail -n 1 <dump> | grep -q '^-- Dump completed' \
 Stop if `restored` is missing; a missing trailer means the dump is incomplete and nothing was
 restored. Wait for the portal health check.
 
+If your Proxmox token uses per-VMID grants, a dump can move the VMID counter back to VMIDs whose grants were removed. Deploys fail with HTTP 403 until you run [Restore the per-VMID ACLs](STAGING.md#stop-start-reset-remove) again for the reserved range.
+
 ### Check the restored state
 
 Run the dry command with the restored term export. Stages 1-3 must report `nothing to do`.

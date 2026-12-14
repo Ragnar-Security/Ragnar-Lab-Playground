@@ -4,7 +4,7 @@ import io
 import json
 import unittest
 from app import create_app
-from app.models import db, User, StudentGroup
+from app.models import db, User, StudentGroup, StudentGroupMember, StudentWhitelist
 from tests.backends.fake_backend import StaticInventoryBackend
 
 
@@ -331,8 +331,115 @@ class YamlPreviewTestCase(GroupsRoutesBaseTestCase):
         warnings = json.loads(r.data)['warnings']
         self.assertTrue(any('ghost' in w for w in warnings))
 
+    def test_preview_warns_on_roster_login_that_has_not_registered(self):
+        self.login('adminuser')
+        db.session.add(StudentWhitelist(login_id='pending'))
+        db.session.commit()
+        response = self.client.post('/admin/groups/yaml/preview', data={
+            'file': (io.BytesIO(b"""
+groups:
+  - name: team-x
+    display_name: Team X
+    members: [studentuser, pending]
+"""), 'groups.yaml')
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        body = response.get_json()
+        self.assertEqual(body['errors'], [])
+        self.assertEqual(len(body['warnings']), 1)
+        self.assertIn('pending', body['warnings'][0])
+        self.assertIn('not registered', body['warnings'][0])
+        self.assertIn('import again', body['warnings'][0])
+
 
 class YamlApplyTestCase(GroupsRoutesBaseTestCase):
+    def _import_yaml(self, payload):
+        preview = self.client.post('/admin/groups/yaml/preview', data={
+            'file': (io.BytesIO(payload), 'groups.yaml'),
+        })
+        self.assertEqual(preview.status_code, 200, preview.data)
+        plan = preview.get_json()
+        response = self.client.post('/admin/groups/yaml/apply', data={
+            'file': (io.BytesIO(payload), 'groups.yaml'),
+            'plan_token': plan['plan_token'],
+        })
+        self.assertEqual(response.status_code, 200, response.data)
+        return plan, response.get_json()
+
+    def _assert_unchanged_on_reimport(self, vlan_lines):
+        self.login('adminuser')
+        payload = b"""
+groups:
+  - name: team-x
+    display_name: Team X
+    members: [studentuser]
+""" + vlan_lines
+        self._import_yaml(payload)
+        group_before = StudentGroup.query.one().to_dict()
+        member_before = StudentGroupMember.query.one().to_dict()
+        pair = [group_before['entry_vlan_tag'], group_before['internal_vlan_tag']]
+
+        preview, result = self._import_yaml(payload)
+
+        self.assertEqual(preview['diff']['vlan_allocations']['team-x'], pair)
+        self.assertEqual(preview['diff']['groups_to_update'], [])
+        self.assertEqual(result['updated'], [])
+        self.assertEqual(StudentGroup.query.one().to_dict(), group_before)
+        self.assertEqual(StudentGroupMember.query.one().to_dict(), member_before)
+
+    def test_reimport_keeps_automatic_vlans_and_membership(self):
+        self._assert_unchanged_on_reimport(b'')
+
+    def test_reimport_keeps_explicit_vlans_and_membership(self):
+        self._assert_unchanged_on_reimport(b'    entry_vlan_tag: 312\n    internal_vlan_tag: 412\n')
+
+    def test_membership_change_preserves_existing_member_record(self):
+        self.login('adminuser')
+        second = _mk_user('anotherstudent')
+        db.session.add(second)
+        db.session.commit()
+        payload = b"""
+groups:
+  - name: team-x
+    display_name: Team X
+    members: [studentuser%s]
+"""
+        self._import_yaml(payload % b'')
+        member_before = StudentGroupMember.query.filter_by(user_id=self.student.id).one().to_dict()
+
+        preview, result = self._import_yaml(payload % b', anotherstudent')
+
+        self.assertEqual([g['name'] for g in preview['diff']['groups_to_update']], ['team-x'])
+        self.assertEqual(result['updated'], ['team-x'])
+        members = {m.user_id: m.to_dict() for m in StudentGroupMember.query.all()}
+        self.assertEqual(set(members), {self.student.id, second.id})
+        self.assertEqual(members[self.student.id], member_before)
+
+    def test_reimport_warns_and_does_not_assign_disabled_roster_login(self):
+        self.login('adminuser')
+        db.session.add(StudentWhitelist(login_id=self.student.login_id))
+        db.session.commit()
+        response = self.client.put(f'/admin/students/{self.student.id}', json={'disabled': True})
+        self.assertEqual(response.status_code, 200, response.data)
+
+        preview, result = self._import_yaml(b"""
+groups:
+  - name: team-x
+    display_name: Team X
+    members: [studentuser]
+""")
+
+        self.assertEqual(len(preview['warnings']), 1)
+        self.assertIn('studentuser', preview['warnings'][0])
+        self.assertIn('disabled', preview['warnings'][0])
+        self.assertEqual(result['warnings'], preview['warnings'])
+        self.assertEqual(StudentGroupMember.query.count(), 0)
+        with self.app.test_client() as student_client:
+            response = student_client.post('/auth/login', data={
+                'login_id': 'studentuser', 'password': 'pw',
+            })
+            self.assertEqual(response.status_code, 403, response.data)
+
     def test_apply_creates_groups_and_members(self):
         self.login('adminuser')
         yaml_blob = (

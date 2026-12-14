@@ -19,7 +19,7 @@ from contextlib import nullcontext
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app
-from app.models import db, StudentWhitelist
+from app.models import db, StudentWhitelist, User
 from app.vlan_allocator import VlanPoolExhausted, user_pair_for_index, vlan_layout
 from scripts.init_db import database_error_classes, discard_failed_session
 from sqlalchemy.exc import SQLAlchemyError
@@ -67,19 +67,23 @@ def import_students_from_csv(csv_path, verbose=False):
                 "was imported. Details are not shown because they can hold "
                 "pre-auth keys.")
 
-        imported_count, updated_count, skipped_count = counts
+        imported_count, updated_count, skipped_count, disabled_count = counts
         print(f"\nImport complete!")
         print(f"  New imports: {imported_count}")
         print(f"  Updated: {updated_count}")
         print(f"  Skipped: {skipped_count}")
         print(f"  Total in whitelist: {StudentWhitelist.query.count()}")
+        if disabled_count:
+            print(f"  Warning: {disabled_count} disabled account(s) remain disabled. "
+                  "See 'Account has been disabled' in docs/AUTHENTICATION.md.")
 
 
 def _import_rows(csv_path, verbose):
-    """Stage every row in the session; return (imported, updated, skipped)."""
+    """Stage every row; return counts of added, updated, skipped and disabled logins."""
     imported_count = 0
     updated_count = 0
     skipped_count = 0
+    disabled_logins = set()
 
     with _open_roster(csv_path) as csvfile:
         reader = csv.DictReader(csvfile)
@@ -125,6 +129,12 @@ def _import_rows(csv_path, verbose):
             if not sis_user_id and len(login_id) == 40 and all(c in '0123456789abcdef' for c in login_id):
                 print(f"  Skipping a row with no SIS User ID and a digest login id")
                 continue
+
+            if (login_id not in disabled_logins and
+                    db.session.query(User.id).filter_by(login_id=login_id, disabled=True).first()):
+                disabled_logins.add(login_id)
+                if verbose:
+                    print(f"  Warning: {login_id} has a disabled account")
 
             # Check if student already exists
             existing = StudentWhitelist.query.filter_by(login_id=login_id).first()
@@ -182,7 +192,7 @@ def _import_rows(csv_path, verbose):
                 print(f"  Added {login_id} (SIS User ID: {sis_user_id}, entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan})")
             imported_count += 1
 
-    return imported_count, updated_count, skipped_count
+    return imported_count, updated_count, skipped_count, len(disabled_logins)
 
 
 if __name__ == '__main__':

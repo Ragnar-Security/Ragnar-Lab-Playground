@@ -120,6 +120,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - `headscale_peer_watchdog.sh` logs the number of missing devices, not their
   names, unless `HEADSCALE_WATCHDOG_VERBOSE=1`.
 
+### Fixed
+
+- Re-importing unchanged group YAML keeps the VLAN pair and membership
+  records. Omitting VLAN tags keeps the group's current pair.
+- The group YAML preview names roster students who have not registered.
+  Import again after they register.
+- The roster import and group YAML preview warn about disabled accounts.
+
 ### Upgrade notes
 
 Do these steps when you upgrade from 2.0.0.
@@ -166,6 +174,9 @@ Do these steps when you upgrade from 2.0.0.
 
 #### Changed behavior
 
+- Group YAML does not add or move disabled accounts. Neither import enables
+  a disabled account. See `docs/AUTHENTICATION.md` for how to remove an old
+  account so the student can register.
 - `/create` returns 403 for a hidden lab name. Before, it deployed the lab
   or returned "not found".
 - Assignments do not follow a lab rename. Before you rename a lab in

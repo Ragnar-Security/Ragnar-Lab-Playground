@@ -346,6 +346,29 @@ services:
 1. Export latest Canvas gradebook as CSV
 2. Run import script: `docker compose exec vm-automation python scripts/import_students.py /path/to/csv` (the container name and Compose file are your deployment's; the CSV must be readable inside the container)
 
+### "Account has been disabled"
+
+A roster import can add the login to the whitelist, but it does not enable
+an old account. The roster import warns by count; use `--verbose` in a
+private terminal to see the logins. The group YAML import warns too. It
+does not add or move a disabled account.
+
+Delete an old account only if the student is allowed to register again and
+needs a new account. Back up the database, destroy any live deployments for
+the old account through the portal, and verify the login and account ID.
+Then delete just the obsolete, disabled non-admin row in MySQL:
+
+```sql
+DELETE FROM users WHERE id = <account-id> AND login_id = '<login>'
+  AND disabled = 1 AND is_admin = 0;
+```
+
+If MySQL refuses because other records reference the account, leave foreign
+key checks on. Archive or clear those records according to your retention
+policy before deleting the account. Leave the current whitelist row in
+place so the student can register. Import the group YAML again after the
+student registers.
+
 ### Admin Account Not Working
 
 **Cause**: Admin account not created or `ADMIN_USERS` not configured.
