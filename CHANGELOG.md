@@ -262,10 +262,10 @@ This stable release includes the changes from rc.1, rc.2 and rc.3.
 From 1.1.0, upgrade only at term changeover. Follow `docs/INTERNAL_VLAN_ROLLOUT.md` in order.
 See `docs/JUMPBOX.md` and `docs/TERM_CHANGEOVER.md`. Stop at the first failure.
 From any 2.0.0 rc, pull the image and restart. No migration or new setting is required.
-From rc.1 or rc.2, follow step 1's changeover requirements and reinstall the watchdog in step 5.
-From rc.1, also run step 6's policy dry run with the new scripts. Expect no changes; apply if it reports differences.
+From rc.1 or rc.2, follow step 1's changeover requirements. From rc.1 only, reinstall the watchdog
+and run the policy dry run with the new scripts. Expect no changes; apply if it reports differences.
 
-#### Before you upgrade
+#### Preconditions and portal upgrade
 
 1. **Preconditions.** Announce a maintenance window. Pause access, end KOTH games and destroy group
    deployments. Move student-facing Proxmox group and KOTH hosts from internal to entry networks.
@@ -283,9 +283,9 @@ From rc.1, also run step 6's policy dry run with the new scripts. Expect no chan
      files as in `docker-compose.yml` and `docker-compose.prod.yml`. For new VPN modes also pass
      `VPN_MODE`, `VPN_NAME`, `VPN_INSTRUCTIONS_URL`, `VPN_INSTRUCTIONS` and `AWS_CLIENT_CIDRS`.
      Default AWS security groups, existing Headscale settings and configured routers need no change.
-   - For changeover, use a git checkout of the running portal's release tag, not the bundle, on Linux
-     storage (including the WSL Linux home). The script refuses Git Bash, MSYS, Cygwin and Windows-backed
-     data, backup or temporary directories. The Headscale host needs Linux and Python 3.8+ with `os.memfd_create`.
+   - For changeover, use a git checkout of `v2.0.0`, the tag for the release the portal will run, not the
+     bundle. Use Linux storage (the WSL Linux home works). The script refuses Git Bash, MSYS, Cygwin
+     and Windows-backed data, backup or temporary directories. The Headscale host needs Linux and Python 3.8+ with `os.memfd_create`.
      Use `chmod 600` on existing local `data/students_merged.csv` and Headscale `students_with_keys.csv`.
      Keep failed-deploy survivor files in `data/` through upgrades and restores. Include them in backups.
 2. **Deploy the portal** with your site's Compose stack. For a checkout build with no `COMPOSE_FILE`
@@ -314,7 +314,8 @@ From rc.1, also run step 6's policy dry run with the new scripts. Expect no chan
 
    - Continue only after `migrations: ok`. Check that `SHOW CREATE TABLE koth_flag_submissions`
      lists `accepted_singleton` in the unique key. `vm_records.staff_managed` is `BOOLEAN NOT NULL DEFAULT FALSE`.
-   - Then seed the layout record (skip only if no student pairs are stored):
+   - Migrate before the layout steps: `scripts/accept_vlan_layout.py` reads `vm_records.staff_managed`.
+     Then seed the layout record (skip only if no student pairs are stored):
      `docker compose run --rm -T vm-automation python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`.
      Or use `--site-env <path>` with the old file. It reads `VLAN_BANDS`, then `JUMPBOX_VLAN_BANDS`,
      then the old default. The seed validates all stored pairs.
@@ -322,7 +323,8 @@ From rc.1, also run step 6's policy dry run with the new scripts. Expect no chan
      it fails or lists a changed entry network. Otherwise add `--apply`. Tags stay unchanged. Run
      `docker compose up -d`. See `docs/PRODUCTION_DEPLOYMENT.md`, step 3, for schema commands.
    - Run `scripts/apply_headscale_policy.sh --preflight` from the operator checkout. It changes nothing
-     and does not contact Headscale. It needs the upgraded portal's `config.vlan_bands`. Wait for `preflight passed`.
+     and does not contact Headscale. It needs the upgraded portal's `config.vlan_bands`.
+     Continue only after the command prints `preflight passed`.
 
 #### After you upgrade
 
@@ -333,49 +335,56 @@ Apply the jumpbox and route steps on Proxmox. Run the changeover and policy step
    `JUMPBOX_TS_ROUTES` or `JUMPBOX_VLAN_BANDS`. At first adoption, set `/etc/jumpbox/tailnet-protection.json`
    to `{"vlans": [], "staff_ips": []}`. Run `jumpbox_configure.sh --apply`, then
    `jumpbox_configure.sh --apply --ssh-staff-only`. Exclude student devices from `JUMPBOX_SSH_STAFF_IPS`.
-   Remove student logins and proxies. Check the two base VLAN rules and test staff SSH. At the smoke
-   test, check the management drop counter and lab SSH refusal. Install packages in images, not live labs.
-4. Give `JUMPBOX_SSH` passwordless `sudo`. Tag the jumpbox in place with `headscale nodes tag` and its
-   verified node ID. Drain individual labs too if you must re-enroll; their routes go down until restored.
-   In `scripts/site.env`, set `JUMPBOX_TAILNET_STAFF_IPS` to staff addresses needing internal access.
-   For KOTH, include the portal host's tailnet address and give its tailnet user `group:staff` in the
-   base Headscale policy. Verify the grant before service probes.
-5. Set `internal_nic: false` on single-machine individual entry points. Run `scripts/term_changeover.sh --apply <canvas-export>.csv`.
-   It checks preflight before stage 1. On Proxmox, stage 4 must report
-   `verified: the jumpbox lists every roster device as a peer.` Install or reinstall the watchdog
-   (`systemctl enable --now headscale-peer-watchdog.timer`). After a jumpbox reboot or Tailscale restart,
-   run `scripts/apply_headscale_policy.sh --apply`. Headscale 0.27.1 can lose peers on reconnect.
-   Apply checks `tailscale status --json` over `JUMPBOX_SSH` after reload (`JUMPBOX_PEER_WAIT`, default 60
-   seconds), restarts Headscale once for missing peers, then stops and names any still missing.
-   Without Proxmox it skips this check and does not need `JUMPBOX_SSH`. It refuses empty `enabled_backends`.
-6. Changeover purges outgoing groups and KOTH games. Apply protection after new groups exist and
-   after adding any group or game. Run `scripts/apply_headscale_policy.sh` (dry run), then `--apply`.
+   Remove student logins and proxies. Check the two base VLAN rules and test staff SSH.
+   Install packages in images, not live labs.
+4. Set `internal_nic: false` on single-machine individual entry points. Run `scripts/term_changeover.sh --apply <canvas-export>.csv`.
+   It checks preflight before stage 1. Keep every `backup:` and `absent-before:` line for rollback.
+   On Proxmox, stage 4 must report `verified: the jumpbox lists every roster device as a peer.`
+   Install the watchdog (`systemctl enable --now headscale-peer-watchdog.timer`). After a jumpbox
+   reboot or Tailscale restart, run `scripts/apply_headscale_policy.sh --apply`. Headscale 0.27.1 can
+   lose peers on reconnect. Apply checks `tailscale status --json` over `JUMPBOX_SSH` after reload
+   (`JUMPBOX_PEER_WAIT`, default 60 seconds), restarts Headscale once for missing peers, then stops and
+   names any still missing. Without Proxmox it skips this check and does not need `JUMPBOX_SSH`.
+   It refuses empty `enabled_backends`.
+5. Run the production smoke test (rollout runbook, section 6). From a lab VM, test that a ping to the
+   management gateway increases the drop counter and that SSH to the jumpbox is refused.
+6. Enable J2 only after accepting log-only J1 results: at least seven days with all cross-VLAN flows
+   accounted for. Use `jumpbox_configure.sh --apply --no-try --isolate-vlans [--allow-vlans <list>]`
+   with the agreed KOTH list. This step can wait for the evidence. Enable two-machine AD labs only
+   after J2 and the student isolation check pass.
+7. For group and KOTH protection after changeover, give `JUMPBOX_SSH` passwordless `sudo`. Tag an untagged
+   jumpbox in place with `headscale nodes tag` and its verified node ID. Drain individual labs too if you
+   must re-enroll; their routes go down until restored. In `scripts/site.env`, set `JUMPBOX_TAILNET_STAFF_IPS`
+   to staff addresses needing internal access. For KOTH, include the portal host's tailnet address.
+   Put these nodes' tailnet users in the base policy's `group:staff`. Verify the grant before service probes.
+8. Changeover purges outgoing groups and KOTH games. After new groups and games exist, run
+   `scripts/apply_headscale_policy.sh` (dry run), then `--apply`. Re-run with `--apply` whenever you
+   create a group or KOTH game, before you deploy it, and after a game ends.
    Dry run compares jumpbox files, the egress unit and loaded table, and the portal record via
    `scripts/record_protected_vlans.py --show`. Upgrade first if it says
    `not checked: the protected VLANs the portal records`. Apply installs and verifies the protection file,
    egress unit and table before installing and verifying policy and peers. It records protected VLANs last.
    Check `tailnet_internal` drops and `tailnet_staff_v4` after apply, not at adoption.
-7. Replace routes on every Proxmox router. On the jumpbox, advertise the `/24` routes beside the
+9. Replace routes on every Proxmox router. On the jumpbox, advertise the `/24` routes beside the
    aggregate: `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3 jumpbox/jumpbox_netgen.py routes --bands "$VLAN_BANDS")"`.
    Unless covered by `autoApprovers`, run `headscale nodes approve-routes --identifier <id> --routes "10.0.0.0/8,<the same list>"`.
    Verify that `headscale nodes list-routes` serves every `/24` before withdrawing the aggregate:
    `sudo jumpbox/jumpbox_configure.sh --apply --tailscale`, or `tailscale set` with the `/24` list
    alone on an unmanaged jumpbox. Without `autoApprovers`, run `headscale nodes approve-routes --identifier <id> --routes "<the list>"`.
-8. Before reopening, check students can reach only their own entry and internal networks. Group and
-   KOTH players must reach entry networks directly and internal networks only via an entry host.
-   Check staff can reach internal hosts and portal probes see every KOTH box (`docs/STAGING.md`, section 7).
-9. Enable J2 only after accepting log-only J1 results: at least seven days with all cross-VLAN flows
-   accounted for. Use `jumpbox_configure.sh --apply --no-try --isolate-vlans [--allow-vlans <list>]`
-   with the agreed KOTH list. Enable two-machine AD labs only after J2 and the student isolation check pass.
+10. Before reopening, check students can reach only their own entry and internal networks. Group and
+    KOTH players must reach entry networks directly and internal networks only via an entry host.
+    Check staff can reach internal hosts and portal probes see every KOTH box (`docs/STAGING.md`, section 7).
 
 #### Changed behavior
 
 - `VLAN_BANDS` replaces `JUMPBOX_VLAN_BANDS`, `GROUP_ENTRY_VLAN_MIN`, `GROUP_ENTRY_VLAN_MAX`,
   `GROUP_INTERNAL_VLAN_MIN` and `GROUP_INTERNAL_VLAN_MAX`. Startup warns and ignores old settings.
-  The layout sets the pools, pair offset, roster cap and routes. Default student internal tags are
-  200–299 (`10.<N-100>.1.0/24`), and group entry ends at 399. `scripts/migrate_add_vlan.py` refuses all
-  assignments if the pool is too small. `scripts/build_students_merged.py` needs `--site-env <path>`
-  or `--bands <VLAN_BANDS>`; changeover passes its layout. The export uses `config.vlan_bands`, not
+  `scripts/preflight_env.py` reports each removed setting still in `.env`. `app.config.get_group_vlan_ranges()`
+  is removed. The layout sets the pools, pair offset, roster cap and routes. By default, entry ends at 199
+  (was 200), so the roster cap is 100 (was 101). Group entry ends at 399 (was 400). Student internal tags are
+  200–299 (`10.<N-100>.1.0/24`). `scripts/migrate_add_vlan.py` refuses all assignments if the pool is too small.
+  `scripts/build_students_merged.py` needs `--site-env <path>` or `--bands <VLAN_BANDS>`; changeover
+  passes its layout. The export uses `config.vlan_bands`, not
   `jumpbox_vlan_bands`. Policy refuses missing or different layouts on Proxmox.
 - Startup and `scripts/preflight_env.py` refuse invalid layouts: missing or repeated bands, overlaps,
   unequal student bands, group-internal smaller than group-entry, invalid addresses, tags outside
@@ -385,10 +394,11 @@ Apply the jumpbox and route steps on Proxmox. Run the changeover and policy step
 - Change layouts between terms with `scripts/accept_vlan_layout.py` (dry run, then `--apply`), or
   return `VLAN_BANDS` to the recorded layout. Acceptance checks live VMs and admission. Processes still
   on the old layout reject deploys with `restart required`. Update portal and operator scripts together.
-- Group and KOTH users need an entry host to reach internal networks on Proxmox. Individual access
-  does not change. Cloud and external VPNs do not enforce the restriction. J2 and `--allow-vlans` only
-  affect traffic between VLANs. Outside Headscale mode, `100.64.0.0/10` is not reserved and `/auth/me`
-  and other user responses omit `headscale_key`. A catalog without `admin_only` works as before.
+- Headscale grants each student their own internal VLAN on every enabled backend. Group and KOTH users
+  need an entry host to reach internal networks on Proxmox. Cloud and external VPNs do not enforce this
+  group and KOTH restriction. J2 and `--allow-vlans` only affect traffic between VLANs. Outside Headscale
+  mode, `100.64.0.0/10` is not reserved and `/auth/me` and other user responses omit `headscale_key`.
+  A catalog without `admin_only` works as before.
 - `/create` returns 409 instead of 200 for a missing VLAN pair. `DELETE /koth/api/games/<id>` removes
   a draft or ended game only if all VMs are marked destroyed, no guests have survivor entries and no
   deploy, end or cleanup is running. Otherwise it returns 409 with the reason (`cleanup-vms`). New
@@ -610,7 +620,7 @@ report a version in `/auth/health`.
 #### Accounts and lab operations
 
 - Admins can issue single-use password reset links. A student can have only
-  one live link. `SEED_ADMIN_ACCOUNT` controls the generic admin account.
+  one live link. `SEED_ADMIN_ACCOUNT` makes the generic admin account optional.
 - The database tracks node memory and VMID reservations, the VMID high-water
   mark and password reset limits (`app/coordination.py`).
 - `alert_outbox` queues deletion failures and reaped orphans with their
