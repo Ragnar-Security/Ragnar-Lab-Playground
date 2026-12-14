@@ -144,7 +144,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     can only cost an extra call, never a wrong verdict.
     """
     from ..proxmox_service import (
-        get_cluster_vm_index, VM_INDEX_DECISION_MAX_AGE,
+        describe_error, get_cluster_vm_index, VM_INDEX_DECISION_MAX_AGE,
     )
     if index is not None:
         try:
@@ -179,7 +179,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     except Exception as index_error:
         logger.warning("VM %s on %s: config unreadable (%s) and the cluster "
                        "inventory is unavailable (%s); treating as unknown",
-                       vmid, node, error_msg, index_error)
+                       vmid, node, error_msg, describe_error(index_error))
         return (VM_UNKNOWN, error_msg)
 
     try:

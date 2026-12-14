@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _run(program: str):
-    return subprocess.run([sys.executable, '-c', program], cwd=ROOT,
-                          capture_output=True, text=True, timeout=60)
+    return subprocess.run([sys.executable, '-X', 'utf8', '-c', program], cwd=ROOT,
+                          capture_output=True, encoding='utf-8', timeout=60)
 
 
 def test_gcp_backend_imports_after_gevent_patch_without_grpc():

@@ -1,6 +1,8 @@
 """scripts/preflight_env.py as an operator runs it on the Docker host: a
 bare interpreter, a .env file, and one line per problem."""
 
+import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -46,14 +48,16 @@ def _write_env(path, values):
     lines = ['# operator .env', 'MYSQL_DATABASE=vmdatabase', 'MYSQL_USER=vmuser']
     lines += [f'{key}={value}' for key, value in values.items() if value is not None]
     path.write_text('\n'.join(lines) + '\n')
+    # Owner-only like a real .env, so only the permission tests see a warning.
+    path.chmod(0o600)
     return path
 
 
 def _run(*args, cwd=None):
     # -I -S: no site-packages, so the host needs nothing beyond the stdlib.
     return subprocess.run(
-        [sys.executable, '-I', '-S', str(PREFLIGHT), *args],
-        capture_output=True, text=True, cwd=cwd, check=False)
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(PREFLIGHT), *args],
+        capture_output=True, encoding='utf-8', cwd=cwd, check=False)
 
 
 def test_good_file_passes(tmp_path):
@@ -436,6 +440,76 @@ def test_aws_client_cidrs_required_outside_headscale_and_clear_of_lab_cidr(tmp_p
     assert result.returncode == 0, result.stderr
 
 
+TOKEN_SECRET = '3f2b8c1e-7a4d-4e6f-9b0a-5c8d2e1f4a7b'
+
+
+def _with_token(path, **overrides):
+    values = {'PROXMOX_USER': "'svc@pve'", 'PROXMOX_TOKEN_ID': "'portal'",
+              'PROXMOX_TOKEN_SECRET': f"'{TOKEN_SECRET}'", **overrides}
+    return _write_env(path, {**GOOD, **values})
+
+
+# Catches the host passing a token the app refuses at startup, or echoing it.
+@pytest.mark.parametrize('key, value', [
+    ('PROXMOX_TOKEN_SECRET', f"'{TOKEN_SECRET} '"),
+    ('PROXMOX_TOKEN_SECRET', "'not-a-proxmox-token'"),
+    ('PROXMOX_TOKEN_SECRET', "''"),
+    ('PROXMOX_TOKEN_ID', "'svc@pve!portal'"),
+    ('PROXMOX_USER', "'svc pve@pve'"),
+])
+def test_a_malformed_proxmox_token_fails_naming_only_its_key(tmp_path, key, value):
+    result = _run(str(_with_token(tmp_path / '.env', **{key: value})))
+
+    assert result.returncode == 1
+    assert [line.split(':', 1)[0] for line in result.stderr.splitlines()] == [key]
+    assert TOKEN_SECRET not in result.stdout + result.stderr
+
+
+def test_a_well_formed_proxmox_token_passes(tmp_path):
+    result = _run(str(_with_token(tmp_path / '.env')))
+
+    assert result.returncode == 0, result.stderr
+
+
+# Catches the preflight reading a single-quoted value differently from
+# Compose, which takes it literally apart from an escaped quote.
+def test_single_quoted_values_are_read_like_compose():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_preflight_under_test', PREFLIGHT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    values = module.parse_env(
+        "A='it\\'s $HOME # not a comment'\n"
+        "B='back\\slash'  # comment\n"
+        "C='\"double\"'\n")
+
+    assert values == {'A': "it's $HOME # not a comment", 'B': 'back\\slash', 'C': '"double"'}
+
+
+# Catches a .env holding every deployment secret being left readable by other
+# local users.
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+@pytest.mark.parametrize('mode', [0o640, 0o604, 0o660, 0o644])
+def test_a_group_or_world_accessible_env_file_is_warned_about(tmp_path, mode):
+    path = _write_env(tmp_path / '.env', GOOD)
+    path.chmod(mode)
+
+    result = _run(str(path))
+
+    assert result.returncode == 0
+    assert result.stderr.startswith('WARNING: ')
+    assert 'chmod 600' in result.stderr
+    assert result.stdout == f'{path}: passes the production preflight\n'
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX file modes')
+def test_an_owner_only_env_file_draws_no_warning(tmp_path):
+    result = _run(str(_write_env(tmp_path / '.env', GOOD)))
+
+    assert result.stderr == ''
+
+
 # Catches the tailnet range staying reserved for a site without a tailnet.
 def test_tailnet_range_is_reserved_only_under_headscale(tmp_path):
     values = {**valid_aws_env(), 'AWS_LAB_CIDR': '100.64.0.0/16'}
@@ -443,4 +517,104 @@ def test_tailnet_range_is_reserved_only_under_headscale(tmp_path):
     assert result.stderr.startswith('AWS_LAB_CIDR: overlaps reserved range 100.64.0.0/10')
     result = _run(str(_write_env(tmp_path / 'ext.env', _external_aws(
         AWS_LAB_CIDR='100.64.0.0/16'))))
+    assert result.returncode == 0, result.stderr
+
+
+def _module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('_preflight_reader', PREFLIGHT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MULTILINE = (
+    "MYSQL_PASSWORD=live-app-password\n"
+    "VPN_INSTRUCTIONS='Connect to the VPN first.\n"
+    "MYSQL_PASSWORD=\n"
+    "SECRET_KEY=\n"
+    "Then sign in.'\n"
+    'VPN_NAME="Lab VPN\n'
+    'ADMIN_PASSWORD=decoy"\n'
+    "AFTER=kept\n"
+)
+
+
+# Catches a line inside a multi-line quoted value being read as an
+# assignment of its own, as Compose never does.
+def test_a_multiline_quoted_value_is_one_assignment():
+    module = _module()
+
+    values = module.parse_env(MULTILINE)
+
+    assert values['MYSQL_PASSWORD'] == 'live-app-password'
+    assert values['VPN_INSTRUCTIONS'] == ('Connect to the VPN first.\nMYSQL_PASSWORD=\n'
+                                          'SECRET_KEY=\nThen sign in.')
+    assert values['VPN_NAME'] == 'Lab VPN\nADMIN_PASSWORD=decoy'
+    assert 'SECRET_KEY' not in values and 'ADMIN_PASSWORD' not in values
+    assert values['AFTER'] == 'kept'
+    spans = [(a.key, MULTILINE[a.start:a.end]) for a in module.scan_env(MULTILINE)]
+    assert [key for key, _text in spans] == [
+        'MYSQL_PASSWORD', 'VPN_INSTRUCTIONS', 'VPN_NAME', 'AFTER']
+    assert spans[1][1].endswith("Then sign in.'")
+
+
+def _compose_available():
+    import shutil
+    if shutil.which('docker') is None:
+        return False
+    return subprocess.run(['docker', 'compose', 'version'], capture_output=True,
+                          check=False).returncode == 0
+
+
+ALIGNMENT = (
+    "# comment line\n"
+    "export EXPORTED=plain\n"
+    "PLAIN=value with spaces   # trailing comment\n"
+    "HASH=no#comment\n"
+    "SINGLE='literal ${PLAIN} $$ \\'quote\\' \\\\ back'\n"
+    'DOUBLE="tab\\there \\"q\\" \\\\ ${PLAIN} \\$PLAIN $$"\n'
+    "MULTI_SINGLE='line one\n"
+    "NOT_A_KEY=x\n"
+    "line three'\n"
+    'MULTI_DOUBLE="first\n'
+    'second"\n'
+    "REFERENCE=${PLAIN}-and-$EXPORTED\n"
+    "DEFAULTED=${MISSING_SETTING:-fallback}\n"
+    "UUID_REFERENCE=${TOKEN_PART}\n"
+    "TOKEN_PART=3f2b8c1e-7a4d-4e6f-9b0a-5c8d2e1f4a7b\n"
+    "LATER_REFERENCE=${TOKEN_PART}\n"
+    "EMPTY=\n"
+)
+
+
+# Catches the preflight and setup-production.sh reading a value differently
+# from the Compose that hands it to the app.
+@pytest.mark.skipif(not _compose_available(), reason='docker compose not available')
+def test_the_reader_agrees_with_compose(tmp_path):
+    env_file = tmp_path / 'aligned.env'
+    env_file.write_text(ALIGNMENT, newline='\n')
+    expected = _module().parse_env(ALIGNMENT)
+    compose = tmp_path / 'compose.yml'
+    compose.write_text('services:\n  probe:\n    image: scratch\n    environment:\n' + ''.join(
+        f'      {key}: ${{{key}}}\n' for key in expected))
+    clean_env = {key: value for key, value in os.environ.items()
+                 if key in ('PATH', 'HOME', 'DOCKER_CONFIG', 'DOCKER_HOST', 'SYSTEMROOT',
+                            'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA')}
+
+    rendered = subprocess.run(
+        ['docker', 'compose', '--project-directory', str(tmp_path), '--env-file',
+         str(env_file), '-f', str(compose), 'config', '--format', 'json'],
+        capture_output=True, text=True, check=False, env=clean_env)
+
+    assert rendered.returncode == 0, rendered.stderr
+    # `config` prints a Compose file, so it writes each literal $ as $$.
+    actual = {key: value.replace('$$', '$') for key, value in
+              json.loads(rendered.stdout)['services']['probe']['environment'].items()}
+    assert actual == {key: value for key, value in expected.items()}
+
+
+def test_a_token_owner_proxmox_accepts_passes(tmp_path):
+    result = _run(str(_with_token(tmp_path / '.env', PROXMOX_USER="'svc!ops@pve'")))
+
     assert result.returncode == 0, result.stderr

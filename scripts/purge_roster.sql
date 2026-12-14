@@ -21,6 +21,16 @@
 -- koth_* reference koth_games, koth_teams, koth_boxes, users and
 -- student_groups; vm_records reference users and student_groups;
 -- student_group_members reference both.
+--
+-- ONE TRANSACTION. Every table is InnoDB, so the deletes below commit
+-- together at COMMIT or not at all. The mysql client stops at the first
+-- failing statement, and a connection that ends before COMMIT (an error, a
+-- dropped SSH session) rolls everything back: a purge never stops halfway,
+-- with the accounts gone and the whitelist (and its keys) still admitting
+-- them. A session that drops while COMMIT is in flight leaves the outcome
+-- unknown; count the student rows to tell which happened.
+
+START TRANSACTION;
 
 SET @admins := (SELECT GROUP_CONCAT(id) FROM users WHERE is_admin = 1);
 SELECT CONCAT('admins preserved: ', IFNULL(@admins, 'NONE')) AS note;
@@ -57,6 +67,8 @@ DELETE FROM student_groups;
 -- 5. The accounts themselves, and the whitelist that admits them.
 DELETE FROM users WHERE is_admin = 0;
 DELETE FROM student_whitelist;
+
+COMMIT;
 
 -- 6. Report the result. Every student count must be zero, and the admin
 --    count must match the line printed at the top.

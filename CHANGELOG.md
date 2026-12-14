@@ -39,18 +39,209 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   extension length from that deployment's own lab, and never act on a KoTH
   machine for a student.
 - The KoTH player page no longer receives the arena's deployment group name.
+- The term changeover now expires the pre-auth keys it replaces. Once the
+  portal holds the new roster, `scripts/term_changeover.sh --apply` expires
+  every key that was live before the run and is not the key the roster now
+  carries, and a dry run reports how many it would expire. Before, each kept
+  student's previous key stayed valid until `KEY_DAYS` ran out.
+  A key is expired only once its user's replacement is live and delivered.
+- When only keys change (the same students and SIS IDs), stage 3 puts the
+  new keys into the existing accounts in one transaction instead of purging
+  accounts, VM records, assignments and King of the Hill history; the purge
+  is kept for a changed set of students. Before the database changes, the
+  changeover checks that the app container can read the delivered roster.
+- Before asking Headscale for each key, the Headscale helper journals the
+  user's existing key IDs (never key values). A failed run expires every key
+  it made, including one whose reply never arrived; a run that died leaves
+  the journal, and the next `--apply` expires those keys before creating any.
+- Stage 1 compares the key file with the keys Headscale still accepts, not
+  just with their presence: a key Headscale reports expired or unknown is
+  reissued. A Headscale listing of an unexpected shape, or none, stops the
+  run without printing it.
+- Key rotation now also replaces the Headscale host's `students_with_keys.csv`
+  (backed up, staged owner-only, renamed), so a changeover after a rotation
+  no longer reseeds the portal with expired keys. Rotation, the changeover,
+  the Headscale helper and the changeover's policy stage share the
+  `.rotate.lock` lock on both hosts and check it before each change; the
+  helper run by hand takes it itself. Breaking a stale lock is now atomic.
+- The changeover refuses, before anything changes, an export that lists
+  `HEADSCALE_KEEP_USER` or a `HEADSCALE_STAFF` login, so those identities
+  never get a student key, or a login with characters other than letters,
+  digits, `.`, `_` and `-`; the helper and the merge tool refuse them too.
+- The Headscale host refuses to run the helper from memory files it cannot
+  seal.
+- Every stage reads one private snapshot of the Canvas export, whose SHA-256
+  the Headscale host checks before the helper reads it. The helper and the
+  merge tool read the export by the same rules (a row without a SIS User ID
+  is dropped by both; a repeated login is refused by both), and the dry-run
+  check compares the full sets of users to remove and create, not only a
+  count.
+- The roster purge runs as one transaction, and the pre-purge dump must end
+  with mysqldump's `-- Dump completed` trailer (it now passes
+  `--no-tablespaces`).
+- Key rotation never prints Headscale's output from a failed key creation
+  (it could carry the new key), reports a failed expiry by key ID, delivers
+  the portal roster through a remote `mktemp` file whose hash is checked
+  before the rename, and removes its staging file on failure.
+- Both tools remove staging files an interrupted run left, under the lock.
+- The portal roster's group is a site setting, `PORTAL_ROSTER_GID` (default
+  `1000`), and both tools check the delivered file's owner, group and mode,
+  not only that `chgrp` succeeded.
+- The changeover requires the Headscale key file to be owned by the SSH
+  account and sets its mode to `0600`, even on an otherwise no-op run.
+- Every `backup:` line is followed by a reminder that the backup holds live
+  keys until `KEY_DAYS` pass; `docs/TERM_CHANGEOVER.md` ("Backup retention")
+  gives the prune commands.
+- The missing-host-key advice compares the fingerprint read on the host's
+  console instead of appending whatever `ssh-keyscan` returns.
+- `build_students_merged.py`, the Headscale helper and the changeover print
+  counts; `--verbose` names the logins.
+- `docs/TERM_CHANGEOVER.md`: the MySQL restore passes the password through
+  `MYSQL_PWD`, the restore commands are chained so the first failure stops
+  the rest, and the rollback says that a dropped session leaves the result
+  unknown, with the checks that tell which steps finished.
+- The production database healthcheck passed the MySQL root password to
+  `mysqladmin` as a `-p` argument every 10 seconds, where any local user on
+  the host could read it from the process table. It now goes through
+  `MYSQL_PWD`, expanded inside the container. No shipped Compose file puts a
+  password in a process argument.
+- `setup-production.sh` regenerated `SECRET_KEY` and both MySQL passwords
+  even when the operator chose to keep an existing `.env`, locking the app
+  out of an initialized database and ending every session. Keeping `.env`
+  now changes none of its values. The script reads `.env` as Compose does,
+  so a line inside a multi-line quoted value is never taken for a setting,
+  and it rewrites only the assignments it changes. Every answer is collected
+  before the file is written, in one atomic step, with values quoted so
+  Compose reads them literally. The script asks for a Proxmox API token
+  first and accepts a password only as a fallback, with a warning.
+- A Proxmox token copied with a trailing line break or space could put the
+  token secret into logged error messages and tracebacks. Startup now
+  refuses a `PROXMOX_TOKEN_ID` or token `PROXMOX_USER` that Proxmox itself
+  would not accept or that holds whitespace or control characters, a
+  malformed `PROXMOX_TOKEN_SECRET`, and a token ID without its secret or the
+  reverse, naming the setting but never its value. The Proxmox service, the
+  orphan reaper and the callers of the cluster inventory redact credentials
+  from every error they log, and a failed connection or inventory read
+  raises an error that carries no credential and chains no other.
+- `scripts/init_db.py` refuses `SEED_TEST_STUDENT=1` in production, before
+  it touches the database: that account has a published password.
+- `scripts/import_students.py`, `scripts/init_db.py` and
+  `scripts/convert_canvas_roster.py` print counts instead of student logins
+  and SIS user IDs. The first and last list them with `--verbose`;
+  `init_db.py`, which runs at every container start, never does. A database
+  error during either import, and a failed rollback after it, is reported
+  by class only, without parameters that can hold pre-auth keys.
+- `scripts/deploy_auth.sh` makes `.env` owner-only before adding a secret
+  to it, and passes the roster to the import on standard input instead of
+  leaving a copy in the container.
+- `scripts/preflight_env.py` checks the Proxmox token settings, warns when
+  `.env` is readable or writable by other users, and reads `.env` as Compose
+  does: multi-line quoted values, escapes in double quotes, and `${NAME}`
+  references in unquoted and double-quoted values.
+- `scripts/jumpbox_accounts.sh create` reads the login from the CSV's one
+  `SIS Login ID` column with a CSV parser, and refuses a header row with no
+  such column, two of them, or one that differs only in case or spacing. It
+  used to take everything after the first comma, so a multi-column roster put
+  whole rows, VPN pre-auth keys included, on `useradd` command lines and into
+  error output. Every login must match `^[a-z_][a-z0-9_-]{0,31}$`, or the run
+  names the bad line numbers and creates nothing. Initial passwords go to a
+  new mode-0600 file, opened exclusively and without following a symbolic
+  link, in a mode-0700 directory (default `/root/jumpbox-credentials`); that
+  directory and every directory above it must be owned by root and writable
+  by no one else. Each account is created locked; its password is recorded in
+  a private pending journal and set while the account is still locked, and
+  only then is the account unlocked and its row written to the credentials
+  file. A failed account stays locked and is completed by the next `create`,
+  and only one `create` runs at a time.
+- `scripts/jumpbox_configure.sh` shows a dry-run diff only for its generated
+  files that hold no secret. Any other file, such as the netplan file (which
+  can carry Wi-Fi passwords), is reported only as new, changed or changed in
+  mode, never with its content. The Tailscale auth key is read only from
+  stdin, and its file lives in one fixed root-only directory
+  (`jumpbox-ts-authkey/` in `/run`, the snap's common directory or
+  `JUMPBOX_TS_KEY_DIR`) under directories only root can write. The file is
+  removed when the run exits for any reason (failure, Ctrl-C, a dropped SSH
+  session); a run holds the directory's lock for the whole join and first
+  removes key files an interrupted run left behind.
+- `scripts/apply_headscale_policy.sh` prints a policy summary by default:
+  counts of ACL rules added, removed and changed, their positions and the
+  other sections that differ, naming no roster login. Its peer check counts
+  missing devices instead of naming them. `--verbose` prints the full diff and
+  the device names. The policy now streams to the Headscale host over SSH into
+  a mode-0600 temporary file that is removed on exit or on a hangup,
+  interrupt or termination, and is checked against its SHA-256 before use;
+  upload files older than an hour that an interrupted run left are removed.
+  The backup is created exclusively and set to mode 0600 before the policy
+  is copied in, and only the container's mounts are read from
+  `docker inspect`.
+- `apply_headscale_policy.sh` and `headscale_peer_watchdog.sh` create their
+  temporary files owner-only and keep only the node fields the peer checks
+  read, so no key material from `headscale nodes list` reaches a file. The
+  watchdog logs how many devices are missing, not their names, unless
+  `HEADSCALE_WATCHDOG_VERBOSE=1`.
 
 ### Upgrade notes
 
-- No migration or configuration change. Scripts or clients that post a
-  hidden lab's name to `/create` for a student now get 403 instead of a
-  deployment or a "not found" error.
+- `/create` needs no migration or configuration change. Scripts or clients
+  that post a hidden lab's name to `/create` for a student now get 403
+  instead of a deployment or a "not found" error.
 - Check the admin template listing for display names that differ only in
   case; rename one of each pair, moving its assignments first, or neither
   can be deployed.
 - Renaming a lab in `templates.yaml` leaves its assignments on the old name
   and the renamed lab unrestricted: assign the students to the new name
   before renaming, then clear the old one.
+- Headscale 0.27's `preauthkeys expire` takes the key as an argument, so a
+  key being expired is on that one command line inside the Headscale
+  container for the length of the call, after it has been replaced. Keys
+  are chosen by ID; nothing prints them.
+- The first `--apply` changeover after upgrading expires old keys of roster
+  users still live from earlier runs or rotations. Run the dry run first; it
+  reports the count.
+- Check the portal host's group `1000` (`getent group 1000`): it must be a
+  dedicated service group, not the first human account's group. Otherwise
+  set `PORTAL_ROSTER_GID` in `scripts/site.env` to a dedicated group and add
+  it to the `vm-automation` service with `group_add`
+  (`docs/TERM_CHANGEOVER.md`, "The roster's group").
+- A Canvas export whose SIS Login IDs hold other characters than letters,
+  digits, `.`, `_` and `-` is now refused.
+- After changing the app container's groups for `PORTAL_ROSTER_GID`,
+  recreate the service (`docker compose up -d vm-automation`); a restart
+  keeps its old groups.
+- Review existing backups under `REMOTE_BACKUP_DIR` and
+  `.git/term-changeover-backups/`, and delete those older than `KEY_DAYS`.
+- Recreate the database container so it picks up the new healthcheck:
+  `docker compose -f docker-compose.prod.yml up -d db`. If nothing on the
+  host connects to `127.0.0.1:3306`, consider removing that publish
+  (`docs/PRODUCTION_DEPLOYMENT.md`, "Database port").
+- With a Proxmox API token, `PROXMOX_TOKEN_ID` must hold the token name only
+  (the part after the last `!`), `PROXMOX_USER` the token's owner (any user ID
+  Proxmox accepts, `!` included), and
+  `PROXMOX_TOKEN_SECRET` the UUID Proxmox generated. Run
+  `python3 scripts/preflight_env.py .env` before upgrading; the app refuses
+  to start on any problem it reports.
+- Remove `SEED_TEST_STUDENT` from a production `.env`. If a test student
+  account was ever seeded on live storage, disable it
+  (`docs/PRODUCTION_DEPLOYMENT.md`, "First-Time Setup").
+- `python scripts/import_students.py` takes `--verbose` to list students,
+  and `-` to read the roster from standard input.
+- `jumpbox_accounts.sh create` no longer writes `./jumpbox-credentials.csv`.
+  Look for the passwords in `/root/jumpbox-credentials/` (or
+  `JUMPBOX_CREDENTIALS_DIR`). A `JUMPBOX_CREDENTIALS_FILE` must name a file
+  that does not exist yet, in a root-owned mode-0700 directory. Remove the
+  `JUMPBOX_CREDENTIALS_FILE=./jumpbox-credentials.csv` line from
+  `scripts/site.env` if you copied it from the example.
+- `jumpbox_configure.sh` no longer reads `JUMPBOX_TS_AUTHKEY` and refuses to
+  run while it is set: pipe the Tailscale auth key to `--authkey-stdin`
+  (`docs/JUMPBOX.md`, section 3). Without `JUMPBOX_TS_KEY_DIR` the key file
+  now goes to `/run/jumpbox-ts-authkey/` instead of a temporary directory
+  (the snap still uses its common directory). A `JUMPBOX_TS_KEY_DIR`, and
+  every directory above it, must be owned by root and writable by no one
+  else. `flock` (util-linux) is needed to join Headscale.
+- Scripts that parsed the unified diff or the missing device names from
+  `apply_headscale_policy.sh` or `headscale_policy.py diff` must pass
+  `--verbose`. Set `HEADSCALE_WATCHDOG_VERBOSE=1` in `scripts/site.env` for
+  the watchdog's journal to name missing devices.
 
 ## [2.0.0] - 2026-12-12
 

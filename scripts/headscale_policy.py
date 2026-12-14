@@ -2,7 +2,7 @@
 """Render the per-student Headscale policy from the portal's network export.
 
     headscale_policy.py render BASE_POLICY.json SLOTS.json   # desired policy
-    headscale_policy.py diff CURRENT.json DESIRED.json       # unified diff
+    headscale_policy.py diff [--verbose] CURRENT.json DESIRED.json  # summary; full diff
     headscale_policy.py missing-peers NODES.json SLOTS.json STATUS.json [--staff-ips LIST]
     headscale_policy.py protection BASE_POLICY.json SLOTS.json NODES.json [--staff-ips LIST]
     headscale_policy.py jumpbox-check FACTS.json NODES.json SLOTS.json PROTECTION.json
@@ -27,6 +27,11 @@ they hold on the entry network. The cloud backends do not enforce that yet: a
 group's cloud slots, internal included, are granted as before. KOTH networks
 get no reverse rule: a box any player has rooted must not reach every player's
 devices.
+
+diff prints nothing when the two policies are equal. Otherwise it prints a
+summary that names no principal, so it can go to a shared log: the ACL rules
+added, removed and changed, by position, and the other sections that differ.
+--verbose prints the unified diff instead, which names every roster login.
 
 missing-peers reads `headscale nodes list -o json`, the slots export and
 `tailscale status --json` from the jumpbox, and prints each roster device, and
@@ -577,6 +582,64 @@ def policy_diff(current: Mapping[str, Any], desired: Mapping[str, Any]) -> str:
     return "".join(f"{line}\n" for line in lines)
 
 
+def _positions(indices: Sequence[int]) -> str:
+    """acls[N] identifiers, consecutive runs folded into acls[N-M]."""
+    runs: List[List[int]] = []
+    for index in indices:
+        if runs and index == runs[-1][1] + 1:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    return ", ".join(f"acls[{a}]" if a == b else f"acls[{a}-{b}]" for a, b in runs)
+
+
+def policy_summary(current: Any, desired: Any) -> str:
+    """What differs between two policies, naming no principal; empty when equal.
+
+    ACL rules are compared in order and identified by position: a removed rule
+    by its index in the current policy, an added or changed one by its index
+    in the desired policy. Other sections are named, never shown: groups,
+    hosts and tagOwners list logins and addresses.
+    """
+    if canonical(current) == canonical(desired):
+        return ""
+    if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
+        return "policy: the files differ (one is not a JSON object)\n"
+    sections = sorted(key for key in set(current) | set(desired)
+                      if key != "acls" and canonical(current.get(key)) != canonical(desired.get(key)))
+    lines = []
+    old, new = current.get("acls"), desired.get("acls")
+    if isinstance(old, list) and isinstance(new, list):
+        matcher = difflib.SequenceMatcher(a=[canonical(r) for r in old],
+                                          b=[canonical(r) for r in new], autojunk=False)
+        added: List[int] = []
+        removed: List[int] = []
+        changed: List[int] = []
+        for op, i1, i2, j1, j2 in matcher.get_opcodes():
+            if op == "equal":
+                continue
+            pairs = min(i2 - i1, j2 - j1) if op == "replace" else 0
+            changed += range(j1, j1 + pairs)
+            removed += range(i1 + pairs, i2)
+            added += range(j1 + pairs, j2)
+        if added or removed or changed:
+            unchanged = len(new) - len(added) - len(changed)
+            lines.append(f"policy: {len(added)} rule(s) added, {len(removed)} removed, "
+                         f"{len(changed)} changed, {unchanged} unchanged")
+        if added:
+            lines.append(f"  added:   {_positions(added)}")
+        if removed:
+            lines.append(f"  removed: {_positions(removed)} (positions in the current policy)")
+        if changed:
+            lines.append(f"  changed: {_positions(changed)}")
+    elif canonical(old) != canonical(new):
+        sections = sorted(sections + ["acls"])
+    if sections:
+        lines.append(f"  other sections that differ: {', '.join(sections)}")
+    lines.append("  (--verbose prints the full diff, which names roster logins)")
+    return "".join(f"{line}\n" for line in lines)
+
+
 def _load(path: str) -> Any:
     try:
         with open(path, encoding="utf-8") as handle:
@@ -642,7 +705,9 @@ def main(argv=None) -> int:
     render_cmd = commands.add_parser("render", help="print the desired policy")
     render_cmd.add_argument("base_policy")
     render_cmd.add_argument("slots")
-    diff_cmd = commands.add_parser("diff", help="print a diff; empty when equal")
+    diff_cmd = commands.add_parser("diff", help="print a summary of the change; empty when equal")
+    diff_cmd.add_argument("--verbose", action="store_true",
+                          help="print the full unified diff, which names roster logins")
     diff_cmd.add_argument("current")
     diff_cmd.add_argument("desired")
     peers_cmd = commands.add_parser("missing-peers",
@@ -701,7 +766,8 @@ def main(argv=None) -> int:
             output = json.dumps(protection(_load(args.base_policy), _load(args.slots),
                                            _load(args.nodes), staff), sort_keys=True) + "\n"
         else:
-            output = policy_diff(_load(args.current), _load(args.desired))
+            show = policy_diff if args.verbose else policy_summary
+            output = show(_load(args.current), _load(args.desired))
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

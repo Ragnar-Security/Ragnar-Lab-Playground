@@ -26,10 +26,14 @@
 # JUMPBOX_PEER_WAIT (default 60), JUMPBOX_TAILNET_STAFF_IPS, and optionally
 # HEADSCALE_WATCHDOG_STATE (the
 # file holding the last restart time, default
-# ${XDG_STATE_HOME:-~/.local/state}/headscale-peer-watchdog/last-restart).
+# ${XDG_STATE_HOME:-~/.local/state}/headscale-peer-watchdog/last-restart) and
+# HEADSCALE_WATCHDOG_VERBOSE (default 0: a missing device is counted; 1 names
+# each device and its login in the journal).
 # Run it from a systemd timer every 5 minutes (docs/JUMPBOX.md, "Headscale peer
 # watchdog"); every line it prints goes to the journal.
 set -euo pipefail
+# The roster export, node list and jumpbox status name every student: owner-only.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -39,7 +43,8 @@ source "$SCRIPT_DIR/headscale_peers.sh"
 SITE_ENV_FILE="${SITE_ENV_FILE:-$SCRIPT_DIR/site.env}"
 load_site_env "$SITE_ENV_FILE" \
     PORTAL_HOST PORTAL_APP_CONTAINER HEADSCALE_HOST HEADSCALE_DIR JUMPBOX_SSH JUMPBOX_PEER_WAIT \
-    JUMPBOX_TAILNET_STAFF_IPS HEADSCALE_WATCHDOG_STATE HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL
+    JUMPBOX_TAILNET_STAFF_IPS HEADSCALE_WATCHDOG_STATE HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL \
+    HEADSCALE_WATCHDOG_VERBOSE
 for name in PORTAL_HOST PORTAL_APP_CONTAINER HEADSCALE_HOST HEADSCALE_DIR; do
     require_site_var "$name"
 done
@@ -49,6 +54,10 @@ STATE_FILE="${HEADSCALE_WATCHDOG_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/he
 for name in JUMPBOX_PEER_WAIT MIN_INTERVAL; do
     [[ "${!name}" =~ ^[0-9]+$ ]] || { printf 'ERROR: %s must be a number of seconds\n' "$name" >&2; exit 1; }
 done
+PEERS_VERBOSE="${HEADSCALE_WATCHDOG_VERBOSE:-0}"
+[[ "$PEERS_VERBOSE" =~ ^[01]$ ]] \
+    || { printf 'ERROR: HEADSCALE_WATCHDOG_VERBOSE must be 0 or 1\n' >&2; exit 1; }
+PEERS_VERBOSE_HINT="HEADSCALE_WATCHDOG_VERBOSE=1 in scripts/site.env"
 for name in PORTAL_APP_CONTAINER HEADSCALE_DIR; do
     [[ "${!name}" != *"'"* ]] || { printf "ERROR: %s must not contain an apostrophe\n" "$name" >&2; exit 1; }
 done
@@ -99,7 +108,7 @@ state="$(jumpbox_backend_state)"
 [[ "$state" == Running ]] \
     || die "the jumpbox's Tailscale ($JUMPBOX_SSH) is $state; not restarting Headscale, which cannot fix that. No student can reach a lab until it is Running."
 log "the jumpbox does not list these devices as peers:"
-sed 's/^/    /' <<< "$missing"
+describe_missing | sed 's/^/    /'
 
 now="$(date +%s)"
 last="$(cat "$STATE_FILE" 2>/dev/null || true)"
@@ -116,4 +125,4 @@ if wait_for_peers; then
     ! has_staff_peers || log "recovered: the jumpbox lists every JUMPBOX_TAILNET_STAFF_IPS device as a peer."
     exit 0
 fi
-die "after one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list these devices as peers: ${missing//$'\n'/; }. They cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
+die "after one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list these devices as peers: $(missing_line). They cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."

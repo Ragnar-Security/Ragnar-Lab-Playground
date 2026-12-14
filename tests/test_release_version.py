@@ -59,8 +59,8 @@ def test_version_is_semver():
 
 def _run_release_version(*args):
     return subprocess.run(
-        [sys.executable, '-I', '-S', str(RELEASE_VERSION), *args],
-        capture_output=True, text=True, check=False)
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(RELEASE_VERSION), *args],
+        capture_output=True, encoding='utf-8', check=False)
 
 
 def test_release_version_script_prints_the_agreed_version():
@@ -98,8 +98,8 @@ def test_release_version_script_reads_the_given_checkout(tmp_path):
 
 def _aliases(version, *tags, cwd=None):
     return subprocess.run(
-        [sys.executable, '-I', '-S', str(RELEASE_VERSION), 'aliases', version,
-         *tags], capture_output=True, text=True, check=False, cwd=cwd)
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(RELEASE_VERSION), 'aliases', version,
+         *tags], capture_output=True, encoding='utf-8', check=False, cwd=cwd)
 
 
 def test_highest_release_takes_both_aliases():

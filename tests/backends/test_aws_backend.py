@@ -1658,8 +1658,8 @@ import app.backends
 assert "app.backends.aws" not in sys.modules, "aws.py imported eagerly"
 assert "boto3" not in sys.modules, "boto3 imported eagerly"
 '''
-    result = subprocess.run([sys.executable, '-c', program], cwd=ROOT,
-                            capture_output=True, text=True, timeout=30)
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', program], cwd=ROOT,
+                            capture_output=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stderr
 
 
@@ -1675,7 +1675,7 @@ client = boto3.client("ec2", region_name="us-east-1", aws_access_key_id="testing
 AWSBackend(ec2_client=client)
 assert monkey.is_module_patched("socket")
 '''
-    result = subprocess.run([sys.executable, '-c', program], cwd=ROOT,
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', program], cwd=ROOT,
                             env=dict(os.environ, AWS_EC2_METADATA_DISABLED='true'),
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0, result.stderr

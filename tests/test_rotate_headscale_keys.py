@@ -94,12 +94,17 @@ elif args[:2] == ["preauthkeys", "create"]:
            "reusable": "--reusable" in args, "exp": int(time.time()) + 86400}
     state["keys"].append(key)
     json.dump(state, open(state_path, "w"))
-    print(json.dumps(shown(key), indent="\t"))
+    if os.environ.get("CREATE_GARBAGE"):
+        # A key created, then reported in a shape the tool does not expect.
+        print("Created pre-auth key " + key["key"] + " (expires soon)")
+        print("warning: " + key["key"], file=sys.stderr)
+    else:
+        print(json.dumps(shown(key), indent="\t"))
 elif args[:2] == ["preauthkeys", "expire"]:
     uid = int(opt("-u", "--user"))
     value = args[-1]
     match = [k for k in state["keys"] if k["user_id"] == uid and k["key"] == value]
-    if not match:
+    if not match or os.environ.get("EXPIRE_FAIL"):
         print(f"Error expiring key {value}: not found", file=sys.stderr)
         sys.exit(1)
     match[0]["exp"] = int(time.time()) - 1
@@ -143,17 +148,24 @@ sys.exit(2)
 '''
 
 FAKE_SSH = r'''
-import os, sys
+import os, subprocess, sys
 args = sys.argv[1:]
 i = 0
 while args[i].startswith("-"):
     i += 2 if args[i] in ("-o", "-i", "-p", "-l") else 1
 host, command = args[i], " ".join(args[i + 1:])
+data = sys.stdin.buffer.read()
 with open(os.environ["CALL_LOG"], "a") as handle:
     handle.write(f"ssh {host}\n")
+    if "students_merged.XXXXXXXXXX" in command and "python3 -c" not in command:
+        # The portal roster delivery: did the local CSV already hold the
+        # bytes it sends?
+        local = os.environ["LOCAL_CSV"]
+        same = os.path.exists(local) and open(local, "rb").read() == data
+        handle.write(f"deliver local_written={int(same)}\n")
 with open(os.environ["SSH_COMMANDS"], "a") as handle:
     handle.write(command + "\n=====\n")
-os.execvp("sh", ["sh", "-c", command])
+sys.exit(subprocess.run(["sh", "-c", command], input=data).returncode)
 '''
 
 # The test account cannot join group 1000; record the request instead.
@@ -230,6 +242,11 @@ class Rig:
         self.portal_csv_before = self.portal_csv.read_bytes()
         self.headscale_dir = tmp_path / "headscale"
         self.headscale_dir.mkdir()
+        self.key_file = self.headscale_dir / "students_with_keys.csv"
+        self.key_file.write_text("".join(f"{login},{login}@example.edu,{OLD[login]}\n"
+                                         for login in ("alice", "bob", "staffer", "infra")))
+        self.key_file.chmod(0o600)
+        self.key_file_before = self.key_file.read_bytes()
         self.backups = tmp_path / "backups"
 
         self.hs_state = tmp_path / "hs_state.json"
@@ -284,6 +301,7 @@ class Rig:
         self.log.touch()
         self.ssh_log = tmp_path / "ssh_commands.log"
         self.ssh_log.touch()
+        # The lock term_changeover.sh takes too.
         self.headscale_lock = self.headscale_dir / ".rotate.lock"
         self.portal_lock = self.portal / "data" / ".rotate.lock"
 
@@ -300,6 +318,8 @@ class Rig:
                     "HEADSCALE_STAFF='staffer, ta2'",
                     "KEY_DAYS=150d",
                     f"REMOTE_BACKUP_DIR={self.backups}",
+                    # The group new files get here: the chgrp stub changes nothing.
+                    f"PORTAL_ROSTER_GID={os.getgid()}",
                 ]
             )
             + "\n"
@@ -363,7 +383,7 @@ class Rig:
         return [
             c
             for c in self.calls()
-            if " create " in c or " expire " in c or c.startswith("scp") or "update_headscale_keys" in c
+            if " create " in c or " expire " in c or c.startswith("deliver") or "update_headscale_keys" in c
         ]
 
     def hs_keys(self):
@@ -440,13 +460,13 @@ def test_apply_rotates_in_the_safe_order(rig):
     assert result.returncode == 0, result.stdout + result.stderr
     events = rig.mutations()
     creates = [i for i, c in enumerate(events) if " create " in c]
-    deliver = [i for i, c in enumerate(events) if c.startswith("scp")]
+    deliver = [i for i, c in enumerate(events) if c.startswith("deliver")]
     update = [i for i, c in enumerate(events) if "update_headscale_keys" in c]
     expires = [i for i, c in enumerate(events) if " expire " in c]
     assert creates and deliver and update and expires
     assert max(creates) < min(deliver) < min(update) and max(update) < min(expires)
     # The local CSV already held the new keys when it was delivered.
-    assert events[deliver[0]] == "scp local_written=1"
+    assert events[deliver[0]] == "deliver local_written=1"
     assert all("reusable=True expiration=150d" in events[i] for i in creates)
 
     new_alice = rig.csv_keys(rig.local_csv)["alice"]
@@ -458,9 +478,10 @@ def test_apply_rotates_in_the_safe_order(rig):
     assert rig.db_keys("student_whitelist")["bob"] == new_bob
     assert rig.active_keys(3) == {new_alice}
     assert rig.active_keys(4) == {new_bob}
-    # The old roster survives in the backup directory for a rollback.
-    backups = list(rig.backups.iterdir())
-    assert [b.read_bytes() for b in backups] == [rig.portal_csv_before]
+    # The old roster and key file survive in the backup directory for a rollback.
+    backups = sorted(rig.backups.iterdir())
+    assert sorted(b.read_bytes() for b in backups) == sorted([rig.portal_csv_before,
+                                                              rig.key_file_before])
     # A key that had already expired is left alone.
     assert "headscale preauthkeys expire 3 3" not in rig.calls()
     _assert_no_key_leaked(rig, result)
@@ -580,15 +601,13 @@ def test_portal_roster_is_readable_only_by_its_owner_and_the_app_group(rig):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert stat.S_IMODE(rig.portal_csv.stat().st_mode) == 0o640
-    delivery = next(c for c in rig.portal_commands() if "mv " in c)
-    tmp = re.search(r"chgrp 1000 (\S+\.tmp)", delivery)
-    assert tmp, delivery
-    assert f"chmod 640 {tmp.group(1)}" in delivery
-    # Match the mode, not the digits: temp names carry a timestamp, a PID and
-    # random hex, any of which can contain "644" by chance.
+    assert rig.portal_csv.stat().st_gid == os.getgid()
+    delivery = next(c for c in rig.portal_commands() if "mv -f" in c)
+    assert f'chgrp {os.getgid()} "$staged"' in delivery
+    assert 'chmod 640 "$staged"' in delivery
     assert not re.search(r"chmod\s+0?644\b", delivery), delivery
-    assert delivery.index("chmod 640") < delivery.index("mv ")
-    assert any(c.startswith("chgrp 1000 ") for c in rig.calls())
+    assert delivery.index("chmod 640") < delivery.index("stat -c") < delivery.index("mv -f")
+    assert any(c.startswith(f"chgrp {os.getgid()} ") for c in rig.calls())
 
 
 def test_backup_and_temp_names_carry_pid_and_randomness(rig):
@@ -596,10 +615,15 @@ def test_backup_and_temp_names_carry_pid_and_randomness(rig):
     result = rig.run("--apply", "--yes")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    [backup] = list(rig.backups.iterdir())
+    [backup] = [b for b in rig.backups.iterdir() if b.name.startswith("students_merged-")]
     assert re.fullmatch(r"students_merged-pre-rotation-\d{8}-\d{6}-\d+-[0-9a-f]{8}\.csv", backup.name)
-    tmp = re.search(r"\.students_merged-rotation-(\S+?)\.tmp", "\n".join(rig.portal_commands()))
-    assert tmp and re.fullmatch(r"\d{8}-\d{6}-\d+-[0-9a-f]{8}", tmp.group(1))
+    # The portal staging file is a new mktemp file in the private staging
+    # directory, never a name derived from the time.
+    assert f"mktemp {rig.portal}/data/.changeover/students_merged.XXXXXXXXXX" in "\n".join(
+        rig.portal_commands())
+    assert sorted(p.name for p in (rig.portal / "data").iterdir()) == [".changeover",
+                                                                       "students_merged.csv"]
+    assert list((rig.portal / "data" / ".changeover").iterdir()) == []
 
 
 def test_locks_are_released_after_a_successful_rotation(rig):
@@ -717,3 +741,111 @@ def test_dry_run_takes_no_lock_and_ignores_one(rig):
     assert result.returncode == 0, result.stderr
     assert not rig.portal_lock.exists()
     assert (rig.headscale_lock / "owner").read_text().startswith("token=someone-else")
+
+
+# Catches the rotation leaving the Headscale host's key file on the old keys:
+# the term changeover reads that file, so after a rotation it rebuilt both
+# rosters and reseeded the portal with keys the rotation had expired.
+def test_apply_puts_the_new_keys_in_the_headscale_key_file_too(rig):
+    result = rig.run("--apply", "--yes", "--only", "alice")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    new_alice = rig.csv_keys(rig.local_csv)["alice"]
+    assert rig.key_file.read_text() == (f"alice,alice@example.edu,{new_alice}\n"
+                                        f"bob,bob@example.edu,{OLD['bob']}\n"
+                                        f"staffer,staffer@example.edu,{OLD['staffer']}\n"
+                                        f"infra,infra@example.edu,{OLD['infra']}\n")
+    assert stat.S_IMODE(rig.key_file.stat().st_mode) == 0o600
+    assert sorted(p.name for p in rig.headscale_dir.iterdir()) == ["students_with_keys.csv"]
+    [backup] = [b for b in rig.backups.iterdir() if b.name.startswith("headscale-keys-")]
+    assert backup.read_bytes() == rig.key_file_before
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    _assert_no_key_leaked(rig, result)
+
+
+# Catches a failed key creation relaying Headscale's raw output, which can
+# carry the key it just created.
+def test_a_key_creation_failure_never_prints_headscale_output(rig):
+    result = rig.run("--apply", "--yes", CREATE_GARBAGE="1")
+
+    assert result.returncode != 0
+    assert "creating a key for alice failed" in result.stderr
+    assert "output is not shown" in result.stderr
+    _assert_no_key_leaked(rig, result)
+    assert rig.key_file.read_bytes() == rig.key_file_before
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before
+
+
+# Catches a failed expiry being reported through Headscale's error text
+# (which quotes the key) instead of by the key's ID.
+def test_a_failed_expiry_is_reported_by_key_id(rig):
+    result = rig.run("--apply", "--yes", EXPIRE_FAIL="1")
+
+    assert result.returncode != 0
+    assert "expiring old keys failed for: alice (key ID 4" in result.stderr
+    assert "bob (key ID 5" in result.stderr
+    for value in rig.all_key_values():
+        assert value[-12:] not in result.stdout + result.stderr
+
+
+# Catches key-bearing staging files an interrupted run left surviving the
+# next run, on the workstation and on both hosts.
+def test_apply_removes_staging_files_an_interrupted_run_left(rig):
+    stale = [rig.repo / "data" / ".students_merged-abc123.tmp",
+             rig.portal / "data" / ".students_merged-rotation-20991231-000000-1-abcdef01.tmp",
+             rig.headscale_dir / ".students_with_keys.Ab3dE5gH7j"]
+    (rig.portal / "data" / ".changeover").mkdir(mode=0o700)
+    stale.append(rig.portal / "data" / ".changeover" / "students_merged.Ab3dE5gH7j")
+    for path in stale:
+        path.write_text("stale copy with keys\n")
+
+    result = rig.run("--apply", "--yes")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path for path in stale if path.exists()] == []
+    assert "removed 4 staging file(s)" in result.stdout
+
+
+# Catches a roster delivered with a group other than PORTAL_ROSTER_GID because
+# chgrp "succeeded" without giving the file that group.
+def test_a_roster_without_the_configured_group_is_not_delivered(rig):
+    other = os.getgid() + 4242
+    result = rig.run("--apply", "--yes", PORTAL_ROSTER_GID=str(other))
+
+    assert result.returncode != 0
+    assert f"not {os.getuid()} {other} 640" in result.stderr
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before
+    assert not [c for c in rig.calls() if " expire " in c]
+    assert list((rig.portal / "data" / ".changeover").iterdir()) == []
+
+
+# Stands in for `mv` and `rm`: the first time one is given RACE_LOCK, another
+# run breaks that stale lock and takes it just before the command runs.
+FAKE_RACING_TOOL = r'''
+import os, shutil, sys
+lock = os.environ.get("RACE_LOCK", "")
+real = "/bin/" + os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+if lock and not os.path.exists(lock + ".raced") and lock in [a.rstrip("/") for a in args]:
+    shutil.rmtree(lock)
+    os.mkdir(lock)
+    with open(os.path.join(lock, "owner"), "w") as handle:
+        handle.write("token=racer\nby=racing-operator\n")
+    open(lock + ".raced", "w").close()
+os.execv(real, [real] + args)
+'''
+
+
+# Catches --break-stale-lock removing a lock another run took in the moment
+# between seeing the stale lock and breaking it.
+def test_breaking_a_stale_lock_never_removes_a_lock_another_run_just_took(rig):
+    rig.hold(rig.headscale_lock, age_hours=7)
+    _tool(rig.bin, "mv", FAKE_RACING_TOOL)
+    _tool(rig.bin, "rm", FAKE_RACING_TOOL)
+
+    result = rig.run("--apply", "--yes", "--break-stale-lock", RACE_LOCK=str(rig.headscale_lock))
+
+    assert result.returncode != 0
+    assert (rig.headscale_lock / "owner").read_text().startswith("token=racer")
+    assert rig.mutations() == []
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before

@@ -6,6 +6,7 @@ runs `scripts/<name>.sh` as the docs say, and `test -x` on it fails. Without
 git the test fails rather than skipping: it would have checked nothing.
 """
 
+import json
 import os
 import re
 import stat
@@ -163,7 +164,7 @@ def test_credential_files_are_ignored_and_none_is_tracked(tmp_path):
 
 def _under_umask_002(*command, **kwargs):
     return subprocess.run(["bash", "-c", 'umask 002 && exec "$@"', "umask", *command],
-                          capture_output=True, text=True, timeout=60, **kwargs)
+                          capture_output=True, encoding='utf-8', timeout=60, **kwargs)
 
 
 # Catches the roster converter writing student records readable by other
@@ -175,7 +176,7 @@ def test_the_roster_converter_writes_owner_only(tmp_path):
     out = tmp_path / "roster.csv"
     out.write_text("old\n")
     out.chmod(0o664)
-    result = _under_umask_002(sys.executable, str(ROOT / "scripts" / "convert_canvas_roster.py"),
+    result = _under_umask_002(sys.executable, "-X", "utf8", str(ROOT / "scripts" / "convert_canvas_roster.py"),
                               str(tmp_path / "students.yml"), str(out),
                               "--canvas", str(tmp_path / "canvas.csv"))
     assert result.returncode == 0, result.stderr
@@ -185,23 +186,47 @@ def test_the_roster_converter_writes_owner_only(tmp_path):
 
 # `docker compose exec -T headscale headscale ...` for the Headscale helper.
 # Each call is logged to DOCKER_LOG; KEY_FAIL names a login whose key fails.
+# Pre-auth keys live in the JSON list HS_KEYS ({id, user, key, expired}).
 HEADSCALE_DOCKER_STUB = """#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[6:]  # after: compose exec -T headscale headscale
 with open(os.environ["DOCKER_LOG"], "a") as log:
     log.write(" ".join(args) + "\\n")
-ids = {"alice": 11, "bob": 12}
+state = os.environ["HS_KEYS"]
+keys = json.load(open(state)) if os.path.exists(state) else []
+def save():
+    json.dump(keys, open(state, "w"))
+ids = {"alice": 11, "bob": 12, "carol": 13}
 if args[:2] == ["users", "list"]:
     print(json.dumps([{"id": 1, "name": "keep-user"}, {"id": 2, "name": "olduser"}]))
 elif args[:2] == ["nodes", "list"]:
     print("[]")
+elif args[:2] == ["users", "destroy"] and os.environ.get("DESTROY_FAIL"):
+    sys.exit(1)
 elif args[:2] == ["users", "create"]:
     print(json.dumps({"id": ids[args[2]]}))
 elif args[:2] == ["preauthkeys", "create"]:
     uid = int(args[args.index("--user") + 1])
     if ids.get(os.environ.get("KEY_FAIL", "")) == uid:
         sys.exit(1)
-    print(f"key-{uid}")
+    key = {"id": 100 + len(keys), "user": uid, "key": f"key-{uid}", "expired": False}
+    keys.append(key)
+    save()
+    if ids.get(os.environ.get("NO_REPLY", "")) == uid:
+        # Headscale made the key; the reply never arrived whole.
+        sys.exit(255)
+    print(json.dumps({"id": key["id"], "key": key["key"], "reusable": True}))
+elif args[:2] == ["preauthkeys", "list"]:
+    uid = int(args[args.index("-u") + 1])
+    print(json.dumps([{"id": k["id"], "key": k["key"], "reusable": True,
+                       "expiration": {"seconds": 1 if k["expired"] else 4102444800}}
+                      for k in keys if k["user"] == uid] or None))
+elif args[:2] == ["preauthkeys", "expire"]:
+    uid = int(args[args.index("-u") + 1])
+    for k in keys:
+        if k["user"] == uid and k["key"] == args[-1]:
+            k["expired"] = True
+    save()
 """
 # The jq filters headscale_term_changeover.sh runs, on JSON from the stub above.
 JQ_STUB = """#!/usr/bin/env python3
@@ -236,7 +261,12 @@ print("\\n".join(out))
 """
 
 
-def _helper(tmp_path, *, key_fail="", writable=True):
+ROSTER = "Student,SIS User ID,SIS Login ID\nA,100000001,alice\nB,100000002,bob\n"
+
+
+def _helper(tmp_path, *, key_fail="", writable=True, roster_text=ROSTER, args=("--apply",),
+            keys_state=None, journal=None, no_reply="", key_file="olduser,olduser@example.edu,old-key\n",
+            prepare=None, **extra_env):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, body in (("docker", HEADSCALE_DOCKER_STUB), ("jq", JQ_STUB)):
@@ -244,10 +274,17 @@ def _helper(tmp_path, *, key_fail="", writable=True):
         (bin_dir / name).chmod(0o755)
     work = tmp_path / "headscale"
     work.mkdir()
+    if prepare is not None:
+        prepare(work)
+    hs_keys = tmp_path / "hs-keys.json"
+    if keys_state is not None:
+        hs_keys.write_text(json.dumps(keys_state))
+    if journal is not None:
+        (work / ".changeover-key-journal").write_text(journal)
     roster = tmp_path / "roster.csv"
-    roster.write_text("Student,SIS User ID,SIS Login ID\nA,100000001,alice\nB,100000002,bob\n")
+    roster.write_text(roster_text)
     keys = work / "students_with_keys.csv"
-    keys.write_text("olduser,olduser@example.edu,old-key\n")
+    keys.write_text(key_file)
     keys.chmod(0o664)
     # Another name for the same inode: what an account sharing the old,
     # group-writable file would still see after the run.
@@ -258,14 +295,20 @@ def _helper(tmp_path, *, key_fail="", writable=True):
     log = tmp_path / "docker.log"
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HEADSCALE_KEEP_USER="keep-user",
                HEADSCALE_STAFF="staff-one", EMAIL_DOMAIN="example.edu", KEY_DAYS="45d",
-               DOCKER_LOG=str(log), KEY_FAIL=key_fail)
+               DOCKER_LOG=str(log), KEY_FAIL=key_fail, HS_KEYS=str(hs_keys), NO_REPLY=no_reply,
+               **extra_env)
     try:
         result = _under_umask_002("bash", str(ROOT / "scripts" / "headscale_term_changeover.sh"),
-                                  str(roster), "--apply", cwd=work, env=env)
+                                  str(roster), *args, cwd=work, env=env)
     finally:
         work.chmod(0o755)
     calls = log.read_text().splitlines() if log.exists() else []
     return result, keys, other, calls, work
+
+
+def _hs_keys(tmp_path):
+    path = tmp_path / "hs-keys.json"
+    return json.loads(path.read_text()) if path.exists() else []
 
 
 # Catches the Headscale helper writing keys into the live file in place: a
@@ -281,13 +324,146 @@ def test_the_headscale_helper_replaces_the_key_file_owner_only(tmp_path):
     assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
 
 
-# Catches a partial key file replacing the live one when a key cannot be made.
+# Catches a partial key file replacing the live one when a key cannot be
+# made, and the keys made before the failure staying live with nobody
+# holding them.
 def test_the_headscale_helper_stops_on_a_key_failure_and_keeps_the_live_file(tmp_path):
-    result, keys, _, _, work = _helper(tmp_path, key_fail="bob")
+    result, keys, _, calls, work = _helper(tmp_path, key_fail="bob")
     assert result.returncode != 0
-    assert "bob" in result.stdout + result.stderr
+    assert "roster entry 2" in result.stderr
+    assert "bob" not in result.stdout + result.stderr
     assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
     assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
+    assert [(k["user"], k["expired"]) for k in _hs_keys(tmp_path)] == [(11, True)]
+    assert "The keys this run created were expired." in result.stderr
+
+
+# Catches a rerun after a run that died mid-issuance leaving that run's keys
+# live: the journal names them by ID, and they are expired before any new key.
+def test_the_headscale_helper_expires_an_earlier_runs_undelivered_keys_first(tmp_path):
+    abandoned = [{"id": 89, "user": 11, "key": "before-11", "expired": False},
+                 {"id": 90, "user": 11, "key": "abandoned-11", "expired": False},
+                 {"id": 91, "user": 2, "key": "old-key", "expired": False}]
+    # The dead run recorded user 11 with key 89 and user 2 with none, then
+    # asked for a key each; it never learned key 90's ID.
+    result, keys, _, calls, work = _helper(tmp_path, keys_state=abandoned, journal="11 89\n2 -\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    state = {k["id"]: k for k in _hs_keys(tmp_path)}
+    assert state[90]["expired"] is True
+    assert state[89]["expired"] is False
+    # A journaled key the live key file holds was delivered: it stays.
+    assert state[91]["expired"] is False
+    first_create = next(i for i, call in enumerate(calls) if call.startswith("preauthkeys create"))
+    assert calls.index("preauthkeys expire -u 11 abandoned-11") < first_create
+    assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
+
+
+# Catches a protected login on the roster being issued a student key.
+@pytest.mark.parametrize("login", ["keep-user", "Staff-One"])
+def test_the_headscale_helper_refuses_a_protected_login_on_the_roster(tmp_path, login):
+    result, keys, _, calls, _ = _helper(
+        tmp_path, roster_text=ROSTER + f"C,100000003,{login}\n")
+    assert result.returncode != 0
+    assert "protected login" in result.stderr and "nothing was changed" in result.stderr
+    assert not [call for call in calls if not call.startswith("users list")]
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+
+
+# Catches the helper reading students the merge tool drops: a row without a
+# SIS User ID was a student to the helper (it got a user and a key) and not
+# to the portal roster.
+def test_the_headscale_helper_drops_a_row_without_a_sis_user_id_as_the_merge_tool_does(tmp_path):
+    result, _, _, _, _ = _helper(tmp_path, roster_text=ROSTER + "C,,carol\n", args=())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "roster: 2 students (1 row(s) without a SIS User ID dropped)" in result.stdout
+    assert "carol" not in result.stdout
+
+
+# Catches the helper's output naming students; --verbose names them.
+def test_the_headscale_helper_names_logins_only_with_verbose(tmp_path):
+    (tmp_path / "quiet").mkdir()
+    (tmp_path / "loud").mkdir()
+    quiet = _helper(tmp_path / "quiet", args=())[0]
+    loud = _helper(tmp_path / "loud", args=("--verbose",))[0]
+    assert quiet.returncode == 0 and loud.returncode == 0, quiet.stderr + loud.stderr
+    assert "alice" not in quiet.stdout and "olduser" not in quiet.stdout
+    assert "alice" in loud.stdout and "olduser" in loud.stdout
+
+
+# Catches --retire expiring a key the live key file still holds.
+def test_the_headscale_helper_retires_listed_keys_but_never_a_live_one(tmp_path):
+    state = [{"id": 70, "user": 2, "key": "retired-key", "expired": False},
+             {"id": 71, "user": 2, "key": "old-key", "expired": False}]
+    ids = tmp_path / "retire.txt"
+    ids.write_text("2 70\n2 71\n")
+    result, keys, _, _, _ = _helper(tmp_path, keys_state=state, roster_text=ids.read_text(),
+                                    args=("--retire",))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {k["id"]: k["expired"] for k in _hs_keys(tmp_path)} == {70: True, 71: False}
+    assert "expired 1 key(s)" in result.stdout and "1 left active" in result.stdout
+    assert "retired-key" not in result.stdout + result.stderr
+
+
+# Catches a key Headscale created but whose reply never reached the helper
+# staying live and unrecorded: it is found by comparing the user's keys with
+# the ones journaled before the request, and expired.
+def test_the_headscale_helper_expires_a_key_whose_creation_reply_was_lost(tmp_path):
+    result, keys, _, _, work = _helper(tmp_path, no_reply="bob")
+    assert result.returncode != 0
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+    assert [(k["user"], k["expired"]) for k in _hs_keys(tmp_path)] == [(11, True), (12, True)]
+    assert "The keys this run created were expired." in result.stderr
+    assert sorted(p.name for p in work.iterdir()) == ["students_with_keys.csv"]
+
+
+# Catches the helper changing Headscale while another run holds the roster
+# lock, or under a lock that is not the one it was given.
+@pytest.mark.parametrize("token", [None, "this-run"])
+def test_the_headscale_helper_changes_nothing_without_the_roster_lock(tmp_path, token):
+    def held(work):
+        (work / ".rotate.lock").mkdir()
+        (work / ".rotate.lock" / "owner").write_text("token=someone-else\n")
+    extra = {} if token is None else {"ROSTER_LOCK_TOKEN": token}
+    result, keys, _, calls, work = _helper(tmp_path, prepare=held, **extra)
+    assert result.returncode != 0
+    assert ".rotate.lock" in result.stderr and "nothing was changed" in result.stderr
+    assert not [call for call in calls if call.startswith(("users destroy", "nodes delete",
+                                                            "users create", "preauthkeys"))]
+    assert (work / ".rotate.lock" / "owner").read_text() == "token=someone-else\n"
+
+
+# Catches a key being retired before its user's replacement works: here the
+# key file's key for user 2 has expired.
+def test_the_headscale_helper_retires_no_key_without_a_live_replacement(tmp_path):
+    state = [{"id": 70, "user": 2, "key": "retired-key", "expired": False},
+             {"id": 71, "user": 2, "key": "old-key", "expired": True}]
+    result, _, _, _, _ = _helper(tmp_path, keys_state=state, roster_text="2 70\n", args=("--retire",))
+    assert result.returncode != 0
+    assert "FAILED to expire key ID(s): 70" in result.stderr
+    assert {k["id"]: k["expired"] for k in _hs_keys(tmp_path)} == {70: False, 71: True}
+
+
+# Catches a live key file that cannot be read being taken as "no live keys",
+# which let every key it holds be expired.
+def test_the_headscale_helper_stops_when_the_live_key_file_cannot_be_read(tmp_path):
+    state = [{"id": 70, "user": 2, "key": "retired-key", "expired": False},
+             {"id": 71, "user": 2, "key": "old-key", "expired": False}]
+    result, _, _, _, _ = _helper(tmp_path, keys_state=state, roster_text="2 70\n2 71\n",
+                                 args=("--retire",), key_file="olduser,old-key\n")
+    assert result.returncode != 0
+    assert "cannot read" in result.stderr and "students_with_keys.csv" in result.stderr
+    assert {k["id"]: k["expired"] for k in _hs_keys(tmp_path)} == {70: False, 71: False}
+
+
+# Catches the fallback for a user Headscale would not remove expiring a key
+# the live key file holds.
+def test_the_headscale_helper_keeps_live_keys_when_a_user_cannot_be_removed(tmp_path):
+    state = [{"id": 80, "user": 2, "key": "old-key", "expired": False},
+             {"id": 81, "user": 2, "key": "other-old-key", "expired": False}]
+    result, _, _, _, _ = _helper(tmp_path, keys_state=state, DESTROY_FAIL="1")
+    assert "FAILED to remove user id 2" in result.stdout
+    states = {k["id"]: k["expired"] for k in _hs_keys(tmp_path)}
+    assert states[80] is False and states[81] is True
 
 
 # Catches the helper removing last term's users before it knows it can write

@@ -26,9 +26,8 @@
 # Options:
 #   --tailscale       join Headscale as the subnet router for every lab VLAN,
 #                     advertising one /24 per VLAN in VLAN_BANDS. The
-#                     auth key comes from JUMPBOX_TS_AUTHKEY in the
-#                     environment, or one line on stdin with --authkey-stdin;
-#                     it never appears on a command line.
+#                     auth key is one line on stdin (--authkey-stdin); it
+#                     never appears on a command line or in the environment.
 #   --ssh-keys-only   PasswordAuthentication no. Refuses unless
 #                     JUMPBOX_ADMIN_USER has a usable authorized key.
 #   --ssh-staff-only  nftables table that drops inbound tcp/22 except on lo, the
@@ -70,8 +69,14 @@ load_site_env "$SITE_ENV_FILE" HEADSCALE_URL JUMPBOX_ADMIN_USER JUMPBOX_MGMT_IF 
     JUMPBOX_SSH_STAFF_IPS JUMPBOX_TAILNET_PROTECTION_FILE \
     JUMPBOX_MONITORING_MIN_GB JUMPBOX_RITA_VERSION JUMPBOX_RITA_DATABASE
 
-# The key must not reach any child process's environment or argv.
-TS_KEY="${JUMPBOX_TS_AUTHKEY:-}"
+# The auth key comes only from stdin. A key in the environment has passed
+# through a command line (sudo's argv and log, the shell's history).
+TS_KEY=""
+if [ -n "${JUMPBOX_TS_AUTHKEY:-}" ]; then
+    unset JUMPBOX_TS_AUTHKEY
+    printf 'ERROR: JUMPBOX_TS_AUTHKEY is no longer read: pipe the key to --authkey-stdin (docs/JUMPBOX.md, section 3)\n' >&2
+    exit 2
+fi
 unset JUMPBOX_TS_AUTHKEY
 
 NETGEN="$SCRIPT_DIR/jumpbox_netgen.py"
@@ -169,12 +174,37 @@ fi
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "${TMP_BASE%/}/jumpbox.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+# KEYFILE is the auth key's file while it exists: an interrupted or failed
+# `tailscale up` must not leave a live pre-auth key on disk.
+KEYFILE=""
+cleanup() {
+    if [ -n "$KEYFILE" ]; then
+        rm -f -- "$KEYFILE"
+    fi
+    rm -rf -- "$TMP"
+}
+trap cleanup EXIT
+# A dropped SSH session (HUP), Ctrl-C or a kill exits through cleanup too.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- staging ------------------------------------------------------------------
 
 CHANGED=""   # space-separated targets whose content or mode differs
-# stage <target> <mode> <staged-file>: diff against the live file and record a change.
+# The files whose change a dry run shows as a diff: generated configuration
+# that holds no secret. Any other file (the netplan file can carry Wi-Fi
+# passwords) is reported only as new, changed or changed in mode, so a dry
+# run's terminal or log never holds its content.
+PUBLIC_FILES=" $SYSCTL_FILE $DNSMASQ_FILE $DNSMASQ_LIMITS_FILE $SSHD_DROPIN $SSH_NFT_FILE $SSH_UNIT_FILE $VLAN_NFT_FILE $VLAN_UNIT_FILE $EGRESS_NFT_FILE $EGRESS_UNIT_FILE $ZEEK_ETC/node.cfg $ZEEK_ETC/networks.cfg /etc/cron.d/zeekctl /etc/cron.d/rita-import "
+# public_file <target> <mode> <live-file>: on the list, written world-readable,
+# and, if it exists, world-readable now (a private copy may hold more).
+public_file() {
+    case "$PUBLIC_FILES" in *" $1 "*) ;; *) return 1 ;; esac
+    case "$2" in *[4567]) ;; *) return 1 ;; esac
+    [ ! -e "$3" ] || [ -n "$(find "$3" -prune -perm -o=r)" ]
+}
+# stage <target> <mode> <staged-file>: compare with the live file and record a change.
 stage() {
     local target="$1" mode="$2" staged="$3" live="$R$1"
     if [ -f "$live" ] && cmp -s "$live" "$staged" && [ -n "$(find "$live" -prune -perm "$mode")" ]; then
@@ -183,7 +213,15 @@ stage() {
     fi
     CHANGED="$CHANGED $target"
     say "changes:   $target (mode $mode)"
-    python3 "$NETGEN" diff --label "$target" "$live" "$staged"
+    if public_file "$target" "$mode" "$live"; then
+        python3 "$NETGEN" diff --label "$target" "$live" "$staged"
+    elif [ ! -e "$live" ]; then
+        say "  $target: new file; content not shown (it may hold secrets)"
+    elif cmp -s "$live" "$staged"; then
+        say "  $target: only the mode changes; content not shown (it may hold secrets)"
+    else
+        say "  $target: content changes; content not shown (it may hold secrets)"
+    fi
 }
 changed() { case " $CHANGED " in *" $1 "*) return 0 ;; esac; return 1; }
 # install_file <target> <mode> <staged-file>: atomic replace.
@@ -295,9 +333,9 @@ except ValueError:
     say "tailscale: state ${TS_STATE:-not installed}"
     if [ "$TS_STATE" != "Running" ] && [ -z "$TS_KEY" ]; then
         if [ "$APPLY" -eq 1 ]; then
-            block "joining Headscale needs a pre-auth key: export JUMPBOX_TS_AUTHKEY or pass --authkey-stdin"
+            block "joining Headscale needs a pre-auth key: pipe it to --authkey-stdin (docs/JUMPBOX.md, section 3)"
         else
-            say "tailscale: --apply will need a pre-auth key (JUMPBOX_TS_AUTHKEY or --authkey-stdin)"
+            say "tailscale: --apply will need a pre-auth key on stdin (--authkey-stdin)"
         fi
     fi
 }
@@ -319,12 +357,73 @@ ts_approve_hint() {
     printf 'Approve the routes in Headscale unless autoApprovers covers %s with 10.0.0.0/8 or the bands (docs/JUMPBOX.md, step 3).' "$TS_TAG"
 }
 
+# trusted_dirs <dir>: / (the sysroot) and every directory down to <dir> are
+# real directories owned by root that no one else can write, so no other
+# account can swap or redirect any part of the path.
+trusted_dirs() {
+    local current="$R" part parts=()
+    IFS=/ read -r -a parts <<< "${1#/}"
+    trusted_dir "${R:-/}"
+    for part in "${parts[@]}"; do
+        [ -n "$part" ] || continue
+        current="$current/$part"
+        trusted_dir "$current"
+    done
+}
+trusted_dir() {
+    local owner
+    [ -d "$1" ] && [ ! -L "$1" ] || die "$1 is not a directory"
+    owner="$(stat -c %u -- "$1")"
+    [ "$owner" -eq 0 ] || [ "$owner" -eq "$EUID" ] || die "$1 is not owned by root"
+    [ -z "$(find "$1" -prune -perm /022)" ] || die "$1 is writable by a user other than root"
+}
+
+# KEYDIR, the one directory the auth key's file is ever written to:
+# jumpbox-ts-authkey/ in JUMPBOX_TS_KEY_DIR, else in the snap's common
+# directory (the snap's CLI cannot read the host's /tmp or /run), else in
+# /run (a tmpfs, so a reboot empties it).
+set_key_dir() {
+    local base="${JUMPBOX_TS_KEY_DIR:-}"
+    if [ -z "$base" ]; then
+        case "$(command -v tailscale || true)" in
+            /snap/*) base=/var/snap/tailscale/common ;;
+            *) base=/run ;;
+        esac
+    fi
+    case "$base" in /*) ;; *) die "JUMPBOX_TS_KEY_DIR must be an absolute path" ;; esac
+    case "$base/" in *"/../"*|*"/./"*) die "JUMPBOX_TS_KEY_DIR must not contain . or .. components" ;; esac
+    KEYDIR="${base%/}/jumpbox-ts-authkey"
+}
+
+# With --apply: creates KEYDIR (mode 0700) under directories only root can
+# write, holds its lock for the rest of the run, and removes key files an
+# interrupted run left behind. The lock keeps a second run from removing the
+# key file of a join in progress; the removal takes only regular files with
+# the name mktemp gives a key file.
+prepare_key_dir() {
+    local dir="$R$KEYDIR" owner stale
+    command -v flock >/dev/null || die "flock (util-linux) is required to join Headscale"
+    trusted_dirs "${KEYDIR%/*}"
+    [ -e "$dir" ] || [ -L "$dir" ] || mkdir -m 700 -- "$dir"
+    [ -d "$dir" ] && [ ! -L "$dir" ] || die "$KEYDIR is not a directory"
+    owner="$(stat -c %u -- "$dir")"
+    { [ "$owner" -eq 0 ] || [ "$owner" -eq "$EUID" ]; } && [ -z "$(find "$dir" -prune -perm /077)" ] \
+        || die "$KEYDIR must be a directory owned by root with mode 0700"
+    exec {KEY_LOCK}>>"$dir/lock"
+    flock -n "$KEY_LOCK" || die "another jumpbox_configure.sh run is joining Headscale (it holds $KEYDIR/lock)"
+    stale="$(find "$dir" -mindepth 1 -maxdepth 1 -type f -regextype posix-extended \
+        -regex '.*/ts-authkey\.[A-Za-z0-9]{6}' -print -delete | wc -l)"
+    [ "$stale" -eq 0 ] || say "tailscale: removed $stale auth key file(s) an interrupted run left in $KEYDIR" >&2
+}
+
 apply_tailscale() {
-    local keydir keyfile cmd
+    local cmd
     if ! command -v tailscale >/dev/null; then
         run snap install tailscale
         hash -r
     fi
+    set_key_dir
+    [ "$APPLY" -ne 1 ] || prepare_key_dir
     if [ "$TS_STATE" = "Running" ]; then
         if tailscale_prefs_match; then
             say "unchanged: tailscale advertises the $(ts_route_count) lab VLAN routes without SNAT"
@@ -335,30 +434,22 @@ apply_tailscale() {
         fi
         return 0
     fi
-    # The snap's CLI cannot read the host /tmp; its common directory it can.
-    keydir="${JUMPBOX_TS_KEY_DIR:-}"
-    if [ -z "$keydir" ]; then
-        case "$(command -v tailscale || true)" in
-            /snap/*) keydir=/var/snap/tailscale/common ;;
-            *) keydir="$TMP" ;;
-        esac
-    fi
     cmd=(tailscale up --login-server="$HEADSCALE_URL" --advertise-routes="$TS_ROUTES"
          --advertise-tags="$TS_TAG" --snat-subnet-routes=false --stateful-filtering=false)
     [ -n "${JUMPBOX_TS_HOSTNAME:-}" ] && cmd+=(--hostname="$JUMPBOX_TS_HOSTNAME")
     if [ "$APPLY" -ne 1 ]; then
-        run "${cmd[@]}" --auth-key=file:"$keydir/<auth-key-file>"
+        run "${cmd[@]}" --auth-key=file:"$KEYDIR/<auth-key-file>"
         return 0
     fi
-    keyfile="$(umask 077; mktemp "$keydir/ts-authkey.XXXXXX")"
+    KEYFILE="$(umask 077; mktemp "$R$KEYDIR/ts-authkey.XXXXXX")"
     # printf is a builtin: the key is in no process's argv.
-    printf '%s' "$TS_KEY" > "$keyfile"
+    printf '%s' "$TS_KEY" > "$KEYFILE"
     TS_KEY=""
-    if ! run "${cmd[@]}" --auth-key=file:"$keyfile"; then
-        rm -f "$keyfile"
+    if ! run "${cmd[@]}" --auth-key=file:"$KEYFILE"; then
         die "tailscale up failed"
     fi
-    rm -f "$keyfile"
+    rm -f -- "$KEYFILE"
+    KEYFILE=""
     say "tailscale: joined, advertising $(ts_route_count) lab VLAN routes. $(ts_approve_hint)"
 }
 
