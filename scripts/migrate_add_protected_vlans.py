@@ -2,15 +2,15 @@
 """Add the protected_vlans table: the group and KOTH internal VLANs the
 jumpbox and the Headscale policy were verified to keep from the VPN.
 
-Idempotent: creates the table when missing and otherwise changes nothing.
-Run it before the new code starts; the code reads the table on every VLAN
-allocation and on every Proxmox group or KOTH deployment.
+Also creates the companion verification table, without trusting any existing
+records. Run it before the new code starts. Each table is created only if
+missing.
 """
 
 import os
 import sys
 
-from sqlalchemy import Column, DateTime, Integer, MetaData, Table, create_engine, inspect
+from sqlalchemy import Column, DateTime, Double, Integer, MetaData, String, Table, create_engine
 
 
 # Match the deployment defaults used by the other standalone migrations.
@@ -32,16 +32,24 @@ def _table():
     )
 
 
+def _verification_table():
+    return Table(
+        'protected_vlan_verification', MetaData(),
+        Column('id', Integer, primary_key=True, autoincrement=False),
+        Column('revision', String(32), nullable=False),
+        Column('status', String(24), nullable=False),
+        Column('file_sha256', String(64)),
+        Column('table_sha256', String(64)),
+        Column('observed_at', Double),
+    )
+
+
 def run_migration(database_url=None):
     engine = create_engine(database_url or db_url)
-    print("Starting migration: protected_vlans...")
+    print("Starting migration: protected VLANs and verification...")
     with engine.begin() as conn:
-        if inspect(conn).has_table('protected_vlans'):
-            print("  ✓ protected_vlans already exists")
-            print("\n✓ Database schema is up to date. No migrations needed.")
-            return
-        print("  → Creating 'protected_vlans'...")
-        _table().create(conn)
+        _table().create(conn, checkfirst=True)
+        _verification_table().create(conn, checkfirst=True)
     print("\n✓ Migration completed successfully!")
 
 

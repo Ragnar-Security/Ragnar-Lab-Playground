@@ -59,6 +59,7 @@ Standard library only: this runs on the operator's workstation.
 import argparse
 import copy
 import difflib
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -530,7 +531,18 @@ def _table_structure(listing: Any) -> List[Any]:
     items = (listing or {}).get("nftables") if isinstance(listing, Mapping) else None
     if not isinstance(items, list):
         raise ValueError("an nft table listing must be {\"nftables\": [...]}")
-    return [strip(item) for item in items if not (isinstance(item, Mapping) and "metainfo" in item)]
+    structure = [strip(item) for item in items
+                 if not (isinstance(item, Mapping) and "metainfo" in item)]
+    for item in structure:
+        elems = item.get("set", {}).get("elem")
+        if isinstance(elems, list):
+            elems.sort(key=canonical)
+    return structure
+
+
+def egress_fingerprint(listing: Any) -> str:
+    """Identify a loaded table without its per-load handles or live counters."""
+    return hashlib.sha256(canonical(_table_structure(listing)).encode()).hexdigest()
 
 
 def _base_rules(base_acls: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:

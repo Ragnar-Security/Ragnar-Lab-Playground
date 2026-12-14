@@ -350,6 +350,10 @@ args = sys.argv[1:]
 policy = os.environ["HOST_POLICY"]
 loaded = os.environ["LOADED_POLICY"]
 view = os.environ.get("POLICY_VIEW", "live")
+record = os.environ["RECORD_FILE"]
+state = record + ".state"
+def protection_status():
+    return open(state).read() if os.path.exists(state) else "unverified"
 def event(text):
     with open(os.environ["DOCKER_LOG"], "a") as log:
         log.write(text + "\\n")
@@ -364,19 +368,32 @@ elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args and "-
     if os.environ.get("OLD_PORTAL"):
         sys.exit("ERROR: Expecting value: line 1 column 1 (char 0)")
     event("read protected vlans")
-    if os.path.exists(os.environ["RECORD_FILE"]):
-        recorded = json.load(open(os.environ["RECORD_FILE"]))["vlans"]
-    else:
-        recorded = []
-    print(json.dumps({"vlans": sorted(recorded)}))
+    recorded = json.load(open(record))["vlans"] if os.path.exists(record) else []
+    problem = None if protection_status() == "verified" else "the portal has no verified jumpbox protection"
+    print(json.dumps({"vlans": sorted(recorded), "verification_problem": problem}))
 elif args[:1] == ["exec"] and "scripts/record_protected_vlans.py" in args:
-    event("record protected vlans")
-    if os.environ.get("RECORD_FAIL"):
-        sys.exit("cannot record")
-    data = sys.stdin.read()
-    json.loads(data)
-    open(os.environ["RECORD_FILE"], "w").write(data)
-    print("recorded")
+    if adapter := os.environ.get("PROTECTION_PORTAL_ADAPTER"):
+        flags = args[args.index("scripts/record_protected_vlans.py") + 1:]
+        os.execv(sys.executable, [sys.executable, adapter, *flags])
+    command = args[-1]
+    if command == "--begin-apply":
+        event("close protection admission")
+        open(state, "w").write("applying")
+        print(json.dumps({"revision": "a" * 32}))
+    elif command == "--snapshot":
+        print(json.dumps({"revision": "a" * 32, "status": protection_status(), "observed_at": 100}))
+    elif command in {"--invalidate", "--cancel-apply"}:
+        open(state, "w").write("unverified")
+    else:
+        event("record protected vlans")
+        if os.environ.get("RECORD_FAIL"):
+            sys.exit("cannot record")
+        data = json.load(sys.stdin)
+        if not data["live"]["file_sha256"]:
+            sys.exit("cannot record without proof")
+        open(state, "w").write("verified")
+        open(record, "w").write(json.dumps({key: data[key] for key in ("vlans", "staff_ips")}))
+        print("recorded")
 elif args[:1] == ["exec"]:
     event("exec " + " ".join(args[1:]))
     sys.stdout.write(open(os.environ["SLOTS_FILE"]).read())
@@ -672,7 +689,9 @@ def test_apply_policy_checks_backs_up_and_installs_atomically(tmp_path):
     docker = _log(env, "DOCKER_LOG").splitlines()
     check = docker.index(f"policy check while-installed={original_digest}")
     assert check < docker.index("reload headscale") < len(docker) - 1
-    assert docker[-4:] == ["policy get", "nodes list", "jumpbox status", "record protected vlans"]
+    assert docker[-6:] == ["policy get", "nodes list", "jumpbox status",
+                           "jumpbox systemctl is-active --quiet jumpbox-lab-egress.service",
+                           "jumpbox egress read-back", "record protected vlans"]
     assert not any("restart" in line for line in docker)
     assert "verified: the policy file Headscale serves matches the rendered one." in result.stdout
     assert Path(env["LOADED_POLICY"]).read_text() == desired
@@ -688,7 +707,9 @@ def test_apply_policy_checks_backs_up_and_installs_atomically(tmp_path):
     assert not any("restart" in line for line in rerun)
     rechecks = [i for i, line in enumerate(rerun) if line.startswith("policy check")]
     assert len(rechecks) == 1 and rechecks[0] < len(rerun) - 1
-    assert rerun[-4:] == ["reload headscale", "nodes list", "jumpbox status", "record protected vlans"]
+    assert rerun[-6:] == ["reload headscale", "nodes list", "jumpbox status",
+                          "jumpbox systemctl is-active --quiet jumpbox-lab-egress.service",
+                          "jumpbox egress read-back", "record protected vlans"]
 
     dry = _apply_policy(env)
     assert dry.returncode == 0, dry.stderr
@@ -743,7 +764,9 @@ def test_apply_policy_restarts_headscale_once_when_the_read_back_is_stale(tmp_pa
     assert docker.count("reload headscale") == 1
     assert docker.count("restart headscale") == 1
     assert docker.index("reload headscale") < docker.index("restart headscale")
-    assert docker[-4:] == ["policy get", "nodes list", "jumpbox status", "record protected vlans"]
+    assert docker[-6:] == ["policy get", "nodes list", "jumpbox status",
+                           "jumpbox systemctl is-active --quiet jumpbox-lab-egress.service",
+                           "jumpbox egress read-back", "record protected vlans"]
     assert Path(env["LOADED_POLICY"]).read_text() == desired
     assert policy.read_text() == desired
 
@@ -788,7 +811,9 @@ def test_apply_policy_restarts_headscale_once_when_the_jumpbox_lacks_peers(tmp_p
     docker = _log(env, "DOCKER_LOG").splitlines()
     assert docker.count("restart headscale") == 1
     assert docker.index("reload headscale") < docker.index("jumpbox status") < docker.index("restart headscale")
-    assert docker[-2:] == ["jumpbox status", "record protected vlans"]
+    assert docker[-4:] == ["jumpbox status",
+                           "jumpbox systemctl is-active --quiet jumpbox-lab-egress.service",
+                           "jumpbox egress read-back", "record protected vlans"]
     assert "alice-laptop (alice)" in result.stdout
     assert "verified: the jumpbox lists every roster device as a peer." in result.stdout
 
@@ -930,9 +955,12 @@ def test_apply_installs_and_verifies_the_jumpbox_drop_first_and_records_it_last(
         _jumpbox_file(env, "/etc/systemd/system/jumpbox-lab-egress.service")
     docker = _log(env, "DOCKER_LOG").splitlines()
     readback = docker.index("jumpbox egress read-back")
+    assert docker.index("close protection admission") < docker.index("jumpbox nft check")
     assert docker.index("jumpbox nft check") < docker.index(
         "jumpbox systemctl enable --now jumpbox-lab-egress.service") < readback
     assert readback < next(i for i, line in enumerate(docker) if line.startswith("policy check"))
+    assert docker.index("jumpbox status") < len(docker) - 2
+    assert docker[-2] == "jumpbox egress read-back"
     assert docker[-1] == "record protected vlans"
     assert json.loads(Path(env["RECORD_FILE"]).read_text()) == {"staff_ips": [], "vlans": [400]}
     assert "verified: the lab egress table drops the tailnet to and from VLAN(s) 400" in result.stdout
@@ -1194,6 +1222,39 @@ def _watchdog_rig(tmp_path, **extra):
 
 def _restarts(env):
     return _log(env, "DOCKER_LOG").splitlines().count("restart headscale")
+
+
+def test_watchdog_closes_portal_admission_after_jumpbox_rollback(app, tmp_path):
+    from app import network_protection
+
+    env, _, _ = _watchdog_rig(tmp_path)
+    adapter = tmp_path / "portal.py"
+    adapter.write_text(f'''import sys
+sys.path.insert(0, {str(ROOT)!r})
+from app import create_app
+from scripts import record_protected_vlans
+record_protected_vlans.create_app = lambda **_: create_app(testing=True, test_config={{
+    "SQLALCHEMY_DATABASE_URI": {app.config["SQLALCHEMY_DATABASE_URI"]!r},
+}})
+sys.exit(record_protected_vlans.main(sys.argv[1:]))
+''')
+    env["PROTECTION_PORTAL_ADAPTER"] = str(adapter)
+    result = _apply_policy(env, "--apply")
+    assert result.returncode == 0, result.stderr
+    with app.app_context():
+        assert network_protection.deployment_refusal(300, 400) is None
+
+    protection = Path(env["JUMPBOX_SYSROOT"]) / "etc/jumpbox/tailnet-protection.json"
+    protection.write_text('{"staff_ips": [], "vlans": []}\n')
+    env["EGRESS_LIE"] = "1"
+
+    result = _watchdog(env)
+    assert result.returncode != 0
+    with app.app_context():
+        reason = network_protection.deployment_refusal(300, 400)
+        assert reason and "tailnet-protection.json" in reason and "tailnet_internal" in reason
+        assert network_protection.protected_tags() == {400}
+
 
 
 # Catches a watchdog that writes the policy, signals Headscale, or restarts a

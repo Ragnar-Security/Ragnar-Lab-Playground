@@ -119,6 +119,37 @@ missing_line() {
     printf '%s' "${text//$'\n'/; }"
 }
 
+# The operator already reaches both hosts over SSH. The portal itself never
+# opens a connection to the jumpbox or receives credentials for it.
+portal_protection() {
+    ssh "${SSH_OPTIONS[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$PORTAL_HOST" \
+        "docker exec -i '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py${1:+ $1}"
+}
+
+read_live_protection() {
+    ssh "${SSH_OPTIONS[@]}" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$JUMPBOX_SSH" \
+        "sudo -n python3 -${1:+ $1}" < "$SCRIPT_DIR/jumpbox_protection_state.py"
+}
+
+# Keep the observation and its original revision/time together. A failed
+# transport is represented by null, not by a successful empty table.
+protection_observation() {
+    "$PYTHON" -c 'import json, sys
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+data = read(sys.argv[1])
+try:
+    data["live"] = read(sys.argv[2])
+except (OSError, ValueError):
+    data["live"] = None
+if len(sys.argv) > 3:
+    if data["revision"] != sys.argv[4] or data["status"] != "applying":
+        sys.exit("protection apply was interrupted or superseded")
+    data.update(read(sys.argv[3]))
+print(json.dumps(data))' "$@"
+}
+
 # Polls for up to JUMPBOX_PEER_WAIT seconds; leaves the last result in $missing.
 wait_for_peers() {
     local deadline=$((SECONDS + JUMPBOX_PEER_WAIT))

@@ -81,11 +81,13 @@ if portal != site:
 APPLY=0
 PREFLIGHT=0
 VERBOSE=0
+INVALIDATE=0
+APPLY_REVISION=""
 TMP_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: scripts/apply_headscale_policy.sh [--apply | --preflight] [--verbose]
+Usage: scripts/apply_headscale_policy.sh [--apply | --preflight | --invalidate-protection] [--verbose]
 
 Render the Headscale policy that lets each roster student reach only their
 own lab networks, their group's networks and the running KOTH arena.
@@ -125,8 +127,11 @@ use as a proxy. --apply then installs the protection file and the lab egress
 table on the jumpbox and verifies the loaded table BEFORE it changes the
 policy, and after the policy and peer checks it records the protected VLANs
 in the portal (scripts/record_protected_vlans.py), which lets Proxmox group
-and KOTH deployments on them start. Any failure stops the run before the
-next step. A dry run compares the jumpbox's installed protection file, lab
+and KOTH deployments on them start. The Headscale watchdog renews that
+verification by checking the live jumpbox. Before a planned rollback, run
+--invalidate-protection to close those deploys without changing any host's
+network configuration. A failed apply does not reopen them.
+A dry run compares the jumpbox's installed protection file, lab
 egress table and unit, and its loaded table, with the rendered ones: it
 reports nothing to do when they match, and names each difference otherwise.
 
@@ -143,6 +148,10 @@ die() {
 }
 
 cleanup() {
+    if [[ -n "$APPLY_REVISION" ]]; then
+        portal_protection --cancel-apply <<< "$APPLY_REVISION" >&2 \
+            || printf 'ERROR: Could not clear the interrupted apply. See --invalidate-protection.\n' >&2
+    fi
     if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
         rm -rf -- "$TMP_DIR"
     fi
@@ -153,13 +162,18 @@ while (($#)); do
     case "$1" in
         --apply) APPLY=1 ;;
         --preflight) PREFLIGHT=1 ;;
+        --invalidate-protection) INVALIDATE=1 ;;
         --verbose) VERBOSE=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "Unknown argument: $1" ;;
     esac
     shift
 done
-((APPLY == 0 || PREFLIGHT == 0)) || die "--apply and --preflight are separate runs."
+((APPLY + PREFLIGHT + INVALIDATE <= 1)) || die "--apply, --preflight and --invalidate-protection are separate runs."
+if ((INVALIDATE)); then
+    portal_protection --invalidate || die "Could not close protection admission; do not change the jumpbox."
+    exit 0
+fi
 PEERS_VERBOSE=$VERBOSE
 PEERS_VERBOSE_HINT="--verbose"
 
@@ -295,37 +309,6 @@ ssh = out("nft", "-j", "list", "table", "inet", "jumpbox_ssh")
 print(json.dumps({"ssh_table": json.loads(ssh) if ssh else None,
                   "listeners": out("ss", "-Hlntup")}))'
 
-# What a dry run compares with the rendered files, read the same way: the
-# installed files named in the arguments after the first, whether the egress
-# unit is active, the loaded lab egress table, and the rendered table (the
-# first argument, base64) as the kernel lists it once loaded into a scratch
-# network namespace, so the two listings compare structure for structure.
-# The host's own ruleset is only read. A file that exists but cannot be read
-# fails the script.
-JUMPBOX_INSTALLED_PY='import base64, json, os, subprocess, sys
-root = os.environ.get("JUMPBOX_SYSROOT", "")
-def read(path):
-    try:
-        with open(root + path, encoding="utf-8", newline="") as handle:
-            return handle.read()
-    except FileNotFoundError:
-        return None
-def run(*args, stdin=None):
-    try:
-        return subprocess.run(args, input=stdin, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-def listing(result):
-    return json.loads(result.stdout) if result and result.returncode == 0 else None
-rendered = base64.b64decode(sys.argv[1]).decode()
-active = run("systemctl", "is-active", "--quiet", "jumpbox-lab-egress.service")
-table = run("nft", "-j", "list", "table", "inet", "jumpbox_lab_egress")
-scratch = run("unshare", "--net", "sh", "-c",
-              "nft -f /dev/stdin && nft -j list table inet jumpbox_lab_egress", stdin=rendered)
-print(json.dumps({"files": {path: read(path) for path in sys.argv[2:]},
-                  "active": bool(active and active.returncode == 0),
-                  "table": listing(table), "expected_table": listing(scratch)}))'
-
 # The files the protection stage installs on the jumpbox: rendered name, path.
 JUMPBOX_PROTECTION_FILES=("protection.json:/etc/jumpbox/tailnet-protection.json"
                           "egress.nft:/etc/nftables.d/jumpbox-lab-egress.nft"
@@ -367,22 +350,25 @@ install_jumpbox_protection() {
     ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n bash -s" <<< "$script" > "$TMP_DIR/egress-live.json"
 }
 
-# The dry run's jumpbox report: nothing to do when the installed files equal
-# the rendered ones, the egress unit is active and its loaded table holds the
-# protection; otherwise each difference.
-jumpbox_dry_run() {
-    local pair paths=() files=() differences rendered
+# Compare the installed files and the loaded table with a fresh render.
+# Leave the checked read-back for the final record on apply.
+jumpbox_differences() {
+    local pair paths=() files=() rendered
     for pair in "${JUMPBOX_PROTECTION_FILES[@]}"; do
         paths+=("${pair#*:}")
         files+=("${pair#*:}=$TMP_DIR/${pair%%:*}")
     done
     rendered="$("$PYTHON" -c "$B64_PY" "$TMP_DIR/egress.nft")" || die "Could not encode the rendered lab egress table."
-    ssh "${SSH_OPTIONS[@]}" "$JUMPBOX_SSH" "sudo -n python3 - $rendered ${paths[*]}" <<< "$JUMPBOX_INSTALLED_PY" \
-        > "$TMP_DIR/jumpbox-installed.json" \
+    read_live_protection "$rendered ${paths[*]}" > "$TMP_DIR/jumpbox-installed.json" \
         || die "Could not read the jumpbox's installed protection as root ($JUMPBOX_SSH needs passwordless sudo)."
-    differences="$("$PYTHON" "$POLICY_TOOL" jumpbox-diff "$TMP_DIR/jumpbox-installed.json" \
-        "$TMP_DIR/protection.json" "${files[@]}")" \
+    "$PYTHON" "$POLICY_TOOL" jumpbox-diff "$TMP_DIR/jumpbox-installed.json" \
+        "$TMP_DIR/protection.json" "${files[@]}" \
         || die "Could not compare the jumpbox's installed protection with the rendered one (above)."
+}
+
+jumpbox_dry_run() {
+    local differences
+    differences="$(jumpbox_differences)"
     if [[ -z "$differences" ]]; then
         printf '  nothing to do on the jumpbox: its protection file, lab egress table and unit match the rendered ones, and the loaded table holds the protection.\n'
         return 0
@@ -409,12 +395,18 @@ portal_record_dry_run() {
         || die "Could not read the protected VLANs the portal records."
     "$PYTHON" -c 'import json, sys
 fmt = lambda tags: ", ".join(map(str, sorted(set(tags)))) or "none"
-recorded = json.load(open(sys.argv[1]))["vlans"]
+observed = json.load(open(sys.argv[1]))
+recorded = observed["vlans"]
 wanted = json.load(open(sys.argv[2]))["vlans"]
-if sorted(set(recorded)) == sorted(set(wanted)):
-    print(f"  nothing to do in the portal: it records protected VLAN(s) {fmt(wanted)}.")
+problem = observed.get("verification_problem")
+if sorted(set(recorded)) != sorted(set(wanted)):
+    print(f"  portal: it records protected VLAN(s) {fmt(recorded)}; the protection is {fmt(wanted)}. --apply records it.")
+elif "verification_problem" not in observed:
+    print("  not checked: the portal image does not report live protection verification. Upgrade the portal.")
+elif problem:
+    print(f"  portal: {problem}; run --apply.")
 else:
-    print(f"  portal: it records protected VLAN(s) {fmt(recorded)}; the protection is {fmt(wanted)}. --apply records it.")' \
+    print(f"  nothing to do in the portal: it records protected VLAN(s) {fmt(wanted)}.")' \
         "$TMP_DIR/recorded.json" "$TMP_DIR/protection.json" \
         || die "Could not compare the portal's protected VLANs with the protection."
 }
@@ -444,6 +436,10 @@ protection_stage() {
         jumpbox_dry_run
         return 0
     fi
+    roster_fence_check portal
+    APPLY_REVISION="$(portal_protection --begin-apply </dev/null | "$PYTHON" -c \
+        'import json, sys; print(json.load(sys.stdin)["revision"])')" \
+        || die "Could not close protection admission; no network configuration was changed."
     install_jumpbox_protection \
         || die "Installing the lab egress table on the jumpbox failed (above); the policy is unchanged."
     "$PYTHON" "$POLICY_TOOL" verify-egress "$TMP_DIR/egress-live.json" "$TMP_DIR/protection.json" \
@@ -454,11 +450,19 @@ protection_stage() {
 
 # Last: the portal lets deployments on the protected VLANs start.
 record_protection() {
+    local differences
+    portal_protection --snapshot </dev/null > "$TMP_DIR/protection-snapshot.json" \
+        || die "Could not read the portal's protection state; re-run --apply."
+    differences="$(jumpbox_differences)"
+    if [[ -n "$differences" ]]; then
+        sed 's/^/  jumpbox: /' <<< "$differences" >&2
+        die "The jumpbox no longer matches the rendered protection; re-run --apply."
+    fi
     roster_fence_check portal
-    ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
-        "docker exec -i '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py" \
-        < "$TMP_DIR/protection.json" \
-        || die "The jumpbox and the policy are in place, but the portal did not record the protected VLANs; re-run --apply."
+    protection_observation "$TMP_DIR/protection-snapshot.json" "$TMP_DIR/jumpbox-installed.json" \
+        "$TMP_DIR/protection.json" "$APPLY_REVISION" | portal_protection \
+        || die "The portal did not record the checked protection; re-run --apply."
+    APPLY_REVISION=""
     printf '  recorded the protected VLANs in the portal.\n'
 }
 

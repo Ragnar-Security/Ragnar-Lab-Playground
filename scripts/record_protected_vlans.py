@@ -1,61 +1,94 @@
 #!/usr/bin/env python3
-"""Record the protected VLANs the jumpbox and the Headscale policy enforce.
+"""Manage the protected VLAN baseline and its live verification in the portal.
 
-Runs inside the portal application container; scripts/apply_headscale_policy.sh
-runs it last, after it has installed and verified the jumpbox drop and the
-Headscale policy. Reads `headscale_policy.py protection` output on stdin and
-replaces the portal's recorded set (app.network_protection), which lets the
-Proxmox group and KOTH deployments on those internal VLANs start.
-
-With --show it changes nothing and prints the recorded set as JSON,
-{"vlans": [...]}; the policy script's dry run compares it with the protection.
+Only a successful apply publishes a baseline. The watchdog can renew it by
+matching the jumpbox observation, or invalidate it without removing tags.
+The operator scripts use --snapshot before a remote read so the portal can
+bound the age of the observation and detect an apply or rollback in between.
 """
 
 import contextlib
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app, network_protection  # noqa: E402
+from scripts.headscale_policy import egress_fingerprint  # noqa: E402
 
 
-def show() -> int:
+def _fingerprints(live):
+    if not isinstance(live, dict):
+        return False, None, None
+    digest = live.get('file_sha256')
+    if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+        return False, None, None
+    active = live.get('active')
+    if type(active) is not bool or 'file_sha256' not in live or 'table' not in live:
+        return False, None, None
     try:
-        with contextlib.redirect_stdout(sys.stderr):
-            app = create_app(start_background_tasks=False)
-            with app.app_context():
-                tags = sorted(network_protection.protected_tags())
-    except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
-        return 1
-    print(json.dumps({"vlans": tags}))
-    return 0
+        table = egress_fingerprint(live['table']) if active and live['table'] is not None else None
+    except (ValueError, AttributeError, TypeError):
+        return False, None, None
+    return True, digest, table
+
+
+def _run(argv):
+    if argv == ['--show']:
+        return json.dumps({'vlans': sorted(network_protection.protected_tags()),
+                           'verification_problem': network_protection.verification_problem()})
+    if argv == ['--snapshot']:
+        return json.dumps(network_protection.snapshot())
+    if argv == ['--begin-apply']:
+        return json.dumps({'revision': network_protection.invalidate(applying=True)})
+    if argv == ['--invalidate']:
+        network_protection.invalidate()
+        return 'Protection marked unverified. The recorded VLAN tags have not changed.'
+    if argv == ['--cancel-apply']:
+        network_protection.cancel_apply(sys.stdin.read().strip())
+        return None
+
+    data = json.load(sys.stdin)
+    if not isinstance(data, dict):
+        raise ValueError('expected a protection observation on stdin')
+    readable, file_sha256, table_sha256 = _fingerprints(data.get('live'))
+    if argv == ['--refresh']:
+        problem = network_protection.refresh(data['revision'], data['observed_at'],
+                                             file_sha256, table_sha256, readable=readable)
+        if problem:
+            raise ValueError(f'{problem}; {network_protection.APPLY_HINT}')
+        return None
+
+    vlans = data.get('vlans')
+    if not isinstance(vlans, list) or not (readable and file_sha256 and table_sha256):
+        raise ValueError('expected VLAN tags and readable jumpbox file and table checksums')
+    network_protection.record(vlans, revision=data['revision'], observed_at=data['observed_at'],
+                              file_sha256=file_sha256, table_sha256=table_sha256)
+    tags = sorted(set(vlans))
+    return f"recorded {len(tags)} protected VLAN(s): {', '.join(map(str, tags)) or 'none'}"
 
 
 def main(argv=()) -> int:
-    if list(argv) == ["--show"]:
-        return show()
-    if argv:
-        print("usage: record_protected_vlans.py [--show] < PROTECTION.json", file=sys.stderr)
+    argv = list(argv)
+    if argv not in ([], ['--show'], ['--snapshot'], ['--begin-apply'], ['--cancel-apply'],
+                    ['--invalidate'], ['--refresh']):
+        print('usage: record_protected_vlans.py [--show | --snapshot | --begin-apply | '
+              '--cancel-apply | --invalidate | --refresh]', file=sys.stderr)
         return 2
     try:
-        data = json.loads(sys.stdin.read())
-        vlans = data.get("vlans") if isinstance(data, dict) else None
-        if not isinstance(vlans, list):
-            raise ValueError("stdin must be the protection JSON, with a vlans list")
         with contextlib.redirect_stdout(sys.stderr):
             app = create_app(start_background_tasks=False)
             with app.app_context():
-                network_protection.record(vlans)
-    except Exception as exc:  # nothing is recorded unless the whole set is
-        print(f"ERROR: {exc}", file=sys.stderr)
+                message = _run(argv)
+    except Exception as exc:
+        print(f'ERROR: {exc}', file=sys.stderr)
         return 1
-    tags = sorted(set(vlans))
-    print(f"recorded {len(tags)} protected VLAN(s): {', '.join(map(str, tags)) or 'none'}")
+    if message is not None:
+        print(message)
     return 0
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     sys.exit(main(sys.argv[1:]))

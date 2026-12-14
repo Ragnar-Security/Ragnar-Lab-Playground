@@ -3,9 +3,10 @@ from unittest.mock import patch
 
 import pytest
 
-from app import create_app, network_protection
+from app import create_app
 from app.models import db, User, StudentGroup, KothGame
 from tests.backends.fake_backend import StaticInventoryBackend
+from tests.test_network_protection import record_verified_protection
 
 
 class KothAdminRoutesTestCase(unittest.TestCase):
@@ -886,7 +887,7 @@ class KothDeployTestCase(unittest.TestCase):
         g = KothGame(name='g', deployment_group_name='KOTH',
                      entry_vlan_tag=550, internal_vlan_tag=551, status='draft')
         db.session.add(g); db.session.commit()
-        network_protection.record([551])  # the apply script verified the arena's internal VLAN
+        record_verified_protection([551])  # the apply script verified the arena's internal VLAN
         fake_cfg = {'deployment_groups': [{
             'display_name': 'KOTH', 'enabled': True, 'koth_mode': True,
             'uptime_minutes': 240,
@@ -1030,7 +1031,7 @@ def test_koth_cloud_group_redeploy_is_refused_before_teardown(app, admin_client)
 def test_koth_deploys_name_proxmox_explicitly(app, admin_client, action, status):
     game_id = _commit_game(app, 'Proxmox KOTH', status=status)
     with app.app_context():
-        network_protection.record([450])
+        record_verified_protection([450])
     with patch('app.routes.koth_admin.load_template_config',
                return_value=proxmox_koth_catalog()), patch(
             'app.routes.koth_admin.deploy_bundle', return_value=[]) as deploy, patch(
@@ -1065,7 +1066,7 @@ def test_koth_deploy_waits_until_its_internal_vlan_is_protected(app, admin_clien
 # game's or deleted group's internal VLAN before the next verified apply).
 def test_koth_game_cannot_take_a_protected_entry_vlan(app, admin_client):
     with app.app_context():
-        network_protection.record([351])
+        record_verified_protection([351])
     with patch('app.routes.koth_admin.get_koth_defaults', return_value={}):
         response = admin_client.post('/koth/api/games', json={
             'name': 'Arena', 'deployment_group_name': 'Proxmox KOTH',

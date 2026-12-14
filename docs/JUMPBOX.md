@@ -301,8 +301,10 @@ resolver listens on a non-loopback address (systemd, pid 1, may share an
 `sshd` listening socket: that is `ssh.socket` activation, the Ubuntu 24.04
 default). Turn on `--ssh-staff-only` before
 enabling group or KOTH labs, and never run a proxy or a student login service
-there. The portal then refuses Proxmox group and KOTH deployments until the
-apply script has recorded their internal VLANs (`scripts/record_protected_vlans.py`).
+there. The portal refuses Proxmox group and KOTH deploys unless the apply
+script has recorded their internal VLANs and the live jumpbox protection
+has been checked in the last seven minutes. Keep the Headscale watchdog
+running to renew that check (below).
 
 **Verify:** from a lab VM, a ping to the management gateway gets no reply,
 and the counter in `sudo nft list table inet jumpbox_lab_egress` rises. From
@@ -316,9 +318,15 @@ addresses), which is input, not forwarding. `--ssh-staff-only` (below) closes
 SSH to everyone but staff; a changeover turns it on, and protected group or
 KOTH networks require it.
 
-**Reload, never restart** the unit (as for VLAN isolation below). Rolling it
-back is `sudo systemctl disable --now jumpbox-lab-egress.service` (ExecStop
-deletes the table), but the next `--apply` installs it again.
+**Reload, never restart** the unit (as for VLAN isolation below). Before a
+rollback, pause access, drain group and KOTH labs, and wait for in-progress
+deploys to finish. Run `scripts/apply_headscale_policy.sh
+--invalidate-protection` on the operator host. Do not proceed unless it
+succeeds. Then `sudo systemctl disable --now jumpbox-lab-egress.service`
+deletes the table (ExecStop). The portal refuses group and KOTH deploys
+until `scripts/apply_headscale_policy.sh --apply` restores and verifies
+protection. See `docs/INTERNAL_VLAN_ROLLOUT.md`, sections 8 and 9, for
+rollback and access checks.
 
 ### Adopting a jumpbox that was built by hand
 
@@ -529,7 +537,11 @@ restarts. `scripts/apply_headscale_policy.sh --apply` checks for this after
 every reload. A reconnect can happen at any time, though: a jumpbox reboot,
 a Tailscale upgrade, or a network blip. `scripts/headscale_peer_watchdog.sh`
 runs the same check on a timer and never writes or reloads the policy.
-The check covers every roster device and every node holding a
+It also checks the jumpbox's installed protection file and its active
+`jumpbox_lab_egress` table, including `tailnet_internal`, against the last
+successful apply. It needs non-interactive SSH and `sudo` to read the
+jumpbox. It does not give the portal SSH access.
+The peer check covers every roster device and every node holding a
 `JUMPBOX_TAILNET_STAFF_IPS` address: the portal host was once left out of the
 jumpbox's peers the same way (staging), and its KOTH probes then saw every
 service closed. The journal gets only how many devices are missing, since a
@@ -588,9 +600,18 @@ systemctl list-timers headscale-peer-watchdog.timer       # next run within 5 mi
 journalctl -u headscale-peer-watchdog.service -n 20        # "ok: the jumpbox lists every roster device as a peer."
 ```
 
-A failed run leaves the service `failed`, which `systemctl --failed` and any
-unit-failure alerting the host has will show. Treat it as "no student can
-reach a lab".
+A failed run leaves the service `failed`, which `systemctl --failed` and
+unit-failure alerts show. Read the journal to distinguish a peer failure
+from a protection failure. If the protection differs or cannot be read,
+the portal refuses new group and KOTH deploys. Restore connectivity or
+fix the cause of the difference, then run `scripts/apply_headscale_policy.sh
+--apply`. If the watchdog cannot update the portal, the last check expires
+after seven minutes. An unplanned change can go undetected between checks;
+always invalidate before a planned rollback. The check does not stop
+already running labs.
+
+If an apply stops without cleaning up, make sure no apply is still running
+before using `--invalidate-protection` and then `--apply` to retry.
 
 ## Recommended security settings
 

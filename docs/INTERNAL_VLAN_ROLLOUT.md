@@ -714,9 +714,16 @@ this order, skipping any item whose section never ran.
      audit prints `ok`; and the access check matches the post-changeover
      baseline. Nothing else in this list is undone in this direction unless
      the failure was in sections 2-3.
-4. **Jumpbox network files.** If section 3 ran, from the console (the VLAN
-   list in the `ip link del` line is the default bands' difference; use the
-   VLANs section 3 added):
+4. **Jumpbox network files.** If section 3 ran, pause player access, drain
+   group and KOTH deployments, and wait for in-progress deployments to
+   finish. On the operator host run `scripts/apply_headscale_policy.sh
+   --invalidate-protection` before changing or restoring the jumpbox. Stop
+   if it fails. Do not run another policy apply until the rollback is
+   complete. The portal refuses new group and KOTH deploys even if it still
+   has their internal VLANs on record.
+
+   Then, from the console (the VLAN list in the `ip link del` line is the
+   default bands' difference; use the VLANs section 3 added):
 
    ```bash
    sudo rm /etc/netplan/60-jumpbox-vlans.yaml /etc/dnsmasq.d/jumpbox.conf /etc/sysctl.d/90-jumpbox-router.conf
@@ -765,7 +772,12 @@ this order, skipping any item whose section never ran.
    The unit switches IP forwarding on once the table loads; until then the
    restored jumpbox forwards nothing if its own sysctl files no longer enable it.
 
-   Decide whether to restore the SSH filter by hand before the next attempt.
+   To reopen group and KOTH access with this release, restore the staff-only
+   SSH filter and run `scripts/apply_headscale_policy.sh --apply` from the
+   operator host after the jumpbox, portal and Headscale are all restored.
+   Run section 9 step 5 before resuming player access. If you restore only
+   individual access, leave group and KOTH access closed; the portal
+   refuses those deployments until the protection is verified again.
 5. **Portal.** If section 2 ran, redeploy the previous release. This item
    is the rollback procedure from 2.0.0 to 1.1.0 for the portal; the other
    documents point here. A code rollback alone is not enough:
@@ -823,8 +835,8 @@ the portal refuses its deployment. One maintenance window, in this order:
 
 1. **Pause player access.** End running KOTH games and destroy group
    deployments, and announce the window. The new portal refuses Proxmox
-   group and KOTH deployments until step 3 has recorded their internal
-   VLANs, so none can start in between.
+   group and KOTH deployments until step 3 has recorded and verified their
+   internal VLANs, so none can start in between.
 2. **Prepare the jumpbox.** It must be staff-only: `jumpbox_configure.sh
    --apply --ssh-staff-only` with `JUMPBOX_SSH_STAFF_IPS` naming no student
    device, no student login and no proxy service on it (`docs/JUMPBOX.md`,
@@ -857,8 +869,10 @@ the portal refuses its deployment. One maintenance window, in this order:
    table and its unit on the jumpbox and verifies the loaded table (this
    reload also hands IP forwarding to the unit); only then installs,
    reloads and verifies the Headscale policy and the jumpbox's peers; and
-   finally records the protected VLANs in the portal. Any failure stops it
-   before the next step. Then, on the jumpbox, `sudo nft list table inet
+   finally records the protected VLANs in the portal. A failed apply does
+   not reopen a closed deploy gate. Keep the Headscale watchdog running to
+   renew verification (`docs/JUMPBOX.md`, "Headscale peer watchdog").
+   Then, on the jumpbox, `sudo nft list table inet
    jumpbox_lab_egress` shows the `tailnet_internal` set listing `vlan<tag>`
    for every protected VLAN the apply printed, the `tailnet_staff_v4` and
    `tailnet_staff_v6` sets listing `JUMPBOX_TAILNET_STAFF_IPS`, and, ahead of
@@ -883,15 +897,22 @@ the portal refuses its deployment. One maintenance window, in this order:
    reach the internal networks; the portal's KOTH service probes see every
    box. Then reopen.
 
-**Rollback**, in the reverse order, also with player access paused: on the
-jumpbox advertise `10.0.0.0/8` beside the list, approve it, then withdraw the
-list; re-apply the previous release's policy with its own
+**Rollback**, in the reverse order, with player access paused: drain
+group and KOTH labs, wait for in-progress deploys to finish, and run
+`scripts/apply_headscale_policy.sh --invalidate-protection` from the
+operator host before changing the jumpbox or the policy. Stop if it fails.
+The current portal refuses new group and KOTH deployments until you
+successfully re-apply protection. On the jumpbox advertise `10.0.0.0/8`
+beside the list, approve it, then withdraw the list. Re-apply the previous
+release's policy with its own
 `apply_headscale_policy.sh`; write `{"vlans": [], "staff_ips": []}` to the
 protection file and re-run `jumpbox_configure.sh --apply` (or reload the
 table rendered from it), which leaves the lab egress table without the
 tailnet drop; roll the portal back (`protected_vlans` is ignored by the
-previous release); verify individual access; reopen. Before any of this,
-and again before reopening, follow section 8, "Decide first": it says
-whether to roll back at all, why group and KOTH access stays closed until
-the isolation is enforced, and what to match if the jumpbox was tagged or
-re-enrolled.
+previous release). Verify and reopen individual access only. If you keep
+or restore the current portal, restore the staff-only SSH filter, run
+`scripts/apply_headscale_policy.sh --apply` and repeat step 5 before
+reopening group or KOTH access. If you downgrade to a release without the
+live check, keep those labs unavailable by site procedure instead. Follow
+section 8, "Decide first", before starting and before reopening. It explains
+when to roll back and what to check if the jumpbox was tagged or re-enrolled.

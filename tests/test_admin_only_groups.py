@@ -20,7 +20,6 @@ import pytest
 import yaml
 from sqlalchemy import update
 
-from app import network_protection
 from app.backends import register_backend_factory
 from app.backends.base import VMSpec
 from app.backends.proxmox import ProxmoxBackend
@@ -31,6 +30,7 @@ from app.routes import vm_creation
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
 from tests.test_live_contract_guards import FakeProxmox
+from tests.test_network_protection import record_verified_protection
 
 
 TEMPLATE_VMID = 9001
@@ -181,7 +181,7 @@ def portal(app, tmp_path, monkeypatch):
         ])
         db.session.commit()
         # The operator's policy run verified both groups' internal networks.
-        network_protection.record([400, 401])
+        record_verified_protection([400, 401])
         portal.ids = {name: row.id for name, row in {**users, **groups}.items()}
     return portal
 
