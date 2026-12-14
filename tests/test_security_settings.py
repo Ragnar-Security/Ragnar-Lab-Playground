@@ -26,8 +26,8 @@ STRONG_KEY = 'a3f1' * 16  # 64 hex chars, the shape secrets.token_hex(32) emits
 def startable(monkeypatch):
     """Satisfy every unrelated startup check so a test sees only its own."""
     monkeypatch.setattr(cfg, 'PROXMOX_HOST', 'proxmox.example.test')
-    monkeypatch.setattr(cfg, 'PROXMOX_TOKEN_ID', 'svc@pve!portal')
-    monkeypatch.setattr(cfg, 'PROXMOX_TOKEN_SECRET', 'not-a-real-token')
+    monkeypatch.setattr(cfg, 'PROXMOX_TOKEN_ID', 'portal')
+    monkeypatch.setattr(cfg, 'PROXMOX_TOKEN_SECRET', '00000000-0000-4000-8000-000000000000')
     monkeypatch.setattr(cfg, 'DATABASE_URL', 'sqlite:///:memory:')
     monkeypatch.delenv('MYSQL_PASSWORD', raising=False)
     monkeypatch.setenv('SECRET_KEY', STRONG_KEY)

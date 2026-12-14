@@ -164,7 +164,7 @@ def test_credential_files_are_ignored_and_none_is_tracked(tmp_path):
 
 def _under_umask_002(*command, **kwargs):
     return subprocess.run(["bash", "-c", 'umask 002 && exec "$@"', "umask", *command],
-                          capture_output=True, text=True, timeout=60, **kwargs)
+                          capture_output=True, encoding='utf-8', timeout=60, **kwargs)
 
 
 # Catches the roster converter writing student records readable by other
@@ -176,7 +176,7 @@ def test_the_roster_converter_writes_owner_only(tmp_path):
     out = tmp_path / "roster.csv"
     out.write_text("old\n")
     out.chmod(0o664)
-    result = _under_umask_002(sys.executable, str(ROOT / "scripts" / "convert_canvas_roster.py"),
+    result = _under_umask_002(sys.executable, "-X", "utf8", str(ROOT / "scripts" / "convert_canvas_roster.py"),
                               str(tmp_path / "students.yml"), str(out),
                               "--canvas", str(tmp_path / "canvas.csv"))
     assert result.returncode == 0, result.stderr

@@ -489,9 +489,11 @@ check` never sees an identity that does not exist yet.
 3. `rm <PORTAL_DIR>/data/$S.csv`.
 4. Re-run the section 1 audit. It must print `ok`.
 
-**e. Policy.** `scripts/apply_headscale_policy.sh` (dry run): the diff
-removes nothing and adds exactly two rules, one with `"src": ["$S@"]` and
-one with `"dst": ["$S@:*"]`. Any other change means stop and go to 6i. The
+**e. Policy.** `scripts/apply_headscale_policy.sh --verbose` (dry run, full
+diff), in a private terminal whose output you do not keep: the full diff names
+roster logins, which the default summary leaves out. The diff removes nothing
+and adds exactly two rules, one with `"src": ["$S@"]` and one with
+`"dst": ["$S@:*"]`. Any other change means stop and go to 6i. The
 dry run reads the portal's recorded protected VLANs with the portal image's
 own `scripts/record_protected_vlans.py --show`, which is why the portal is
 upgraded (section 2) before any dry run of this release: against an older
@@ -548,9 +550,11 @@ never ran; the verification in item 8 always runs.
    The user row is kept, disabled and untagged, because its destroyed VM
    records reference it. Each run leaves one such row, which is not on the
    roster and so is never exported or granted.
-4. Run `scripts/apply_headscale_policy.sh --apply`. Its diff removes exactly
-   the two `$S` rules and adds nothing, and it ends with `verified: the
-   jumpbox lists every roster device as a peer.` Then run the access check.
+4. Run `scripts/apply_headscale_policy.sh --verbose` (dry run) in a private
+   terminal: its diff removes exactly the two `$S` rules and adds nothing.
+   Then run `scripts/apply_headscale_policy.sh --apply`; it ends with
+   `verified: the jumpbox lists every roster device as a peer.` Then run the
+   access check.
 5. Re-run the section 1 audit. It must print `ok`.
 6. If 6a added the temporary group, remove it and restart `vm-automation`
    as in 6a.

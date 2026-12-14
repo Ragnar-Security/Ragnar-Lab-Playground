@@ -458,7 +458,7 @@ class ProxmoxBackend:
             index = proxmox_service.get_cluster_vm_index(self._api)
         except Exception as error:
             logger.warning("cluster inventory unavailable (%s); reading VM "
-                           "configs directly", error)
+                           "configs directly", proxmox_service.describe_error(error))
             index = None
         if memo is _UNREAD:
             self._local.display_index = index
@@ -573,7 +573,8 @@ class ProxmoxBackend:
                 self._api, max_age=0, allow_stale=False)
         except Exception as error:
             raise BackendError(
-                f'inventory unavailable for VM {resource.vmid}: {error}') from error
+                f'inventory unavailable for VM {resource.vmid}: '
+                f'{proxmox_service.describe_error(error)}') from error
         entry = index.get(resource.vmid)
         if entry is None:
             return

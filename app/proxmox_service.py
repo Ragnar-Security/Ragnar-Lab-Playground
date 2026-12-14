@@ -6,14 +6,17 @@ Handles all interactions with the Proxmox API
 from contextlib import contextmanager
 import hashlib
 import importlib
+import re
 import threading
 import time
 import logging
+import traceback
 from typing import Optional, Dict, List, Any, Tuple
 from proxmoxer import ProxmoxAPI
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from . import coordination
+from . import production_policy
 from .config import (
     DISTRIBUTED_VM_LOCKS, PROXMOX_HOST, PROXMOX_USER, PROXMOX_PASSWORD,
     PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, proxmox_tls_verify,
@@ -290,6 +293,63 @@ def is_proxmox_not_found(exc: Exception) -> bool:
     )
 
 
+class ProxmoxClientError(Exception):
+    """A Proxmox client error whose message has its credentials removed.
+
+    The original exception is not chained: a printed traceback includes a
+    chained exception's message, unredacted. Its `status_code` is kept,
+    because callers decide on it (is_proxmox_not_found).
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+    @classmethod
+    def from_error(cls, error: BaseException) -> 'ProxmoxClientError':
+        return cls(describe_error(error), getattr(error, 'status_code', None))
+
+
+class ProxmoxConnectionError(ProxmoxClientError):
+    """The Proxmox API client could not be created. The message never holds a
+    credential."""
+
+
+REDACTED = '[redacted]'
+# Header and cookie values that carry a credential, in an error message or a
+# repr of a request: an API token, a ticket, or the CSRF token paired with it.
+_CREDENTIAL_FIELDS = re.compile(
+    r'(PVEAPIToken=|PVEAuthCookie=|CSRFPreventionToken[\'"]?\s*[:=]\s*[\'"]?)[^\s\'",;]*')
+
+
+def redact_credentials(text: str) -> str:
+    """`text` with the configured Proxmox secrets and any token, ticket or
+    CSRF value replaced by a marker.
+
+    A rejected Authorization header is quoted back by the HTTP stack, so an
+    exception message or traceback can hold the token secret verbatim, or
+    with its control characters escaped the way repr() writes them.
+    """
+    for secret in (PROXMOX_TOKEN_SECRET, PROXMOX_PASSWORD):
+        if not secret:
+            continue
+        for form in {secret, secret.strip(), repr(secret)[1:-1]}:
+            if form:
+                text = text.replace(form, REDACTED)
+    return _CREDENTIAL_FIELDS.sub(lambda match: match.group(1) + REDACTED, text)
+
+
+def describe_error(error: BaseException) -> str:
+    """One-line description of a Proxmox client error, safe to log."""
+    return redact_credentials(f"{type(error).__name__}: {error}")
+
+
+def redacted_traceback(error: BaseException) -> str:
+    """The full traceback of `error`, chained causes included, safe to log."""
+    return redact_credentials(''.join(
+        traceback.format_exception(type(error), error, error.__traceback__)))
+
+
 def get_proxmox_connection() -> ProxmoxAPI:
     """
     Create and return a Proxmox API connection
@@ -301,9 +361,20 @@ def get_proxmox_connection() -> ProxmoxAPI:
         ProxmoxAPI: Connected Proxmox API instance
 
     Raises:
-        Exception: If connection fails
+        ProxmoxConnectionError: If the token settings are malformed or the
+        client cannot be created. The message names settings, never values.
     """
+    # A malformed token would only fail inside a later request, with an error
+    # that quotes the Authorization header. Refuse it before it is used. The
+    # production-only UUID rule is startup's concern: it is about a usable
+    # secret, not a safe header.
+    token_problems = production_policy.proxmox_token_problems(
+        PROXMOX_USER, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, production=False)
+    if token_problems:
+        raise ProxmoxConnectionError("Refusing to connect to Proxmox: " + "; ".join(
+            f"{key} {problem}" for key, problem in token_problems))
     verify = proxmox_tls_verify()
+    failure = None
     try:
         if PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET:
             proxmox = ProxmoxAPI(
@@ -324,7 +395,10 @@ def get_proxmox_connection() -> ProxmoxAPI:
             )
         return proxmox
     except Exception as e:
-        raise Exception(f"Failed to connect to Proxmox: {str(e)}")
+        failure = describe_error(e)
+    # Raised outside the handler so the client's exception, which would print
+    # unredacted, is not attached even as context.
+    raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}")
 
 
 # --- cluster VM inventory ---------------------------------------------------
@@ -372,16 +446,21 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
         if (_vm_index_cache is not None
                 and now - _vm_index_fetched_at < max_age):
             return _vm_index_cache
+    failure = None
     try:
         rows = proxmox.cluster.resources.get(type='vm')
     except Exception as e:
+        failure = ProxmoxClientError.from_error(e)
+    if failure is not None:
+        # Raised here, outside the handler, so the client's exception is not
+        # even attached as context: every caller logs or wraps this one.
         if not allow_stale:
-            raise
+            raise failure
         with _vm_index_lock:
             age = now - _vm_index_fetched_at
             if _vm_index_cache is not None and age < VM_INDEX_STALE_CEILING:
                 logger.warning("cluster/resources failed (%s); using a %.1fs-old "
-                               "snapshot", e, age)
+                               "snapshot", failure, age)
                 return _vm_index_cache
             if _vm_index_cache is not None:
                 # Past the ceiling the snapshot stops being a useful answer
@@ -392,9 +471,9 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
                 # age keeps growing for as long as the outage lasts.
                 logger.error("cluster/resources failed (%s) and the cached "
                              "snapshot is %.0fs old, past the %.0fs ceiling; "
-                             "reporting the outage instead", e, age,
+                             "reporting the outage instead", failure, age,
                              VM_INDEX_STALE_CEILING)
-        raise
+        raise failure
     index: Dict[int, Dict[str, Any]] = {}
     for row in rows or []:
         try:
@@ -439,7 +518,7 @@ def _configured_guest_name(proxmox: ProxmoxAPI, vmid: int, *, node: str,
         config = getattr(proxmox.nodes(node), vm_type)(vmid).config.get()
     except Exception as error:
         logger.warning("Cannot read config of VM %s on %s to verify its "
-                       "identity: %s", vmid, node, error)
+                       "identity: %s", vmid, node, describe_error(error))
         return None
     if not isinstance(config, dict):
         return None
@@ -467,7 +546,7 @@ def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
     except Exception as error:
         logger.warning(
             "Cannot verify identity for VM %s before mutation: %s",
-            vmid, error)
+            vmid, describe_error(error))
         return VM_GUEST_UNKNOWN
 
     try:
@@ -512,7 +591,7 @@ def confirm_proxmox_absence(proxmox: ProxmoxAPI, vmid: int,
     except Exception as inventory_error:
         logger.warning(
             "Could not confirm absence of VM %s after %s: %s",
-            vmid, error, inventory_error)
+            vmid, error and describe_error(error), describe_error(inventory_error))
         return False
 
 
@@ -566,7 +645,7 @@ def wait_for_proxmox_task(proxmox: ProxmoxAPI, node: str, upid: str,
             time.sleep(poll_interval)
 
         except Exception as e:
-            logger.warning(f"Warning: Failed to check task status: {e}")
+            logger.warning("Failed to check task status: %s", describe_error(e))
             time.sleep(poll_interval)
 
     raise TimeoutError(f"Task {upid} did not complete within {timeout}s")
@@ -607,7 +686,7 @@ def get_vm_by_name(proxmox, student_name):
                         'name': qemu['name']
                     }
     except Exception as e:
-        logger.error(f"Error searching for VM: {str(e)}")
+        logger.error("Error searching for VM: %s", describe_error(e))
     
     return None
 
@@ -816,7 +895,7 @@ def get_node_resources(proxmox: ProxmoxAPI, node_name: str) -> Dict[str, Any]:
             'online': is_online
         }
     except Exception as e:
-        logger.error(f"Error getting node resources for {node_name}: {str(e)}")
+        logger.error("Error getting node resources for %s: %s", node_name, describe_error(e))
         return {
             'node': node_name,
             'cpu_usage': 100.0,
@@ -849,7 +928,7 @@ def get_all_nodes_resources(proxmox: ProxmoxAPI) -> List[Dict[str, Any]]:
             resources = get_node_resources(proxmox, node_name)
             nodes_resources.append(resources)
     except Exception as e:
-        logger.error(f"Error getting cluster resources: {str(e)}")
+        logger.error("Error getting cluster resources: %s", describe_error(e))
     
     return nodes_resources
 
@@ -1034,7 +1113,7 @@ def select_best_node(proxmox: ProxmoxAPI,
         # its full configured RAM and therefore fails closed during an outage.
         logger.warning(
             "Unable to read cluster VM memory usage; charging full app-owned "
-            "commitment: %s", error)
+            "commitment: %s", describe_error(error))
         guest_resources = []
     if cached_resources is not None:
         all_nodes = cached_resources
