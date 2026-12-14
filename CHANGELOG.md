@@ -47,11 +47,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   keys in place. It does not purge accounts, VM records, assignments or KoTH
   history.
 - The Headscale helper records each user's old key IDs before it creates
-  keys. It never records key values. If a run fails, the helper expires every
-  key that it made. If a run stops unexpectedly, the next `--apply` expires
-  those keys first.
-- Stage 1 issues a new key for each key that Headscale reports as expired or
-  unknown.
+  keys. It never records key values. If a run fails, the helper expires the
+  new keys that were not delivered. If a run stops unexpectedly, the next
+  `--apply` expires those keys first. If this cleanup fails, fix the cause
+  and run `--apply` again.
+- If Headscale reports a key in the key file as expired or unknown, stage 1
+  replaces the keys of all roster users.
 - Key rotation also replaces `students_with_keys.csv` on the Headscale host.
   Thus a later changeover does not load expired keys into the portal.
 - Rotation, the changeover, the helper and the policy stage use one lock,
@@ -70,9 +71,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   its mode to `0600`.
 - No tool prints a pre-auth key. The tools show counts of students; use
   `--verbose` to show logins.
-- Each `backup:` line tells you that the backup contains live keys.
-  `docs/TERM_CHANGEOVER.md` ("Backup retention") tells you how to delete old
-  backups.
+- The roster and database backup notices tell you that the backup contains
+  live keys. `docs/TERM_CHANGEOVER.md` ("Backup retention") tells you how to
+  delete old backups.
 - For a missing SSH host key, the advice now tells you to compare the
   fingerprint with the one on the host's console.
 - The restore steps in `docs/TERM_CHANGEOVER.md` keep the MySQL password off
@@ -108,7 +109,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - In a dry run, `jumpbox_configure.sh` does not show the content of files
   that can contain secrets, for example a netplan file with Wi-Fi passwords.
 - `jumpbox_configure.sh` reads the Tailscale auth key only from standard
-  input. It deletes the key file when the run ends, for any reason.
+  input. It deletes the key file when the run ends. If the run is killed, the
+  next run deletes the key file.
 - `apply_headscale_policy.sh` shows a summary of the policy changes and a
   count of missing devices. Use `--verbose` to see the full diff and the
   device names.
@@ -124,8 +126,8 @@ Do these steps when you upgrade from 2.0.0.
 
 #### Before you upgrade
 
-1. Run `python3 scripts/preflight_env.py .env`. The app does not start if
-   this script reports a problem.
+1. Run `python3 scripts/preflight_env.py .env`. Fix every error that it
+   reports before you upgrade.
 2. If you use a Proxmox API token, set these values:
    - `PROXMOX_TOKEN_ID`: the token name only (the part after the last `!`);
    - `PROXMOX_USER`: the token owner (any user ID that Proxmox accepts);
@@ -134,10 +136,12 @@ Do these steps when you upgrade from 2.0.0.
    was ever seeded on live storage, disable that account
    (`docs/PRODUCTION_DEPLOYMENT.md`, "First-Time Setup").
 4. Make sure that group `1000` on the portal host is a dedicated service
-   group (`getent group 1000`). If it is a person's group, set
-   `PORTAL_ROSTER_GID` in `scripts/site.env` to a dedicated group. Add that
-   group to the `vm-automation` service with `group_add`
-   (`docs/TERM_CHANGEOVER.md`, "The roster's group").
+   group. Check both supplementary members (`getent group 1000`) and
+   accounts with it as primary group (`getent passwd | awk -F: '$4 == 1000'`).
+   If a person's account has it, set `PORTAL_ROSTER_GID` in
+   `scripts/site.env` to a dedicated group. Add that group to the
+   `vm-automation` service with `group_add` (`docs/TERM_CHANGEOVER.md`,
+   "The roster's group").
 5. In the admin template listing, look for display names that differ only in
    letter case. Rename one lab of each pair, and move its assignments first.
    If you do not, students cannot deploy either lab.
@@ -146,12 +150,14 @@ Do these steps when you upgrade from 2.0.0.
 
 #### After you upgrade
 
-1. Recreate the database container to use the new healthcheck:
-   `docker compose -f docker-compose.prod.yml up -d db`. If nothing on the
-   host connects to `127.0.0.1:3306`, think about removing that port publish
+1. Recreate the database container to use the new healthcheck. Use your
+   normal production Compose files (for example through `COMPOSE_FILE`):
+   `docker compose up -d db`. If no host client uses the published database
+   port (`DB_PORT`, default `3306`), think about removing that publish
    (`docs/PRODUCTION_DEPLOYMENT.md`, "Database port").
-2. If you changed the app container's groups (step 4), recreate the service:
-   `docker compose up -d vm-automation`. A restart keeps the old groups.
+2. If you changed the app container's groups (step 4), recreate the service
+   with the same Compose files: `docker compose up -d vm-automation`. A
+   restart keeps the old groups.
 3. Before the first changeover with `--apply`, do a dry run. The first run
    expires old keys that earlier runs or rotations left live. The dry run
    shows how many.
@@ -165,18 +171,22 @@ Do these steps when you upgrade from 2.0.0.
 - Assignments do not follow a lab rename. Before you rename a lab in
   `templates.yaml`, assign its students to the new name. Then clear the old
   name.
-- The changeover refuses a Canvas export with a login that contains
-  characters other than letters, digits, `.`, `_` and `-`.
+- The changeover skips Canvas rows without a SIS User ID. It refuses an
+  export with a repeated login, or with a login that contains characters
+  other than letters, digits, `.`, `_` and `-`.
 - `jumpbox_accounts.sh create` no longer writes
   `./jumpbox-credentials.csv`. Find the passwords in
   `/root/jumpbox-credentials/` or in `JUMPBOX_CREDENTIALS_DIR`. A
-  `JUMPBOX_CREDENTIALS_FILE` must be a new file in a root-owned directory
-  with mode `0700`.
-- `jumpbox_configure.sh` refuses to run while `JUMPBOX_TS_AUTHKEY` is set.
-  Send the auth key to `--authkey-stdin` (`docs/JUMPBOX.md`, section 3).
-  The key directory, and each directory above it, must belong to root, and
-  only root can write to them. To join Headscale, the jumpbox needs `flock`
-  (util-linux).
+  `JUMPBOX_CREDENTIALS_FILE` must be an absolute path to a new file, in a
+  root-owned directory with mode `0700`.
+- `jumpbox_configure.sh` refuses to run while `JUMPBOX_TS_AUTHKEY` has a
+  value. Unset it, and send the auth key to `--authkey-stdin`
+  (`docs/JUMPBOX.md`, section 3).
+- The Tailscale key file is now in `/run/jumpbox-ts-authkey/` (for a snap
+  install, in the snap's common directory), not in a temporary directory.
+  `JUMPBOX_TS_KEY_DIR` changes its location. That directory, and each
+  directory above it, must belong to root, and only root can write to them.
+  To join Headscale, the jumpbox needs `flock` (util-linux).
 - Scripts that read the full diff or the device names from
   `apply_headscale_policy.sh` or `headscale_policy.py diff` must use
   `--verbose`. To show device names in the watchdog log, set
