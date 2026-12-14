@@ -2,6 +2,8 @@
 # Render the per-student Headscale policy from the running portal and apply it.
 # Dry-run mode reads both hosts and makes no changes.
 set -euo pipefail
+# The roster export, node list and policies name every student: owner-only.
+umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -62,11 +64,12 @@ if portal != site:
                      "(VLAN_BANDS in scripts/site.env, else the default) is \"" + site + "\"")'
 APPLY=0
 PREFLIGHT=0
+VERBOSE=0
 TMP_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: scripts/apply_headscale_policy.sh [--apply | --preflight]
+Usage: scripts/apply_headscale_policy.sh [--apply | --preflight] [--verbose]
 
 Render the Headscale policy that lets each roster student reach only their
 own lab networks, their group's networks and the running KOTH arena.
@@ -82,6 +85,11 @@ includes autogroup:member or "*" must grant only autogroup:self or the
 render refuses.
 
 The default dry run reads both hosts, prints the change, and writes nothing.
+The change is a summary: how many ACL rules are added, removed or changed,
+their positions (acls[N]) and the other sections that differ. It names no
+roster login, so it is safe in a shared log, and the peer check below counts
+missing devices instead of naming them. --verbose prints the full diff and
+names the devices, which names roster logins: use it in a private terminal.
 Use --apply to check the policy inside the Headscale container, back up the
 current file, install the new one atomically, signal Headscale to reload it,
 and verify the read-back (restarting the headscale service once if it differs).
@@ -129,12 +137,15 @@ while (($#)); do
     case "$1" in
         --apply) APPLY=1 ;;
         --preflight) PREFLIGHT=1 ;;
+        --verbose) VERBOSE=1 ;;
         -h|--help) usage; exit 0 ;;
         *) usage >&2; die "Unknown argument: $1" ;;
     esac
     shift
 done
 ((APPLY == 0 || PREFLIGHT == 0)) || die "--apply and --preflight are separate runs."
+PEERS_VERBOSE=$VERBOSE
+PEERS_VERBOSE_HINT="--verbose"
 
 [[ -x "$PYTHON" ]] || die "Python not found: $PYTHON"
 [[ -f "$POLICY_TOOL" ]] || die "Policy renderer not found: $POLICY_TOOL"
@@ -145,7 +156,7 @@ done
 HOST_PATH_PY='import json,re,sys
 target = sys.argv[1]
 best = None
-for mount in json.load(sys.stdin)[0].get("Mounts") or []:
+for mount in json.load(sys.stdin) or []:
     dest = (mount.get("Destination") or "").rstrip("/")
     if dest and (target == dest or target.startswith(dest + "/")):
         if best is None or len(dest) > len(best[0]):
@@ -167,46 +178,71 @@ fetch_policy() {
 # In file mode `policy get` returns that file, not the policy Headscale has
 # loaded, so a match never proves what is enforced.
 policy_changes() {
-    local current="$TMP_DIR/current.json"
+    local current="$TMP_DIR/current.json" detail=()
+    ((VERBOSE == 0)) || detail=(--verbose)
     fetch_policy > "$current" || die "Could not read the policy file Headscale serves."
-    "$PYTHON" "$POLICY_TOOL" diff "$current" "$TMP_DIR/desired.json" \
+    "$PYTHON" "$POLICY_TOOL" diff "${detail[@]}" "$current" "$TMP_DIR/desired.json" \
         || die "Could not compare the policy file Headscale serves."
 }
 
+# Reads only the container's mounts: the full inspect output also holds its
+# environment, which can carry secrets.
 resolve_host_policy_file() {
     local inspect
     inspect="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" \
-        "cd '$HEADSCALE_DIR' && docker inspect \"\$(docker compose ps -q headscale)\"")" \
+        "cd '$HEADSCALE_DIR' && docker inspect --format '{{json .Mounts}}' \"\$(docker compose ps -q headscale)\"")" \
         || die "Could not inspect the headscale container."
     "$PYTHON" -c "$HOST_PATH_PY" "$HEADSCALE_POLICY_FILE" <<< "$inspect" \
         || die "Could not find the host file behind $HEADSCALE_POLICY_FILE."
 }
 
+# One SSH session on the Headscale host:
+#   - removes upload files older than an hour that an interrupted run left
+#     (only names this script gives them);
+#   - streams the rendered policy on stdin into an exclusive mktemp file (mode
+#     0600) beside the live one, whose removal on exit, hangup, interrupt or
+#     termination is registered before the first byte arrives, and checks its
+#     SHA-256, so a cut connection installs nothing and leaves nothing;
+#   - creates the backup exclusively (set -C: never over an existing file),
+#     sets mode 0600 before copying anything into it (a default ACL on the
+#     directory can widen a new file's mode), then copies the live file;
+#   - gives the new file the live file's owner and mode, and mv within the
+#     same directory makes it the live one atomically.
 install_policy() {
     local host_file="$1" stamp="$2"
-    local upload="$host_file.$stamp.upload"
-    local staged="$host_file.$stamp.tmp"
-    local backup="$host_file.$stamp"
-    local status=0
-    scp "${SSH_OPTIONS[@]}" "$TMP_DIR/desired.json" "$HEADSCALE_HOST:$upload" >/dev/null \
-        || die "Could not upload the rendered policy."
-    # cp -p before writing keeps the live file's owner and mode on the new one;
-    # mv in the same directory is the atomic step.
+    local backup="$host_file.$stamp" dir="${host_file%/*}" base="${host_file##*/}"
+    local digest status=0
+    digest="$("$PYTHON" -c 'import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$TMP_DIR/desired.json")" \
+        || die "Could not hash the rendered policy."
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
         umask 077
-        trap 'rm -f \"$upload\" \"$staged\"' EXIT
+        staged=''
+        trap '[ -z \"\$staged\" ] || rm -f -- \"\$staged\"' EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        find '$dir' -maxdepth 1 -type f -mmin +60 \\( -name '.$base.upload-??????' \
+            -o -name '$base.????????T??????Z.upload' -o -name '$base.????????T??????Z.tmp' \\) \
+            -exec rm -f -- {} +
+        staged=\$(mktemp '$dir/.$base.upload-XXXXXX')
+        cat > \"\$staged\"
+        [ \"\$(sha256sum < \"\$staged\")\" = '$digest  -' ] || exit 4
         cd '$HEADSCALE_DIR'
         test -f '$host_file'
-        docker compose exec -T headscale headscale policy check --file /dev/stdin < '$upload' >&2 || exit 3
+        docker compose exec -T headscale headscale policy check --file /dev/stdin < \"\$staged\" >&2 || exit 3
         test ! -e '$backup'
-        cp -p '$host_file' '$backup'
+        (set -C; : > '$backup')
         chmod 600 '$backup'
-        cp -p '$host_file' '$staged'
-        cat '$upload' > '$staged'
-        mv -f '$staged' '$host_file'" || status=$?
+        cat '$host_file' >> '$backup'
+        chown --reference='$host_file' \"\$staged\"
+        chmod --reference='$host_file' \"\$staged\"
+        mv -f \"\$staged\" '$host_file'
+        staged=''" < "$TMP_DIR/desired.json" || status=$?
     case "$status" in
         0) printf '  backup: %s:%s\n' "$HEADSCALE_HOST" "$backup" ;;
         3) die "Headscale rejected the rendered policy; nothing was installed." ;;
+        4) die "The rendered policy did not reach $HEADSCALE_HOST intact; nothing was installed." ;;
         *) die "Installing the policy failed; check $HEADSCALE_HOST:$host_file." ;;
     esac
 }
@@ -416,11 +452,11 @@ verify_jumpbox_peers() {
     fetch_nodes > "$TMP_DIR/nodes.json" || die "Could not list Headscale's nodes."
     if ! wait_for_peers; then
         printf '  the jumpbox does not list these devices as peers; restarting Headscale once:\n'
-        sed 's/^/    /' <<< "$missing"
+        describe_missing | sed 's/^/    /'
         restart_headscale
         wait_for_peers || die "After one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list" \
             "these devices as peers, so they cannot reach their labs:" \
-            "${missing//$'\n'/; }." \
+            "$(missing_line)." \
             "Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
     fi
     printf '  verified: the jumpbox lists every roster device as a peer.\n'

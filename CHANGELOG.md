@@ -12,6 +12,70 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Security
+
+- `scripts/jumpbox_accounts.sh create` reads the login from the CSV's one
+  `SIS Login ID` column with a CSV parser, and refuses a header row with no
+  such column, two of them, or one that differs only in case or spacing. It
+  used to take everything after the first comma, so a multi-column roster put
+  whole rows, VPN pre-auth keys included, on `useradd` command lines and into
+  error output. Every login must match `^[a-z_][a-z0-9_-]{0,31}$`, or the run
+  names the bad line numbers and creates nothing. Initial passwords go to a
+  new mode-0600 file, opened exclusively and without following a symbolic
+  link, in a mode-0700 directory (default `/root/jumpbox-credentials`); that
+  directory and every directory above it must be owned by root and writable
+  by no one else. Each account is created locked; its password is recorded in
+  a private pending journal and set while the account is still locked, and
+  only then is the account unlocked and its row written to the credentials
+  file. A failed account stays locked and is completed by the next `create`,
+  and only one `create` runs at a time.
+- `scripts/jumpbox_configure.sh` shows a dry-run diff only for its generated
+  files that hold no secret. Any other file, such as the netplan file (which
+  can carry Wi-Fi passwords), is reported only as new, changed or changed in
+  mode, never with its content. The Tailscale auth key is read only from
+  stdin, and its file lives in one fixed root-only directory
+  (`jumpbox-ts-authkey/` in `/run`, the snap's common directory or
+  `JUMPBOX_TS_KEY_DIR`) under directories only root can write. The file is
+  removed when the run exits for any reason (failure, Ctrl-C, a dropped SSH
+  session); a run holds the directory's lock for the whole join and first
+  removes key files an interrupted run left behind.
+- `scripts/apply_headscale_policy.sh` prints a policy summary by default:
+  counts of ACL rules added, removed and changed, their positions and the
+  other sections that differ, naming no roster login. Its peer check counts
+  missing devices instead of naming them. `--verbose` prints the full diff and
+  the device names. The policy now streams to the Headscale host over SSH into
+  a mode-0600 temporary file that is removed on exit or on a hangup,
+  interrupt or termination, and is checked against its SHA-256 before use;
+  upload files older than an hour that an interrupted run left are removed.
+  The backup is created exclusively and set to mode 0600 before the policy
+  is copied in, and only the container's mounts are read from
+  `docker inspect`.
+- `apply_headscale_policy.sh` and `headscale_peer_watchdog.sh` create their
+  temporary files owner-only and keep only the node fields the peer checks
+  read, so no key material from `headscale nodes list` reaches a file. The
+  watchdog logs how many devices are missing, not their names, unless
+  `HEADSCALE_WATCHDOG_VERBOSE=1`.
+
+### Upgrade notes
+
+- `jumpbox_accounts.sh create` no longer writes `./jumpbox-credentials.csv`.
+  Look for the passwords in `/root/jumpbox-credentials/` (or
+  `JUMPBOX_CREDENTIALS_DIR`). A `JUMPBOX_CREDENTIALS_FILE` must name a file
+  that does not exist yet, in a root-owned mode-0700 directory. Remove the
+  `JUMPBOX_CREDENTIALS_FILE=./jumpbox-credentials.csv` line from
+  `scripts/site.env` if you copied it from the example.
+- `jumpbox_configure.sh` no longer reads `JUMPBOX_TS_AUTHKEY` and refuses to
+  run while it is set: pipe the Tailscale auth key to `--authkey-stdin`
+  (`docs/JUMPBOX.md`, section 3). Without `JUMPBOX_TS_KEY_DIR` the key file
+  now goes to `/run/jumpbox-ts-authkey/` instead of a temporary directory
+  (the snap still uses its common directory). A `JUMPBOX_TS_KEY_DIR`, and
+  every directory above it, must be owned by root and writable by no one
+  else. `flock` (util-linux) is needed to join Headscale.
+- Scripts that parsed the unified diff or the missing device names from
+  `apply_headscale_policy.sh` or `headscale_policy.py diff` must pass
+  `--verbose`. Set `HEADSCALE_WATCHDOG_VERBOSE=1` in `scripts/site.env` for
+  the watchdog's journal to name missing devices.
+
 ## [2.0.0] - 2026-12-12
 
 The first stable release of 2.0. It contains everything in the 2.0.0-rc.1,

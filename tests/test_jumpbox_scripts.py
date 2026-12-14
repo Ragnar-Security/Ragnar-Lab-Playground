@@ -268,8 +268,11 @@ PROTECTION = {"vlans": [400, 450], "staff_ips": []}
 
 def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION):
     sysroot = tmp_path / "root"
-    for d in ("etc/netplan", "sys/class/net/ens18", "sys/class/net/ens19"):
+    for d in ("etc/netplan", "sys/class/net/ens18", "sys/class/net/ens19", "run"):
         (sysroot / d).mkdir(parents=True)
+    # The auth key's directory must sit under directories no one else can write.
+    for d in (sysroot, sysroot / "run"):
+        d.chmod(0o755)
     if protection is not None:
         (sysroot / PROTECTION_FILE).parent.mkdir(parents=True)
         (sysroot / PROTECTION_FILE).write_text(
@@ -298,7 +301,8 @@ def test_configure_dry_run_shows_the_change_and_writes_nothing(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert _tree(sysroot) == before
     assert _mutations(_calls(tmp_path)) == []
-    assert "+    vlan100:" in result.stdout
+    assert f"/{NETPLAN}: new file; content not shown" in result.stdout
+    assert "vlan100:" not in result.stdout
     assert "+dhcp-range=10.199.4.50,10.199.4.254,255.255.255.0,12h" in result.stdout
     assert "+net.ipv4.conf.all.rp_filter = 2" in result.stdout
     assert "--apply" in result.stdout
@@ -518,18 +522,13 @@ def _fake_tailscale(tmp_path: Path, state: str) -> Path:
     return log
 
 
-@pytest.mark.parametrize("via", ["env", "stdin"])
-def test_tailscale_auth_key_reaches_tailscale_without_ever_being_on_a_command_line(tmp_path, via):
+def test_tailscale_auth_key_reaches_tailscale_without_ever_being_on_a_command_line(tmp_path):
     env, sysroot = _configure_env(tmp_path)
     log = _fake_tailscale(tmp_path, "NeedsLogin")
     env["TS_LOG"] = str(log)
     key = "hskey-auth-" + "Zq8sExampleOnly0123456789"
     args = ["--apply", "--no-try", "--tailscale"]
-    if via == "env":
-        env["JUMPBOX_TS_AUTHKEY"] = key
-        result = _run(CONFIGURE, args, env)
-    else:
-        result = _run(CONFIGURE, args + ["--authkey-stdin"], env, input=key + "\n")
+    result = _run(CONFIGURE, args + ["--authkey-stdin"], env, input=key + "\n")
     assert result.returncode == 0, result.stdout + result.stderr
 
     text = log.read_text()
@@ -1557,15 +1556,21 @@ def test_provision_refuses_the_wrong_node_or_an_existing_vmid(tmp_path, node, ex
 def test_create_accounts_uses_unique_random_passwords_via_stdin(tmp_path):
     csv = tmp_path / "students.csv"
     csv.write_text("SIS User ID,SIS Login ID\n100000001,alice\n100000002,bob\n")
-    creds = tmp_path / "creds.csv"
+    sysroot = tmp_path / "root"
+    (sysroot / "root").mkdir(parents=True)
+    for d in (sysroot, sysroot / "root"):
+        d.chmod(0o755)
+    creds = sysroot / "root" / "creds" / "creds.csv"
     stdin_log = tmp_path / "chpasswd.stdin"
     env = _base_env(tmp_path, "")
     bin_dir = tmp_path / "bin"
-    _tool(bin_dir, "id", 'if [ "$1" = "-u" ]; then echo 0; exit 0; fi\nexit 1\n')
+    _tool(bin_dir, "getent", "exit 2\n")
     _tool(bin_dir, "useradd", LOG_CALL)
     _tool(bin_dir, "chage", LOG_CALL)
     _tool(bin_dir, "chpasswd", LOG_CALL + 'cat >> "$STDIN_LOG"\n')
-    env.update(STDIN_LOG=str(stdin_log), JUMPBOX_CREDENTIALS_FILE=str(creds))
+    _tool(bin_dir, "usermod", LOG_CALL)
+    env.update(STDIN_LOG=str(stdin_log), JUMPBOX_SYSROOT=str(sysroot),
+               JUMPBOX_CREDENTIALS_FILE="/root/creds/creds.csv")
 
     result = _run(ACCOUNTS, ["create", str(csv)], env)
 
