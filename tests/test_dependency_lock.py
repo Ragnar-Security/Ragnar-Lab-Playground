@@ -104,7 +104,7 @@ boto3.client(
 )
 '''
     env = dict(os.environ, AWS_EC2_METADATA_DISABLED='true')
-    result = subprocess.run([sys.executable, '-c', program], cwd=ROOT,
-                            env=env, capture_output=True, text=True, timeout=15)
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', program], cwd=ROOT,
+                            env=env, capture_output=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0, result.stderr
     assert 'MonkeyPatchWarning' not in result.stderr

@@ -70,9 +70,9 @@ def _run(tmp_path, version, text=CHANGELOG):
     changelog = tmp_path / 'CHANGELOG.md'
     changelog.write_text(text)
     return subprocess.run(
-        [sys.executable, '-I', '-S', str(SCRIPT), version,
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(SCRIPT), version,
          '--changelog', str(changelog)],
-        capture_output=True, text=True, check=False)
+        capture_output=True, encoding='utf-8', check=False)
 
 
 def test_prints_the_section_body_without_its_heading(tmp_path):
@@ -144,9 +144,9 @@ def test_unreleased_is_not_a_release(tmp_path):
 
 def test_unreadable_changelog_fails(tmp_path):
     result = subprocess.run(
-        [sys.executable, '-I', '-S', str(SCRIPT), '1.0.0',
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(SCRIPT), '1.0.0',
          '--changelog', str(tmp_path / 'missing.md')],
-        capture_output=True, text=True, check=False)
+        capture_output=True, encoding='utf-8', check=False)
 
     assert result.returncode == 2
     assert result.stdout == ''
@@ -164,6 +164,6 @@ def test_repository_changelog_has_valid_notes_for_every_release():
     assert versions
     for version in versions:
         result = subprocess.run(
-            [sys.executable, '-I', '-S', str(SCRIPT), version],
-            capture_output=True, text=True, check=False)
+            [sys.executable, '-X', 'utf8', '-I', '-S', str(SCRIPT), version],
+            capture_output=True, encoding='utf-8', check=False)
         assert result.returncode == 0, (version, result.stderr)
