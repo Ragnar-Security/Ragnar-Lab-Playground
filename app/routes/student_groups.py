@@ -17,10 +17,10 @@ from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
-    allocate_pair, group_vlans_locked, vlan_layout, VlanInUse, VlanLayoutStale,
-    VlanPoolExhausted,
+    _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
+    VlanLayoutStale, VlanPoolExhausted,
 )
-from .. import vm_provisioning
+from .. import network_protection, vm_provisioning
 from .vm_creation import cleanup_vms, named_instances, _expected_vm_names
 
 logger = logging.getLogger(__name__)
@@ -375,6 +375,27 @@ def _parse_groups_yaml(raw_bytes):
     return groups
 
 
+def _plan_members(name, members, current_ids, warnings):
+    desired = {}
+    for login in members:
+        login_id = login.lower()
+        user = db.session.query(User.id, User.disabled).filter_by(login_id=login_id).first()
+        if user is None:
+            if db.session.query(StudentWhitelist.id).filter_by(login_id=login_id).first():
+                warning = 'is on the roster but has not registered; import again after registration'
+            else:
+                warning = 'is not a user or whitelisted student'
+        elif user.disabled:
+            warning = 'has a disabled account; the import does not add or move disabled accounts'
+            if user.id in current_ids:
+                desired[user.id] = login
+        else:
+            desired[user.id] = login
+            continue
+        warnings.append(f'group {name!r}: login {login!r} {warning}')
+    return desired
+
+
 def _build_plan(groups_from_yaml):
     """
     Build a diff plan between desired-state (YAML) and current-state (DB).
@@ -387,6 +408,7 @@ def _build_plan(groups_from_yaml):
         'groups_to_add': [],
         'groups_to_update': [],
         'members_to_set_by_group': {},
+        'member_ids_to_set_by_group': {},
         'vlan_allocations': {},
     }
 
@@ -394,28 +416,23 @@ def _build_plan(groups_from_yaml):
     login_to_groups = {}
     for g in groups_from_yaml:
         for login in (g.get('members') or []):
-            login_to_groups.setdefault(login, []).append(g.get('name'))
+            login_to_groups.setdefault(login.lower(), []).append(g.get('name'))
     for login, gnames in login_to_groups.items():
         if len(gnames) > 1:
             errors.append(
                 f'user {login!r} appears in multiple groups in the YAML: {gnames}'
             )
 
-    used = set()
-    for row in db.session.query(User.entry_vlan_tag, User.internal_vlan_tag).all():
-        used.update(t for t in row if t is not None)
-    for row in db.session.query(StudentWhitelist.entry_vlan_tag,
-                                StudentWhitelist.internal_vlan_tag).all():
-        used.update(t for t in row if t is not None)
-    for row in db.session.query(StudentGroup.entry_vlan_tag,
-                                StudentGroup.internal_vlan_tag).all():
-        used.update(t for t in row if t is not None)
+    used = _used_tags()
+    reserved = set()
+    protected = network_protection.protected_tags()
+    existing_groups = {group.name: group for group in StudentGroup.query}
 
-    def _alloc(lo, hi):
-        for t in range(lo, hi + 1):
-            if t not in used:
-                used.add(t)
-                return t
+    def _alloc(band, *, entry=False):
+        for tag in range(band.first, band.last + 1):
+            if tag not in used and tag not in reserved and not (entry and tag in protected):
+                reserved.add(tag)
+                return tag
         return None
 
     layout = vlan_layout()
@@ -435,50 +452,60 @@ def _build_plan(groups_from_yaml):
             errors.append(f'group {name!r}: display_name is required')
             continue
 
-        for login in members:
-            user = User.query.filter_by(login_id=login.lower()).first()
-            wl = StudentWhitelist.query.filter_by(login_id=login.lower()).first()
-            if not user and not wl:
-                warnings.append(
-                    f'group {name!r}: login {login!r} is not a user or whitelisted student'
-                )
-
+        existing = existing_groups.get(name)
+        current_pair = (existing.entry_vlan_tag, existing.internal_vlan_tag) if existing else ()
         if explicit_entry is not None or explicit_internal is not None:
             if explicit_entry is None or explicit_internal is None:
                 errors.append(f'group {name!r}: must set both entry_vlan_tag and internal_vlan_tag or neither')
                 continue
-            for tag, label, band in ((explicit_entry, 'entry_vlan_tag', entry_band),
-                                     (explicit_internal, 'internal_vlan_tag', internal_band)):
-                if tag in used:
-                    errors.append(f'group {name!r}: {label}={tag} collides with an existing VLAN')
+            try:
+                entry, internal = allocate_pair(
+                    scope='group',
+                    explicit_entry=explicit_entry,
+                    explicit_internal=explicit_internal,
+                    exclude_group_id=existing.id if existing else None,
+                )
+            except (ValueError, VlanInUse) as e:
+                errors.append(f'group {name!r}: {e}')
+                continue
+            # The allocator checks database records, not other groups in this file.
+            for tag, label, band in ((entry, 'entry_vlan_tag', entry_band),
+                                     (internal, 'internal_vlan_tag', internal_band)):
+                if tag in reserved:
+                    errors.append(f'group {name!r}: {label}={tag} is already reserved in this import')
                 elif tag not in band:
                     warnings.append(f'group {name!r}: {label}={tag} is outside the configured group pool')
-            entry = explicit_entry
-            internal = explicit_internal
-            used.add(entry); used.add(internal)
+            reserved.update((entry, internal))
+        elif existing:
+            entry, internal = current_pair
         else:
-            entry = _alloc(entry_band.first, entry_band.last)
-            internal = _alloc(internal_band.first, internal_band.last)
+            entry = _alloc(entry_band, entry=True)
+            internal = _alloc(internal_band)
             if entry is None or internal is None:
                 errors.append(f'group {name!r}: VLAN pool exhausted')
                 continue
 
         plan['vlan_allocations'][name] = (entry, internal)
-        plan['members_to_set_by_group'][name] = members
+        current_ids = {member.user_id for member in existing.members} if existing else set()
+        desired_members = _plan_members(name, members, current_ids, warnings)
+        plan['members_to_set_by_group'][name] = list(desired_members.values())
+        desired_ids = desired_members.keys()
+        membership_changed = current_ids != desired_ids
+        if membership_changed:
+            plan['member_ids_to_set_by_group'][name] = desired_ids
 
-        existing = StudentGroup.query.filter_by(name=name).first()
-        if existing:
-            plan['groups_to_update'].append({
-                'id': existing.id, 'name': name, 'display_name': display_name,
-                'description': g.get('description'),
-                'entry_vlan_tag': entry, 'internal_vlan_tag': internal,
-            })
-        else:
-            plan['groups_to_add'].append({
-                'name': name, 'display_name': display_name,
-                'description': g.get('description'),
-                'entry_vlan_tag': entry, 'internal_vlan_tag': internal,
-            })
+        description = g.get('description')
+        if description is not None:
+            description = str(description)
+        group_data = {
+            'name': name, 'display_name': display_name, 'description': description,
+            'entry_vlan_tag': entry, 'internal_vlan_tag': internal,
+        }
+        if not existing:
+            plan['groups_to_add'].append(group_data)
+        elif (current_pair != (entry, internal) or existing.display_name != display_name
+              or existing.description != description or membership_changed):
+            plan['groups_to_update'].append({'id': existing.id, **group_data})
 
     return plan, errors, warnings
 
@@ -546,6 +573,8 @@ def _apply_plan_locked(groups):
 
     created = []
     updated = []
+    group_ids = {}
+    actor_id = get_authenticated_user().id
 
     for entry in plan['groups_to_add']:
         g = StudentGroup(
@@ -554,11 +583,12 @@ def _apply_plan_locked(groups):
             description=entry['description'],
             entry_vlan_tag=entry['entry_vlan_tag'],
             internal_vlan_tag=entry['internal_vlan_tag'],
-            created_by=get_authenticated_user().id,
+            created_by=actor_id,
         )
         db.session.add(g)
         db.session.flush()
         created.append(g.name)
+        group_ids[g.name] = g.id
 
     for entry in plan['groups_to_update']:
         g = db.session.get(StudentGroup, entry['id'])
@@ -574,30 +604,30 @@ def _apply_plan_locked(groups):
             g.entry_vlan_tag = entry['entry_vlan_tag']
             g.internal_vlan_tag = entry['internal_vlan_tag']
         updated.append(g.name)
+        group_ids[g.name] = g.id
 
-    for group_name, logins in plan['members_to_set_by_group'].items():
-        g = StudentGroup.query.filter_by(name=group_name).first()
-        if not g:
-            continue
-        StudentGroupMember.query.filter_by(group_id=g.id).delete()
-        seen = set()
-        for login in logins:
-            if login.lower() in seen:
-                continue
-            seen.add(login.lower())
-            user = User.query.filter_by(login_id=login.lower()).first()
-            if not user:
-                continue
-            existing = StudentGroupMember.query.filter_by(user_id=user.id).first()
-            if existing and existing.group_id != g.id:
-                db.session.delete(existing)
-                db.session.flush()
-            db.session.add(StudentGroupMember(group_id=g.id, user_id=user.id,
-                                              added_by=get_authenticated_user().id))
+    for group_name, desired_ids in plan['member_ids_to_set_by_group'].items():
+        _apply_members(group_ids[group_name], desired_ids, actor_id)
 
-    db.session.commit()
+    if created or updated:
+        db.session.commit()
     return jsonify({
         'created': created,
         'updated': updated,
         'warnings': warnings,
     })
+
+
+def _apply_members(group_id, desired_ids, actor_id):
+    current_ids = set()
+    for member in StudentGroupMember.query.filter_by(group_id=group_id):
+        if member.user_id not in desired_ids:
+            db.session.delete(member)
+        else:
+            current_ids.add(member.user_id)
+    for user_id in desired_ids - current_ids:
+        existing = StudentGroupMember.query.filter_by(user_id=user_id).first()
+        if existing:
+            db.session.delete(existing)
+            db.session.flush()
+        db.session.add(StudentGroupMember(group_id=group_id, user_id=user_id, added_by=actor_id))

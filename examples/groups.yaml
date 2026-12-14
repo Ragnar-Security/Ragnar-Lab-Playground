@@ -6,14 +6,14 @@
 #   name              slug, [a-z0-9-]+, <= 100 chars, IMMUTABLE after create
 #   display_name      shown in UI; editable later
 #   description       optional
-#   members           list of login_ids (User or StudentWhitelist). Unknown -> warning.
-#   entry_vlan_tag    optional; auto-allocated from group pool if omitted
+#   members           list of login_ids. Students must register before they can join.
+#   entry_vlan_tag    optional; if omitted, keep the existing pair or allocate one for a new group
 #   internal_vlan_tag optional; must be set together with entry_vlan_tag if used
 #
 # Notes:
 #   - A login_id can only appear in ONE group across this file (duplicate -> error).
-#   - Logins that don't match an existing User or whitelisted student come back
-#     as warnings, not errors, so you can dry-run with placeholder names.
+#   - Unknown, unregistered and disabled logins produce warnings, not errors.
+#     Import again after a roster student registers.
 #   - Any student who is a member of any group can see and deploy any
 #     group_mode: true lab from templates.yaml. Group-less students see no
 #     group-mode labs.

@@ -308,7 +308,10 @@
             alert((body.errors || [body.error || 'Apply failed']).join('\n'));
             return;
         }
-        alert(`Applied. Created ${body.created?.length || 0}, updated ${body.updated?.length || 0}.`);
+        alert([
+            `Applied. Created ${body.created?.length || 0}, updated ${body.updated?.length || 0}.`,
+            ...(body.warnings || []),
+        ].join('\n'));
         qs('groups-yaml-panel').style.display = 'none';
         pendingFile = null;
         pendingToken = null;
