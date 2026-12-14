@@ -13,7 +13,7 @@ from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
 from ..models import db, User, VMRecord, StudentGroupMember
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
-from .utils import user_can_modify_vm, user_can_view_vm
+from .utils import record_group_name, user_can_modify_vm, user_can_view_vm
 from sqlalchemy import or_
 
 logger = logging.getLogger(__name__)
@@ -38,6 +38,10 @@ def _select_deployment(user, action):
     slug may equal a student's name. deployment_scope and group_id pick one
     of them. A request that still names more than one is refused rather
     than applied to all of them.
+
+    Records are matched on the exact group name their template_name
+    carries, never as a pattern. A student never selects a KoTH machine:
+    those are run from the KoTH admin pages.
     """
     deployment_group_name = request.form.get('deployment_group', '').strip()
     student_name = request.form.get('student_name', '').strip()
@@ -65,10 +69,7 @@ def _select_deployment(user, action):
         return refuse(f'Admin must specify student_name to {action} '
                       'deployment group')
 
-    query = VMRecord.query.filter(
-        VMRecord.template_name.like(f"{deployment_group_name}/%"),
-        VMRecord.destroyed == False,
-    )
+    query = VMRecord.query.filter(VMRecord.destroyed == False)  # noqa: E712
     if user.is_admin:
         # Without the student filter, an admin acting on one dashboard row
         # acted on every student's copy of the same lab.
@@ -83,13 +84,16 @@ def _select_deployment(user, action):
             ))
         else:
             query = query.filter(VMRecord.created_by_user_id == user.id)
+        query = query.filter(VMRecord.koth_game_id.is_(None))
     if deployment_scope == 'individual':
         query = query.filter(VMRecord.owner_group_id.is_(None))
     elif deployment_scope == 'group':
         query = query.filter(VMRecord.owner_group_id.isnot(None))
     if group_id is not None:
         query = query.filter(VMRecord.owner_group_id == group_id)
-    vm_records = query.all()
+    # The comparison runs in Python because MySQL's collations ignore case.
+    vm_records = [vm for vm in query.all()
+                  if record_group_name(vm) == deployment_group_name]
 
     # Pages loaded before a field existed omit it; such a request is
     # refused when the name is ambiguous.
@@ -180,12 +184,14 @@ def extend_vm():
                 'error': f'Deployment group cannot be extended. All VMs must have less than 60 minutes remaining.'
             })
 
-        # Get extend_time_minutes from the deployment group configuration
+        # The extension length comes from the catalog group the selected
+        # records were deployed from.
         extend_minutes = 1440  # Default fallback
 
         from ..template_manager import load_template_config, get_deployment_group_by_name
         config = load_template_config()
-        deployment_group = get_deployment_group_by_name(config, deployment_group_name)
+        deployment_group = get_deployment_group_by_name(
+            config, record_group_name(vm_records[0]))
 
         if deployment_group:
             extend_minutes = deployment_group.get('extend_time_minutes', 1440)

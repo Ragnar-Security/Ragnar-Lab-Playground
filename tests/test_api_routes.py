@@ -1172,14 +1172,16 @@ def test_create_proxmox_group_still_refuses_missing_vlans(app, student_client):
         assert VMIDReservation.query.count() == 0
 
 
-# Catches "not found" not being reported first for a user without
+# Catches an unknown group not being refused first for a user without
 # VLANs, now that the group is read before the Proxmox-only VLAN gate.
-def test_create_unknown_group_reports_not_found_before_missing_vlans(app, student_client):
+def test_create_unknown_group_refused_before_missing_vlans(app, student_client):
     set_student_tags(app, None, None)
     with patch('app.routes.vm_creation.load_template_config',
                return_value=valid_proxmox_catalog()):
-        body = student_client.post('/create', data={'deployment_group': 'No Such Lab'}).get_json()
-    assert body == {'success': False, 'error': 'Deployment group No Such Lab not found'}
+        response = student_client.post('/create', data={'deployment_group': 'No Such Lab'})
+    assert response.status_code == 403
+    assert response.get_json() == {'success': False,
+                                   'error': 'This lab is not available to you.'}
 
 
 # Catches an unknown/disabled/mixed group reaching allocation or provider calls;

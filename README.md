@@ -443,7 +443,7 @@ A deployment group with `group_mode: true` (it needs exactly one `entry_point` m
 
 A group-mode lab with `admin_only: true` is deployed by staff, never by
 students. Students do not see it on the launch page, and a direct `/create`
-for it answers 403 "This lab is deployed by staff only." An admin deploys it
+for it answers 403 "This lab is not available to you." An admin deploys it
 from the launch page by choosing the student group; its machines land on
 that group's networks, as a group lab would.
 
@@ -567,7 +567,11 @@ This means admins can progressively lock down labs as the semester progresses:
 3. **Bulk assign** -- use `POST /admin/assignments/bulk` with lists of user IDs and group names.
 4. **Clear restrictions** -- use `POST /admin/assignments/clear` to remove all assignments for a group, making it visible to all again.
 
-The filtering happens in `GET /templates` at query time; the database stores only (user_id, deployment_group_name) pairs.
+The filtering happens at query time; the database stores only (user_id, deployment_group_name) pairs. `GET /templates` and `POST /create` apply one rule (`app/lab_access.py`): a student may see and deploy a group only when it is enabled, not `admin_only`, unrestricted or assigned to them, not group-mode unless they are in a student group, and not `koth_mode`. A student who posts the name of any other group to `/create` gets 403 "This lab is not available to you.", the same answer as for a name that does not exist, so a guessed name does not reveal a hidden lab. Admins list every enabled group and can deploy any group, disabled ones included. `/create` decides access again after it has waited for the deploy lock, so a lab assigned to others or disabled meanwhile is refused.
+
+Assignment names match display names exactly, case included. `templates.yaml` must not hold two display names that differ only in case (MySQL compares assignment names ignoring case): the admin template listing reports such a pair as an error, and neither group is listed or deployed, to students or admins, until one is renamed. Assignments name the group by its display name, so **renaming a group in `templates.yaml` requires moving its assignments first**: assign the students to the new name, then clear the old one. Otherwise the old rows match nothing and the renamed group is unrestricted.
+
+**Assignments restrict launching only.** A lab already running is not taken away when it is hidden later: its owner (for a group lab, every member of the group, whoever launched it) still sees it on the dashboard and can extend or destroy it. Extend and Destroy act on the deployment whose group name matches exactly, and never on KoTH machines, which admins run from the KoTH pages.
 
 ## Admin Dashboard
 
