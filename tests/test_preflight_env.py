@@ -52,8 +52,8 @@ def _write_env(path, values):
 def _run(*args, cwd=None):
     # -I -S: no site-packages, so the host needs nothing beyond the stdlib.
     return subprocess.run(
-        [sys.executable, '-I', '-S', str(PREFLIGHT), *args],
-        capture_output=True, text=True, cwd=cwd, check=False)
+        [sys.executable, '-X', 'utf8', '-I', '-S', str(PREFLIGHT), *args],
+        capture_output=True, encoding='utf-8', cwd=cwd, check=False)
 
 
 def test_good_file_passes(tmp_path):

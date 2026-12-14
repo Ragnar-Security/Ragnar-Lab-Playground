@@ -32,11 +32,60 @@ they need `bash`, `git` and, for a few, POSIX file modes. One test in
 checks a `0644` mode and fails on a Windows checkout; run the suite on Linux
 or WSL.
 
+### A fast subset on Windows
+
+The full suite does not import on native Windows: the application uses
+`fcntl` and `termios`, which exist only on POSIX systems. These files import
+neither and pass on Windows, which makes them a quick check for changes to the
+tree guards, the VLAN pair audit, the Headscale policy renderer and the CI
+scripts. They read the index of a real Git checkout (file modes and the
+tracked tree), so run them from a clone, not from an extracted archive:
+
+```bash
+uv run python -m pytest -q \
+  "tests/test_audit_vlan_pairs.py" "tests/test_headscale_policy.py" \
+  "tests/test_public_repository.py" \
+  "tests/test_ci_change_classifier.py" "tests/test_ci_test_accounting.py" \
+  "tests/test_script_modes.py::test_every_directly_run_script_is_committed_executable" \
+  "tests/test_script_modes.py::test_the_pair_audit_entry_points_are_committed_executable"
+```
+
+Anything else needs Linux, WSL or a Linux container. Tests that start a child
+Python process pass `-X utf8` and decode its output as UTF-8, so they do not
+depend on the Windows console code page.
+
+## Tiers and skips in CI
+
+`tests/accounting.toml` defines the two tiers CI runs, and only those two:
+**unit** (`tests/` without `tests/integration/`, including the skipped live
+contract tests) and **integration** (all of `tests/integration/`). Both
+suites run with the `ci_inventory` pytest plugin (`.github/scripts/`), which
+records the test ids the run collected, any collector that was skipped or
+broken, and how each test ended. CI fails when:
+
+- a test collected from the repository root belongs to no tier, or to both,
+  or a module skips itself or fails while being collected;
+- a suite's run did not collect exactly its tier's inventory;
+- a tier reports a skip or an expected failure (`xfail`) that is not listed
+  in that file, under `[[skip]]` or `[[xfail]]`, with exactly that test id and
+  reason, or an expected failure passes. A new skip is a test that stopped
+  running, so it needs an entry and a reason a reviewer can judge.
+
+```bash
+python3 .github/scripts/account_tests.py args unit      # the unit selection
+python3 .github/scripts/account_tests.py tiers --out expected   # membership (Linux)
+PYTHONPATH=.github/scripts CI_INVENTORY=run.json \
+  uv run python -m pytest -p ci_inventory tests --ignore=tests/integration -q
+python3 .github/scripts/account_tests.py report unit run.json
+python3 .github/scripts/account_tests.py compare unit expected/unit.json run.json
+```
+
 ## Layout
 
 ```
 tests/
-├── conftest.py                  # Fixtures: app, client, in-memory SQLite, template catalog helpers
+├── conftest.py                  # Fixtures: app, client, one SQLite file per test, template catalog helpers
+├── accounting.toml              # CI tiers and the skips each tier may report
 ├── test_models.py, test_auth_routes.py, test_api_routes.py, test_config.py ...   # core app
 ├── test_admin_dashboard.py, test_lab_assignments.py, test_student_groups_*.py    # admin features
 ├── test_password_reset*.py, test_security_settings.py, test_session_version_migration.py
@@ -65,9 +114,13 @@ connection. See `tests/live/README.md`.
 - `create_test_templates_yaml()`: a throwaway template catalog.
 - Mock Proxmox at the `proxmoxer.ProxmoxAPI` boundary. SMTP and webhooks are
   mocked as well.
-- Tests use an in-memory SQLite database, created and destroyed per test
-  session; MySQL is not needed. Behaviour that differs on MySQL (for example the
-  KOTH flag index) has its own test that is skipped without one.
+- The `app` fixture gives every test its own SQLite database file
+  (`tempfile.mkstemp()`), creates the tables in it and deletes the file after
+  the test. A file, not `sqlite://` in memory: an in-memory engine shares one
+  connection between threads, so a background thread could roll back the
+  request thread's writes. MySQL is not needed. Behaviour that differs on
+  MySQL (for example the KOTH flag index) has its own test that is skipped
+  unless `KOTH_TEST_MYSQL_URL` names a disposable MySQL 8 server.
 - A new backend goes into the shared contract suite
   (`tests/backends/test_backend_contract.py`), whose test bodies never change
   per backend.
@@ -105,6 +158,6 @@ def test_vm_creation_success(app, client):
 ## Troubleshooting
 
 - **Import errors**: run from the repository root.
-- **Database errors**: the suite builds its own SQLite database; MySQL is not
-  required.
+- **Database errors**: each test builds its own SQLite database file; MySQL
+  is not required.
 - **Missing dependencies**: `uv sync` (or `pip install -r requirements.txt`).

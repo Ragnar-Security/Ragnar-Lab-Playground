@@ -390,8 +390,8 @@ def test_diff_shows_the_blanket_rule_removed_and_login_rules_added():
 
 
 def _cli(*args):
-    return subprocess.run([sys.executable, str(CLI), *args],
-                          capture_output=True, text=True, timeout=30)
+    return subprocess.run([sys.executable, '-X', 'utf8', str(CLI), *args],
+                          capture_output=True, encoding='utf-8', timeout=30)
 
 
 # Catches the CLI rendering from anything but the base file and portal export.
