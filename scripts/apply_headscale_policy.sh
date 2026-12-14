@@ -35,6 +35,22 @@ for name in PORTAL_APP_CONTAINER HEADSCALE_DIR HEADSCALE_POLICY_FILE; do
         || { printf "ERROR: %s must not contain an apostrophe\n" "$name" >&2; exit 1; }
 done
 SSH_OPTIONS=(-o BatchMode=yes -o ConnectTimeout=10)
+
+# Run as term_changeover.sh's stage 4, this script gets the changeover's
+# roster lock: ROSTER_LOCK_TOKEN and the lock directories ROSTER_LOCK_HS (on
+# the Headscale host) and ROSTER_LOCK_PORTAL (on the portal host). Before
+# each change on one of those hosts it checks that the changeover still
+# holds that lock, and stops if not. With any of the three unset (a run of
+# its own) it checks nothing. The jumpbox is a third host the lock does not
+# cover, so the jumpbox protection install is not checked.
+roster_fence_check() {
+    [[ -n "${ROSTER_LOCK_TOKEN:-}" && -n "${ROSTER_LOCK_HS:-}" && -n "${ROSTER_LOCK_PORTAL:-}" ]] || return 0
+    local host="$HEADSCALE_HOST" lock="$ROSTER_LOCK_HS"
+    [[ "$1" == headscale ]] || { host="$PORTAL_HOST"; lock="$ROSTER_LOCK_PORTAL"; }
+    ssh "${SSH_OPTIONS[@]}" "$host" \
+        "[ \"\$(sed -n 's/^token=//p' '$lock/owner' 2>/dev/null)\" = '$ROSTER_LOCK_TOKEN' ]" \
+        || die "The roster lock $host:$lock is no longer held by the term changeover; stopping before changing $host."
+}
 # The renderer uses the standard library only; see term_changeover.sh for why
 # a POSIX python3 is preferred over the repository venv.
 if command -v python3 >/dev/null 2>&1; then
@@ -215,6 +231,7 @@ install_policy() {
     digest="$("$PYTHON" -c 'import hashlib, sys
 print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$TMP_DIR/desired.json")" \
         || die "Could not hash the rendered policy."
+    roster_fence_check headscale
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "set -e
         umask 077
         staged=''
@@ -259,6 +276,7 @@ check_policy() {
 # Headscale (file policy mode) reloads its policy on SIGHUP; without it the
 # server keeps enforcing the old rules although the file already matches.
 reload_headscale() {
+    roster_fence_check headscale
     ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" \
         "cd '$HEADSCALE_DIR' && docker compose kill -s HUP headscale >/dev/null" \
         || die "Could not signal Headscale to reload its policy."
@@ -436,6 +454,7 @@ protection_stage() {
 
 # Last: the portal lets deployments on the protected VLANs start.
 record_protection() {
+    roster_fence_check portal
     ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" \
         "docker exec -i '$PORTAL_APP_CONTAINER' python scripts/record_protected_vlans.py" \
         < "$TMP_DIR/protection.json" \
@@ -453,6 +472,7 @@ verify_jumpbox_peers() {
     if ! wait_for_peers; then
         printf '  the jumpbox does not list these devices as peers; restarting Headscale once:\n'
         describe_missing | sed 's/^/    /'
+        roster_fence_check headscale
         restart_headscale
         wait_for_peers || die "After one Headscale restart the jumpbox ($JUMPBOX_SSH) still does not list" \
             "these devices as peers, so they cannot reach their labs:" \
@@ -533,6 +553,7 @@ policy_stage() {
     if [[ -n "$readback" ]]; then
         # A single-file bind mount keeps showing the replaced file until restart.
         printf '  read-back differs; restarting the headscale service once.\n'
+        roster_fence_check headscale
         restart_headscale
         readback="$(policy_changes)"
         [[ -z "$readback" ]] || die "The policy file Headscale serves still differs after one restart."

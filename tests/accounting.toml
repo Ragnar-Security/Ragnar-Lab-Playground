@@ -155,6 +155,16 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_purge_roster_mysql.py::test_a_purge_that_fails_partway_changes_nothing"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_purge_roster_mysql.py::test_a_purge_that_completes_removes_every_student_row"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_staff_managed_migration_mysql.py::test_v110_shaped_insert_succeeds_after_migration"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 

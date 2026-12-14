@@ -35,7 +35,8 @@ cd ~/lab-playground
 4. Set `PORTAL_HOST`, `PORTAL_DIR`, `PORTAL_COMPOSE`,
    `PORTAL_APP_CONTAINER`, `HEADSCALE_HOST`, `HEADSCALE_DIR`,
    `HEADSCALE_KEEP_USER`, `HEADSCALE_STAFF`, `EMAIL_DOMAIN`, and
-   `REMOTE_BACKUP_DIR`. **On a site with the proxmox backend, also set
+   `REMOTE_BACKUP_DIR`. Set `PORTAL_ROSTER_GID` too when the portal roster's
+   group is not `1000` ("The roster's group" below). **On a site with the proxmox backend, also set
    `JUMPBOX_SSH`** (for example `ubuntu@<jumpbox-mgmt-address>`) and check
    that `ssh -o BatchMode=yes <JUMPBOX_SSH> tailscale status --json` works from this
    shell. Stage 4 checks the jumpbox's peers there, and `--apply` refuses
@@ -78,15 +79,25 @@ converts a `C:\...` or `C:/...` path to `/mnt/c/...` for you.
 
 **The interpreter.** The script uses the shell's `python3`.
 
-**The SSH keys.** WSL keeps its own `~/.ssh`, separate from Windows. The script
-tells you the exact command when a host key is missing:
+**The SSH keys.** WSL keeps its own `~/.ssh`, separate from Windows, so a new
+shell does not trust either host yet. That SSH channel carries every pre-auth
+key and the roster, so trust a host key only after comparing its fingerprint
+with the one the host itself shows, never whatever key answers first (which
+is what `ssh-keyscan >> ~/.ssh/known_hosts` records). On each host's console
+(the provider's web console or a local terminal, not over the network):
 
 ```bash
-ssh-keyscan -H <headscale-host> >> ~/.ssh/known_hosts
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+Then, from the operator shell, connect once by hand and answer `yes` only if
+the fingerprint `ssh` shows is the same:
+
+```bash
 ssh <headscale-host> true
 ```
 
-If the second command says `Permission denied (publickey)`, that shell's key is not
+If it says `Permission denied (publickey)`, that shell's key is not
 authorized yet. Append its `~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` on both
 production hosts.
 
@@ -100,6 +111,21 @@ scripts/term_changeover.sh <canvas-export>.csv
 
 The dry run is the default.
 
+The script first copies the export into its private temporary directory and
+prints the copy's SHA-256 (`roster snapshot: sha256 <hash>`). Every stage,
+in both modes, reads that copy, never the export itself: an export edited or
+replaced while the run is going cannot change what a later stage does. It
+then checks the copy before anything else: real students only (a row with no
+SIS User ID is dropped, as Canvas's test student is), logins of letters,
+digits, `.`, `_` and `-` only (anything else, such as a space, an `@` or a
+line break inside a quoted field, is refused), no login twice, and no
+login that is `HEADSCALE_KEEP_USER` or in `HEADSCALE_STAFF` (compared without
+case). Those identities never get a student key, so an export that lists one
+is refused with `nothing was changed`; remove the row from the export.
+
+The output names counts, not students: it ends up in terminal scrollback and
+logs. `--verbose` adds the logins behind the counts.
+
 It reads Headscale and the production portal and writes nothing, on either
 host.
 
@@ -110,6 +136,7 @@ It reports these counts:
 - Local and production roster files to replace.
 - Whitelist rows to delete.
 - Whitelist rows to seed.
+- Old pre-auth keys to expire once the portal holds the new roster.
 
 A real term change needs new keys, and stage 1 issues them only under
 `--apply`, so a dry run cannot build the new portal roster yet. Stage 1 then
@@ -143,13 +170,32 @@ everything a later stage writes or reads by doing it (`[preflight] Paths the
 stages write`): it creates the checkout's `data/` (mode `755`, as on the
 portal host) when a fresh checkout has none, creates the private staging
 directories and the backup directories on each host and creates and removes
-a probe file in each, gives a probe file group `1000` on the portal host as
-the delivery will, and checks that every live file (both rosters, the key
-file, the Headscale database) is absent or a regular readable file. It
-refuses, again with `nothing was changed`, when any of that fails: a
-symlinked `data/`, a live file that is a link or a directory, an unreadable
-file, a portal host with no writable `<PORTAL_DIR>/data`, or an SSH account
-that cannot set group `1000`.
+a probe file in each, gives a probe file group `PORTAL_ROSTER_GID` on the
+portal host as the delivery will and checks that the file then has it, and
+checks that every live file (both rosters, the key file, the Headscale
+database) is absent or a regular readable file, and that the key file is
+owned by the SSH account. It refuses, again with `nothing was changed`, when
+any of that fails: a symlinked `data/`, a live file that is a link or a
+directory, an unreadable file, a key file another account owns, a portal host
+with no writable `<PORTAL_DIR>/data`, or an SSH account that cannot give a
+file group `PORTAL_ROSTER_GID`.
+
+It then takes the roster lock on both hosts (`<HEADSCALE_DIR>/.rotate.lock`
+and `<PORTAL_DIR>/data/.rotate.lock`) and holds it until the run ends. Key
+rotation takes the same lock ("Rotation lock" below), so a rotation and a
+changeover never change the rosters at the same time; one that finds the
+other's lock refuses with `nothing was changed` and names its holder. Every
+change on either host checks first that this run still holds the lock: the
+script's own commands (again just before a roster file is renamed into
+place), the Headscale helper before each change it makes, and stage 4's
+policy stage before it installs or reloads the policy, restarts Headscale or
+records the protected VLANs in the portal. The jumpbox is a third host the
+lock does not cover; stage 4's jumpbox install is not checked. Under
+the lock it removes the staging files an interrupted run of either tool left
+(`data/.changeover/students_merged.*` on both sides, the Headscale host's
+`.students_with_keys.*`) and gives the Headscale key file mode `600`, even
+when nothing else changes. A dry run reports a key file with another mode
+(`key file mode 644: --apply sets it to 600.`) and never reads complete.
 
 Run the dry command again after the apply command.
 
@@ -159,17 +205,29 @@ Every stage must report `nothing to do`.
 
 ### 1. Inspect and update Headscale
 
-The script reads the current Headscale users and protected key file.
+The script reads the current Headscale users, the pre-auth keys of every
+roster user and the protected key file. Key values do not leave the Headscale
+host this way: it reports each key's ID, whether Headscale still accepts it
+(not expired) and a SHA-256 of its value, which the script compares with the
+key file's. Each listing must be a JSON list of users or keys with their
+fields (or `null`, Headscale's empty list); missing output or any other
+shape stops the run without printing it.
 
 It preserves the infrastructure user from `HEADSCALE_KEEP_USER` and every
 comma-separated staff user in `HEADSCALE_STAFF`.
 
+Stage 1 has work when a user must go or be created, or when the key file
+lacks a roster user's key, holds a key for someone not on the roster, or
+holds a key Headscale no longer accepts (expired, or unknown to it). The last
+case is reported as `keys in the key file Headscale no longer accepts
+(expired or unknown): <N>`: the presence of a key in the file is not enough.
+
 It runs this checkout's `scripts/headscale_term_changeover.sh` for changes,
 never a copy installed on the Headscale host, and never from a file there.
-Each call sends the helper and the roster over one SSH connection to a small
-Python runner on the host. The runner checks the helper's SHA-256 against
-the local file's in memory and refuses, with `nothing was changed`, when it
-differs; then it puts the helper and the roster into sealed Linux memory files
+Each call sends the helper and the roster snapshot over one SSH connection to
+a small Python runner on the host. The runner checks the length and SHA-256
+of both against the local files' in memory and refuses, with `nothing was
+changed`, when either differs; then it puts the helper and the roster into sealed Linux memory files
 (`memfd_create`) and runs the helper from there in `HEADSCALE_DIR`, where the
 helper writes `students_with_keys.csv`. Stage 1 prints the hash it verified
 (`helper: ... sha256 <hash> (verified on the Headscale host)`). Nothing of
@@ -180,9 +238,37 @@ The Headscale host needs Linux and Python 3.8 or later with
 `os.memfd_create`. Without it the run refuses before stage 1, with
 `nothing was changed`; there is no fallback to a file on disk.
 
+The helper reads the roster by the same rules as the merge tool (a row needs
+both a SIS User ID and a SIS Login ID, and a login may appear once), and it
+refuses a protected login on the roster itself, so it is safe to run by hand.
+Its dry run reports its plan as a count and a SHA-256 of the sorted logins,
+for the users it would remove and for those it would create. The script
+compares both with its own plan and refuses, with `Headscale plans disagree`
+and `nothing was changed`, unless the same users would be removed and
+created, not merely the same number of them.
+
 The orchestrator skips that apply call when Headscale already matches.
 
 This skip prevents a second run from rotating working keys.
+
+Before the helper asks Headscale for each key, it records in the owner-only
+`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs of the
+keys that user already has (never a key value). Any other key the user has
+afterwards was made by this run, even when Headscale's reply never arrived.
+A failed run expires those keys and removes the journal. A run that died
+before it could (power loss, `kill -9`, a dropped session) leaves the
+journal, and the next `--apply` expires them before it creates any, so a
+rerun never leaves two undelivered keys live. A key the live key file holds
+was delivered and is kept. A successful run removes the journal once every
+key is in the key file.
+
+The helper changes Headscale only under the roster lock. Run by the
+changeover it checks the changeover's lock token before each change; run by
+hand with `--apply`, it takes `.rotate.lock` itself and removes it at the
+end, and refuses while a rotation or changeover holds it.
+
+The runner also refuses, with `nothing was changed`, when it cannot seal the
+memory files against changes.
 
 Before a change, the script stops Headscale and copies its SQLite database.
 
@@ -196,7 +282,8 @@ file it prints `backup:` with the copy's path, or, when there was no key file,
 
 After the change, it reads all users and keys again.
 
-It fails unless the user and key sets match Canvas exactly.
+It fails unless the user and key sets match Canvas exactly and Headscale
+accepts every key in the key file.
 
 ### 2. Build and replace the mounted roster
 
@@ -238,45 +325,106 @@ It must remain untracked. `.gitignore` excludes it and every other CSV under
 `data/`; never force-add a roster, Canvas export, or key file. Transfer and
 back it up only through the changeover procedure.
 
-The production copy is delivered as mode `0640` with group `1000`. The app
-container runs as `appuser`, uid and gid `1000` (pinned in `Dockerfile.prod`),
-so the group bit lets it read the bind-mounted file while every other account
-on the portal host is shut out. `0600` would need the file owned by uid
-`1000`, which only root can arrange; a group needs only that the SSH account
-owns the file and belongs to group `1000` (on a stock Ubuntu host the first
-account is uid/gid `1000`) or is root. When `chgrp` fails the delivery stops
-before the live file changes.
+#### The roster's group
+
+The production copy is delivered as mode `0640` with group
+`PORTAL_ROSTER_GID` (default `1000`). The app container runs as `appuser`,
+uid and gid `1000` (pinned in `Dockerfile.prod`), so the group bit lets it
+read the bind-mounted file. `0600` would need the file owned by uid `1000`,
+which only root can arrange; a group needs only that the SSH account owns the
+file and belongs to the group, or is root. The delivery checks the staged
+file's owner, group and mode after `chgrp` and `chmod` (`stat`), not only
+that the commands succeeded, and stops before the live file changes when
+they are not the SSH account, `PORTAL_ROSTER_GID` and `640`. A live roster
+with another group or mode counts as one to replace.
+
+**The group grants every member read access to every student's VPN key, so
+it must be a dedicated service group: no account but the one the container
+runs as may have it, as primary or supplementary group, apart from the
+deployment account that delivers the roster.** On a stock Ubuntu host gid
+`1000` is the first human account's own group, which therefore reads the
+roster. Check with `getent group <gid>` and `getent passwd | awk -F: '$4 ==
+<gid>'`. Either move that account off gid `1000`, or give the roster another
+dedicated group: create it (`groupadd --system <name>`), set
+`PORTAL_ROSTER_GID` to its gid in `scripts/site.env`, and give the app
+container that group as well, with a Compose override for the `vm-automation`
+service:
+
+```yaml
+services:
+  vm-automation:
+    group_add:
+      - "<gid>"
+```
+
+A container's groups are fixed when it is created, so after changing
+`group_add` (or the image's user) recreate the service; a restart keeps the
+old groups:
+
+```bash
+docker compose -f docker-compose.prod.yml -f <override>.yml up -d vm-automation
+```
+
+The changeover checks the result before it changes the database (stage 3).
 
 A roster delivered by an older version of these scripts is world-readable
 (`0644`). Tighten it once on the portal host; the container reads it either way:
 
 ```bash
-chgrp 1000 /opt/lab-playground/data/students_merged.csv
+chgrp <PORTAL_ROSTER_GID> /opt/lab-playground/data/students_merged.csv
 chmod 640 /opt/lab-playground/data/students_merged.csv
 ```
 
 ### 3. Purge and seed the production database
 
-The script first compares the live whitelist with the requested roster.
+The script first compares the live whitelist and the registered student
+accounts with the requested roster. It compares the students themselves
+(login and SIS User ID) apart from their keys.
 
-An exact whitelist makes this stage a no-op.
+An exact whitelist, with every account holding its key, makes this stage a
+no-op.
 
 This rule protects students who register after the changeover.
 
-A mismatch means the database still represents another roster.
+**Same students, new keys: no purge.** When the students and SIS IDs are
+unchanged and only keys differ (for example after stage 1 reissued keys
+because Headscale stopped accepting one), the portal keeps its accounts, VM
+records, lab assignments and King of the Hill history. The script backs up
+the database (the same `pre-term-changeover-*.sql` dump as below) and puts
+each roster login's new key into both `student_whitelist.headscale_key` and
+`users.headscale_key` in one transaction, with the image's
+`scripts/update_headscale_keys.py`, as key rotation does. It prints `keys to
+update in place: <N> (the students and SIS IDs are unchanged; no purge)` and
+verifies the result: `verified: the whitelist and every account hold the
+<N>-row roster's keys.` A failed update rolls back and leaves the old keys,
+which still work.
+
+A different set of students means the database still represents another
+roster. Only then does the script purge and reseed.
 
 The script prints the delete count and seed count.
 
+Before it changes the database either way, the script checks that the
+running app container reads the delivered roster as its own user and sees
+the bytes delivered (`sha256sum /app/data/students_merged.csv` inside the
+`vm-automation` service). A group the container's processes lack ("The
+roster's group") stops the run here, before the database changes.
+
 Before the purge, the script creates a MySQL dump under
 `REMOTE_BACKUP_DIR`. It prints the dump path as `backup: <portal-host>:<path>`
-and verifies that the file is not empty.
-
-The production `scripts/backup-database.sh` also dumps MySQL and verifies the
-completion trailer. The term-changeover orchestrator creates its own
+and accepts the dump only when its last line is mysqldump's `-- Dump
+completed` trailer: a dump cut short by a full disk or a broken stream is
+refused, with `nothing was purged`. Like `scripts/backup-database.sh`, it
+passes `--no-tablespaces`, which the application account (no `PROCESS`
+privilege) needs. The term-changeover orchestrator creates its own
 `pre-term-changeover-*.sql` dump because the rollback procedure names that
 specific snapshot.
 
-The script runs `scripts/purge_roster.sql` after the backup.
+The script runs `scripts/purge_roster.sql` after the backup. The purge is one
+transaction: it commits all of its deletes together or none of them. A failed
+statement or a session that ends before the commit rolls everything back, so a
+purge never stops with the accounts gone and the whitelist, with its keys,
+still admitting them.
 
 It verifies that the purge removed all roster-owned rows.
 
@@ -293,6 +441,69 @@ The startup command runs `scripts/init_db.py` before Gunicorn.
 The script waits for a healthy container.
 
 It then compares every whitelist login, SIS ID, and Headscale key.
+
+#### Retire the old keys
+
+Once the portal holds the new roster (stage 2's files and stage 3's
+whitelist and accounts all verified, or already matching), `--apply` expires
+every pre-auth key that Headscale accepted before the run and that is not the
+key the roster now carries: each kept student's replaced key, and any other
+key a roster user still had. Removed users' keys go with the users; a user the
+helper fails to remove has its keys expired there and then, except a key the
+live key file holds. A dry run reports the count (`old keys to expire once
+the portal holds the new roster: <N>`) and never reads complete while it is
+not `0`.
+
+A key is retired only once its replacement works. The script first reads
+Headscale and the portal again and stops, expiring nothing, unless every
+roster user's key in the key file is one Headscale accepts and the portal
+roster and database hold those keys; it retires keys only of users whose
+key-file key Headscale accepts. On the Headscale host the helper checks the
+same again for each user before it expires anything.
+
+Only key IDs leave the workstation: the helper, run the same verified way as
+in stage 1, looks each one up on the Headscale host and never expires a key
+the live key file holds. The helper reads the live key file with one strict
+parser on every path; a file it cannot read (a link, a directory, an
+unreadable file, a line that is not `login,email,key`) stops the run. The
+run ends `verified: the <N> old key(s) live before this run no longer
+work.` If an expiry fails, the run stops and names
+the key IDs that still work; rerun `--apply`, which expires them.
+
+Headscale 0.27's `preauthkeys expire` takes the key itself as an argument;
+expiry by ID arrived in 0.28. So each key being expired is on that one
+command line inside the Headscale container, where other accounts on the
+Headscale host can read the process list, for the length of the expire call
+only. By then the key has already been replaced. It never appears in the
+script's output or on a workstation command line. Key rotation expires keys
+the same way.
+
+#### Backup retention
+
+Every `backup:` line is followed by a reminder: the Headscale database and
+key file, both roster copies and the MySQL dump all hold the pre-auth keys
+that were live when they were taken. Expiring the old keys stops new
+registrations with them, but a backup restored over the live files brings
+them back, and until `KEY_DAYS` pass a copy of a backup is a working
+credential for every student in it. They are owner-only (`0600`, in `0700`
+directories), and nothing deletes them automatically: keep them as long as a
+rollback may need them, then delete them. Once `KEY_DAYS` (for example
+`150d`) have passed since a run, its backups hold no working key. On each
+host, list what is older and delete it:
+
+```bash
+find <REMOTE_BACKUP_DIR> -maxdepth 1 -type f \( -name 'headscale-db-*' -o -name 'headscale-keys-*' \
+  -o -name 'students_merged-*' -o -name 'pre-term-changeover-*' \) -mtime +150 -print
+find <REMOTE_BACKUP_DIR> -maxdepth 1 -type f \( -name 'headscale-db-*' -o -name 'headscale-keys-*' \
+  -o -name 'students_merged-*' -o -name 'pre-term-changeover-*' \) -mtime +150 -delete
+```
+
+In the operator checkout, the same for the local roster copies:
+
+```bash
+find "$(git rev-parse --absolute-git-dir)/term-changeover-backups" -mindepth 1 -maxdepth 1 \
+  -type d -mtime +150 -exec rm -r -- {} +
+```
 
 ### 4. Apply the Headscale policy
 
@@ -350,9 +561,10 @@ infrastructure users.
 
 The helper protects `HEADSCALE_STAFF` and `HEADSCALE_KEEP_USER`.
 
-The orchestrator independently checks the helper's removal count.
+The orchestrator independently checks the helper's plan: the same users to
+remove and to create, not only the same counts.
 
-Stop if those counts disagree.
+Stop if those plans disagree.
 
 ## Re-run safety
 
@@ -393,7 +605,27 @@ A remote path carries a `<host>:` prefix. Restore what the stages that ran chang
 - Stage 3: the MySQL dump (`backup:`).
 - Stage 4: the policy file (`backup: <headscale-host>:<host-policy-file>.<YYYYmmddTHHMMSSZ>`).
 
-A stage that printed neither line for a file did not change it.
+A stage that printed neither line for a file did not change it, provided the run ended by
+reporting its own result (an `ERROR:` line or the closing summary).
+
+**A dropped session means the result is unknown, not unchanged.** When the SSH connection, the
+terminal or the run itself was cut off (a network drop, a closed laptop, `kill`), a step may have
+finished on its host after the last line you saw, and its `backup:` line may never have reached
+you. Do not restore from what the output shows. Find out first:
+
+1. Run the dry run with the *incoming* export. Each stage that reports `nothing to do` finished;
+   the others report what is left. Usually the simplest recovery is to finish forward with
+   `--apply` (below), which skips the finished stages.
+2. On the Headscale host, compare the live policy file with the hash recorded before the changeover
+   ("Before you start"): `sha256sum <host-policy-file>`. A different hash means stage 4 installed
+   the new policy; its backup is the newest `<host-policy-file>.<YYYYmmddTHHMMSSZ>` beside it.
+3. Every backup a run made carries the run's stamp (`<YYYYmmdd-HHMMSS>`) in its name, so a missing
+   `backup:` line is found by listing them: `ls -l <REMOTE_BACKUP_DIR>/*-<stamp>.*` on each host
+   (`headscale-db-`, `headscale-keys-`, `students_merged-`, `pre-term-changeover-`), and
+   `.git/term-changeover-backups/<stamp>.*` in the operator checkout. A file that existed before
+   the run and has no backup with that stamp was not replaced.
+4. The purge is one transaction. If the portal still has its student accounts
+   (`SELECT COUNT(*) FROM users WHERE is_admin = 0`), it did not happen.
 
 The Headscale database and the policy file must go back **together, while Headscale is
 stopped**. Headscale checks that every user the policy names exists. Starting the outgoing database
@@ -465,8 +697,9 @@ undo_file() {   # undo_file check|apply '<printed line>' <live-file> [<host>]
 ### Restore Headscale: database, key file and policy together
 
 On the Headscale host, in `<headscale-dir>`. Check every line first; nothing is changed until all
-three pass. Then stop Headscale, undo the stage 1 and stage 4 files, and start it. Leave a line
-empty if its stage printed none. `<host-policy-file>` is the stage 4 `backup:` path without its
+three pass. Then stop Headscale, undo the stage 1 and stage 4 files, and start it, as one chain:
+the first command that fails stops the rest, so Headscale never starts with a mixed set. Leave a
+line empty if its stage printed none. `<host-policy-file>` is the stage 4 `backup:` path without its
 `.<stamp>` suffix.
 
 ```bash
@@ -476,16 +709,22 @@ DB_LINE='<stage 1 database line>'; KEYS_LINE='<stage 1 key-file line>'; POLICY_L
 undo_file check "$DB_LINE" <headscale-dir>/headscale/data/db.sqlite <headscale-host> \
   && undo_file check "$KEYS_LINE" <headscale-dir>/students_with_keys.csv <headscale-host> \
   && undo_file check "$POLICY_LINE" <host-policy-file> <headscale-host> && echo lines-ok
-docker compose stop headscale
-undo_file apply "$DB_LINE" <headscale-dir>/headscale/data/db.sqlite <headscale-host>    # stage 1
-undo_file apply "$KEYS_LINE" <headscale-dir>/students_with_keys.csv <headscale-host>   # stage 1
-undo_file apply "$POLICY_LINE" <host-policy-file> <headscale-host>                     # stage 4
-docker compose start headscale
-docker compose exec -T headscale headscale policy check --file <policy-file>   # must exit 0
-docker compose exec -T headscale headscale users list
+docker compose stop headscale \
+  && undo_file apply "$DB_LINE" <headscale-dir>/headscale/data/db.sqlite <headscale-host> \
+  && undo_file apply "$KEYS_LINE" <headscale-dir>/students_with_keys.csv <headscale-host> \
+  && undo_file apply "$POLICY_LINE" <host-policy-file> <headscale-host> \
+  && { test ! -e <headscale-dir>/students_with_keys.csv || chmod 600 <headscale-dir>/students_with_keys.csv; } \
+  && docker compose start headscale \
+  && docker compose exec -T headscale headscale policy check --file <policy-file> \
+  && docker compose exec -T headscale headscale users list \
+  && echo restored
 ```
 
-Stop if `lines-ok` is missing: nothing has been changed yet. `<policy-file>` is
+Stop if `lines-ok` is missing: nothing has been changed yet. Stop if `restored` is missing: the
+command that failed is the last one that printed an error, Headscale is still stopped, and the files
+before it in the chain are already restored; fix the cause and run the chain again (an undone file
+is undone again harmlessly). The restored database brings back the outgoing term's keys as they were before the run, unexpired.
+`<policy-file>` is
 `HEADSCALE_POLICY_FILE`, the path inside the container. If stage 4 printed no `backup:` line, it
 installed nothing. Check that the live policy file is the one recorded before the changeover
 ("Before you start"): `sha256sum <host-policy-file>` must match. If it does not match, stop and
@@ -499,7 +738,7 @@ with the other one, and start it again.
 ### Restore the roster files
 
 Restore the production CSV before restarting the portal. An undone `backup:` keeps the live file's
-mode `0640` and group `1000`.
+mode `0640` and group `PORTAL_ROSTER_GID`.
 
 ```bash
 ssh <portal-host>
@@ -520,18 +759,23 @@ Keep the restored roster and key set untracked.
 ### Restore MySQL
 
 Restore the dump only when the purge or seed was wrong. `<dump>` is the stage 3 `backup:` path
-without its `<portal-host>:` prefix.
+without its `<portal-host>:` prefix. The password reaches `mysql` through `MYSQL_PWD` inside the
+container, never on a command line, where other accounts on the host could read it. The chain checks
+the dump's completion trailer first and restarts the portal only after the restore succeeded.
 
 ```bash
 ssh <portal-host>
 cd /opt/lab-playground
-docker compose -f docker-compose.prod.yml exec -T db sh -c \
-  'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' \
-  < <dump>
-docker compose -f docker-compose.prod.yml restart vm-automation
+tail -n 1 <dump> | grep -q '^-- Dump completed' \
+  && docker compose -f docker-compose.prod.yml exec -T db sh -c \
+    'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' \
+    < <dump> \
+  && docker compose -f docker-compose.prod.yml restart vm-automation \
+  && echo restored
 ```
 
-Wait for the portal health check.
+Stop if `restored` is missing; a missing trailer means the dump is incomplete and nothing was
+restored. Wait for the portal health check.
 
 ### Check the restored state
 
@@ -563,6 +807,7 @@ scripts/rotate_headscale_keys.sh --apply --yes --break-stale-lock   # see "Rotat
 It needs `PORTAL_HOST`, `PORTAL_DIR`, `PORTAL_COMPOSE`, `HEADSCALE_HOST`,
 `HEADSCALE_DIR`, `HEADSCALE_KEEP_USER`, `HEADSCALE_STAFF`, `KEY_DAYS`, and
 `REMOTE_BACKUP_DIR`, and stops before contacting a host when one is unset.
+It reads `PORTAL_ROSTER_GID` too ("The roster's group"; default `1000`).
 `--apply` without `--yes` asks for confirmation at the terminal and refuses
 when there is no terminal.
 
@@ -579,19 +824,30 @@ lacks `scripts/update_headscale_keys.py`.
 `--apply` works in this order:
 
 1. Create one new reusable key per student on Headscale, expiring in `KEY_DAYS`.
-2. Write the new `data/students_merged.csv` locally, mode `0600`.
-3. Back up the portal's roster file to
+2. Back up the Headscale host's `students_with_keys.csv` to
+   `REMOTE_BACKUP_DIR/headscale-keys-pre-rotation-<stamp>-<pid>-<random>.*.csv`
+   on that host and replace it with a new owner-only (`0600`) file holding
+   the new keys, by rename. The term changeover reads that file, so after a
+   rotation it agrees with the portal instead of restoring the old keys.
+3. Write the new `data/students_merged.csv` locally, mode `0600`.
+4. Back up the portal's roster file to
    `REMOTE_BACKUP_DIR/students_merged-pre-rotation-<stamp>-<pid>-<random>.csv`,
-   then replace it with the same temp-and-`mv` and hash check as the term
-   changeover, mode `0640` and group `1000` as described above.
-4. Store the new keys in both `student_whitelist.headscale_key` and
+   then replace it the same way as the term changeover: staged in a new
+   `mktemp` file in the private `data/.changeover/`, its SHA-256 checked, its
+   group and mode set to `PORTAL_ROSTER_GID` and `0640` and checked, then
+   renamed over the live file.
+5. Store the new keys in both `student_whitelist.headscale_key` and
    `users.headscale_key`, in one transaction, by running
    `scripts/update_headscale_keys.py` in the `vm-automation` container.
-5. Expire the keys that were active before step 1.
+6. Expire the keys that were active before step 1, chosen by their ID.
 
-Step 4 is not optional. The dashboard shows the key from the database, and
+Step 5 is not optional. The dashboard shows the key from the database, and
 `init_db.py` reads the CSV only while the whitelist is empty, so a new CSV
-alone would leave students looking at a key that step 5 is about to expire.
+alone would leave students looking at a key that step 6 is about to expire.
+
+Each backup line is followed by the same retention reminder as the term
+changeover's ("Backup retention" above): the backups hold live keys until
+`KEY_DAYS` pass.
 
 Old keys are expired last because a failure at any earlier step must leave
 every student with a key that works. If the database update fails, the
@@ -604,8 +860,16 @@ disconnect a device that is already registered. A student needs the new key
 only to add a device or reinstall, and the portal already shows it.
 
 The key values travel only over SSH standard input and output. They never
-appear in command arguments on the workstation or in the script's output.
-Keep the regenerated `data/students_merged.csv` untracked, as always.
+appear in command arguments on the workstation or in the script's output: a
+failed key creation is reported by login and exit status without Headscale's
+own output, which can carry the new key, and a failed expiry by the key's ID.
+On Headscale 0.27 the expire call itself takes the key as an argument, inside
+the container, for the length of that call only, when the key has already
+been replaced ("Retire the old keys" above). Keep the regenerated
+`data/students_merged.csv` untracked, as always.
+
+Before step 1, under the lock, the run removes the staging files an
+interrupted run of either tool left on the workstation and on both hosts.
 
 ### Partial rotation
 
@@ -622,19 +886,26 @@ exit 0; the summary still names them.
 `--apply` takes an exclusive lock on both hosts before it reads the roster and
 holds it until the old keys are expired:
 `HEADSCALE_DIR/.rotate.lock` on the Headscale host and
-`PORTAL_DIR/data/.rotate.lock` on the portal. Each is a directory created with
+`PORTAL_DIR/data/.rotate.lock` on the portal. The term changeover's `--apply`
+takes the same lock, so neither runs while the other changes the rosters.
+Each is a directory created with
 `mkdir`, which is atomic, holding an `owner` file with the operator, workstation,
-pid, start time, and a random token. A second rotation refuses to start and
-names the holder. Every later step checks that the token is still its own, so a
-run whose lock was taken over stops instead of interleaving. The locks are
-removed when the run ends, whether it succeeded or failed. The dry run takes no
-lock.
+pid, start time, and a random token. A second rotation or a changeover refuses
+to start and names the holder. Every later step checks that the token is still
+its own, so a run whose lock was taken over stops instead of interleaving. The
+locks are removed when the run ends, whether it succeeded or failed. The dry
+run takes no lock.
 
 A run killed outright (power loss, `kill -9`) leaves its lock behind. Once the
 lock directory is more than 6 hours old, measured on that host,
 `--break-stale-lock` replaces it and prints whose lock it broke; it never breaks
-a younger lock. To retry sooner, confirm that no rotation is running and remove
-the directory by hand.
+a younger lock. Breaking it is atomic: the stale lock is renamed aside under
+a name only this run uses, checked to be the stale lock it saw (same owner,
+still stale) and not one another run took meanwhile (which is put back), and
+the new lock is checked to hold this run's token. Each key creation, expiry
+and key-file replacement on the Headscale host checks the token again first.
+To retry sooner, confirm that no rotation or changeover is running and
+remove the directory by hand.
 
 ## Human decisions
 
