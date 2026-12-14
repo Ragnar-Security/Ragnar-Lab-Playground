@@ -68,10 +68,8 @@ CI starts on every pull request to `main` and every push to `main` or
 that read documentation and skips the integration suite; both required
 checks still report. Prose means Markdown files anywhere and, under `docs/`,
 files of type `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg` or `.txt`.
-Runbooks (`docs/*ROLLOUT*`, `docs/TERM_CHANGEOVER.md`, `docs/STAGING.md`,
-`docs/PRODUCTION_DEPLOYMENT.md`, `docs/DEPLOY-FROM-RELEASE.md`,
-`docs/JUMPBOX.md`), `CHANGELOG.md` and every file the release bundle ships
-(including `LICENSE`) are not prose. Everything else runs the full suite, and
+This includes `CHANGELOG.md` and Markdown runbooks, even when they ship in
+the release bundle. A change to any non-prose file runs the full suite, and
 so does any doubt: a tag, a release or manual run, a new branch or a force
 push, an empty diff, an unexpected checkout or a git error. The rules live in
 `classify_changes.py` under `.github/scripts/`.
