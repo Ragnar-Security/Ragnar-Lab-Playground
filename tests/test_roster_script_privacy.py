@@ -55,6 +55,32 @@ def test_import_students_lists_students_with_verbose(app, tmp_path, monkeypatch,
     assert _identities(capsys.readouterr().out) == ['100000001', 'alice', '100000002', 'bob']
 
 
+def test_roster_reimport_warns_about_disabled_accounts_without_enabling_them(
+        app, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    with app.app_context():
+        user = User(login_id='alice', disabled=True)
+        user.set_password('placeholder')
+        db.session.add(user)
+        db.session.commit()
+    roster = str(_roster(tmp_path / 'roster.csv'))
+
+    import_students.import_students_from_csv(roster)
+
+    out = capsys.readouterr().out
+    assert '1 disabled account' in out
+    assert _identities(out) == []
+
+    import_students.import_students_from_csv(roster, verbose=True)
+
+    out = capsys.readouterr().out
+    assert 'alice has a disabled account' in out
+    assert 'bob has a disabled account' not in out
+    with app.app_context():
+        assert User.query.filter_by(login_id='alice').one().disabled
+        assert StudentWhitelist.query.filter_by(login_id='alice').one().sis_user_id == '100000001'
+
+
 def _key_bearing_error(*_args, **_kwargs):
     raise IntegrityError('INSERT INTO student_whitelist ...', {'headscale_key': KEY},
                          Exception(f"Duplicate entry '{KEY}'"))
