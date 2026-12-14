@@ -354,20 +354,61 @@ private terminal to see the logins. The group YAML import warns too. It
 does not add or move a disabled account.
 
 Delete an old account only if the student is allowed to register again and
-needs a new account. Back up the database, destroy any live deployments for
-the old account through the portal, and verify the login and account ID.
-Then delete just the obsolete, disabled non-admin row in MySQL:
+needs a new account. Back up the database first. Leave foreign key checks
+on and leave the current whitelist row in place.
 
-```sql
-DELETE FROM users WHERE id = <account-id> AND login_id = '<login>'
-  AND disabled = 1 AND is_admin = 0;
-```
+1. Find the old account in MySQL. Confirm `disabled = 1` and `is_admin = 0`.
+   Use the returned `id` in the remaining commands.
 
-If MySQL refuses because other records reference the account, leave foreign
-key checks on. Archive or clear those records according to your retention
-policy before deleting the account. Leave the current whitelist row in
-place so the student can register. Import the group YAML again after the
-student registers.
+   ```sql
+   SELECT id, login_id, disabled, is_admin, created_at, last_login
+   FROM users WHERE login_id = '<login>';
+   ```
+
+2. Check for live personal deployments. If the count is not zero, destroy
+   those labs through the portal and check again.
+
+   ```sql
+   SELECT COUNT(*) FROM vm_records
+   WHERE created_by_user_id = <id>
+     AND (destroyed = 0 OR destroyed IS NULL) AND owner_group_id IS NULL;
+   ```
+
+3. Run the remaining SQL in one transaction. Clear the account reference
+   from the VM records; the column accepts `NULL`. Do not delete the VM
+   records. A live group guest would become untracked and KoTH would lose
+   its deployment history. If the account submitted KoTH flags, clear the
+   user reference there as well to keep the submissions and team scores.
+
+   ```sql
+   START TRANSACTION;
+   UPDATE vm_records SET created_by_user_id = NULL WHERE created_by_user_id = <id>;
+   UPDATE koth_flag_submissions SET submitted_by_user_id = NULL WHERE submitted_by_user_id = <id>;
+   ```
+
+4. Delete the account's `student_lab_assignments` rows. These rows prevent
+   the account deletion because they reference the user. Before removing
+   the last assignment for a lab that must remain restricted, assign it to
+   other intended students or disable the lab.
+
+   ```sql
+   DELETE FROM student_lab_assignments WHERE user_id = <id>;
+   ```
+
+5. Delete just the obsolete account. MySQL removes its
+   `student_group_members` rows through `ON DELETE CASCADE`. Run `COMMIT;`
+   only if `ROW_COUNT()` returns `1`. Otherwise run `ROLLBACK;`. If a
+   foreign key blocks the deletion, inspect the named reference before
+   retrying. Do not turn off foreign key checks.
+
+   ```sql
+   DELETE FROM users WHERE id = <id> AND login_id = '<login>'
+     AND disabled = 1 AND is_admin = 0;
+   SELECT ROW_COUNT();
+   ```
+
+The student can now register with the current whitelist entry. Import the
+group YAML again after the student registers.
 
 ### Admin Account Not Working
 

@@ -3,8 +3,8 @@
 import io
 import json
 import unittest
-from app import create_app
-from app.models import db, User, StudentGroup, StudentGroupMember, StudentWhitelist
+from app import create_app, network_protection
+from app.models import db, KothGame, User, StudentGroup, StudentGroupMember, StudentWhitelist
 from tests.backends.fake_backend import StaticInventoryBackend
 
 
@@ -350,30 +350,33 @@ groups:
         self.assertIn('pending', body['warnings'][0])
         self.assertIn('not registered', body['warnings'][0])
         self.assertIn('import again', body['warnings'][0])
+        self.assertEqual(body['diff']['members_to_set_by_group']['team-x'], ['studentuser'])
 
 
 class YamlApplyTestCase(GroupsRoutesBaseTestCase):
-    def _import_yaml(self, payload):
+    def _import_yaml(self, payload, expected_status=200):
         preview = self.client.post('/admin/groups/yaml/preview', data={
             'file': (io.BytesIO(payload), 'groups.yaml'),
         })
         self.assertEqual(preview.status_code, 200, preview.data)
         plan = preview.get_json()
+        if expected_status == 400:
+            self.assertTrue(plan['errors'], plan)
         response = self.client.post('/admin/groups/yaml/apply', data={
             'file': (io.BytesIO(payload), 'groups.yaml'),
             'plan_token': plan['plan_token'],
         })
-        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.status_code, expected_status, response.data)
         return plan, response.get_json()
 
-    def _assert_unchanged_on_reimport(self, vlan_lines):
+    def _assert_unchanged_on_reimport(self, extra_fields):
         self.login('adminuser')
         payload = b"""
 groups:
   - name: team-x
     display_name: Team X
     members: [studentuser]
-""" + vlan_lines
+""" + extra_fields
         self._import_yaml(payload)
         group_before = StudentGroup.query.one().to_dict()
         member_before = StudentGroupMember.query.one().to_dict()
@@ -392,6 +395,89 @@ groups:
 
     def test_reimport_keeps_explicit_vlans_and_membership(self):
         self._assert_unchanged_on_reimport(b'    entry_vlan_tag: 312\n    internal_vlan_tag: 412\n')
+
+    def test_reimport_does_not_report_a_change_for_numeric_description(self):
+        self._assert_unchanged_on_reimport(b'    description: 2026\n')
+
+    def test_automatic_allocation_skips_vlans_held_by_active_koth_game(self):
+        self.login('adminuser')
+        db.session.add(KothGame(name='arena', deployment_group_name='arena-lab',
+                                entry_vlan_tag=300, internal_vlan_tag=400,
+                                status='active', is_active=True))
+        db.session.commit()
+
+        preview, _ = self._import_yaml(b'groups: [{name: team-x, display_name: Team X}]')
+
+        self.assertEqual(preview['diff']['vlan_allocations']['team-x'], [301, 401])
+        group = StudentGroup.query.one()
+        self.assertEqual((group.entry_vlan_tag, group.internal_vlan_tag), (301, 401))
+
+    def test_automatic_allocation_skips_only_protected_entry_tag(self):
+        self.login('adminuser')
+        network_protection.record([300, 400])
+
+        preview, _ = self._import_yaml(b'groups: [{name: team-x, display_name: Team X}]')
+
+        self.assertEqual(preview['diff']['vlan_allocations']['team-x'], [301, 400])
+        group = StudentGroup.query.one()
+        self.assertEqual((group.entry_vlan_tag, group.internal_vlan_tag), (301, 400))
+
+    def _assert_explicit_pair_refused(self, entry, internal, reason):
+        preview, result = self._import_yaml(f"""
+groups:
+  - name: team-x
+    display_name: Team X
+    entry_vlan_tag: {entry}
+    internal_vlan_tag: {internal}
+""".encode(), expected_status=400)
+        self.assertTrue(any(reason in e for e in preview['errors']), preview['errors'])
+        self.assertEqual(result['errors'], preview['errors'])
+        self.assertIsNone(StudentGroup.query.filter_by(name='team-x').first())
+
+    def test_explicit_pair_refuses_another_groups_vlan_pair(self):
+        self.login('adminuser')
+        db.session.add(StudentGroup(name='team-y', display_name='Team Y',
+                                    entry_vlan_tag=312, internal_vlan_tag=412))
+        db.session.commit()
+
+        self._assert_explicit_pair_refused(312, 412, 'VLAN')
+
+    def test_explicit_pair_refuses_a_users_vlan(self):
+        self.login('adminuser')
+        self.student.internal_vlan_tag = 200
+        db.session.commit()
+
+        self._assert_explicit_pair_refused(300, 200, 'VLAN')
+
+    def test_explicit_pair_refuses_tags_already_reserved_in_the_same_file(self):
+        self.login('adminuser')
+
+        preview, _ = self._import_yaml(b"""
+groups:
+  - name: team-y
+    display_name: Team Y
+  - name: team-x
+    display_name: Team X
+    entry_vlan_tag: 300
+    internal_vlan_tag: 400
+""", expected_status=400)
+
+        self.assertTrue(any('team-x' in e and 'reserved' in e for e in preview['errors']))
+        self.assertEqual(StudentGroup.query.count(), 0)
+
+    def test_explicit_pair_refuses_protected_entry(self):
+        self.login('adminuser')
+        network_protection.record([300])
+
+        self._assert_explicit_pair_refused(300, 400, 'protected')
+
+    def test_explicit_pair_refuses_invalid_or_equal_tags(self):
+        self.login('adminuser')
+
+        for entry, internal, reason in ((1, 400, '2-4094'), (300, 4095, '2-4094'),
+                                        ('300.5', 400, '2-4094'), (300, 300, 'must differ')):
+            with self.subTest(entry=entry, internal=internal):
+                self._assert_explicit_pair_refused(entry, internal, reason)
 
     def test_membership_change_preserves_existing_member_record(self):
         self.login('adminuser')
@@ -433,12 +519,27 @@ groups:
         self.assertIn('studentuser', preview['warnings'][0])
         self.assertIn('disabled', preview['warnings'][0])
         self.assertEqual(result['warnings'], preview['warnings'])
+        self.assertEqual(preview['diff']['members_to_set_by_group']['team-x'], [])
         self.assertEqual(StudentGroupMember.query.count(), 0)
         with self.app.test_client() as student_client:
             response = student_client.post('/auth/login', data={
                 'login_id': 'studentuser', 'password': 'pw',
             })
             self.assertEqual(response.status_code, 403, response.data)
+
+    def test_reimport_preserves_disabled_students_existing_membership(self):
+        self.login('adminuser')
+        payload = b'groups: [{name: team-x, display_name: Team X, members: [studentuser]}]'
+        self._import_yaml(payload)
+        member_before = StudentGroupMember.query.one().to_dict()
+        response = self.client.put(f'/admin/students/{self.student.id}', json={'disabled': True})
+        self.assertEqual(response.status_code, 200, response.data)
+
+        preview, result = self._import_yaml(payload)
+
+        self.assertEqual(preview['diff']['members_to_set_by_group']['team-x'], ['studentuser'])
+        self.assertEqual(result['updated'], [])
+        self.assertEqual(StudentGroupMember.query.one().to_dict(), member_before)
 
     def test_apply_creates_groups_and_members(self):
         self.login('adminuser')

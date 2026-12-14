@@ -7,7 +7,6 @@ All routes under /admin/groups require an admin session.
 import re
 import logging
 import hashlib
-from collections import Counter
 
 import yaml as pyyaml
 from flask import Blueprint, request, jsonify
@@ -18,10 +17,10 @@ from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
-    allocate_pair, group_vlans_locked, vlan_layout, VlanInUse, VlanLayoutStale,
-    VlanPoolExhausted,
+    _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
+    VlanLayoutStale, VlanPoolExhausted,
 )
-from .. import vm_provisioning
+from .. import network_protection, vm_provisioning
 from .vm_creation import cleanup_vms, named_instances, _expected_vm_names
 
 logger = logging.getLogger(__name__)
@@ -376,8 +375,8 @@ def _parse_groups_yaml(raw_bytes):
     return groups
 
 
-def _plan_member_ids(name, members, current_ids, warnings):
-    desired_ids = set()
+def _plan_members(name, members, current_ids, warnings):
+    desired = {}
     for login in members:
         login_id = login.lower()
         user = db.session.query(User.id, User.disabled).filter_by(login_id=login_id).first()
@@ -389,12 +388,12 @@ def _plan_member_ids(name, members, current_ids, warnings):
         elif user.disabled:
             warning = 'has a disabled account; the import does not add or move disabled accounts'
             if user.id in current_ids:
-                desired_ids.add(user.id)
+                desired[user.id] = login
         else:
-            desired_ids.add(user.id)
+            desired[user.id] = login
             continue
         warnings.append(f'group {name!r}: login {login!r} {warning}')
-    return desired_ids
+    return desired
 
 
 def _build_plan(groups_from_yaml):
@@ -424,21 +423,15 @@ def _build_plan(groups_from_yaml):
                 f'user {login!r} appears in multiple groups in the YAML: {gnames}'
             )
 
-    # Keep the original VLANs reserved throughout this import. A group can
-    # reuse its own tags only when no other record also holds them.
-    used = Counter()
-    for model in (User, StudentWhitelist):
-        for row in db.session.query(model.entry_vlan_tag, model.internal_vlan_tag):
-            used.update(tag for tag in row if tag is not None)
+    used = _used_tags()
+    reserved = set()
+    protected = network_protection.protected_tags()
     existing_groups = {group.name: group for group in StudentGroup.query}
-    for group in existing_groups.values():
-        used.update(tag for tag in (group.entry_vlan_tag, group.internal_vlan_tag)
-                    if tag is not None)
 
-    def _alloc(lo, hi):
-        for tag in range(lo, hi + 1):
-            if tag not in used:
-                used[tag] = 1
+    def _alloc(band, *, entry=False):
+        for tag in range(band.first, band.last + 1):
+            if tag not in used and tag not in reserved and not (entry and tag in protected):
+                reserved.add(tag)
                 return tag
         return None
 
@@ -465,32 +458,45 @@ def _build_plan(groups_from_yaml):
             if explicit_entry is None or explicit_internal is None:
                 errors.append(f'group {name!r}: must set both entry_vlan_tag and internal_vlan_tag or neither')
                 continue
-            for tag, label, band in ((explicit_entry, 'entry_vlan_tag', entry_band),
-                                     (explicit_internal, 'internal_vlan_tag', internal_band)):
-                if used[tag] > current_pair.count(tag):
-                    errors.append(f'group {name!r}: {label}={tag} collides with an existing VLAN')
+            try:
+                entry, internal = allocate_pair(
+                    scope='group',
+                    explicit_entry=explicit_entry,
+                    explicit_internal=explicit_internal,
+                    exclude_group_id=existing.id if existing else None,
+                )
+            except (ValueError, VlanInUse) as e:
+                errors.append(f'group {name!r}: {e}')
+                continue
+            # The allocator checks database records, not other groups in this file.
+            for tag, label, band in ((entry, 'entry_vlan_tag', entry_band),
+                                     (internal, 'internal_vlan_tag', internal_band)):
+                if tag in reserved:
+                    errors.append(f'group {name!r}: {label}={tag} is already reserved in this import')
                 elif tag not in band:
                     warnings.append(f'group {name!r}: {label}={tag} is outside the configured group pool')
-            entry, internal = explicit_entry, explicit_internal
-            used.update(tag for tag in (entry, internal) if tag not in current_pair)
+            reserved.update((entry, internal))
         elif existing:
             entry, internal = current_pair
         else:
-            entry = _alloc(entry_band.first, entry_band.last)
-            internal = _alloc(internal_band.first, internal_band.last)
+            entry = _alloc(entry_band, entry=True)
+            internal = _alloc(internal_band)
             if entry is None or internal is None:
                 errors.append(f'group {name!r}: VLAN pool exhausted')
                 continue
 
         plan['vlan_allocations'][name] = (entry, internal)
-        plan['members_to_set_by_group'][name] = members
-
         current_ids = {member.user_id for member in existing.members} if existing else set()
-        desired_ids = _plan_member_ids(name, members, current_ids, warnings)
-        if current_ids != desired_ids:
+        desired_members = _plan_members(name, members, current_ids, warnings)
+        plan['members_to_set_by_group'][name] = list(desired_members.values())
+        desired_ids = desired_members.keys()
+        membership_changed = current_ids != desired_ids
+        if membership_changed:
             plan['member_ids_to_set_by_group'][name] = desired_ids
 
         description = g.get('description')
+        if description is not None:
+            description = str(description)
         group_data = {
             'name': name, 'display_name': display_name, 'description': description,
             'entry_vlan_tag': entry, 'internal_vlan_tag': internal,
@@ -498,7 +504,7 @@ def _build_plan(groups_from_yaml):
         if not existing:
             plan['groups_to_add'].append(group_data)
         elif (current_pair != (entry, internal) or existing.display_name != display_name
-              or existing.description != description or current_ids != desired_ids):
+              or existing.description != description or membership_changed):
             plan['groups_to_update'].append({'id': existing.id, **group_data})
 
     return plan, errors, warnings

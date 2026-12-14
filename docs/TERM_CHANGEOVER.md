@@ -777,7 +777,11 @@ tail -n 1 <dump> | grep -q '^-- Dump completed' \
 Stop if `restored` is missing; a missing trailer means the dump is incomplete and nothing was
 restored. Wait for the portal health check.
 
-If your Proxmox token uses per-VMID grants, a dump can move the VMID counter back to VMIDs whose grants were removed. Deploys fail with HTTP 403 until you run [Restore the per-VMID ACLs](STAGING.md#stop-start-reset-remove) again for the reserved range.
+If your Proxmox token uses per-VMID grants, a dump can move the VMID counter back to VMIDs whose
+grants were removed. Deploys fail with HTTP 403 until you run
+[Restore the per-VMID ACLs](STAGING.md#stop-start-reset-remove) again. Substitute the production
+token user, role and `VMID_RANGE`. Check the entire range for guests that the portal does not own.
+If any guest belongs to another service or you cannot verify its owner, stop before granting access.
 
 ### Check the restored state
 
