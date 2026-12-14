@@ -25,9 +25,52 @@ class AdminConfigurationError(RuntimeError):
     """Raised when privileged account seeding would use unsafe configuration."""
 
 
+def database_error_classes(error):
+    """'IntegrityError (DuplicateKey)': a database error's class and its
+    driver error's class. Never the message, which can quote the failed
+    statement's parameters, the students' pre-auth keys among them."""
+    orig = type(getattr(error, 'orig', None) or error).__name__
+    return f"{type(error).__name__} ({orig})"
+
+
+def discard_failed_session():
+    """Roll back and close the session after a failed write.
+
+    Closing it here leaves app-context teardown nothing to fail on. Returns
+    '' or a class-only description of what failed here. The errors are
+    dropped, not chained: a failed rollback's message and context repeat the
+    failed write and its parameters. Call this outside the `except` block
+    that caught the write's error, so nothing raised later inherits it as
+    context either.
+    """
+    problems = ''
+    for step, action in (('rollback', db.session.rollback),
+                         ('closing the session', db.session.remove)):
+        try:
+            action()
+        except Exception as error:
+            problems += f"; the {step} then failed with {database_error_classes(error)}"
+    # A close that failed leaves the session registered; teardown would try
+    # it again and raise outside this boundary.
+    db.session.registry.clear()
+    return problems
+
+
+def _refuse_test_student_in_production():
+    """The test student has a published password. Production refuses the flag
+    that seeds it, before anything touches the database."""
+    if os.getenv('SEED_TEST_STUDENT') == '1' and is_production():
+        raise AdminConfigurationError(
+            'Refusing SEED_TEST_STUDENT=1 in production: it seeds an account with a '
+            'published password. Remove the setting. An account it created earlier '
+            'stays until an admin disables it (docs/PRODUCTION_DEPLOYMENT.md).'
+        )
+
+
 
 def init_database():
     """Initialize the database by creating all tables with retries"""
+    _refuse_test_student_in_production()
     max_retries = 30
     retry_count = 0
     
@@ -218,6 +261,7 @@ def create_test_student():
     if os.getenv('SEED_TEST_STUDENT') != '1':
         print("✓ Test student not requested; skipping")
         return
+    _refuse_test_student_in_production()
 
     test_login = os.getenv('TEST_STUDENT_LOGIN_ID', 'teststudent')
     test_password = os.getenv('TEST_STUDENT_PASSWORD', 'test123')
@@ -304,22 +348,26 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
             headscale_key=headscale_key or None,
         )
         db.session.add(student)
-        key_info = f", headscale key: {'yes' if headscale_key else 'no'}"
-        print(f"  Added {login_id} (entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan}{key_info})")
 
+    failure = None
     try:
         db.session.commit()
     except SQLAlchemyError as error:
-        db.session.rollback()
+        failure = database_error_classes(error)
+    if failure is not None:
         # The driver's message lists the bound parameters, the students'
-        # pre-auth keys among them: report the error class only, and do not
-        # chain the original exception into the traceback.
-        orig = type(getattr(error, 'orig', None) or error).__name__
+        # pre-auth keys among them: report error classes only. Raised outside
+        # the handler, so not even the context holds the original.
+        failure += discard_failed_session()
         raise RuntimeError(
             f"Importing {len(new_rows)} students from {csv_path} failed with "
-            f"{type(error).__name__} ({orig}); the whitelist was left empty. "
-            "Parameters are not shown because they hold pre-auth keys.") from None
-    print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path}")
+            f"{failure}; the whitelist was left empty. "
+            "Parameters are not shown because they hold pre-auth keys.")
+    # Counts only: this runs at every container start, and container logs
+    # leave the host. Student logins are never printed here.
+    with_keys = sum(1 for _login, row in new_rows if row.get('headscale_key', '').strip())
+    print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path} "
+          f"({with_keys} with a headscale key)")
     if pairs:
         print(f"  VLAN range: entry {pairs[0][0]}-{pairs[-1][0]}, internal {pairs[0][1]}-{pairs[-1][1]}")
 

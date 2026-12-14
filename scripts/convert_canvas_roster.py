@@ -8,12 +8,13 @@ named in the header of students.yml with --canvas.
 
 This script writes NO CSV when any UID has no login ID. scripts/import_students.py
 skips every row with an empty login ID, so such a CSV would import nobody.
-The script prints each UID that is missing and where to get the login ID.
+The script prints how many UIDs are missing and where to get the login IDs;
+with --verbose it also lists the missing UIDs, which are student records.
 It prints a warning when the UID count differs from the count in the students.yml
 header. It never imports anything and never opens the database.
 
 Usage:
-    python scripts/convert_canvas_roster.py STUDENTS_YML OUT_CSV --canvas EXPORT.csv
+    python scripts/convert_canvas_roster.py STUDENTS_YML OUT_CSV --canvas EXPORT.csv [--verbose]
 """
 
 import argparse
@@ -60,6 +61,8 @@ def main():
     parser.add_argument('students_yml')
     parser.add_argument('out_csv')
     parser.add_argument('--canvas', help='Canvas gradebook export that holds the login IDs')
+    parser.add_argument('--verbose', action='store_true',
+                        help='list the UIDs that have no login ID')
     args = parser.parse_args()
 
     uids = read_uids(args.students_yml)
@@ -80,9 +83,11 @@ def main():
     logins = read_logins(args.canvas)
     missing = [uid for uid in uids if not logins.get(uid)]
     if missing:
+        detail = ("\nMissing UIDs:\n  " + "\n  ".join(missing) if args.verbose
+                  else "\nRun again with --verbose to list them.")
         sys.exit(
             f"Error: {len(missing)} of {len(uids)} UIDs have no login ID in {args.canvas}. "
-            "No CSV was written.\nMissing UIDs:\n  " + "\n  ".join(missing))
+            "No CSV was written." + detail)
 
     # Student records: a new 0600 file (mkstemp creates it so), renamed over
     # any older one so it never keeps a wider mode.

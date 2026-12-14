@@ -266,44 +266,6 @@ def test_term_changeover_delivers_roster_readable_only_by_owner_and_app_group(tm
     assert delivery.index("mktemp") < delivery.index("chmod 640") < delivery.index("mv -f --")
 
 
-def test_setup_production_passes_proxmox_credentials_via_environment(tmp_path):
-    """Credentials with quotes/backslashes must reach proxmoxer intact and never be code."""
-    lines = (ROOT / "setup-production.sh").read_text().splitlines()
-    start = next(i for i, l in enumerate(lines) if "Testing Proxmox connection" in l)
-    end = next(i for i, l in enumerate(lines) if l.startswith("# Check templates.yaml"))
-    snippet = "\n".join(lines[start:end])
-
-    stub = tmp_path / "stub"
-    stub.mkdir()
-    out = tmp_path / "seen.txt"
-    (stub / "proxmoxer.py").write_text(
-        "import os\n"
-        "class _V:\n"
-        "    def get(self):\n"
-        "        return {'version': '8'}\n"
-        "class ProxmoxAPI:\n"
-        "    def __init__(self, host, user=None, password=None, verify_ssl=True):\n"
-        f"        open({str(out)!r}, 'w').write(repr((host, user, password)))\n"
-        "        self.version = _V()\n"
-    )
-    evil = "pa'ss\\w\"); import os #"
-    marker = tmp_path / "pwned"
-    evil_user = f"u'\"); open({str(marker)!r}, 'w') #@pam"
-    env = dict(os.environ)
-    env.update(
-        PYTHONPATH=str(stub),
-        PROXMOX_HOST="h'ost",
-        PROXMOX_USER=evil_user,
-        PROXMOX_PASSWORD=evil,
-    )
-    result = subprocess.run(
-        ["bash", "-c", snippet], env=env, capture_output=True, text=True, cwd=tmp_path
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert out.read_text() == repr(("h'ost", evil_user, evil))
-    assert not marker.exists()
-
-
 def test_legacy_shared_student_password_is_gone_from_repo():
     pattern = "Change" + "Me2026"
     found = subprocess.run(

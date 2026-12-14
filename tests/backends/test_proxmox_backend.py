@@ -431,7 +431,7 @@ def test_list_managed_raises_when_the_cluster_read_fails(proxmox_case):
     case = proxmox_case
     reset_cluster_vm_index()
     case.api.cluster_error = RuntimeError('inventory unavailable')
-    with pytest.raises(RuntimeError, match='inventory unavailable'):
+    with pytest.raises(proxmox_service.ProxmoxClientError, match='inventory unavailable'):
         case.backend.list_managed()
 
 

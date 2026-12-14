@@ -61,16 +61,28 @@ cp .env.example .env
 nano .env
 ```
 
+Or run `./setup-production.sh`. It writes `.env` (mode 600) from `.env.example`
+with a generated `SECRET_KEY` and MySQL passwords, and asks for the Proxmox host
+and an API token, falling back to a password with a warning. It collects every
+answer before writing and replaces the file in one step, so an interrupted run
+changes nothing. On a host that already has `.env`, answering No to "overwrite"
+keeps every value in it: only a generated secret that is absent or empty is
+filled in, because the database volume and live sessions depend on the others.
+The connection test reads the values from the written file.
+
 **Critical settings to configure:**
 
 ```bash
 # Generate a strong secret key
 SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(32))')
 
-# Set Proxmox connection details
+# Set Proxmox connection details. An API token is preferred; set
+# PROXMOX_PASSWORD only when no token is used.
 PROXMOX_HOST=<proxmox-host>
-PROXMOX_USER=root@pam
-PROXMOX_PASSWORD=<choose-a-password>
+PROXMOX_USER=<token-owner>@pve
+PROXMOX_TOKEN_ID=<token-name>
+PROXMOX_TOKEN_SECRET=<token-uuid>
+PROXMOX_PASSWORD=
 
 # Production refuses a missing or known-default admin password
 ADMIN_PASSWORD=<choose-a-password>
@@ -167,9 +179,33 @@ prints one `KEY: problem` line per issue, never the values, and exits 1 on
 problems or 2 if the file is unreadable. It checks `SECRET_KEY`,
 `MYSQL_ROOT_PASSWORD`, `MYSQL_PASSWORD` and `ADMIN_PASSWORD` (present and not
 a known default; `ADMIN_PASSWORD` also at least 16 characters),
-`SESSION_COOKIE_SAMESITE`, and that `PROXMOX_CA_BUNDLE` is readable on the
-host when verification is on. Mount the PEM into the container at the same
-path it has on the host.
+`SESSION_COOKIE_SAMESITE`, the Proxmox API token settings (below), and that
+`PROXMOX_CA_BUNDLE` is readable on the host when verification is on. Mount the
+PEM into the container at the same path it has on the host. When users other
+than the owner can read or write `.env`, it prints a `WARNING:` line with the
+`chmod 600` that fixes it.
+
+Prefer a Proxmox API token to a password: a token can be limited to the
+privileges the portal needs and revoked on its own. Set `PROXMOX_USER` to the
+user that owns the token (`user@realm`), `PROXMOX_TOKEN_ID` to the token's name
+only (the part after the last `!`), and `PROXMOX_TOKEN_SECRET` to the UUID
+Proxmox showed when it created the token. Set both token settings or neither.
+Every user ID Proxmox accepts is accepted, `!` in the user part included. The
+app refuses to start, and the preflight reports a problem, when the user or the
+token name is not one Proxmox accepts or has whitespace or control characters,
+when the secret has whitespace, control or non-ASCII characters (often a copied
+line break) or is not a UUID, or when only one of the two token settings is
+set. The messages name the setting, never its value.
+
+The preflight and `setup-production.sh` read `.env` as Compose does. A value in
+single quotes is literal, apart from `\'` for a quote, so `${NAME}` inside it
+stays as written; put secrets that contain `$`, `#`, quotes or spaces in single
+quotes. Unquoted and double-quoted values expand `$NAME`, `${NAME}` and
+`${NAME:-default}` from earlier lines of the file, then from the environment of
+the shell that runs the command, so run the preflight in the same environment
+as `docker compose`. Double-quoted values also take the escapes `\n`, `\t`,
+`\\`, `\"` and `\$`. A quoted value may span lines; the lines inside it are part
+of the value, not settings of their own.
 
 Registration and self-service reset both refuse roster rows with an empty SIS
 ID. `init_db` fails immediately on configuration errors instead of retrying as
@@ -266,8 +302,35 @@ After starting the containers, the system will automatically:
 2. Create the admin account from `ADMIN_LOGIN_ID` and `ADMIN_PASSWORD` (skipped when `SEED_ADMIN_ACCOUNT=false`)
 3. Start background VM monitoring
 
-The test student is created only when `SEED_TEST_STUDENT=1`. Production must
-leave this variable unset because that account has a known password.
+The test student is created only when `SEED_TEST_STUDENT=1`, for the integration
+suite. That account has a published password, so in production `init_db` refuses
+the setting and stops before it touches the database; remove it from `.env`.
+
+Removing the setting does not remove an account it seeded earlier, for example
+before this refusal existed or on a database copied from a test stack. Check for
+one and disable it (the default login is `teststudent`, or the value of
+`TEST_STUDENT_LOGIN_ID`):
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
+  vm-automation python - <<'PY'
+from app import create_app
+from app.models import User, db
+app = create_app(start_background_tasks=False)
+with app.app_context():
+    user = User.query.filter_by(login_id='teststudent').first()
+    if user is None:
+        print('no test student account')
+    else:
+        user.disabled = True
+        user.session_version += 1
+        db.session.commit()
+        print('test student account disabled')
+PY
+```
+
+This is what `PUT /admin/students/<id>` with `{"disabled": true}` does from an
+admin session: the account can no longer sign in, and its open sessions end.
 
 Production startup refuses to seed the admin when `ADMIN_PASSWORD` is
 missing, a known default, or shorter than 16 characters. Set a unique password
@@ -1045,9 +1108,28 @@ the application container directly.
 
 #### Database port
 
-MySQL is published only on `127.0.0.1:3306` for host-local clients. Keep this
-loopback binding. Docker-published ports bypass `ufw`, so never publish MySQL
-on `0.0.0.0`; the loopback bind is the database's host-network boundary.
+MySQL is published only on `127.0.0.1:3306` for host-local clients. Docker-published
+ports bypass `ufw`, so never publish MySQL on `0.0.0.0`; the loopback bind is the
+database's host-network boundary.
+
+A loopback port is still reachable by every local user on the host. The shipped
+backup script (`scripts/backup-database.sh`) and the maintenance commands in this
+guide use `docker compose exec`, not the port. If nothing on the host connects to
+`127.0.0.1:3306`, remove the publish with a Compose override, named last in
+`COMPOSE_FILE` or with `-f`:
+
+```yaml
+# docker-compose.override.yml
+services:
+  db:
+    ports: !reset []
+```
+
+The database healthcheck passes the root password to `mysqladmin` through the
+`MYSQL_PWD` environment variable, expanded inside the container. Do not change it
+back to a `-p<password>` argument: process arguments are visible to every local
+user. Use the same form for any command you run by hand, for example
+`docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root'`.
 
 ### 2. Access Control
 
@@ -1068,14 +1150,12 @@ ls -ld data/          # Should be 755 (rwxr-xr-x)
 
 ### 4. Database Security
 
-```bash
-# Disable remote MySQL access if not needed
-# Edit docker-compose.prod.yml and remove ports exposure:
-# ports:
-#   - "3306:3306"  # Comment this out
+MySQL is reachable only from the host's loopback interface. To remove even that,
+add the `ports: !reset []` override from "Database port" above and recreate the
+database container:
 
-# Rebuild containers
-docker compose -f docker-compose.prod.yml up -d
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.override.yml up -d db
 ```
 
 ### 5. Regular Security Updates
@@ -1130,17 +1210,11 @@ docker compose -f docker-compose.prod.yml restart vm-automation
 ### Proxmox Connection Issues
 
 ```bash
-# Test Proxmox API from container
+# Test Proxmox API from the container with the app's own client, which uses
+# the token when one is set and keeps credentials out of its error messages
 docker exec proxmox-vm-automation-prod python -c "
-from proxmoxer import ProxmoxAPI
-import os
-px = ProxmoxAPI(
-    os.getenv('PROXMOX_HOST'),
-    user=os.getenv('PROXMOX_USER'),
-    password=os.getenv('PROXMOX_PASSWORD'),
-    verify_ssl=(os.getenv('PROXMOX_CA_BUNDLE') or os.getenv('PROXMOX_VERIFY_SSL', 'true').lower() != 'false')
-)
-print('Proxmox version:', px.version.get())
+from app.proxmox_service import get_proxmox_connection
+print('Proxmox version:', get_proxmox_connection().version.get())
 "
 ```
 

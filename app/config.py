@@ -564,9 +564,12 @@ def _backend_errors(enabled):
     if 'proxmox' in enabled:
         if not PROXMOX_HOST:
             errors.append("PROXMOX_HOST is not set")
-        has_token = PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET
-        has_password = PROXMOX_PASSWORD
-        if not has_token and not has_password:
+        token_problems = policy.proxmox_token_problems(
+            PROXMOX_USER, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, is_production())
+        errors += [f"{key} {problem}" for key, problem in token_problems]
+        # Half a token is reported above; it is not a missing configuration.
+        has_token = PROXMOX_TOKEN_ID or PROXMOX_TOKEN_SECRET
+        if not has_token and not PROXMOX_PASSWORD:
             errors.append("No Proxmox authentication configured. Set either PROXMOX_TOKEN_ID/PROXMOX_TOKEN_SECRET or PROXMOX_PASSWORD")
         # Cloud admission reserves capacity under node='aws'/'gcp', and node
         # reservations are summed by node name, so a Proxmox node with that

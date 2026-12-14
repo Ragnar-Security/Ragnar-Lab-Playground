@@ -882,7 +882,9 @@ def test_operation_after_a_dead_client_uses_a_new_one(app):
     live = _cluster_with_guest()
     backend = ProxmoxBackend()
     with patch('app.proxmox_service.ProxmoxAPI', _Constructions(dead, live)):
-        with pytest.raises(AuthenticationError):
+        # The inventory read reports the client's error by class and message,
+        # without chaining it.
+        with pytest.raises(proxmox_service.ProxmoxClientError, match='AuthenticationError'):
             backend.list_managed()
         assert [r.vmid for r in backend.list_managed()] == [100, TEMPLATE_VMID]
     forget_proxmox_caches()
