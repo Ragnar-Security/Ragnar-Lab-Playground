@@ -346,6 +346,70 @@ services:
 1. Export latest Canvas gradebook as CSV
 2. Run import script: `docker compose exec vm-automation python scripts/import_students.py /path/to/csv` (the container name and Compose file are your deployment's; the CSV must be readable inside the container)
 
+### "Account has been disabled"
+
+A roster import can add the login to the whitelist, but it does not enable
+an old account. The roster import warns by count; use `--verbose` in a
+private terminal to see the logins. The group YAML import warns too. It
+does not add or move a disabled account.
+
+Delete an old account only if the student is allowed to register again and
+needs a new account. Back up the database first. Leave foreign key checks
+on and leave the current whitelist row in place.
+
+1. Find the old account in MySQL. Confirm `disabled = 1` and `is_admin = 0`.
+   Use the returned `id` in the remaining commands.
+
+   ```sql
+   SELECT id, login_id, disabled, is_admin, created_at, last_login
+   FROM users WHERE login_id = '<login>';
+   ```
+
+2. Check for live personal deployments. If the count is not zero, destroy
+   those labs through the portal and check again.
+
+   ```sql
+   SELECT COUNT(*) FROM vm_records
+   WHERE created_by_user_id = <id>
+     AND (destroyed = 0 OR destroyed IS NULL) AND owner_group_id IS NULL;
+   ```
+
+3. Run the remaining SQL in one transaction. Clear the account reference
+   from the VM records; the column accepts `NULL`. Do not delete the VM
+   records. A live group guest would become untracked and KoTH would lose
+   its deployment history. If the account submitted KoTH flags, clear the
+   user reference there as well to keep the submissions and team scores.
+
+   ```sql
+   START TRANSACTION;
+   UPDATE vm_records SET created_by_user_id = NULL WHERE created_by_user_id = <id>;
+   UPDATE koth_flag_submissions SET submitted_by_user_id = NULL WHERE submitted_by_user_id = <id>;
+   ```
+
+4. Delete the account's `student_lab_assignments` rows. These rows prevent
+   the account deletion because they reference the user. Before removing
+   the last assignment for a lab that must remain restricted, assign it to
+   other intended students or disable the lab.
+
+   ```sql
+   DELETE FROM student_lab_assignments WHERE user_id = <id>;
+   ```
+
+5. Delete just the obsolete account. MySQL removes its
+   `student_group_members` rows through `ON DELETE CASCADE`. Run `COMMIT;`
+   only if `ROW_COUNT()` returns `1`. Otherwise run `ROLLBACK;`. If a
+   foreign key blocks the deletion, inspect the named reference before
+   retrying. Do not turn off foreign key checks.
+
+   ```sql
+   DELETE FROM users WHERE id = <id> AND login_id = '<login>'
+     AND disabled = 1 AND is_admin = 0;
+   SELECT ROW_COUNT();
+   ```
+
+The student can now register with the current whitelist entry. Import the
+group YAML again after the student registers.
+
 ### Admin Account Not Working
 
 **Cause**: Admin account not created or `ADMIN_USERS` not configured.
