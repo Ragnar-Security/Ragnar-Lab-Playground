@@ -199,594 +199,265 @@ Do these steps when you upgrade from 2.0.0.
 
 ## [2.0.0] - 2026-12-12
 
-The first stable 2.0 release includes rc.1, rc.2 and rc.3.
-
-### Fixed
-
-#### Term changeover
-
-- `scripts/term_changeover.sh` sends its own `headscale_term_changeover.sh`
-  and the roster over one SSH connection. The Headscale host checks the
-  helper's SHA-256 before changing anything. It runs the helper from a sealed
-  memory file and writes neither file to disk. Stage 1 prints the verified hash.
-- When stage 1 needs to change Headscale, even if users only depart, dry-run
-  stages 2–4 show what they will do once the new keys arrive. The dry run exits 0
-  with `Changes pending; run --apply.` If nothing changes, it still reports
-  `Changeover complete. Every stage has nothing to do.`
-- The dry run, like `--apply`, refuses a directory, symbolic link or unreadable
-  file at `students_with_keys.csv`. It no longer treats those as a missing file.
-
-### Upgrade notes
-
-#### Before you upgrade
-
-1. From 1.1.0, follow the rc.1 steps with the rc.2 and rc.3 corrections.
-   From rc.1 or rc.2, also follow the rc.3 term changeover notes.
-2. The changeover requires Linux and Python 3.8 or later with
-   `os.memfd_create` on the Headscale host. It stops before stage 1 otherwise.
-
-#### After you upgrade
-
-1. From rc.1, rc.2 or rc.3, pull the image and restart the portal.
-   No schema migration or new setting is required.
-2. Keep `headscale_term_changeover.sh` in `HEADSCALE_DIR` until you no longer
-   need to roll back. The 1.1.0 and release-candidate checkouts still run it.
-
-#### Changed behavior
-
-- 2.0.0 no longer runs the helper installed in `HEADSCALE_DIR`. It ignores
-  `HEADSCALE_SCRIPT` in `scripts/site.env`; remove that setting.
-
-## [2.0.0-rc.3] - 2026-12-12
-
-### Changed
-
-- Publishing a release takes one approval. The GitHub Release job waits for
-  the approved image and attestation jobs. It needs only the workflow token's
-  `contents: write`, not a separate `release` environment approval.
-
-### Fixed
-
-#### Term changeover
-
-- `scripts/term_changeover.sh --apply` prepares local `data/` (mode `0755`),
-  the local backup directory even in a linked worktree, and the portal backup
-  directory before stage 1. It makes no changes to Headscale if the portal
-  host has no writable `data/`.
-- Preflight refuses a symlinked `data/` or a live roster or key file that is
-  a link or is unreadable. It creates and removes a probe in each staging and
-  backup directory on each host, including a group-1000 probe on the portal.
-- `scripts/term_changeover.sh`, `scripts/build_students_merged.py` and
-  `scripts/convert_canvas_roster.py` write rosters, key files and backups with
-  mode `0600`. The portal roster stays `0640`, group `1000`. A roster with the
-  right content but wider permissions is replaced.
-- Backups and staging copies use new owner-only files from `mktemp`. The
-  changeover stages the roster in private `data/.changeover/` and removes the
-  staging copy if delivery fails. Rollback uses a new owner-only file, not a
-  reusable `.restoring` file. Git ignores the staging directory and old and
-  new temporary, partial and restore names, including `.tmp` and `.restoring`.
-- `scripts/headscale_term_changeover.sh --apply` creates a `0600` staging file
-  before removing any user. A user or key error stops the run and leaves the
-  live `students_with_keys.csv` unchanged. The helper replaces it only when
-  the new file is complete.
-- A failed whitelist seed logs only the error class. The production and
-  development database engines hide bound values, including pre-auth keys.
-- `scripts/term_changeover.sh`, `scripts/headscale_term_changeover.sh`,
-  `scripts/sync_template.sh` and `setup-production.sh` are executable again.
-
-#### Runbooks
-
-- All shipped Compose files have passed `KOTH_*` settings since rc.1. Unset
-  settings keep their defaults. See `docs/KING_OF_THE_HILL.md` and the README.
-- Keep failed-deploy survivor files in `data/` through upgrades, rollbacks
-  and database restores. Include them in the backup archive: they can name
-  guests that still run without a database record.
-- `docs/PRODUCTION_DEPLOYMENT.md` and `docs/DEPLOY-FROM-RELEASE.md` point to
-  `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5, for rollback to 1.1.0.
-  It covers staff-only labs, the catalog, the database and `data/`, and
-  `JUMPBOX_VLAN_BANDS` in both environment files.
-- The changeover purges the outgoing term's groups and KOTH games. Apply
-  protection after the new groups exist. Reapply it whenever you add a
-  group or game. Jumpbox adoption in section 3 of the rollout runbook
-  loads only the two VLAN rules. Check `tailnet_internal` drops and
-  `tailnet_staff_v4` after the protection apply in section 9.
-- The preflight needs the upgraded portal's `config.vlan_bands` export.
-  Run it at the point shown below. `scripts/README.md` gives the VLAN
-  pair audit command to run from the repository root.
-
-### Upgrade notes
-
-#### Before you upgrade
-
-1. From 1.1.0, follow the rc.1 steps with the rc.2 corrections.
-2. On the operator machine, check out the tag that matches the portal release.
-   Run `scripts/term_changeover.sh` there, not from the deploy bundle, which
-   does not ship it. Use a Linux filesystem, for example a checkout under
-   the Linux home directory in WSL. See `docs/TERM_CHANGEOVER.md`.
-3. Use `chmod 600` on the local `data/students_merged.csv` and any
-   `students_with_keys.csv` on the Headscale host. Earlier runs could leave
-   these files readable by other users. The next changeover also replaces them.
-
-#### After you upgrade
-
-1. From rc.1 or rc.2, pull the new image and restart the portal. No schema
-   migration or new setting is required.
-2. On the upgrade from 1.1.0, run `scripts/apply_headscale_policy.sh --preflight`
-   **after** the portal upgrade and **before** jumpbox adoption and the
-   changeover. It cannot pass against a 1.1.0 portal.
-
-#### Changed behavior
-
-- The changeover refuses Git Bash, MSYS, Cygwin and Windows-backed data,
-  backup or temporary directories. Owner-only file modes do not protect the
-  VPN keys there.
-- Keep `data/students_merged.csv` untracked. It contains live VPN pre-auth
-  keys. Never commit, push or force-add it. Students get their keys from the
-  dashboard.
-
-## [2.0.0-rc.2] - 2026-12-12
-
-### Fixed
-
-#### VLANs and jumpbox
-
-- `scripts/audit_vlan_pairs.py` takes `--bands '<VLAN_BANDS value>'` to
-  check pairs in a 1.1.0 export. It refuses a value that disagrees with a
-  layout already in the export.
-- On Ubuntu 24.04, the jumpbox check accepts systemd (PID 1) on a TCP
-  listening socket shared only with `sshd`. It still refuses systemd on any
-  other socket.
-- With `JUMPBOX_SSH` set, a policy dry run checks the jumpbox's installed
-  files, egress unit and loaded table. It lists differences or reports
-  nothing to do. It also compares the portal's protected VLAN record
-  without changing it. The changeover reports nothing to do only when
-  neither the jumpbox nor the portal's record needs changes.
-- The apply script and `scripts/headscale_peer_watchdog.sh` check both
-  roster devices and nodes at `JUMPBOX_TAILNET_STAFF_IPS`. They restart
-  Headscale once if a peer is missing. On Headscale 0.27.1, a missing
-  portal peer could make every KOTH probe see closed services.
-
-#### Labs and KOTH
-
-- An admin deploying a Proxmox group lab, including a staff-only lab, needs
-  the group's VLAN pair, not a personal pair. Students still need a personal
-  pair even for a group deploy.
-- KOTH deletion removes a draft or ended game and its destroyed VM records
-  only if every VM is marked destroyed, no survivor file entry names its
-  guests, and no deploy, end or cleanup is running. Creating another game
-  uses the same check for ended games. An ended game holds its VLANs from
-  other allocations until all its VM records are marked destroyed.
-
-### Upgrade notes
-
-#### Before you upgrade
-
-1. From 1.1.0, use the rc.1 steps below. Run the pre-upgrade audit with
-   `--bands "$NEW_VLAN_BANDS"`; the old export has no layout.
-2. If you run KOTH, add the portal host's tailnet user to the base Headscale
-   policy's `group:staff`. Verify the grant before probing lab services.
-   See `docs/KING_OF_THE_HILL.md`, `docs/STAGING.md`, `docs/JUMPBOX.md` and
-   `docs/INTERNAL_VLAN_ROLLOUT.md`.
-
-#### After you upgrade
-
-1. From rc.1, pull the image and restart the portal before running the
-   policy check. No schema migration or new setting is required.
-2. On the Headscale operator host, run `scripts/apply_headscale_policy.sh`
-   without `--apply`. Expect nothing to do on the jumpbox or in the portal's
-   record. It reads the record with the portal image's
-   `scripts/record_protected_vlans.py --show`. If the portal is still old,
-   the script checks the jumpbox but reports `not checked: the protected VLANs the portal records`.
-   Upgrade the portal first. Run again with `--apply` if the dry run
-   reports a difference.
-3. Reinstall `scripts/headscale_peer_watchdog.sh` on the watchdog host to
-   include the `JUMPBOX_TAILNET_STAFF_IPS` nodes in its check.
-
-#### Changed behavior
-
-- `/create` returns HTTP 409 instead of 200 for a missing VLAN pair. The
-  portal pages handle both. Update callers that check only the status code.
-- `DELETE /koth/api/games/<id>` returns HTTP 409 with the reason if cleanup
-  is not complete (`cleanup-vms`). Creating a game leaves such ended games
-  intact and refuses their VLANs. KOTH history is not kept for deleted games.
-
-## [2.0.0-rc.1] - 2026-12-11
+This stable release includes the changes from rc.1, rc.2 and rc.3.
 
 ### Added
 
-#### VPN and cloud access
+| Area | Change |
+| --- | --- |
+| VPN | `VPN_MODE` defaults to `headscale`. Use `external` for another VPN, such as AWS Client VPN or a site-to-site link. The dashboard shows `VPN_NAME`, `VPN_INSTRUCTIONS_URL` and/or plain-text `VPN_INSTRUCTIONS`, not a Headscale key. Use `none` on a network already routed to the labs. It shows no VPN instructions. Labs stay private in every mode. See `docs/CLOUD_BACKENDS.md`, "Using another VPN" and "No VPN (internal network)". |
+| AWS clients | `AWS_CLIENT_CIDRS` sets the client networks AWS security groups admit. It defaults to `100.64.0.0/10` in Headscale mode and is required in other modes. Startup and preflight refuse `0.0.0.0/0`, prefixes shorter than `/8`, overlaps, more than eight entries, or overlap with `AWS_LAB_CIDR`. Stop and recreate every portal process to change it. |
+| Cloud routers | Leave `AWS_ROUTER_INSTANCE_ID` or `GCP_ROUTER_INSTANCE` empty to use no router. Deployments do not start or wait for one. The idle-stop job skips that backend. |
+| Configuration check | `scripts/preflight_env.py --summary` shows the VPN mode, routers and client networks. The release bundle includes `app/backends/network_slots.py` for these checks. |
+| Staging | `LAB_BRIDGE` (default `vmbr0`) and `VMID_RANGE` (unset keeps existing allocation) isolate staging. See `docs/STAGING.md` for the two-client check. |
+| Templates | `scripts/sync_template.sh` accepts an optional fifth argument: a replica VMID from 8500 to 8999. |
+| Jumpbox | `jumpbox_configure.sh` sets `LimitNOFILE=65536` in `/etc/systemd/system/dnsmasq.service.d/60-jumpbox-limits.conf` so dnsmasq can serve all 401 VLANs. |
+| Peer watchdog | `scripts/headscale_peer_watchdog.sh` checks roster and `JUMPBOX_TAILNET_STAFF_IPS` peers every five minutes without writing policy. If Tailscale is Running but peers are missing, it restarts Headscale once. It waits `HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL` seconds (default 1800) between restarts unless a healthy run intervenes. It fails if Tailscale is down or peers do not return. |
 
-- `VPN_MODE=headscale` is the default. Use `external` for another VPN,
-  for example AWS Client VPN or a site-to-site VPN. The dashboard shows
-  `VPN_NAME`, `VPN_INSTRUCTIONS_URL` and/or plain-text `VPN_INSTRUCTIONS`,
-  not a Headscale key. Use `none` for a network already routed to the labs.
-  It shows no VPN instructions. Labs stay private in all modes.
-  See `docs/CLOUD_BACKENDS.md`, "Using another VPN" and "No VPN (internal network)".
-- `AWS_CLIENT_CIDRS` sets the client networks that AWS lab security groups
-  admit. It defaults to `100.64.0.0/10` and is required outside Headscale mode.
-  Startup and preflight refuse `0.0.0.0/0`, a prefix shorter than `/8`,
-  overlapping entries, more than eight entries or overlap with `AWS_LAB_CIDR`.
-  To change it on a live site, stop and recreate every portal process.
-- Leave `AWS_ROUTER_INSTANCE_ID` or `GCP_ROUTER_INSTANCE` empty to run that
-  cloud without a router. Deployments do not start or wait for one, and
-  the idle-stop job skips that backend.
-- `scripts/preflight_env.py --summary` shows the VPN mode and each enabled
-  backend's router and allowed client networks. Output without the flag
-  does not change. The release bundle includes `app/backends/network_slots.py`
-  for the client-network checks.
+### Security
 
-#### Proxmox and jumpbox
+#### Lab access and isolation
 
-- `scripts/sync_template.sh` accepts an optional fifth argument for the
-  replica's target VMID, from 8500 to 8999.
-- `LAB_BRIDGE` (default `vmbr0`) and `VMID_RANGE` (unset keeps the existing
-  allocation) isolate staging deployments. See `docs/STAGING.md` for the
-  permanent staging stack and two-client acceptance test.
-- `scripts/audit_vlan_pairs.py` checks exported VLAN pairs.
-- `scripts/apply_headscale_policy.sh --preflight` makes no changes and
-  does not contact Headscale. On Proxmox it requires `JUMPBOX_SSH`, working
-  SSH and Running Tailscale. `scripts/term_changeover.sh --apply` runs it
-  before stage 1 and stops on failure.
-- On Proxmox, `scripts/apply_headscale_policy.sh --apply` checks jumpbox peers
-  after policy reload with `tailscale status --json` over `JUMPBOX_SSH`.
-  `JUMPBOX_PEER_WAIT` defaults to 60 seconds. If peers are missing, it
-  restarts Headscale once and checks again. It stops and names any peers
-  still missing. Without Proxmox it reports that it skipped the check;
-  `JUMPBOX_SSH` is not needed. An empty `enabled_backends` export is refused.
-- `scripts/headscale_peer_watchdog.sh` runs the peer check every five minutes
-  from a systemd timer, without writing policy. If Tailscale is Running but
-  roster peers are missing, it restarts Headscale once. It waits at least
-  `HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL` (default 1800 seconds) between
-  restarts unless a healthy run intervenes. It reports failure if the
-  restart does not help or Tailscale is down. See `docs/JUMPBOX.md`,
-  "Headscale peer watchdog".
-- `jumpbox_configure.sh` gives dnsmasq `LimitNOFILE=65536` in
-  `/etc/systemd/system/dnsmasq.service.d/60-jumpbox-limits.conf`. The default
-  limit of 1024 was too low for the full 401 VLANs.
-- Every `jumpbox_configure.sh --apply` installs `inet jumpbox_lab_egress`
-  via `jumpbox-lab-egress.service`. Lab VLANs can forward only to `tailscale0`.
-  The table counts and drops traffic to the management NIC and other
-  interfaces. `--apply` refuses without `nft`. The service enables IP
-  forwarding only after loading the table; the sysctl file no longer does it.
+| Area | Change |
+| --- | --- |
+| Staff-only labs | Set `admin_only: true` and `group_mode: true`. Only admins can deploy, Extend or Destroy these labs. Students get 403. Group members see the lab read-only on the dashboard, not on the launch page. It does not take their own lab slot. The portal refuses a second live copy on that group. `vm_records.staff_managed` keeps protection when you rename or remove the catalog group or clear `admin_only`. |
+| Catalog | The portal refuses non-boolean `admin_only`, use without `group_mode` or with `koth_mode`, `/` in the staff-only display name, and machine names shared with another group-mode lab. A KOTH game never uses a staff-only group. |
+| Group membership | `/list` and `/api/vms` show group labs only to current members, as `/api/vms/<id>` already did. Extend and Destroy recheck rights after locking. |
+| Deployment | `/create` checks slots and duplicates after locking. A group change returns 409 (`Your group changed; reload and try again`). A machine name claimed by another lab, including in a failed-deploy survivor file, returns 409 with no changes (`Another lab already uses the machine name ...; nothing was changed`). Unreadable inventory or survivor files return 503 with no changes. Cleanup rechecks ownership before deleting guests and leaves other deployments' guests and records alone. |
+| Lab egress | Every `jumpbox_configure.sh --apply` needs `nft` and `/etc/jumpbox/tailnet-protection.json`. `jumpbox-lab-egress.service` loads `inet jumpbox_lab_egress` before enabling IP forwarding. The sysctl file no longer enables it. The table counts and drops lab traffic to the management NIC or other interfaces except `tailscale0` and VLANs. |
+| Protected networks | Lab egress drops traffic both ways between `tailscale0` and internal VLANs of groups and non-ended KOTH games. Only single addresses of live non-roster nodes in `JUMPBOX_TAILNET_STAFF_IPS` are exempt. Protection needs a loaded staff-only SSH filter that denies roster devices and a jumpbox without proxy-capable listeners. |
+| Admission | Proxmox group and KOTH deployments need their internal VLAN in `protected_vlans` (`scripts/record_protected_vlans.py`). The portal does not reuse recorded tags for entry or student internal VLANs. Policy refuses base rules that expose protected networks to roster devices. |
 
-#### Staff-only labs
+#### Term changeover
 
-- Set `admin_only: true` and `group_mode: true` to let only admins deploy
-  a lab onto a named student group. Students cannot see it on the launch
-  page and get 403 from `/create`. Group members see it read-only on their
-  dashboard. Only admins can Extend or Destroy.
-- `vm_records.staff_managed` keeps that protection after a catalog rename
-  or removal, or after you clear `admin_only`. The lab does not use the
-  group's own lab slot. An admin cannot run a second live copy on the same group.
-- The catalog refuses a non-boolean `admin_only`, use without `group_mode`,
-  use with `koth_mode`, `/` in a staff-only lab's display name, or machine
-  names shared with another group-mode lab. A KOTH game never uses a
-  staff-only deployment group.
-
-### Changed
-
-#### VLAN layout
-
-- The jumpbox serves each student's internal VLAN. Its default tags are
-  200–299 with subnets `10.<N-100>.1.0/24`. The entry band ends at 199.
-  Headscale grants each student their own internal VLAN on every enabled backend.
-- `VLAN_BANDS` sets the student pools and pair offset, group pools and
-  roster cap (the entry-band size). The seed, importers,
-  `scripts/term_changeover.sh`, `scripts/audit_vlan_pairs.py`,
-  `scripts/migrate_add_vlan.py`, network-slot export, Headscale and jumpbox
-  use this layout. The export key is `config.vlan_bands`, not
-  `jumpbox_vlan_bands`. The group entry pool stops at 399 by default, not
-  400. If the student pool cannot fit all pairs, `migrate_add_vlan.py`
-  refuses before it assigns any.
-- The portal refuses an invalid layout: missing or repeated `entry`,
-  `internal`, `group-entry` or `group-internal` bands; overlaps; unequal
-  student band sizes; a group-internal band smaller than group-entry;
-  tags outside 2–4094; invalid addresses; or, with AWS or GCP enabled,
-  tags above 500. `scripts/preflight_env.py` applies the same layout rules
-  and reports old settings in `.env`. It cannot check stored pairs.
-- Startup refuses a user or whitelist pair outside the student bands. If
-  any student pair exists, startup also refuses a missing or different
-  `vlan_layout_record`, even if all tags still fit. A change in offset can
-  move a subnet without changing its tag. The error shows both layouts if
-  they differ. With no stored pair, the portal records its layout at first
-  start. An explicit group or KOTH VLAN outside every band still starts
-  with a warning.
-- `scripts/accept_vlan_layout.py` lists changed student networks by default.
-  `--apply` checks live VMs and deployment admission before it records a
-  new layout. After acceptance, a process still on the old layout refuses
-  new deployments with `restart required`.
-- On Proxmox, `scripts/apply_headscale_policy.sh` refuses every mode if the
-  export's layout differs from `VLAN_BANDS` in `scripts/site.env` or the
-  default. The operator checkout and the portal must agree.
-- The tailnet range `100.64.0.0/10` is reserved for lab CIDR validation
-  only in Headscale mode. Other modes no longer return `headscale_key` from
-  `/auth/me` or other user responses.
-
-#### Internal network access
-
-- On Proxmox, the VPN grants a group or KOTH player only their entry
-  network. To reach an internal network, go through a host on the entry
-  network. The policy refuses a base rule that opens a protected network to
-  a roster device. Individual entry and internal access does not change.
-  AWS, GCP and external VPNs do not enforce this restriction; cloud grants
-  and router advertisements do not change.
-- The jumpbox advertises one `/24` per VLAN, not `10.0.0.0/8`. The
-  aggregate could override a client's route through its entry host.
-  `jumpbox_configure.sh --isolate-vlans` (J2) and `--allow-vlans` now
-  control only VLAN-to-VLAN forwarding. Lab egress does not wait for J2.
-- Lab egress drops traffic in both directions between `tailscale0` and
-  internal VLANs of groups and non-ended KOTH games. Only
-  `JUMPBOX_TAILNET_STAFF_IPS` is exempt. Use single addresses of live
-  non-roster nodes, such as staff devices and the portal host.
-- Proxmox group and KOTH deployments need their internal VLAN in
-  `protected_vlans` (`scripts/record_protected_vlans.py`). The portal
-  never reuses a recorded tag as an entry VLAN or student internal VLAN.
-- While any VLAN is protected, applying policy requires a loaded staff-only
-  SSH filter that admits no roster device and a jumpbox with no proxy-capable
-  listener. `jumpbox_configure.sh` refuses without
-  `/etc/jumpbox/tailnet-protection.json`.
-
-#### Deployment access and cleanup
-
-- `/list` and `/api/vms` show a group's labs only to current members.
-  `/api/vms/<id>`, Extend and Destroy already refused former members.
-  Extend and Destroy now recheck access after the lifecycle lock, including
-  disabled accounts, demoted admins and students who changed groups.
-- `/create` checks available slots and duplicates after the deploy lock.
-  If the student's group changed while they waited, it returns 409:
-  `Your group changed; reload and try again`.
-- `/create` returns 409 without changes if another lab claims a machine
-  name, including in a failed-deploy survivor file:
-  `Another lab already uses the machine name ...; nothing was changed`.
-  It returns 503 without changes if it cannot read the inventory or the
-  survivor files.
-- Cleanup checks ownership again just before destroying a guest. A failed
-  deploy removes only its own guests or guests no record or survivor entry
-  claims. It never rewrites another deployment's record.
-
-### Documentation
-
-- The README and runbooks cover SIS User ID at registration, a test pair
-  inside `VLAN_BANDS` for local testing, the three supported backends
-  (`proxmox`, `aws`, `gcp`), VPN modes, recorded layouts, KOTH claim modes,
-  protected networks, student groups and using a release tag rather than `main`.
-  Superseded refactoring, authentication-implementation and deployment-group
-  notes were removed.
-
-### Removed
-
-- The unreleased image builder `scripts/image_build/` moved to
-  [lab-image-builder](https://github.com/Ragnar-Security/lab-image-builder).
-- The portal warns about and ignores `JUMPBOX_VLAN_BANDS`,
-  `GROUP_ENTRY_VLAN_MIN`, `GROUP_ENTRY_VLAN_MAX`, `GROUP_INTERNAL_VLAN_MIN`
-  and `GROUP_INTERNAL_VLAN_MAX`. Use `VLAN_BANDS`.
-- `.env.example` no longer lists unused settings: `PROXMOX_PORT`, `APP_PORT`,
-  `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL` and `ADMIN_STUDENT_NAME`.
+- Before stage 1, `scripts/term_changeover.sh --apply` prepares local `data/` (`0755`), local backups even
+  in worktrees, and portal backups. Preflight tests staging and backup directories and group `1000`
+  on the portal. It refuses unwritable portal `data/`, symlinked `data/` and linked or unreadable live files.
+- Stage 1 sends the checkout's `headscale_term_changeover.sh` and roster over one SSH connection. The
+  Headscale host checks the helper's SHA-256 before any change and reports the hash. It runs the helper
+  from a sealed memory file. Neither incoming file goes to disk.
+- The changeover, `scripts/build_students_merged.py` and `scripts/convert_canvas_roster.py` write rosters,
+  keys and backups as `0600`. The portal roster stays `0640`, group `1000`. The tools replace a roster
+  with wider permissions even if content matches. The helper stages `students_with_keys.csv` as `0600` before removing users.
+  It replaces the live file only after all keys are ready.
+- Backups, staging and rollback use fresh owner-only files from `mktemp`. Failed delivery removes the
+  staging copy. Git ignores `data/.changeover/` and old and new temporary names (`.tmp`, `.restoring`).
+- Whitelist seed failures log only the error class. Database engines hide bound values such as pre-auth keys.
+  Never commit, push or force-add `data/students_merged.csv`. Students get keys on the dashboard.
 
 ### Fixed
 
-#### Dashboard and KOTH
-
-- Dark-theme cards use the theme's text color. VPN setup instructions
-  are readable.
-- Scoreboard streams check their session on staggered intervals instead of
-  every frame. `KOTH_STREAM_REVALIDATE_SEC` (default 60 seconds) is the
-  longest a stream remains open after logout, password change, account
-  disablement or deletion, or when its game is no longer active.
-- Both the end button and timer publish `game_ended` before VM teardown.
-  The stream delivers the event and closes. The browser reconnects to
-  follow the next game. The end button's response still includes
-  `destroyed_vms`; the event no longer includes it.
-- On MySQL, the unique key on `koth_flag_submissions` uses the generated
-  `accepted_singleton` column. A wrong guess no longer blocks the flag for
-  that team or returns 500 on a second wrong guess.
-- All shipped Compose files pass `KOTH_*` settings, including
-  `KOTH_DEFAULT_SCAN_INTERVAL_SEC`. Unset values keep their defaults.
+| Area | Change |
+| --- | --- |
+| Changeover dry run | Refuses a directory, symlink or unreadable `students_with_keys.csv`. If stage 1 needs changes, even departures only, stages 2–4 show what they will do with new keys. The dry run exits 0 with `Changes pending; run --apply.` It reports `Changeover complete. Every stage has nothing to do.` only if the jumpbox and portal record also need no changes. |
+| Jumpbox SSH | On Ubuntu 24.04, policy accepts systemd (PID 1) only on a TCP listening socket shared with `sshd` and no other process. |
+| Group deploys | An admin's Proxmox group deploy requires the group's VLAN pair but not a personal pair. Students still need their own pair. |
+| KOTH | MySQL uses the generated `accepted_singleton` column for uniqueness in `koth_flag_submissions`. Wrong guesses no longer block a flag or return 500. `KOTH_STREAM_REVALIDATE_SEC` (60 seconds by default) bounds stream access after logout, password change, account disablement or deletion, or a game change. The timer and end button send `game_ended` before VM teardown. The stream closes and the browser reconnects. Only the end button response includes `destroyed_vms`. |
+| Display and Compose | Dark-mode VPN instructions are readable. All shipped Compose files pass `KOTH_*` including `KOTH_DEFAULT_SCAN_INTERVAL_SEC`. Unset values keep their defaults. |
+| Operator tools | `scripts/term_changeover.sh`, `scripts/headscale_term_changeover.sh`, `scripts/sync_template.sh` and `setup-production.sh` are executable. `scripts/README.md` gives the VLAN audit command from the repository root. |
+| Release publishing | One approval suffices. The GitHub Release job waits for the approved image and attestations. It needs only `contents: write`, not a separate `release` approval. |
 
 ### Upgrade notes
 
-Upgrade from 1.1.0 only at term changeover. Use release-matched scripts and
-the rc.2 and rc.3 corrections. Follow `docs/INTERNAL_VLAN_ROLLOUT.md` (schema
-steps in section 2), `docs/JUMPBOX.md` and `docs/TERM_CHANGEOVER.md`.
-`docs/PRODUCTION_DEPLOYMENT.md`, step 3, has the same schema commands.
-Stop at the first failure.
+From 1.1.0, upgrade only at term changeover. Follow `docs/INTERNAL_VLAN_ROLLOUT.md` in order.
+See `docs/JUMPBOX.md` and `docs/TERM_CHANGEOVER.md`. Stop at the first failure.
+From any 2.0.0 rc, pull the image and restart. No migration or new setting is required.
+From rc.1 or rc.2, follow step 1's changeover requirements and reinstall the watchdog in step 5.
+From rc.1, also run step 6's policy dry run with the new scripts. Expect no changes; apply if it reports differences.
 
 #### Before you upgrade
 
-1. **Preconditions.**
-   1. Record the old `JUMPBOX_VLAN_BANDS` from `.env`, or its default:
+1. **Preconditions.** Announce a maintenance window. Pause access, end KOTH games and destroy group
+   deployments. Move student-facing Proxmox group and KOTH hosts from internal to entry networks.
+   Run the staging and access checks in the runbook. Record the old `JUMPBOX_VLAN_BANDS` from `.env`:
+   the old default is `entry:100-200:0:0 group-entry:300-399:200:2 group-internal:400-500:300:4`.
+   - Set `NEW_VLAN_BANDS=` to your new layout. Add a non-overlapping `internal` band the same size
+     as `entry`. Put custom group pools in `group-entry` and `group-internal`. The new default is
+     `entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4`.
+   - From the new checkout, run `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" -`.
+     `--bands` must match the export's layout if present. The old portal has none. Continue only if it prints
+     `ok`. On Proxmox, set `JUMPBOX_SSH` in `scripts/site.env`. Check that `tailscale status --json` over SSH reports Running.
+   - In `.env` and `scripts/site.env`, remove `JUMPBOX_VLAN_BANDS`, `GROUP_ENTRY_VLAN_*` and
+     `GROUP_INTERNAL_VLAN_*`. Set the same `VLAN_BANDS` or leave both unset for the new default.
+     Leave `LAB_BRIDGE` and `VMID_RANGE` unset in production. Pass `VLAN_BANDS` in custom Compose
+     files as in `docker-compose.yml` and `docker-compose.prod.yml`. For new VPN modes also pass
+     `VPN_MODE`, `VPN_NAME`, `VPN_INSTRUCTIONS_URL`, `VPN_INSTRUCTIONS` and `AWS_CLIENT_CIDRS`.
+     Default AWS security groups, existing Headscale settings and configured routers need no change.
+   - For changeover, use a git checkout of the running portal's release tag, not the bundle, on Linux
+     storage (including the WSL Linux home). The script refuses Git Bash, MSYS, Cygwin and Windows-backed
+     data, backup or temporary directories. The Headscale host needs Linux and Python 3.8+ with `os.memfd_create`.
+     Use `chmod 600` on existing local `data/students_merged.csv` and Headscale `students_with_keys.csv`.
+     Keep failed-deploy survivor files in `data/` through upgrades and restores. Include them in backups.
+2. **Deploy the portal** with your site's Compose stack. For a checkout build with no `COMPOSE_FILE`
+   in `.env`, run `export COMPOSE_FILE=docker-compose.prod.yml`. Run `docker compose build vm-automation`
+   or `docker compose pull vm-automation`, then `docker compose stop vm-automation`.
+   - Run migrations from the new image with the old portal stopped. First run
+     `scripts/migrate_koth_flag_submission_index.py --check` in that image. Do the migration between
+     games: it exits 2 on an active game unless you pass `--during-game`. Reads continue but flag
+     submissions wait (`ALGORITHM=COPY, LOCK=SHARED`). MySQL 8.0 took 0.3 s for 2,000 rows, 0.6 s
+     for 20,000, 2.3 s for 200,000 and 17 s for 1,000,000. The migration repairs tables made by
+     `db.create_all()` and skips tables made by `migrate_add_koth.py`.
 
-      ```text
-      entry:100-200:0:0 group-entry:300-399:200:2 group-internal:400-500:300:4
-      ```
+   ```bash
+   (
+     set -e
+     for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
+                      migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
+                      migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
+                      migrate_add_vm_backend.py migrate_add_protected_vlans.py \
+                      migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
+       docker compose run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
+   ```
 
-      Do not use the old value under the new name. Add an `internal` band
-      the same size as `entry`, without overlaps. Use `group-entry` and
-      `group-internal` for custom group pools. The new default is:
-
-      ```text
-      entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4
-      ```
-
-   2. Set `NEW_VLAN_BANDS=` to the new layout. Audit the pairs from the new
-      checkout with the `--bands` support described in rc.2. The 1.1.0 export
-      has no layout.
-
-      ```bash
-      docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py --bands "$NEW_VLAN_BANDS" -
-      ```
-
-      It must print `ok`. Fix any offending rows first. On Proxmox, set
-      `JUMPBOX_SSH` in `scripts/site.env`. Check that you can use it to run
-      `tailscale status --json` from the operator machine.
-   3. In `.env` and `scripts/site.env`, remove `JUMPBOX_VLAN_BANDS`,
-      `GROUP_ENTRY_VLAN_*` and `GROUP_INTERNAL_VLAN_*`. Set the same
-      `VLAN_BANDS` in both or use the default. Leave `LAB_BRIDGE` and
-      `VMID_RANGE` unset in production. `docker-compose.yml` and
-      `docker-compose.prod.yml` pass `VLAN_BANDS`. Replace the old variable
-      in custom Compose files. For new VPN modes, pass `VPN_MODE`,
-      `VPN_NAME`, `VPN_INSTRUCTIONS_URL`, `VPN_INSTRUCTIONS` and
-      `AWS_CLIENT_CIDRS`. Existing Headscale and router configurations
-      and default AWS security groups do not need changes.
-   4. On Proxmox, move student-facing group and KOTH hosts to the entry
-      network if they are on the internal network. Announce a maintenance
-      window. Pause player access, end running KOTH games and destroy
-      group deployments. Keep access closed until you verify isolation.
-2. **Deploy the portal** in this order:
-   1. Use the site's Compose stack. For a production build from a checkout
-      without `COMPOSE_FILE` in `.env`, first run
-      `export COMPOSE_FILE=docker-compose.prod.yml`. Run
-      `docker compose build vm-automation` or, for a released image,
-      `docker compose pull vm-automation`. Stop the old portal:
-      `docker compose stop vm-automation`.
-   2. Run all schema migrations from the new image. First run
-      `scripts/migrate_koth_flag_submission_index.py --check` to see the row
-      count and proposed change. Schedule the migration between games. It
-      exits 2 on an active game unless you pass `--during-game`. Reads
-      continue but flag submissions wait (`ALGORITHM=COPY, LOCK=SHARED`).
-      On MySQL 8.0, measured times were 0.3 s for 2,000 rows, 0.6 s for
-      20,000, 2.3 s for 200,000 and 17 s for 1,000,000. It repairs a table
-      from `db.create_all()` and skips one from `migrate_add_koth.py`.
-
-      ```bash
-      (
-        set -e
-        for migration in migrate_koth_claim_mode.py migrate_add_session_version.py \
-                         migrate_vm_deletion_retry.py migrate_add_password_reset_tokens.py \
-                         migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
-                         migrate_add_vm_backend.py migrate_add_protected_vlans.py \
-                         migrate_koth_flag_submission_index.py migrate_add_staff_managed.py; do
-          docker compose run --rm -T vm-automation python scripts/$migration
-        done
-        echo "migrations: ok"
-      )
-      ```
-
-      Go on only after `migrations: ok`. Check the unique key for
-      `accepted_singleton` with `SHOW CREATE TABLE koth_flag_submissions`.
-      The staff migration adds `vm_records.staff_managed` (`BOOLEAN NOT NULL DEFAULT FALSE`).
-      Existing deployments stay ordinary labs.
-   3. Seed the layout record with the old layout. Then dry-run acceptance:
-
-      ```bash
-      docker compose run --rm -T vm-automation \
-        python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>' \
-        && docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py
-      ```
-
-      With no stored pairs, skip the seed, not the dry run. To seed from
-      a copy of the old file, use `--site-env <path>`. It reads `VLAN_BANDS`,
-      then `JUMPBOX_VLAN_BANDS`, then the old default. The seed validates
-      every stored pair. The dry run exits nonzero if blocked. If it lists
-      a changed entry network, stop and fix the new layout.
-   4. Run `docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py --apply`.
-      Stored tags do not change. Run `docker compose up -d`.
-   5. With the new portal running, run `scripts/apply_headscale_policy.sh --preflight`.
-      It cannot pass against the old portal (see rc.3). Wait for
-      `preflight passed` before jumpbox adoption or changeover.
+   - Continue only after `migrations: ok`. Check that `SHOW CREATE TABLE koth_flag_submissions`
+     lists `accepted_singleton` in the unique key. `vm_records.staff_managed` is `BOOLEAN NOT NULL DEFAULT FALSE`.
+   - Then seed the layout record (skip only if no student pairs are stored):
+     `docker compose run --rm -T vm-automation python scripts/migrate_add_vlan_layout_record.py --bands '<pre-upgrade layout>'`.
+     Or use `--site-env <path>` with the old file. It reads `VLAN_BANDS`, then `JUMPBOX_VLAN_BANDS`,
+     then the old default. The seed validates all stored pairs.
+   - Dry-run `docker compose run --rm -T vm-automation python scripts/accept_vlan_layout.py`. Stop if
+     it fails or lists a changed entry network. Otherwise add `--apply`. Tags stay unchanged. Run
+     `docker compose up -d`. See `docs/PRODUCTION_DEPLOYMENT.md`, step 3, for schema commands.
+   - Run `scripts/apply_headscale_policy.sh --preflight` from the operator checkout. It changes nothing
+     and does not contact Headscale. It needs the upgraded portal's `config.vlan_bands`. Wait for `preflight passed`.
 
 #### After you upgrade
 
-3. **Adopt the jumpbox.** Remove `JUMPBOX_TS_ROUTES` from `jumpbox/site.env` or
-   `SITE_ENV_FILE`, from `scripts/site.env` and from the invoking shell.
-   `jumpbox_configure.sh` refuses if it still sees this setting or
-   `JUMPBOX_VLAN_BANDS`. Adopt a hand-built jumpbox first (`docs/JUMPBOX.md`).
-   Run `jumpbox_configure.sh --apply`, then
-   `jumpbox_configure.sh --apply --ssh-staff-only`. The egress table removes
-   management and internet access from lab VMs. Install packages in the
-   image instead. Check that a lab VM's ping to the management gateway
-   increments the drop counter, that its SSH fails and that staff SSH works.
-4. For group and KOTH protection, set `JUMPBOX_SSH_STAFF_IPS` without
-   student devices. Remove student logins and proxy services from the jumpbox.
-   In `scripts/site.env`, set `JUMPBOX_TAILNET_STAFF_IPS` to staff addresses
-   that need internal access. Include the portal host's tailnet address for
-   KOTH; give its tailnet user `group:staff` as in rc.2. Give `JUMPBOX_SSH`
-   passwordless `sudo`. If the jumpbox is untagged, use `headscale nodes tag`
-   with the verified node ID. Do not leave the tailnet. If you must
-   re-enroll it, drain individual labs too: their VPN routes go down until
-   the jumpbox serves them again.
-5. Set `internal_nic: false` on each single-machine individual entry point.
-   Run `scripts/term_changeover.sh --apply`. It runs preflight and four
-   stages. Stage 4 reapplies policy and on Proxmox must report
-   `verified: the jumpbox lists every roster device as a peer.`
-   Install the Headscale peer watchdog timer. After any jumpbox reboot or
-   Tailscale restart, run `scripts/apply_headscale_policy.sh --apply` to
-   check peers. On Headscale 0.27.1 a reconnect can leave students without
-   lab access until Headscale restarts.
-6. Apply protection once the incoming term's groups exist. Reapply when
-   you add a group or game (see rc.3). Run `scripts/apply_headscale_policy.sh`
-   as a dry run, then with `--apply`. It derives the protected VLANs and
-   checks the exemptions and jumpbox. It installs
-   `/etc/jumpbox/tailnet-protection.json` and the egress unit and table.
-   It verifies the loaded table before installing, reloading and verifying
-   the Headscale policy and peers. Only then does it record the protected
-   VLANs in the portal. Any failure stops the remaining steps.
-7. On every Proxmox router, advertise the `/24`s alongside the aggregate
-   before withdrawing it. On the jumpbox:
+Apply the jumpbox and route steps on Proxmox. Run the changeover and policy steps where you use Headscale.
 
-   ```bash
-   sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3 jumpbox/jumpbox_netgen.py routes --bands "$VLAN_BANDS")"
-   headscale nodes approve-routes --identifier <id> --routes "10.0.0.0/8,<the same list>"
-   headscale nodes list-routes
-   ```
-
-   Skip approval when `autoApprovers` covers the routes. Verify that every
-   `/24` is served. Then run `sudo jumpbox/jumpbox_configure.sh --apply --tailscale`
-   to advertise only the `/24`s. For an unmanaged jumpbox, use the same
-   `tailscale set` with the list alone. Without `autoApprovers`, run
-   `headscale nodes approve-routes --identifier <id> --routes "<the list>"`.
-8. Before reopening, check that an individual student reaches their entry
-   and internal networks. Check that a group member and a KOTH player reach
-   the entry network but can reach internal hosts only through an entry host.
-   Check that listed staff reach internal hosts and that the portal's KOTH
-   probes see every box (`docs/STAGING.md`, section 7). Then reopen.
-9. Enable J2 only after the log-only J1 check is accepted: at least seven
-   days with every cross-VLAN flow accounted for. Use the agreed KOTH list:
-   `jumpbox_configure.sh --apply --no-try --isolate-vlans [--allow-vlans <list>]`.
-   Enable two-machine AD labs only after J2 is live and checks show that
-   students cannot reach other students' networks.
+3. **Adopt the jumpbox.** Follow `docs/JUMPBOX.md` for hand-built setups. Remove `JUMPBOX_TS_ROUTES`
+   from the shell, `scripts/site.env` and `jumpbox/site.env` (or `SITE_ENV_FILE`). The script refuses
+   `JUMPBOX_TS_ROUTES` or `JUMPBOX_VLAN_BANDS`. At first adoption, set `/etc/jumpbox/tailnet-protection.json`
+   to `{"vlans": [], "staff_ips": []}`. Run `jumpbox_configure.sh --apply`, then
+   `jumpbox_configure.sh --apply --ssh-staff-only`. Exclude student devices from `JUMPBOX_SSH_STAFF_IPS`.
+   Remove student logins and proxies. Check the two base VLAN rules and test staff SSH. At the smoke
+   test, check the management drop counter and lab SSH refusal. Install packages in images, not live labs.
+4. Give `JUMPBOX_SSH` passwordless `sudo`. Tag the jumpbox in place with `headscale nodes tag` and its
+   verified node ID. Drain individual labs too if you must re-enroll; their routes go down until restored.
+   In `scripts/site.env`, set `JUMPBOX_TAILNET_STAFF_IPS` to staff addresses needing internal access.
+   For KOTH, include the portal host's tailnet address and give its tailnet user `group:staff` in the
+   base Headscale policy. Verify the grant before service probes.
+5. Set `internal_nic: false` on single-machine individual entry points. Run `scripts/term_changeover.sh --apply <canvas-export>.csv`.
+   It checks preflight before stage 1. On Proxmox, stage 4 must report
+   `verified: the jumpbox lists every roster device as a peer.` Install or reinstall the watchdog
+   (`systemctl enable --now headscale-peer-watchdog.timer`). After a jumpbox reboot or Tailscale restart,
+   run `scripts/apply_headscale_policy.sh --apply`. Headscale 0.27.1 can lose peers on reconnect.
+   Apply checks `tailscale status --json` over `JUMPBOX_SSH` after reload (`JUMPBOX_PEER_WAIT`, default 60
+   seconds), restarts Headscale once for missing peers, then stops and names any still missing.
+   Without Proxmox it skips this check and does not need `JUMPBOX_SSH`. It refuses empty `enabled_backends`.
+6. Changeover purges outgoing groups and KOTH games. Apply protection after new groups exist and
+   after adding any group or game. Run `scripts/apply_headscale_policy.sh` (dry run), then `--apply`.
+   Dry run compares jumpbox files, the egress unit and loaded table, and the portal record via
+   `scripts/record_protected_vlans.py --show`. Upgrade first if it says
+   `not checked: the protected VLANs the portal records`. Apply installs and verifies the protection file,
+   egress unit and table before installing and verifying policy and peers. It records protected VLANs last.
+   Check `tailnet_internal` drops and `tailnet_staff_v4` after apply, not at adoption.
+7. Replace routes on every Proxmox router. On the jumpbox, advertise the `/24` routes beside the
+   aggregate: `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3 jumpbox/jumpbox_netgen.py routes --bands "$VLAN_BANDS")"`.
+   Unless covered by `autoApprovers`, run `headscale nodes approve-routes --identifier <id> --routes "10.0.0.0/8,<the same list>"`.
+   Verify that `headscale nodes list-routes` serves every `/24` before withdrawing the aggregate:
+   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale`, or `tailscale set` with the `/24` list
+   alone on an unmanaged jumpbox. Without `autoApprovers`, run `headscale nodes approve-routes --identifier <id> --routes "<the list>"`.
+8. Before reopening, check students can reach only their own entry and internal networks. Group and
+   KOTH players must reach entry networks directly and internal networks only via an entry host.
+   Check staff can reach internal hosts and portal probes see every KOTH box (`docs/STAGING.md`, section 7).
+9. Enable J2 only after accepting log-only J1 results: at least seven days with all cross-VLAN flows
+   accounted for. Use `jumpbox_configure.sh --apply --no-try --isolate-vlans [--allow-vlans <list>]`
+   with the agreed KOTH list. Enable two-machine AD labs only after J2 and the student isolation check pass.
 
 #### Changed behavior
 
-- `scripts/build_students_merged.py` requires `--site-env <path>` or
-  `--bands <VLAN_BANDS>`. The changeover passes the layout it loaded.
-- Change the layout between terms with `scripts/accept_vlan_layout.py`
-  (dry run, then `--apply`), or set `VLAN_BANDS` back to the recorded
-  layout. See `docs/JUMPBOX.md`, "Address plan".
-- A catalog without `admin_only` works as before. Proxmox group and KOTH
-  internal networks, unlike individual networks, now require an entry host
-  for student VPN access.
+- `VLAN_BANDS` replaces `JUMPBOX_VLAN_BANDS`, `GROUP_ENTRY_VLAN_MIN`, `GROUP_ENTRY_VLAN_MAX`,
+  `GROUP_INTERNAL_VLAN_MIN` and `GROUP_INTERNAL_VLAN_MAX`. Startup warns and ignores old settings.
+  The layout sets the pools, pair offset, roster cap and routes. Default student internal tags are
+  200–299 (`10.<N-100>.1.0/24`), and group entry ends at 399. `scripts/migrate_add_vlan.py` refuses all
+  assignments if the pool is too small. `scripts/build_students_merged.py` needs `--site-env <path>`
+  or `--bands <VLAN_BANDS>`; changeover passes its layout. The export uses `config.vlan_bands`, not
+  `jumpbox_vlan_bands`. Policy refuses missing or different layouts on Proxmox.
+- Startup and `scripts/preflight_env.py` refuse invalid layouts: missing or repeated bands, overlaps,
+  unequal student bands, group-internal smaller than group-entry, invalid addresses, tags outside
+  2–4094 or slots above 500 with AWS/GCP enabled. Startup also refuses user or whitelist pairs outside
+  the student bands and stored pairs with a missing or different `vlan_layout_record`. If no pairs exist,
+  startup records the layout. Explicit group or KOTH tags outside all bands still work with a warning.
+- Change layouts between terms with `scripts/accept_vlan_layout.py` (dry run, then `--apply`), or
+  return `VLAN_BANDS` to the recorded layout. Acceptance checks live VMs and admission. Processes still
+  on the old layout reject deploys with `restart required`. Update portal and operator scripts together.
+- Group and KOTH users need an entry host to reach internal networks on Proxmox. Individual access
+  does not change. Cloud and external VPNs do not enforce the restriction. J2 and `--allow-vlans` only
+  affect traffic between VLANs. Outside Headscale mode, `100.64.0.0/10` is not reserved and `/auth/me`
+  and other user responses omit `headscale_key`. A catalog without `admin_only` works as before.
+- `/create` returns 409 instead of 200 for a missing VLAN pair. `DELETE /koth/api/games/<id>` removes
+  a draft or ended game only if all VMs are marked destroyed, no guests have survivor entries and no
+  deploy, end or cleanup is running. Otherwise it returns 409 with the reason (`cleanup-vms`). New
+  games cannot replace blocked games or use their VLANs. Other allocations cannot use ended-game
+  VLANs until all VM records are marked destroyed. Deleted game history is not kept.
+- `HEADSCALE_SCRIPT` in `scripts/site.env` is ignored. Keep the old `headscale_term_changeover.sh` in
+  `HEADSCALE_DIR` until you no longer need rollback to 1.1.0 or an rc.
+- `.env.example` drops `PROXMOX_PORT`, `APP_PORT`, `MIN_FREE_MEMORY_GB`, `ADMIN_FULL_NAME`, `ADMIN_EMAIL`
+  and `ADMIN_STUDENT_NAME`. Unreleased `scripts/image_build/` moved to [lab-image-builder](https://github.com/Ragnar-Security/lab-image-builder).
 
 #### Rollback
 
-See `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, especially "Decide first"
-and item 5. Fixing forward may preserve students' newly enrolled devices,
-deployments and access. If you roll back, pause player access.
+See `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5, for the portal switch. Read "Decide first".
+Fix forward if possible after students use the release. Rollback can undo enrollments, labs and access.
+Pause access. In the order the runbook gives for the steps you ran:
 
-1. Re-advertise `10.0.0.0/8` alongside the `/24`s. Approve the aggregate
-   before withdrawing the `/24`s. Reapply the previous Headscale policy with
-   the previous release's `apply_headscale_policy.sh`.
-2. Put `{"vlans": [], "staff_ips": []}` in the protection file. Run
-   `jumpbox_configure.sh --apply` or reload the table from that file. This
-   keeps the egress table but removes the internal tailnet drops.
-3. Before starting 1.1.0, have an admin destroy every staff-managed lab.
-   `SELECT vmid FROM vm_records WHERE staff_managed AND NOT destroyed`
-   must return no rows. Check `UNTRACKED_SURVIVORS_FILE` (under `data/` by
-   default) and its `.importing` counterpart for `"staff_managed": true`.
-   Let the new portal import each such guest on startup or an expiry pass
-   once the database is back, then destroy it. Alternatively, destroy the
-   guest by hand and remove its entry. 1.1.0 ignores that field and
-   `admin_only`, so it would expose these labs and let group members
-   destroy them. Switch to a `templates.yaml` with no `admin_only` groups.
-4. Stop the portal for the switch. Keep the migrated database and `data/`.
-   1.1.0 ignores `protected_vlans` and reads the migrated schema and files.
-   Restore the pre-upgrade backup only if a migration failed and nothing
-   has been written since. In `.env` and `scripts/site.env`, replace
-   `VLAN_BANDS` with the recorded pre-upgrade `JUMPBOX_VLAN_BANDS`.
-5. If the jumpbox was tagged or re-enrolled after the Headscale backup,
-   match its identity and tag to the restored database. Verify individual
-   access before reopening. Keep group and KOTH access closed until the
-   active policy and firewall enforce isolation.
+1. Advertise and approve `10.0.0.0/8` before withdrawing the `/24`s. For isolation-only rollback,
+   reapply the old policy with its release's `apply_headscale_policy.sh`. When restoring the outgoing
+   roster, restore Headscale's database, keys and policy as one stopped set (Procedure R). Do not restore
+   the policy alone. If you must render it again, use the old release's script only after starting
+   the restored set and the previous portal.
+2. Set `/etc/jumpbox/tailnet-protection.json` to `{"vlans": [], "staff_ips": []}`. Run `jumpbox_configure.sh --apply`
+   or reload the table from the file. Keep the lab egress table without the internal tailnet drops.
+3. Have an admin destroy staff-managed labs. `SELECT vmid FROM vm_records WHERE staff_managed AND NOT destroyed`
+   must return no rows. Drain `"staff_managed": true` from `UNTRACKED_SURVIVORS_FILE` (under `data/` by
+   default) and its `.importing` copy. Let 2.0.0 import the guests at startup or expiry, then destroy them;
+   or destroy them by hand and remove their entries. Switch to a `templates.yaml` without `admin_only`
+   groups. 1.1.0 ignores both fields and could expose those labs and let members destroy them.
+4. Stop the portal for the switch. Keep the migrated database and `data/`; 1.1.0 ignores `protected_vlans`.
+   Restore a pre-upgrade schema backup only if a migration failed and nothing has been written since.
+   Restore the old `JUMPBOX_VLAN_BANDS` in `.env` and `scripts/site.env` in place of `VLAN_BANDS`.
+5. If tagged or re-enrolled after backup, match the jumpbox identity and tag to restored Headscale.
+   Verify individual access. Keep group and KOTH access closed until policy and firewall enforce isolation.
+
+## [2.0.0-rc.3] - 2026-12-12
+
+Pre-release. Changes from rc.2:
+
+### Fixed
+- Protect roster and key files, check changeover prerequisites and require Linux storage.
+- Correct the preflight, protection and rollback order in the runbooks.
+- Make the operator scripts executable and publish releases with one approval.
+
+### Upgrade notes
+For upgrade steps, see [2.0.0](https://github.com/Ragnar-Security/Ragnar-Lab-Playground/blob/main/CHANGELOG.md#200---2026-12-12).
+
+## [2.0.0-rc.2] - 2026-12-12
+
+Pre-release. Changes from rc.1:
+
+### Fixed
+- Audit old VLAN exports with `--bands`, check staff peers and report protection drift.
+- Accept Ubuntu 24.04 socket-activated SSH and fix admin group deploys.
+- Keep ended KOTH games and their VLANs until cleanup allows deletion.
+
+### Upgrade notes
+For upgrade steps, see [2.0.0](https://github.com/Ragnar-Security/Ragnar-Lab-Playground/blob/main/CHANGELOG.md#200---2026-12-12).
+
+## [2.0.0-rc.1] - 2026-12-11
+
+Pre-release. Changes from 1.1.0:
+
+### Added
+- Add external and no-VPN modes, cloud client networks and optional cloud routers.
+- Add per-student internal VLANs, jumpbox egress checks and staff-only labs.
+- Check deployment ownership and fix scoreboard streams and MySQL flag submissions.
+
+### Upgrade notes
+For upgrade steps, see [2.0.0](https://github.com/Ragnar-Security/Ragnar-Lab-Playground/blob/main/CHANGELOG.md#200---2026-12-12).
 
 ## [1.1.0] - 2026-11-14
 
