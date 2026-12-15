@@ -1131,17 +1131,19 @@ def deploy(game_id):
     VMs already cleaned up by deploy_bundle).
     """
     actor_id = get_authenticated_user().id
-    game = db.session.get(KothGame, game_id)
-    if game is None:
-        return jsonify({'error': 'not found'}), 404
-    if game.status != 'draft':
-        return jsonify({
-            'error': f"can only deploy a draft game (current status: {game.status})"
-        }), 409
     lock = _acquire_game_lock(game_id)
     if lock is None:
         return jsonify({'error': 'a deploy is already in progress for this game'}), 409
     try:
+        # Do not read protection from a snapshot taken before the game lock.
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if game is None:
+            return jsonify({'error': 'not found'}), 404
+        if game.status != 'draft':
+            return jsonify({
+                'error': f"can only deploy a draft game (current status: {game.status})"
+            }), 409
         group, err = _resolve_koth_group(game)
         if err is not None:
             return err
@@ -1215,15 +1217,17 @@ def redeploy(game_id):
     Resets: KothBox.owner_team_id, claimed_at. New ips/vm_record_id.
     """
     actor_id = get_authenticated_user().id
-    game = db.session.get(KothGame, game_id)
-    if game is None:
-        return jsonify({'error': 'not found'}), 404
-    if game.status != 'active':
-        return jsonify({'error': 'game must be active to redeploy'}), 409
     lock = _acquire_game_lock(game_id)
     if lock is None:
         return jsonify({'error': 'another operation in progress for this game'}), 409
     try:
+        # Do not read protection from a snapshot taken before the game lock.
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if game is None:
+            return jsonify({'error': 'not found'}), 404
+        if game.status != 'active':
+            return jsonify({'error': 'game must be active to redeploy'}), 409
         group, err = _resolve_koth_group(game)
         if err is not None:
             return err

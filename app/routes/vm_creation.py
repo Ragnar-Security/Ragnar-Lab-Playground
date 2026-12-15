@@ -1606,17 +1606,11 @@ def create_vm():
             internal_vlan = group.internal_vlan_tag
             owning_identifier = group.name
             owner_group_id = group.id
-            if backend_name == BACKEND_PROXMOX:
-                if entry_vlan is None or internal_vlan is None:
-                    return jsonify({
-                        'success': False,
-                        'error': (f"Group {group.name!r} has no VLAN pair assigned. "
-                                  f"Please contact an administrator.")}), 409
-                # The members reach the group's internal network only through
-                # its entry host, once the jumpbox and the policy enforce it.
-                refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
-                if refusal:
-                    return jsonify({'success': False, 'error': refusal})
+            if backend_name == BACKEND_PROXMOX and (entry_vlan is None or internal_vlan is None):
+                return jsonify({
+                    'success': False,
+                    'error': (f"Group {group.name!r} has no VLAN pair assigned. "
+                              f"Please contact an administrator.")}), 409
         else:
             entry_vlan = user.entry_vlan_tag
             internal_vlan = user.internal_vlan_tag
@@ -1663,6 +1657,13 @@ def create_vm():
                         internal_vlan))
             if refusal is not None:
                 return refusal
+
+            if group_mode and backend_name == BACKEND_PROXMOX:
+                # Check under the lock on the fresh database snapshot; a
+                # watchdog or rollback may have closed admission meanwhile.
+                refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
+                if refusal:
+                    return jsonify({'success': False, 'error': refusal}), 409
 
             if backend_name == BACKEND_PROXMOX:
                 # An unreachable cluster fails a Proxmox deploy here, as it
