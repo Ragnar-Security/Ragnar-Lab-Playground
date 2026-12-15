@@ -304,7 +304,45 @@ def test_tag_runs_the_full_suite(repo):
     assert classifier.classify(root, 'push', sha, 'refs/tags/v1.0.0', before=base)[0] is False
 
 
-@pytest.mark.parametrize('event', ['workflow_dispatch', 'workflow_call', 'merge_group', ''])
+@pytest.fixture
+def merge_group_cli(repo, tmp_path, monkeypatch):
+    root, base = repo
+    ref = 'refs/heads/gh-readonly-queue/main/pr-1-check'
+    _git(root, 'checkout', '-q', '-b', ref.removeprefix('refs/heads/'))
+    output = tmp_path / 'github_output'
+    monkeypatch.setenv('GITHUB_OUTPUT', str(output))
+
+    def run(first_path, *, missing=None):
+        _edit(root, edits=[first_path])
+        _commit(root, 'first queued change')
+        _edit(root, edits=['README.md'])
+        head = _commit(root, 'last queued change')
+        assert classifier.main([
+            '--repo', str(root), '--event', 'merge_group', '--ref', ref,
+            '--sha', head, '--base', '' if missing == 'base' else base,
+            '--head', '' if missing == 'head' else head,
+        ]) == 0
+        return output.read_text()
+
+    return run
+
+
+@pytest.mark.parametrize(('first_path', 'expected'), [
+    pytest.param('docs/diagram.png', 'docs_only=true\n', id='prose'),
+    pytest.param('app/views.py', 'docs_only=false\n', id='earlier-code'),
+])
+def test_merge_group_classifies_the_whole_range(merge_group_cli, capsys, first_path, expected):
+    assert merge_group_cli(first_path) == expected
+    paths = {line.strip() for line in capsys.readouterr().out.splitlines() if line.startswith('  ')}
+    assert paths == {first_path, 'README.md'}
+
+
+@pytest.mark.parametrize('missing', ['base', 'head'])
+def test_merge_group_without_either_sha_runs_the_full_suite(merge_group_cli, missing):
+    assert merge_group_cli('docs/diagram.png', missing=missing) == 'docs_only=false\n'
+
+
+@pytest.mark.parametrize('event', ['workflow_dispatch', 'workflow_call', ''])
 def test_other_events_run_the_full_suite(repo, event, tmp_path, monkeypatch):
     root, _ = repo
     merge, head = _pull_request(root, edits=['docs/GUIDE.md'])

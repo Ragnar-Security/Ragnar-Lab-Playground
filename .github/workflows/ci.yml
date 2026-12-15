@@ -1,14 +1,16 @@
 name: CI
 
 on:
-  # No path filters anywhere: every push and every pull request starts CI,
-  # and the `changes` job decides inside the run whether the change is prose
-  # only. "Unit Tests" and "Integration Tests" are required status checks on
-  # main, and a workflow that never starts never reports.
+  # No path filters: pushes, pull requests and merge queue check requests
+  # start CI. The `changes` job decides inside the run whether the change
+  # is prose only. "Unit Tests" and "Integration Tests" are required status
+  # checks on main, and a workflow that never starts never reports.
   push:
     branches: [main, features/*]
   pull_request:
     branches: [main]
+  merge_group:
+    types: [checks_requested]
   # The release workflow runs this suite on the tagged commit before it
   # publishes anything. Called this way, github.event_name is the caller's
   # (a tag push or workflow_dispatch) and github.ref is the tag, so the
@@ -20,16 +22,16 @@ permissions:
   contents: read
 
 # CI's own concurrency group: a new push to a pull request cancels that pull
-# request's older CI run. Every other CI run (a push to main or a feature
-# branch, a release's call, a tag) gets a group of its own, so this group
-# never cancels or queues it. The release workflow has its own group.
+# request's older CI run. Merge queue runs get a group per run, as do
+# pushes, release calls and tags, so CI never cancels or queues them.
+# The release workflow has its own group.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests and pushes can take the prose-only path; any doubt runs the
-  # full suite. The rules are in .github/scripts/classify_changes.py.
+  # Pull requests, merge groups and pushes can take the prose-only path.
+  # Any doubt runs the full suite. The rules are in .github/scripts/classify_changes.py.
   changes:
     name: Changed files
     runs-on: ubuntu-latest
@@ -48,11 +50,12 @@ jobs:
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CHANGE_HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           BEFORE: ${{ github.event.before }}
         run: |
           python3 .github/scripts/classify_changes.py --event "$EVENT" --sha "$SHA" \
-            --ref "$REF" --head "$PR_HEAD" --before "$BEFORE"
+            --ref "$REF" --head "$CHANGE_HEAD" --base "$MERGE_GROUP_BASE" --before "$BEFORE"
 
   unit-suite:
     name: Unit suite

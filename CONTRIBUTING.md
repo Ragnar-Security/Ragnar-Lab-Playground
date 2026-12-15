@@ -63,13 +63,17 @@ uv run python -m pytest -q \
   "tests/test_script_modes.py::test_the_pair_audit_entry_points_are_committed_executable"
 ```
 
-CI starts on every pull request to `main` and every push to `main` or
-`features/*`. When every changed file is prose, it runs only the unit tests
-that read documentation and skips the integration suite; both required
-checks still report. Prose means Markdown files anywhere and, under `docs/`,
-files of type `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg` or `.txt`.
-This includes `CHANGELOG.md` and Markdown runbooks, even when they ship in
-the release bundle. A change to any non-prose file runs the full suite, and
+Use **Merge when ready** to put your PR in the merge queue. The queue tests
+your PR on top of `main` and the PRs ahead of it. If your PR has a merge
+conflict, it leaves the queue and you need to update it by hand.
+
+CI starts on every pull request to `main`, every merge queue check request,
+and every push to `main` or `features/*`. When every changed file is prose,
+it runs only the unit tests that read documentation and skips the integration
+suite; both required checks still report. Prose means Markdown files anywhere
+and `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg` or `.txt` files under
+`docs/`. This includes `CHANGELOG.md` and Markdown runbooks, even when they
+ship in the release bundle. A change to any non-prose file runs the full suite, and
 so does any doubt: a tag, a release or manual run, a new branch or a force
 push, an empty diff, an unexpected checkout or a git error. The rules live in
 `classify_changes.py` under `.github/scripts/`.
@@ -84,9 +88,9 @@ test matches.
 Every collected test belongs to exactly one CI tier, and a skip or expected
 failure that is not on the allowlist fails its tier: both live in
 `tests/accounting.toml` (see `tests/README.md`, "Tiers and skips in CI").
-CI's own concurrency group cancels a pull request's older CI run when a new
-push arrives; it never cancels or queues CI runs for pushes to `main`,
-release calls or tags. The release workflow has its own group.
+CI cancels a pull request's older run when a new push arrives. Merge queue
+runs, pushes, release calls and tags each get their own concurrency group.
+The release workflow has its own group.
 
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.
