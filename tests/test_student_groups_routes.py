@@ -3,9 +3,10 @@
 import io
 import json
 import unittest
-from app import create_app, network_protection
+from app import create_app
 from app.models import db, KothGame, User, StudentGroup, StudentGroupMember, StudentWhitelist
 from tests.backends.fake_backend import StaticInventoryBackend
+from tests.test_network_protection import record_verified_protection
 
 
 def _mk_user(login_id, password='pw', is_admin=False):
@@ -414,7 +415,7 @@ groups:
 
     def test_automatic_allocation_skips_only_protected_entry_tag(self):
         self.login('adminuser')
-        network_protection.record([300, 400])
+        record_verified_protection([300, 400])
 
         preview, _ = self._import_yaml(b'groups: [{name: team-x, display_name: Team X}]')
 
@@ -467,7 +468,7 @@ groups:
 
     def test_explicit_pair_refuses_protected_entry(self):
         self.login('adminuser')
-        network_protection.record([300])
+        record_verified_protection([300])
 
         self._assert_explicit_pair_refused(300, 400, 'protected')
 

@@ -49,7 +49,8 @@ def mysql_url():
 # request A has read the empty slot, B commits a deployment into it, and A,
 # acquiring the lock only afterwards, must see B's row and refuse.
 def test_delayed_acquire_sees_committed_competitor(mysql_url, tmp_path, monkeypatch):
-    from app import create_app, network_protection
+    from app import create_app
+    from tests.test_network_protection import record_verified_protection
     from app.backends import register_backend_factory, reset_backends_for_tests
     from app.backends.proxmox import ProxmoxBackend
     from app.models import StudentGroup, StudentGroupMember, User, VMRecord, db
@@ -78,7 +79,7 @@ def test_delayed_acquire_sees_committed_competitor(mysql_url, tmp_path, monkeypa
             db.session.commit()
             db.session.add(StudentGroupMember(group_id=group.id, user_id=member.id))
             db.session.commit()
-            network_protection.record([400])
+            record_verified_protection([400])
             member_id, group_id = member.id, group.id
 
         def competitor_commits():
