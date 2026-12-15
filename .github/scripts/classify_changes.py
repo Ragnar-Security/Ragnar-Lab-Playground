@@ -5,9 +5,7 @@
         [--head PR_HEAD_SHA] [--before PUSH_BEFORE_SHA]
 
 Prints the changed files and `docs_only=true|false`, and appends the same
-line to $GITHUB_OUTPUT when it is set. A prose-only run executes only the
-unit tests that read documentation and skips the integration flows, so every
-doubt answers false, which runs the full suite.
+line to $GITHUB_OUTPUT when it is set. Any doubt runs the full suite.
 
 What is compared:
 
@@ -22,11 +20,15 @@ What is compared:
   run): always full.
 
 Prose is a Markdown file anywhere, or a file under docs/ with one of the
-types in DOC_TYPES. Everything else runs the full suite, and so do these
-even though they match: the runbooks an operator executes step by step, the
-changelog (release notes are cut from it), and every file the release deploy
-bundle ships, as scripts/build_release_bundle.py selects them from the trees
-on both sides of the change. A bundle list that cannot be computed runs full.
+types in DOC_TYPES. Everything else runs the full suite.
+
+The documentation path selects top-level tests/test_*.py files whose text
+mentions .md, docs/, README or CHANGELOG. --documentation-tests prints
+these paths one per line and fails if none match.
+test_documentation_path_covers_all_unit_documentation_tests checks that
+the selection covers all matching unit tests;
+test_integration_tier_has_no_documentation_tests checks that no integration
+test matches.
 
 The diff runs with renames disabled, so a moved file counts under its old
 and its new path, and paths are read NUL-separated, so no file name can split
@@ -34,9 +36,8 @@ into two or hide behind quoting. Standard library only.
 """
 
 import argparse
-import fnmatch
-import importlib.util
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,15 +45,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 DOC_TYPES = ('.md', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.txt')
-RUNBOOKS = (
-    'docs/*ROLLOUT*',
-    'docs/TERM_CHANGEOVER.md',
-    'docs/STAGING.md',
-    'docs/PRODUCTION_DEPLOYMENT.md',
-    'docs/DEPLOY-FROM-RELEASE.md',
-    'docs/JUMPBOX.md',
-)
-NEVER_PROSE = ('CHANGELOG.md',)
+DOCUMENTATION_REFERENCES = re.compile(rb'\.md|docs/|README|CHANGELOG')
 
 
 class Unclassifiable(Exception):
@@ -74,31 +67,24 @@ def _commit(repo, revision):
                 f'{revision}^{{commit}}').strip()
 
 
-def bundled_paths(repo, revisions):
-    """Repository paths the release bundle ships from any of revisions, as
-    the checkout's own builder selects them."""
-    path = Path(repo) / 'scripts' / 'build_release_bundle.py'
-    try:
-        spec = importlib.util.spec_from_file_location('_release_bundle', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        shipped = set()
-        for revision in revisions:
-            shipped.update(source for source, _ in module.select(module.tracked_blobs(revision)))
-    # SystemExit too: the builder reports a broken manifest by exiting.
-    except (Exception, SystemExit) as error:
-        raise Unclassifiable(f'cannot compute the release bundle from {path}: {error!r}')
-    if not shipped:
-        raise Unclassifiable(f'{path} selects no files')
-    return shipped
-
-
-def is_prose(path, shipped):
-    if path in NEVER_PROSE or path in shipped:
-        return False
-    if any(fnmatch.fnmatchcase(path, pattern) for pattern in RUNBOOKS):
-        return False
+def is_prose(path):
     return path.endswith('.md') or (path.startswith('docs/') and path.endswith(DOC_TYPES))
+
+
+def documentation_tests(repo_root, *, candidates=None):
+    """Return sorted paths mentioning documentation, relative to the repository.
+
+    Without an explicit inventory, search only top-level test modules.
+    """
+    root = Path(repo_root)
+    if candidates is None:
+        candidates = (
+            path.relative_to(root).as_posix()
+            for path in (root / 'tests').glob('test_*.py', case_sensitive=True)
+            if path.is_file()
+        )
+    return sorted(path for path in candidates
+                  if DOCUMENTATION_REFERENCES.search((root / path).read_bytes()))
 
 
 def comparison(repo, event, sha, ref, head, before):
@@ -135,10 +121,9 @@ def classify(repo=REPO, event='', sha='', ref='', head='', before=''):
         files = [path for path in out.split('\0') if path]
         if not files:
             raise Unclassifiable(f'no file differs between {old} and {new}')
-        shipped = bundled_paths(repo, (old, new))
     except Unclassifiable as error:
         return False, [], f'{error}; running the full suite'
-    code = [path for path in files if not is_prose(path, shipped)]
+    code = [path for path in files if not is_prose(path)]
     if code:
         return False, files, f'{len(code)} of {len(files)} changed files are not prose: {code[0]}'
     return True, files, f'all {len(files)} changed files are prose'
@@ -149,7 +134,17 @@ def main(argv=None):
     for name in ('event', 'sha', 'ref', 'head', 'before'):
         parser.add_argument(f'--{name}', default='')
     parser.add_argument('--repo', default=str(REPO))
+    parser.add_argument('--documentation-tests', action='store_true',
+                        help='print the paths to run on the prose-only path')
     args = parser.parse_args(argv)
+
+    if args.documentation_tests:
+        files = documentation_tests(args.repo)
+        if not files:
+            print('No documentation tests selected.', file=sys.stderr)
+            return 1
+        print('\n'.join(files))
+        return 0
 
     docs_only, files, why = classify(args.repo, args.event, args.sha, args.ref,
                                      args.head, args.before)

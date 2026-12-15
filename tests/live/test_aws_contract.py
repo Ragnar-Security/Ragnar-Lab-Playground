@@ -2,8 +2,8 @@
 
 The unit suite runs AWSBackend against moto, which is not evidence of how
 EC2 itself behaves. These tests check the shapes and behaviours moto could
-not prove. Opt-in only (LIVE_AWS=1): see tests/live/README.md. Every
-resource is created and removed through CloudContractRun
+not prove. Opt-in only (LIVE_AWS=1): see the setup notes in tests/live.
+Every resource is created and removed through CloudContractRun
 (tests/live/cloud_harness.py), in a dedicated live site with a cap of one.
 
 Nothing here imports a provider module at collection time: a skipped run

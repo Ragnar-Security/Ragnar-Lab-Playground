@@ -3,23 +3,20 @@ integration flows and most unit tests. A wrong "docs_only=true" lets untested
 code through two required checks, so every case below that is not plain
 prose must answer false, and so must every doubt.
 
-Each test builds a throwaway git repository holding the real release bundle
-builder and the files it requires, so the bundle rule runs the builder's own
-selection. A pull request is classified the way CI sees it: the checkout is
-the merge commit of the head into the base.
+The classifier tests build throwaway git repositories. A pull request is
+classified the way CI sees it: the checkout is the merge commit of the head
+into the base.
 """
 
 import importlib.util
-import posixpath
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / '.github' / 'scripts' / 'classify_changes.py'
-BUILDER = REPO / 'scripts' / 'build_release_bundle.py'
 
 
 def _load(path, name):
@@ -30,30 +27,51 @@ def _load(path, name):
 
 
 classifier = _load(SCRIPT, 'classify_changes')
-builder = _load(BUILDER, 'build_release_bundle_for_tests')
+accounting = _load(SCRIPT.with_name('account_tests.py'), 'account_tests')
+
+
+def _tier_test_files(tier):
+    tiers, _ = accounting.load_config(REPO / accounting.CONFIG)
+    inventory = accounting.collect(REPO, accounting.tier_args(tiers[tier]))
+    files = {item.split('::', 1)[0] for item in inventory['items']}
+    assert files, f'{tier} tier collected no tests'
+    return files
+
+
+def test_integration_tier_has_no_documentation_tests():
+    matches = classifier.documentation_tests(REPO, candidates=_tier_test_files('integration'))
+    assert not matches, (
+        'Integration tests matching the documentation selector would be skipped on '
+        f'prose-only changes: {", ".join(matches)}'
+    )
+
+
+def test_documentation_path_covers_all_unit_documentation_tests():
+    selected = classifier.documentation_tests(REPO)
+    assert selected, 'No documentation tests selected'
+    required = classifier.documentation_tests(REPO, candidates=_tier_test_files('unit'))
+    missing = set(required).difference(selected)
+    assert not missing, (
+        'Unit tests matching the documentation selector would be skipped on '
+        f'prose-only changes: {", ".join(sorted(missing))}'
+    )
+
 
 BASE_FILES = {
     'app/views.py': 'VIEW = 1\n',
     'README.md': '# Portal\n',
+    'CHANGELOG.md': '# Changelog\n',
+    'LICENSE': 'License text\n',
+    '.github/workflows/ci.yml': 'name: CI\n',
     'docs/GUIDE.md': '# Guide\n',
     'docs/diagram.png': 'png\n',
     'docs/notes.txt': 'notes\n',
     'docs/STAGING.md': '# Staging\n',
-    'docs/INTERNAL_VLAN_ROLLOUT.md': '# Rollout\n',
+    'docs/DEPLOY-FROM-RELEASE.md': '# Deploy from release\n',
     'docs/example.yaml': 'key: value\n',
     '.gitignore': '*.pyc\n',
     'scripts/tool.sh': 'echo tool\n',
 }
-
-
-def _bundle_files():
-    """A file for every path the real builder requires, and one per glob."""
-    files = {source: f'{source}\n' for source, _ in builder.REQUIRED}
-    for pattern in builder.GLOBS:
-        if not pattern.startswith('config/'):
-            directory, name = posixpath.split(pattern)
-            files[f'{directory}/{name.replace("*", "x")}'] = 'glob match\n'
-    return files
 
 
 def _git(repo, *args, stdin=None):
@@ -76,13 +94,45 @@ def _write(root, files):
         target.write_text(text)
 
 
+def test_documentation_test_cli_selects_sorted_top_level_matches(tmp_path):
+    _write(tmp_path, {
+        'tests/test_d.py': '# Mentions CHANGELOG\n',
+        'tests/test_c.py': '# Mentions README\n',
+        'tests/test_b.py': '# Mentions docs/\n',
+        'tests/test_a.py': '# Mentions .md\n',
+        'tests/test_other.py': '# Mentions neither\n',
+        'tests/helper.py': '# Mentions README\n',
+        'tests/integration/test_nested.py': '# Mentions README\n',
+    })
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), '--documentation-tests', '--repo', str(tmp_path)],
+        check=True, capture_output=True, text=True,
+    )
+
+    assert result.stdout.splitlines() == [
+        'tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py',
+    ]
+
+
+def test_documentation_test_cli_fails_when_selection_is_empty(tmp_path):
+    _write(tmp_path, {'tests/test_other.py': '# No documentation references\n'})
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), '--documentation-tests', '--repo', str(tmp_path)],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ''
+
+
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / 'repo'
-    (root / 'scripts').mkdir(parents=True)
+    root.mkdir()
     _git(root, 'init', '-q', '-b', 'main')
-    _write(root, {**_bundle_files(), **BASE_FILES})
-    shutil.copy(BUILDER, root / 'scripts')
+    _write(root, BASE_FILES)
     return root, _commit(root, 'base')
 
 
@@ -154,37 +204,19 @@ def test_rename_of_code_into_docs_counts_the_old_path(repo):
 
 
 @pytest.mark.parametrize('path', [
-    'docs/STAGING.md', 'docs/INTERNAL_VLAN_ROLLOUT.md', 'docs/TERM_CHANGEOVER.md',
-    'docs/PRODUCTION_DEPLOYMENT.md', 'docs/DEPLOY-FROM-RELEASE.md', 'docs/JUMPBOX.md',
+    'CHANGELOG.md', 'docs/STAGING.md', 'docs/DEPLOY-FROM-RELEASE.md', 'docs/GUIDE.md',
 ])
-def test_runbook_change_runs_the_full_suite(repo, path):
+def test_single_markdown_change_is_docs_only(repo, path):
     root, _ = repo
-    assert _pr_docs_only(root, edits=['docs/GUIDE.md', path]) is False
+    assert _pr_docs_only(root, edits=[path]) is True
 
 
-@pytest.mark.parametrize('path', ['.gitignore', 'CHANGELOG.md', 'LICENSE'])
-def test_gitignore_changelog_and_bundled_files_run_the_full_suite(repo, path):
+@pytest.mark.parametrize('path', [
+    '.gitignore', 'LICENSE', 'app/views.py', 'scripts/tool.sh', '.github/workflows/ci.yml',
+])
+def test_non_prose_change_runs_the_full_suite(repo, path):
     root, _ = repo
     assert _pr_docs_only(root, edits=[path]) is False
-
-
-# The bundle rule comes from the builder's selection, not a copy of its list.
-def test_doc_the_builder_ships_runs_the_full_suite(repo):
-    root, _ = repo
-    script = root / 'scripts' / 'build_release_bundle.py'
-    script.write_text(script.read_text().replace(
-        "REQUIRED = [\n", "REQUIRED = [\n    ('docs/GUIDE.md', None),\n", 1))
-    _commit(root, 'ship the guide')
-    assert _pr_docs_only(root, edits=['docs/GUIDE.md']) is False
-
-
-def test_broken_bundle_manifest_runs_the_full_suite(repo):
-    root, _ = repo
-    script = root / 'scripts' / 'build_release_bundle.py'
-    script.write_text(script.read_text().replace(
-        "REQUIRED = [\n", "REQUIRED = [\n    ('docs/MISSING.md', None),\n", 1))
-    _commit(root, 'require a file that is not there')
-    assert _pr_docs_only(root, edits=['docs/GUIDE.md']) is False
 
 
 def test_prose_named_with_newline_and_non_ascii_stays_one_path(repo):

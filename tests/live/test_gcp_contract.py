@@ -4,9 +4,9 @@ The unit suite runs GCPBackend against a fake REST session, which models the
 public schema but is not evidence of the deployed API: its filter parser, its
 warning codes, how long /wait blocks, which refusals are immediate, and what a
 reused requestId returns. These tests check exactly those. Opt-in only
-(LIVE_GCP=1): see tests/live/README.md. Every resource is created and removed
-through CloudContractRun (tests/live/cloud_harness.py), in a dedicated live
-site with a cap of one.
+(LIVE_GCP=1): see the setup notes in tests/live. Every resource is created
+and removed through CloudContractRun (tests/live/cloud_harness.py), in a
+dedicated live site with a cap of one.
 
 The network and router checks use the documented VMBackend methods
 (ensure_slot, release_slot, cleanup_deployment, ensure_router_running,

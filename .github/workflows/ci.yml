@@ -103,14 +103,14 @@ jobs:
           CI_INVENTORY: test-results/unit-run.json
           PYTHONPATH: .github/scripts
         run: |
+          # An assignment, not a process substitution, so a failure stops the step.
           if [ "$DOCS_ONLY" = true ]; then
-            mapfile -t targets < <(grep -l -e '\.md' -e 'docs/' -e 'README' -e 'CHANGELOG' tests/test_*.py)
-            echo "Prose-only change: running ${targets[*]}"
+            selection="$(python .github/scripts/classify_changes.py --documentation-tests)"
+            printf 'Prose-only change: running\n%s\n' "$selection"
           else
-            # An assignment, not a process substitution, so a failure stops the step.
             selection="$(python .github/scripts/account_tests.py args unit)"
-            mapfile -t targets <<< "$selection"
           fi
+          mapfile -t targets <<< "$selection"
           uv run --frozen python -m pytest "${targets[@]}" -p ci_inventory -q --tb=short -rs \
             --durations=25 -n "$(nproc)" --junit-xml=test-results/unit.xml
 

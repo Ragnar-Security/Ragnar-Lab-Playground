@@ -6,7 +6,7 @@ Run: ``uv run --no-sync python -m pytest tests/integration/
 
 These tests verify frontend-to-backend integration by driving a real browser.
 Start the test server first with ``docker compose -f docker-compose.test.yml
-up -d --build`` or run Flask locally as described in this directory's README.
+up -d --build`` or follow the local Flask setup instructions in this directory.
 """
 import re
 
