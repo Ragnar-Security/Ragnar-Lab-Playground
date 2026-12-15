@@ -312,16 +312,23 @@ def merge_group_cli(repo, tmp_path, monkeypatch):
     output = tmp_path / 'github_output'
     monkeypatch.setenv('GITHUB_OUTPUT', str(output))
 
-    def run(first_path, *, missing=None):
+    def run(first_path, *, missing=None, unrelated_target=False):
+        if missing != 'remote-ref':
+            target = (_git(root, 'commit-tree', f'{base}^{{tree}}', '-m', 'unrelated target')
+                      if unrelated_target else base)
+            _git(root, 'update-ref', 'refs/remotes/origin/main', target)
         _edit(root, edits=[first_path])
-        _commit(root, 'first queued change')
+        previous = _commit(root, 'first queued change')
         _edit(root, edits=['README.md'])
         head = _commit(root, 'last queued change')
-        assert classifier.main([
+        args = [
             '--repo', str(root), '--event', 'merge_group', '--ref', ref,
-            '--sha', head, '--base', '' if missing == 'base' else base,
+            '--sha', head, '--base', '' if missing == 'base' else previous,
             '--head', '' if missing == 'head' else head,
-        ]) == 0
+        ]
+        if missing != 'base-ref':
+            args.extend(['--base-ref', 'refs/heads/main'])
+        assert classifier.main(args) == 0
         return output.read_text()
 
     return run
@@ -337,9 +344,13 @@ def test_merge_group_classifies_the_whole_range(merge_group_cli, capsys, first_p
     assert paths == {first_path, 'README.md'}
 
 
-@pytest.mark.parametrize('missing', ['base', 'head'])
-def test_merge_group_without_either_sha_runs_the_full_suite(merge_group_cli, missing):
+@pytest.mark.parametrize('missing', ['base', 'head', 'base-ref', 'remote-ref'])
+def test_merge_group_with_missing_comparison_inputs_runs_the_full_suite(merge_group_cli, missing):
     assert merge_group_cli('docs/diagram.png', missing=missing) == 'docs_only=false\n'
+
+
+def test_merge_group_without_a_common_ancestor_runs_the_full_suite(merge_group_cli):
+    assert merge_group_cli('docs/diagram.png', unrelated_target=True) == 'docs_only=false\n'
 
 
 @pytest.mark.parametrize('event', ['workflow_dispatch', 'workflow_call', ''])

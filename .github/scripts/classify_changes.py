@@ -2,7 +2,8 @@
 """Decide whether a CI run may take the prose-only path.
 
     python3 .github/scripts/classify_changes.py --event EVENT --sha SHA --ref REF \
-        [--head HEAD_SHA] [--base MERGE_GROUP_BASE_SHA] [--before PUSH_BEFORE_SHA]
+        [--head HEAD_SHA] [--before PUSH_BEFORE_SHA] \
+        [--base MERGE_GROUP_BASE_SHA] [--base-ref MERGE_GROUP_BASE_REF]
 
 Prints the changed files and `docs_only=true|false`, and appends the same
 line to $GITHUB_OUTPUT when it is set. Any doubt runs the full suite.
@@ -13,8 +14,10 @@ What is compared:
   is exactly what merging changes. The checkout must be that merge commit
   (HEAD is --sha, with two parents, the second being the pull request's
   head), or the run is full.
-- merge_group: the queue's checked-out commit (--head) against the queue's
-  base (--base), including changes from earlier PRs in the group.
+- merge_group: the queue's checked-out commit (--head) against its common
+  ancestor with the target branch on origin (--base-ref). The event base
+  commit (--base) is required but can be the previous queue entry, which
+  would omit earlier PRs from the comparison.
 - push: the checked-out commit (HEAD is --sha) against the commit the branch
   pointed to before (--before), which must be an ancestor. A new branch, a
   force push or a missing commit runs full.
@@ -89,7 +92,7 @@ def documentation_tests(repo_root, *, candidates=None):
                   if DOCUMENTATION_REFERENCES.search((root / path).read_bytes()))
 
 
-def comparison(repo, event, sha, ref, head, before, base):
+def comparison(repo, event, sha, ref, head, before, base, base_ref):
     """(old commit, new commit) the run is about."""
     if ref.startswith('refs/tags/'):
         raise Unclassifiable(f'{ref} is a tag')
@@ -107,7 +110,14 @@ def comparison(repo, event, sha, ref, head, before, base):
         if head != current:
             raise Unclassifiable(
                 f'the checkout is {current}, not the merge group head {head or "(missing)"}')
-        return _commit(repo, base), current
+        _commit(repo, base)
+        prefix = 'refs/heads/'
+        if not base_ref.startswith(prefix):
+            raise Unclassifiable('the merge group is missing a target branch ref')
+        remote_ref = f'refs/remotes/origin/{base_ref.removeprefix(prefix)}'
+        target = _git(repo, 'show-ref', '--verify', '--hash', remote_ref).strip()
+        old = _git(repo, 'merge-base', target, current).strip()
+        return old, current
     if event == 'push':
         if not before or set(before) == {'0'}:
             raise Unclassifiable('the push created the branch')
@@ -120,10 +130,10 @@ def comparison(repo, event, sha, ref, head, before, base):
     raise Unclassifiable(f'event {event or "(none)"!r} always runs the full suite')
 
 
-def classify(repo=REPO, event='', sha='', ref='', head='', before='', *, base=''):
+def classify(repo=REPO, event='', sha='', ref='', head='', before='', *, base='', base_ref=''):
     """(docs_only, files, why)."""
     try:
-        old, new = comparison(repo, event, sha, ref, head, before, base)
+        old, new = comparison(repo, event, sha, ref, head, before, base, base_ref)
         out = _git(repo, 'diff', '--name-only', '-z', '--no-renames', old, new)
         files = [path for path in out.split('\0') if path]
         if not files:
@@ -138,7 +148,7 @@ def classify(repo=REPO, event='', sha='', ref='', head='', before='', *, base=''
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    for name in ('event', 'sha', 'ref', 'head', 'before', 'base'):
+    for name in ('event', 'sha', 'ref', 'head', 'before', 'base', 'base-ref'):
         parser.add_argument(f'--{name}', default='')
     parser.add_argument('--repo', default=str(REPO))
     parser.add_argument('--documentation-tests', action='store_true',
@@ -154,7 +164,7 @@ def main(argv=None):
         return 0
 
     docs_only, files, why = classify(args.repo, args.event, args.sha, args.ref,
-                                     args.head, args.before, base=args.base)
+                                     args.head, args.before, base=args.base, base_ref=args.base_ref)
     for path in files:
         print(f'  {path}' if path.isprintable() else f'  {path!r}')
     print(why)

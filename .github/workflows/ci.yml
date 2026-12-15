@@ -52,10 +52,12 @@ jobs:
           REF: ${{ github.ref }}
           CHANGE_HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           BEFORE: ${{ github.event.before }}
         run: |
           python3 .github/scripts/classify_changes.py --event "$EVENT" --sha "$SHA" \
-            --ref "$REF" --head "$CHANGE_HEAD" --base "$MERGE_GROUP_BASE" --before "$BEFORE"
+            --ref "$REF" --head "$CHANGE_HEAD" --before "$BEFORE" \
+            --base "$MERGE_GROUP_BASE" --base-ref "$MERGE_GROUP_BASE_REF"
 
   unit-suite:
     name: Unit suite
