@@ -12,6 +12,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-15
+
+Security fixes for lab access, the term changeover, deployment settings and
+the jumpbox, plus fixes to group imports. It adds one migration and new
+settings, so read the upgrade notes before you upgrade from 2.0.0.
+
 ### Security
 
 #### Lab access
@@ -223,6 +229,14 @@ Do these steps when you upgrade from 2.0.0.
 - Headscale 0.27's `preauthkeys expire` takes the key as an argument. Thus,
   while the call runs, the old key is on that one command line in the
   Headscale container. This occurs only after the key is replaced.
+
+#### Rollback
+
+2.0.0 ignores the new `protected_vlan_verification` table, so no database
+restore is needed. The jumpbox protection reader and its sudoers line can
+stay. After a rollback, 2.0.0 again trusts its protected VLAN record without
+a live jumpbox check, and `/create` again deploys hidden labs. Upgrade again
+as soon as you can.
 
 ## [2.0.0] - 2026-12-12
 
@@ -737,7 +751,8 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.3...v2.0.0
 [2.0.0-rc.3]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.2...v2.0.0-rc.3
 [2.0.0-rc.2]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.1...v2.0.0-rc.2
