@@ -20,7 +20,6 @@ import pytest
 import yaml
 from sqlalchemy import update
 
-from app import network_protection
 from app.backends import register_backend_factory
 from app.backends.base import VMSpec
 from app.backends.proxmox import ProxmoxBackend
@@ -31,10 +30,11 @@ from app.routes import vm_creation
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
 from tests.test_live_contract_guards import FakeProxmox
+from tests.test_network_protection import record_verified_protection
 
 
 TEMPLATE_VMID = 9001
-STAFF_ONLY_DEPLOY = 'This lab is deployed by staff only.'
+NOT_AVAILABLE = 'This lab is not available to you.'
 STAFF_MANAGED = 'This lab is managed by staff.'
 GROUP_CHANGED = 'Your group changed; reload and try again'
 
@@ -181,7 +181,7 @@ def portal(app, tmp_path, monkeypatch):
         ])
         db.session.commit()
         # The operator's policy run verified both groups' internal networks.
-        network_protection.record([400, 401])
+        record_verified_protection([400, 401])
         portal.ids = {name: row.id for name, row in {**users, **groups}.items()}
     return portal
 
@@ -290,7 +290,7 @@ def test_group_without_a_vlan_pair_is_refused(portal):
 def test_student_create_denied_with_empty_slot(portal):
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Staff Lab')
-    assert (status, body) == (403, {'success': False, 'error': STAFF_ONLY_DEPLOY})
+    assert (status, body) == (403, {'success': False, 'error': NOT_AVAILABLE})
     assert portal.clones() == []
     with portal.app.app_context():
         assert VMRecord.query.count() == 0
@@ -305,7 +305,7 @@ def test_student_create_denied_individual_mode_too(portal, login):
     portal.set_catalog(catalog(individual))
     status, body = _post(portal.client(login), '/create',
                          deployment_group='Staff Lab')
-    assert (status, body) == (403, {'success': False, 'error': STAFF_ONLY_DEPLOY})
+    assert (status, body) == (403, {'success': False, 'error': NOT_AVAILABLE})
     assert portal.clones() == []
 
 
@@ -570,7 +570,9 @@ def _expected(login, kind, route):
     staff = kind == 'staff'
     viewer = login in ('member', 'admin')
     if login == 'anonymous':
-        return (200, not staff) if route == '/templates' else (401, None)
+        # Both labs are group-mode, so anonymous visitors, who are in no
+        # group, see neither.
+        return (200, False) if route == '/templates' else (401, None)
     if route == '/templates':
         # A group-mode lab is listed to students in a group, and a staff lab
         # to admins only.
@@ -580,10 +582,8 @@ def _expected(login, kind, route):
     if route in ('/api/vms/<id>', '/time-remaining'):
         return (200 if viewer else 403), None
     if route == '/create':
-        if staff and login != 'admin':
-            return 403, STAFF_ONLY_DEPLOY
-        if login == 'loner':
-            return 200, 'You are not in a student group'
+        if (staff and login != 'admin') or login == 'loner':
+            return 403, NOT_AVAILABLE
         group = 'team-b' if login == 'outsider' else 'team-a'
         return 200, ('deployed', group, staff)
     if not viewer:

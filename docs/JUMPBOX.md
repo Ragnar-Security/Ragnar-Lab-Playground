@@ -304,7 +304,12 @@ touches an existing VMID.
 ## 2. Configure routing and DHCP
 
 Copy the scripts to the VM and run a dry run. It prints a diff of every file
-it would write and every command it would run:
+it would write and every command it would run. Only generated files that
+hold no secret (sysctl, dnsmasq, the nftables tables and units, the sshd
+drop-in, the monitoring files) are shown as a diff. Any other file, such as
+the netplan file (mode 0600, which can hold Wi-Fi passwords), is reported
+only as a new file, a content change or a mode change, never with its
+content:
 
 ```bash
 scp scripts/site_env.sh scripts/site.env scripts/jumpbox_configure.sh scripts/jumpbox_netgen.py \
@@ -456,8 +461,10 @@ resolver listens on a non-loopback address (systemd, pid 1, may share an
 `sshd` listening socket: that is `ssh.socket` activation, the Ubuntu 24.04
 default). Turn on `--ssh-staff-only` before
 enabling group or KOTH labs, and never run a proxy or a student login service
-there. The portal then refuses Proxmox group and KOTH deployments until the
-apply script has recorded their internal VLANs (`scripts/record_protected_vlans.py`).
+there. The portal refuses Proxmox group and KOTH deploys unless the apply
+script has recorded their internal VLANs and the live jumpbox protection
+has been checked in the last eleven minutes. Keep the Headscale watchdog
+running to renew that check (below).
 
 **Verify:** from a lab VM, a ping to the management gateway gets no reply,
 and the counter in `sudo nft list table inet jumpbox_lab_egress` rises. From
@@ -471,9 +478,15 @@ addresses), which is input, not forwarding. `--ssh-staff-only` (below) closes
 SSH to everyone but staff; a changeover turns it on, and protected group or
 KOTH networks require it.
 
-**Reload, never restart** the unit (as for VLAN isolation below). Rolling it
-back is `sudo systemctl disable --now jumpbox-lab-egress.service` (ExecStop
-deletes the table), but the next `--apply` installs it again.
+**Reload, never restart** the unit (as for VLAN isolation below). Before a
+rollback, pause access, drain group and KOTH labs, and wait for in-progress
+deploys to finish. Run `scripts/apply_headscale_policy.sh
+--invalidate-protection` on the operator host. Do not proceed unless it
+succeeds. Then `sudo systemctl disable --now jumpbox-lab-egress.service`
+deletes the table (ExecStop). The portal refuses group and KOTH deploys
+until `scripts/apply_headscale_policy.sh --apply` restores and verifies
+protection. See `docs/INTERNAL_VLAN_ROLLOUT.md`, sections 8 and 9, for
+rollback and access checks.
 
 ### Adopting a jumpbox that was built by hand
 
@@ -495,21 +508,44 @@ the management NIC, the generated file defines it too. Leases survive the
 dnsmasq restart because they are kept in `/var/lib/misc/dnsmasq.leases`. If a
 hand-built config differs from the plan above, for example a pool ending at
 `.255` or ranges for VLANs that have no interface, the dry-run diff shows the
-difference.
+difference for the dnsmasq file. For the netplan file it says only that the
+content changes; compare the content yourself, in a private terminal, with
+`sudo diff /root/jumpbox-before/netplan/<file>.yaml <(python3 jumpbox/jumpbox_netgen.py netplan --bands "$VLAN_BANDS" --mgmt-if <mgmt> --trunk-if <trunk>)`.
 
 ## 3. Join Headscale as the subnet router
 
+Run the network part (`--apply` without `--tailscale`) first, from an
+interactive session, so that `netplan try` can be confirmed. Then pipe a
+tagged pre-auth key straight from Headscale into the script's stdin, from the
+operator workstation, so that the key is never printed to a terminal, kept
+in shell history, or put on a command line:
+
 ```bash
-# On the Headscale host: a tagged pre-auth key for a user that tagOwners lets own tag:jumpbox
-headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox
-# On the jumpbox: the key is read from stdin and never appears in argv
-sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin
+# The user must be one that tagOwners lets own tag:jumpbox. sudo -n: the
+# jumpbox account needs passwordless sudo, because stdin carries the key.
+ssh <headscale-host> "cd <headscale-dir> && docker compose exec -T headscale \
+    headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox" \
+  | ssh ubuntu@<jumpbox-mgmt-address> sudo -n jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin
 ```
 
-Alternatively, export `JUMPBOX_TS_AUTHKEY` for that one command. Never put
-the key in `site.env`. The script installs Tailscale (snap), writes the key to
-a mode-0600 file that `tailscale up --auth-key=file:<path>` reads, and deletes
-the file afterwards. It joins with:
+Without passwordless sudo, create the key on the Headscale host and paste it
+at the hidden prompt of
+`sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`, run
+from an interactive session on the jumpbox. That prints the key on the
+Headscale host's terminal, so do not record that session. stdin is the only
+way in: the script refuses `JUMPBOX_TS_AUTHKEY` in its environment, since a
+key there has passed through a command line (sudo's argv and log, the shell's
+history). Never put the key in `site.env`.
+The script installs Tailscale (snap) and writes the key to a mode-0600 file in
+one fixed directory, `jumpbox-ts-authkey/` (mode 0700) in `JUMPBOX_TS_KEY_DIR`,
+else in `/var/snap/tailscale/common` for the snap, else in `/run`. That
+directory and every directory above it must be owned by root and writable by
+no one else, or the script refuses. `tailscale up --auth-key=file:<path>`
+reads the file, and the script deletes it when it exits, even after a
+failure, an interrupt or a dropped session. Each `--apply --tailscale` holds
+the directory's lock (`flock`) for the whole join, so two runs never overlap,
+and first removes key files an interrupted run left behind (only regular
+files named as the script names them). It joins with:
 
 ```
 --login-server=$HEADSCALE_URL --advertise-routes=<one /24 per VLAN in VLAN_BANDS> --advertise-tags=tag:jumpbox
@@ -626,14 +662,15 @@ management address, not over the tailnet.
    9 step 4, that is `10.0.0.0/8`: it must be advertised and approved again
    after the rejoin (step 5 below), because the script's own join advertises
    only the per-VLAN list.
-2. On the Headscale host, create a tagged pre-auth key, as in section 3 above:
-   `headscale preauthkeys create --user <infrastructure-user-id> --expiration
-   1h --tags tag:jumpbox`.
+2. Have a tagged pre-auth key ready to create as in section 3 above
+   (`headscale preauthkeys create --user <infrastructure-user-id> --expiration
+   1h --tags tag:jumpbox`), piped into step 4 so that it is never printed.
 3. On the jumpbox, log out: `sudo tailscale logout`. `sudo tailscale status
    --json` must then report a `BackendState` other than `Running` (for
    example `NeedsLogin`), which is what makes the script run `tailscale up`.
-4. Join again with the tagged key, which the script reads from stdin:
-   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`.
+4. Join again with the tagged key, which the script reads from stdin, as in
+   section 3 above (piped from Headscale, or pasted at the hidden prompt of
+   `sudo jumpbox/jumpbox_configure.sh --apply --tailscale --authkey-stdin`).
 5. Restore the route transition to where it was. If step 1 recorded the
    aggregate, advertise it beside the per-VLAN list, as the section 9 step 4
    staging does: `sudo tailscale set --advertise-routes="10.0.0.0/8,$(python3
@@ -660,10 +697,17 @@ restarts. `scripts/apply_headscale_policy.sh --apply` checks for this after
 every reload. A reconnect can happen at any time, though: a jumpbox reboot,
 a Tailscale upgrade, or a network blip. `scripts/headscale_peer_watchdog.sh`
 runs the same check on a timer and never writes or reloads the policy.
-The check covers every roster device and every node holding a
+It also compares the jumpbox's protection file and both active firewall
+tables (`jumpbox_lab_egress`, including `tailnet_internal`, and
+`jumpbox_ssh`) with the last successful apply. It checks listening sockets
+and verifies that the SSH filter does not admit roster devices. The portal
+does not need SSH access.
+The peer check covers every roster device and every node holding a
 `JUMPBOX_TAILNET_STAFF_IPS` address: the portal host was once left out of the
 jumpbox's peers the same way (staging), and its KOTH probes then saw every
-service closed.
+service closed. The journal gets only how many devices are missing, since a
+device name carries the student's login; set `HEADSCALE_WATCHDOG_VERBOSE=1` in
+`scripts/site.env` to name each one.
 
 - If every one of those devices is a peer of the jumpbox, it logs `ok` and exits 0.
 - If the jumpbox's Tailscale is not `Running`, it logs that and exits 1
@@ -680,9 +724,24 @@ service closed.
 
 It reads the same `scripts/site.env` as the policy script (`PORTAL_HOST`,
 `PORTAL_APP_CONTAINER`, `HEADSCALE_HOST`, `HEADSCALE_DIR`, `JUMPBOX_SSH`), so
-run it on the operator host that runs that script. As a systemd timer every
-5 minutes, with `<checkout>` the repository checkout and `<user>` the account
-whose SSH key reaches the three hosts:
+run it on the operator host that runs that script. Use a separate jumpbox
+SSH account for the watchdog. The privileged operator's `--apply` installs
+`/usr/libexec/jumpbox-protection-state`, owned by root with mode `0755`.
+On the jumpbox, add this sudoers entry with `visudo` (replace `watchdog`
+with the jumpbox SSH account):
+
+```sudoers
+watchdog ALL=(root) NOPASSWD: /usr/libexec/jumpbox-protection-state ""
+```
+
+The `""` limits the command to no arguments. Do not grant the watchdog
+account unrestricted sudo. It also needs to run `tailscale status --json`
+without sudo. Use `JUMPBOX_SSH=watchdog@<jumpbox>` in a separate private
+site environment for the timer if the apply uses a different account.
+
+As a systemd timer every 5 minutes, with `<checkout>` the repository
+checkout and `<user>` the local account whose SSH keys reach the three
+hosts:
 
 ```ini
 # /etc/systemd/system/headscale-peer-watchdog.service
@@ -706,6 +765,7 @@ Description=Check the jumpbox's Headscale peers every 5 minutes
 [Timer]
 OnBootSec=5min
 OnUnitActiveSec=5min
+AccuracySec=10s
 
 [Install]
 WantedBy=timers.target
@@ -717,9 +777,20 @@ systemctl list-timers headscale-peer-watchdog.timer       # next run within 5 mi
 journalctl -u headscale-peer-watchdog.service -n 20        # "ok: the jumpbox lists every roster device as a peer."
 ```
 
-A failed run leaves the service `failed`, which `systemctl --failed` and any
-unit-failure alerting the host has will show. Treat it as "no student can
-reach a lab".
+A failed run leaves the service `failed`, which `systemctl --failed` and
+unit-failure alerts show. Read the journal to distinguish a peer failure
+from a protection failure. If the protection cannot be read, restore
+connectivity or the reader, then run `scripts/headscale_peer_watchdog.sh`.
+A matching check reopens deployments. If the file, a firewall table or the
+listening-socket check differs, correct it and run
+`scripts/apply_headscale_policy.sh --apply`. If the watchdog cannot update
+the portal, the last check expires after eleven minutes. An unplanned
+change can go undetected between checks. Always invalidate before a
+planned rollback. The check does not stop already running labs.
+
+The watchdog reports an apply that has not finished after 30 minutes. If
+the apply has stopped, use `--invalidate-protection` and then `--apply` to
+retry. Do not do this while another apply is still running.
 
 ## Recommended security settings
 
@@ -944,13 +1015,30 @@ SSH filter above, which keeps student accounts from logging in at all. For
 other courses:
 
 ```bash
-sudo JUMPBOX_CREDENTIALS_FILE=/root/jumpbox-credentials.csv \
-    jumpbox/jumpbox_accounts.sh create students.csv
+sudo jumpbox/jumpbox_accounts.sh create students.csv
 ```
 
-Each account gets its own random password, which must be changed at first
-login. The passwords are written only to the credentials file (mode 0600),
-never to the terminal or a command line. Deliver each one privately.
+The CSV needs a header row with exactly one `SIS Login ID` column, as a Canvas
+export has; other columns are ignored. Every login must be a valid account
+name (`^[a-z_][a-z0-9_-]{0,31}$`). If any is not, the script names the line
+numbers and creates nothing. Each account gets its own random password, which
+must be changed at first login. The passwords are written only to a new
+credentials file, never to the terminal or a command line:
+`/root/jumpbox-credentials/jumpbox-credentials-<timestamp>-<random>.csv`,
+mode 0600, in a directory with mode 0700 (the script creates it;
+`JUMPBOX_CREDENTIALS_DIR` picks another). `JUMPBOX_CREDENTIALS_FILE` names the
+file instead; it must not exist yet, and its directory must have mode 0700
+too. That directory and every directory above it must be owned by root and
+writable by no one else. Only one `create` runs at a time.
+
+Each account is created locked (password and account expiry, which also
+blocks SSH keys). Its password is first recorded in the run's pending journal
+(`<credentials file>.pending`, mode 0600), then set while the account is still
+locked; only then is the account unlocked and its row written to the
+credentials file. An account that fails at any step stays locked and is
+reported, and running `create` again gives it a new password. The journal is
+deleted when every account succeeded; otherwise it is kept, and holds every
+password the run set. Deliver each password privately.
 
 When the course ends, lock the accounts that were never used:
 

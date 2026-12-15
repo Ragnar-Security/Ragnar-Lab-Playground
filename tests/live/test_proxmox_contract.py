@@ -1,8 +1,8 @@
 """Contract checks against a real Proxmox cluster.
 
 The unit suite mocks proxmoxer; these tests confirm the real API still has
-the shapes those mocks assume. Opt-in only: see tests/live/README.md. All
-guests are created and destroyed through ContractRun (tests/live/harness.py).
+the shapes those mocks assume. Opt-in only: see the setup notes in tests/live.
+All guests are created and destroyed through ContractRun (tests/live/harness.py).
 """
 
 import os
@@ -85,8 +85,8 @@ def test_node_status_carries_the_memory_fields_admission_reads(live_proxmox, liv
     memory = status['memory']
     for key in ('total', 'used', 'free', 'available'):
         assert isinstance(memory[key], int) and memory[key] >= 0, (key, memory)
-    # Admission uses MemAvailable because MemFree excludes reclaimable
-    # cache and ZFS ARC (docs/LOAD_BALANCING.md).
+    # Admission uses MemAvailable because MemFree excludes reclaimable cache
+    # and ZFS ARC. See the load-balancing guide in the docs directory.
     assert memory['free'] <= memory['available'] <= memory['total'], memory
     assert isinstance(status['cpu'], (int, float))
     assert status['uptime'] > 0

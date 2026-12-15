@@ -18,6 +18,8 @@ source "$SCRIPT_DIR/site_env.sh"
 
 REQUIRED=(PORTAL_HOST PORTAL_DIR PORTAL_COMPOSE HEADSCALE_HOST HEADSCALE_DIR
     HEADSCALE_KEEP_USER HEADSCALE_STAFF KEY_DAYS REMOTE_BACKUP_DIR)
+# Optional: the portal roster's group (default 1000, the app container's).
+OPTIONAL=(PORTAL_ROSTER_GID)
 
 # Same interpreter choice as term_changeover.sh: under WSL a Windows python.exe
 # cannot open /mnt/c paths. The helper needs the standard library only.
@@ -35,7 +37,7 @@ for arg in "$@"; do
 done
 
 SITE_ENV_FILE="${SITE_ENV_FILE:-$SCRIPT_DIR/site.env}"
-load_site_env "$SITE_ENV_FILE" "${REQUIRED[@]}"
+load_site_env "$SITE_ENV_FILE" "${REQUIRED[@]}" "${OPTIONAL[@]}"
 for name in "${REQUIRED[@]}"; do
     require_site_var "$name"
 done
@@ -44,5 +46,6 @@ for name in PORTAL_DIR HEADSCALE_DIR REMOTE_BACKUP_DIR; do
         || { printf 'ERROR: %s must be an absolute path\n' "$name" >&2; exit 1; }
 done
 export "${REQUIRED[@]}"
+[[ -z "${PORTAL_ROSTER_GID:-}" ]] || export PORTAL_ROSTER_GID
 
 exec "$PYTHON" "$SCRIPT_DIR/rotate_headscale_keys.py" "$@"

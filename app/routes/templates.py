@@ -1,36 +1,23 @@
 """
 Template and deployment group configuration routes.
 
-The key design decision here is the restriction model: a deployment group is
-unrestricted (visible to everyone) by default. The moment an admin assigns
-even one student to that group, it becomes restricted -- only assigned students
-see it. This is the opposite of a whitelist: you opt *in* to restriction, not
-out of it. Admins always bypass the filter.
-
-A group with admin_only is deployed by staff onto a student group, so only
-admins ever see it here, whatever else applies.
+Which groups each user sees is decided by LabAccess (app/lab_access.py), the
+same rule /create enforces: a student is never offered a lab /create refuses,
+and /create never deploys a lab hidden from them here.
 """
 
 import logging
 
 from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
+from ..lab_access import LabAccess
 from ..template_manager import (
-    admin_only_group_names, load_template_config,
-    get_enabled_deployment_groups, get_group_mode, validate_template_config,
+    load_template_config, get_group_mode, validate_template_config,
 )
-from ..models import db, StudentLabAssignment, StudentGroupMember
 
 # Create templates blueprint
 templates_bp = Blueprint('templates', __name__)
 logger = logging.getLogger(__name__)
-
-
-def _group_mode_visible_to(user):
-    """True if `user` may see any group-mode deployment_group."""
-    if getattr(user, 'is_admin', False):
-        return True
-    return StudentGroupMember.query.filter_by(user_id=user.id).first() is not None
 
 
 def _config_errors(config):
@@ -48,46 +35,14 @@ def get_templates_list():
     """
     Get list of enabled deployment groups available for VM creation.
 
-    All groups are visible by default. If a group has ANY student assignments,
-    only those assigned students can see it. Unassigned groups remain visible to all.
-    Admins always see all enabled groups.
+    Admins see every enabled group; everyone else sees the groups LabAccess
+    lets them deploy.
     """
     try:
         config = load_template_config()
-        enabled_groups = get_enabled_deployment_groups(config)
-
         user = get_authenticated_user()
-        if user is None or not user.is_admin:
-            staff_only = admin_only_group_names(config)
-            enabled_groups = [g for g in enabled_groups
-                              if g.get('display_name') not in staff_only]
-
-        # Filter restricted groups for non-admin students
-        if user is not None and not user.is_admin:
-            user_id = user.id
-            # Find groups that have ANY assignments (these are restricted)
-            restricted = db.session.query(
-                StudentLabAssignment.deployment_group_name
-            ).distinct().all()
-            restricted_names = {r[0] for r in restricted}
-
-            # Find this user's assignments
-            user_assigned = StudentLabAssignment.query.filter_by(user_id=user_id).all()
-            user_assigned_names = {a.deployment_group_name for a in user_assigned}
-
-            # Show group if: unrestricted (no assignments exist) OR user is assigned
-            enabled_groups = [
-                g for g in enabled_groups
-                if g.get('display_name') not in restricted_names
-                or g.get('display_name') in user_assigned_names
-            ]
-
-            # Hide group-mode labs from users who are not in any group
-            if not _group_mode_visible_to(user):
-                enabled_groups = [g for g in enabled_groups if not get_group_mode(g)]
-
-            # Hide koth_mode deployment groups from non-admin users
-            enabled_groups = [g for g in enabled_groups if not g.get('koth_mode')]
+        enabled_groups = [g for g in LabAccess(user, config).groups()
+                          if g.get('enabled', False)]
 
         response = {
             'success': True,

@@ -48,7 +48,7 @@ class TestConfig(unittest.TestCase):
     def test_validate_config_valid_with_token(self):
         """validate_config passes with valid token-based config"""
         with patch('app.config.PROXMOX_HOST', 'proxmox.example.com'):
-            with patch('app.config.PROXMOX_TOKEN_ID', 'user@pam!mytoken'):
+            with patch('app.config.PROXMOX_TOKEN_ID', 'mytoken'):
                 with patch('app.config.PROXMOX_TOKEN_SECRET', 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'):
                     with patch('app.config.PROXMOX_PASSWORD', ''):
                         # Should not raise

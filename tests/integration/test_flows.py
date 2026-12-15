@@ -6,7 +6,7 @@ Run: ``uv run --no-sync python -m pytest tests/integration/
 
 These tests verify frontend-to-backend integration by driving a real browser.
 Start the test server first with ``docker compose -f docker-compose.test.yml
-up -d --build`` or run Flask locally as described in this directory's README.
+up -d --build`` or follow the local Flask setup instructions in this directory.
 """
 import re
 
@@ -15,6 +15,27 @@ from playwright.sync_api import Page, expect
 
 # Seeded by docker-compose.test.yml (TEST_STUDENT_PASSWORD).
 TEST_STUDENT_PASSWORD = 'student-pass-123'
+
+
+# The test stack runs no guests and seeds no assignments, so each panel's
+# successful answer is its empty state. Waiting for that text waits for the
+# fetch to answer and render; an error or a stuck spinner never matches.
+NO_LABS = 'No active labs'
+NO_ASSIGNMENTS = 'No assignments found.'
+NO_VMS = 'No VMs found.'
+STUDENT = 'teststudent'
+
+
+def expect_my_labs_rendered(page: Page):
+    expect(page.locator('#my-labs-content')).to_contain_text(NO_LABS)
+
+
+def expect_assignment_form_loaded(page: Page):
+    """Both selects are filled by their own fetches: the students list holds
+    the seeded student, the group list the fixture catalog's group."""
+    expect(page.locator('#assign_students option', has_text=STUDENT)).to_have_count(1)
+    expect(page.locator('#assign_group option', has_text='Windows Lab')).to_have_count(1)
+    expect(page.locator('#assignments-table-container')).to_contain_text(NO_ASSIGNMENTS)
 
 
 # ============ AUTH FLOW TESTS ============
@@ -109,14 +130,12 @@ class TestDashboardFlow:
     def test_my_labs_tab(self, page: Page):
         """My Labs tab loads without error (admin can also view their own labs)"""
         page.click('[data-tab="my-labs"]')
-        page.wait_for_timeout(2000)
-        # Should show either VMs or "No active labs" message
-        expect(page.locator('#my-labs-content')).to_be_visible()
+        expect_my_labs_rendered(page)
 
     def test_assignments_tab(self, page: Page):
         """Assignments tab loads with form elements"""
         page.click('[data-tab="assignments"]')
-        page.wait_for_timeout(2000)
+        expect_assignment_form_loaded(page)
         expect(page.locator('#assign_group')).to_be_visible()
         expect(page.locator('#assign_students')).to_be_visible()
         expect(page.locator('#assign-btn')).to_be_visible()
@@ -124,15 +143,15 @@ class TestDashboardFlow:
     def test_students_tab(self, page: Page):
         """Students tab loads student table"""
         page.click('[data-tab="admin-students"]')
-        page.wait_for_timeout(2000)
         expect(page.locator('#student-search')).to_be_visible()
-        # Should show at least the admin user in the table
-        expect(page.locator('#students-table-container table')).to_be_visible()
+        rows = page.locator('#students-table-container tbody tr')
+        expect(rows.filter(has_text='admin')).not_to_have_count(0)
+        expect(rows.filter(has_text=STUDENT)).to_have_count(1)
 
     def test_all_vms_tab(self, page: Page):
         """All VMs tab loads with filters"""
         page.click('[data-tab="admin-vms"]')
-        page.wait_for_timeout(2000)
+        expect(page.locator('#admin-vms-table-container')).to_contain_text(NO_VMS)
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -189,6 +208,10 @@ class TestStudentPerspective:
 
     def test_student_does_not_see_admin_tabs(self, page: Page):
         """Student should NOT see Assignments, Students, All VMs, Test Alerts tabs"""
+        # The tabs are hidden in the markup until /auth/me reports an admin, so
+        # "hidden" proves nothing before the role is known. #userName shows
+        # "Loading..." from the start; the role badge is set by that answer.
+        expect(page.locator('#userRole')).to_have_text('Student')
         expect(page.locator('#assignments-tab')).to_be_hidden()
         expect(page.locator('#admin-students-tab')).to_be_hidden()
         expect(page.locator('#admin-vms-tab')).to_be_hidden()
@@ -202,10 +225,7 @@ class TestStudentPerspective:
     def test_student_my_labs_tab(self, page: Page):
         """Student can navigate to My Labs tab"""
         page.click('[data-tab="my-labs"]')
-        page.wait_for_timeout(2000)
-        # Should show either VMs or "No active labs" message
-        content = page.locator('#my-labs-content')
-        expect(content).to_be_visible()
+        expect_my_labs_rendered(page)
 
 
 # ============ LOGIN VALIDATION TESTS ============
@@ -249,24 +269,26 @@ class TestAdminWorkflows:
     def test_student_management_search(self, page: Page):
         """Search box in Students tab filters the table"""
         page.click('[data-tab="admin-students"]')
-        page.wait_for_selector('#students-table-container table', timeout=5000)
-        # Type in search
+        rows = page.locator('#students-table-container tbody tr')
+        # Both rows are there before the search, so the filter has work to do.
+        expect(rows.filter(has_text=STUDENT)).to_have_count(1)
         page.fill('#student-search', 'admin')
-        page.wait_for_timeout(500)
-        # Table should still be visible (search is client-side)
-        expect(page.locator('#students-table-container table')).to_be_visible()
+        # The search is client-side: the non-matching student leaves the
+        # table and the matching admin row stays.
+        expect(rows.filter(has_text=STUDENT)).to_have_count(0)
+        expect(rows.filter(has_text='admin')).not_to_have_count(0)
 
     def test_assignments_tab_assign_button_exists(self, page: Page):
         """Assignments tab has the full-width assign button"""
         page.click('[data-tab="assignments"]')
-        page.wait_for_timeout(2000)
+        expect_assignment_form_loaded(page)
         expect(page.locator('#assign-btn')).to_be_visible()
         expect(page.locator('#assign_group')).to_be_visible()
 
     def test_all_vms_filter_controls(self, page: Page):
         """All VMs tab has filter dropdowns and buttons"""
         page.click('[data-tab="admin-vms"]')
-        page.wait_for_timeout(2000)
+        expect(page.locator('#admin-vms-table-container')).to_contain_text(NO_VMS)
         expect(page.locator('#vm-filter-student')).to_be_visible()
         expect(page.locator('#vm-filter-node')).to_be_visible()
         expect(page.locator('#vm-filter-status')).to_be_visible()
@@ -301,8 +323,11 @@ class TestHostileDataRendering:
 
     @staticmethod
     def _assert_inert(page: Page):
-        # Give a pending image error or SVG load event time to fire.
-        page.wait_for_timeout(500)
+        # Each caller first checks that the payload's literal text is on the
+        # page, so the view has rendered it. Parsed as markup, a payload
+        # would instead be an element carrying its handler, at once; the
+        # application's own markup has no inline onerror or onload anywhere.
+        expect(page.locator('[onerror], [onload]')).to_have_count(0)
         assert page.evaluate('window.__xss') is None, 'payload executed'
 
     def test_student_table_shows_names_as_text(self, page: Page):

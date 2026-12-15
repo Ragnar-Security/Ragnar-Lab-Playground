@@ -42,9 +42,10 @@ from ..backends.template_spec import (
     backend_block, resolve_group_backend, validate_group_backends,
 )
 from ..utils import sanitize_name
+from ..lab_access import LabAccess
 from ..template_manager import (
-    admin_only_errors, get_deployment_group_by_name, get_group_mode,
-    is_admin_only, load_template_config,
+    admin_only_errors, ambiguous_display_names, get_group_mode,
+    load_template_config,
 )
 from ..models import StudentGroup, StudentGroupMember, User
 from ..untracked_survivors import (
@@ -56,7 +57,7 @@ vm_creation_bp = Blueprint('vm_creation', __name__)
 
 # Constants
 MAX_CONCURRENT_WORKERS = 5
-STAFF_ONLY_DEPLOY = 'This lab is deployed by staff only.'
+LAB_NOT_AVAILABLE = 'This lab is not available to you.'
 GROUP_CHANGED = 'Your group changed; reload and try again'
 ACCOUNT_CHANGED = 'Your account changed; reload and try again'
 # template_name prefix of the promptly-expiring records a failed deploy
@@ -1917,15 +1918,20 @@ def create_vm():
     try:
         # Load deployment group configuration
         config = load_template_config()
-        deployment_group = get_deployment_group_by_name(config, deployment_group_name)
 
-        if not deployment_group:
+        # The name is looked up only among the labs this user may use, before
+        # anything else about it is decided or touched. A student gets the
+        # same answer, after the same database work, for a hidden lab as for
+        # a missing one, so a guessed name does not reveal that it exists.
+        deployment_group = LabAccess(user, config).resolve(deployment_group_name)
+        if deployment_group is None:
+            if not user.is_admin:
+                return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
+            if deployment_group_name.casefold() in ambiguous_display_names(config):
+                return jsonify({'success': False, 'error': (
+                    f'Deployment group {deployment_group_name} cannot be deployed: '
+                    'display names must be unique, ignoring case')})
             return jsonify({'success': False, 'error': f'Deployment group {deployment_group_name} not found'})
-
-        # A staff-only lab is refused to students straight after the lookup,
-        # before anything else about it is decided or touched.
-        if is_admin_only(deployment_group) and not user.is_admin:
-            return jsonify({'success': False, 'error': STAFF_ONLY_DEPLOY}), 403
         catalog_errors = admin_only_errors(config, deployment_group)
         if catalog_errors:
             return jsonify({'success': False, 'error': '; '.join(catalog_errors)})
@@ -1993,17 +1999,11 @@ def create_vm():
             internal_vlan = group.internal_vlan_tag
             owning_identifier = group.name
             owner_group_id = group.id
-            if backend_name == BACKEND_PROXMOX:
-                if entry_vlan is None or internal_vlan is None:
-                    return jsonify({
-                        'success': False,
-                        'error': (f"Group {group.name!r} has no VLAN pair assigned. "
-                                  f"Please contact an administrator.")}), 409
-                # The members reach the group's internal network only through
-                # its entry host, once the jumpbox and the policy enforce it.
-                refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
-                if refusal:
-                    return jsonify({'success': False, 'error': refusal})
+            if backend_name == BACKEND_PROXMOX and (entry_vlan is None or internal_vlan is None):
+                return jsonify({
+                    'success': False,
+                    'error': (f"Group {group.name!r} has no VLAN pair assigned. "
+                              f"Please contact an administrator.")}), 409
         else:
             entry_vlan = user.entry_vlan_tag
             internal_vlan = user.internal_vlan_tag
@@ -2050,6 +2050,13 @@ def create_vm():
                         internal_vlan))
             if refusal is not None:
                 return refusal
+
+            if group_mode and backend_name == BACKEND_PROXMOX:
+                # Check under the lock on the fresh database snapshot; a
+                # watchdog or rollback may have closed admission meanwhile.
+                refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
+                if refusal:
+                    return jsonify({'success': False, 'error': refusal}), 409
 
             if backend_name == BACKEND_PROXMOX:
                 # An unreachable cluster fails a Proxmox deploy here, as it
@@ -2217,11 +2224,16 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     if user is None or user.disabled:
         return jsonify({'success': False, 'error': 'Authentication required'}), 401
     if staff_managed and not user.is_admin:
-        return jsonify({'success': False, 'error': STAFF_ONLY_DEPLOY}), 403
+        return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
     if bool(user.is_admin) != was_admin:
         # The role decided whose group (the member's or the named one) this
         # deploy targets.
         return jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409
+    # Access is decided again on the assignments and the catalog as they are
+    # now: the lab may have been assigned to others, disabled or removed
+    # while the request waited.
+    if LabAccess(user, load_template_config()).resolve(deployment_group_name) is None:
+        return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
 
     if not group_mode:
         if not user.is_admin:

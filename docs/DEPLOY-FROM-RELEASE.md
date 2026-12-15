@@ -75,10 +75,33 @@ without an instance role or metadata-server identity needs its own
 `COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml:docker-compose.cloud.yml`.
 Keep `.env.example`'s `ENABLED_BACKENDS=proxmox` for a Proxmox-only portal.
 
+For Proxmox, prefer an API token to a password: a token can be limited to what
+the portal needs and revoked on its own. Set `PROXMOX_USER` to the token's owner
+(`user@realm`), `PROXMOX_TOKEN_ID` to the token name only (the part after `!`),
+`PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed when it created the token, and
+leave `PROXMOX_PASSWORD` empty. Set both token settings or neither; a copied
+line break or space in the secret is refused at startup. Leave
+`SEED_TEST_STUDENT` unset: production refuses it, because the account it seeds
+has a published password.
+
 Then check `.env` against the production rules:
 
 ```bash
 python3 scripts/preflight_env.py .env
+```
+
+The preflight names each problem without printing its value, and warns when
+`.env` is readable or writable by other users (fix it with `chmod 600 .env`).
+
+MySQL is published on `127.0.0.1:3306` for host-local clients. The bundled
+backup script uses `docker compose exec` instead, so if nothing on the host
+connects to that port, remove it with this `docker-compose.override.yml`, added
+last to `COMPOSE_FILE`:
+
+```yaml
+services:
+  db:
+    ports: !reset []
 ```
 
 ## 3. Start

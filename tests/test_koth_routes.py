@@ -6,6 +6,7 @@ import pytest
 from app import create_app, network_protection
 from app.models import db, User, StudentGroup, KothGame
 from tests.backends.fake_backend import StaticInventoryBackend
+from tests.test_network_protection import record_verified_protection
 
 
 class KothAdminRoutesTestCase(unittest.TestCase):
@@ -886,7 +887,7 @@ class KothDeployTestCase(unittest.TestCase):
         g = KothGame(name='g', deployment_group_name='KOTH',
                      entry_vlan_tag=550, internal_vlan_tag=551, status='draft')
         db.session.add(g); db.session.commit()
-        network_protection.record([551])  # the apply script verified the arena's internal VLAN
+        record_verified_protection([551])  # the apply script verified the arena's internal VLAN
         fake_cfg = {'deployment_groups': [{
             'display_name': 'KOTH', 'enabled': True, 'koth_mode': True,
             'uptime_minutes': 240,
@@ -1030,7 +1031,7 @@ def test_koth_cloud_group_redeploy_is_refused_before_teardown(app, admin_client)
 def test_koth_deploys_name_proxmox_explicitly(app, admin_client, action, status):
     game_id = _commit_game(app, 'Proxmox KOTH', status=status)
     with app.app_context():
-        network_protection.record([450])
+        record_verified_protection([450])
     with patch('app.routes.koth_admin.load_template_config',
                return_value=proxmox_koth_catalog()), patch(
             'app.routes.koth_admin.deploy_bundle', return_value=[]) as deploy, patch(
@@ -1061,11 +1062,41 @@ def test_koth_deploy_waits_until_its_internal_vlan_is_protected(app, admin_clien
         assert db.session.get(KothGame, game_id).status == status
 
 
+@pytest.mark.parametrize('action,status', [('deploy', 'draft'), ('redeploy', 'active')])
+def test_koth_refuses_jumpbox_drift_at_lock_acquisition(app, admin_client, action, status):
+    from app.routes import koth_admin
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status=status)
+    with app.app_context():
+        record_verified_protection([450])
+
+    acquire = koth_admin._acquire_game_lock
+
+    def acquire_after_drift(game_id):
+        with app.app_context():
+            snapshot = network_protection.snapshot()
+            network_protection.refresh(snapshot["revision"], snapshot["observed_at"],
+                                       'a' * 64, 'b' * 64, None,
+                                       readable=True, jumpbox_check_passed=False)
+        return acquire(game_id)
+
+    with patch.object(koth_admin, '_acquire_game_lock', side_effect=acquire_after_drift), \
+            patch.object(koth_admin, 'load_template_config', return_value=proxmox_koth_catalog()), \
+            patch.object(koth_admin, 'deploy_bundle') as deploy, \
+            patch.object(koth_admin, '_destroy_game_vms') as destroy:
+        response = admin_client.post(f'/koth/api/games/{game_id}/{action}')
+    assert response.status_code == 409
+    assert 'staff-only SSH filter' in response.json['error']
+    assert not deploy.called and not destroy.called
+    with app.app_context():
+        assert db.session.get(KothGame, game_id).status == status
+
+
 # Catches a new game taking an entry VLAN the jumpbox still drops (an ended
 # game's or deleted group's internal VLAN before the next verified apply).
 def test_koth_game_cannot_take_a_protected_entry_vlan(app, admin_client):
     with app.app_context():
-        network_protection.record([351])
+        record_verified_protection([351])
     with patch('app.routes.koth_admin.get_koth_defaults', return_value={}):
         response = admin_client.post('/koth/api/games', json={
             'name': 'Arena', 'deployment_group_name': 'Proxmox KOTH',

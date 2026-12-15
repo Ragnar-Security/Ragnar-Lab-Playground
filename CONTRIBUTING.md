@@ -49,10 +49,44 @@ README edit can skip the review. Anything else gets one.
 | Apply a migration | `docker compose -f docker-compose.prod.yml exec vm-automation python scripts/migrate_<name>.py` (all idempotent) |
 | Tail prod logs | `docker compose -f docker-compose.prod.yml logs -f vm-automation` |
 
-CI on a pull request whose changes are all documentation (Markdown files,
-`docs/`, `.gitignore`, `LICENSE`) runs only the unit tests that read
-documentation and skips the integration job; both checks still report. A push
-to `main` that touches only those files runs no CI.
+The full unit suite needs Linux, WSL or a Linux container: the application
+imports `fcntl` and `termios`. On native Windows, a handful of files pass
+from a real Git checkout (they read the index, so an extracted archive will
+not do):
+
+```bash
+uv run python -m pytest -q \
+  "tests/test_audit_vlan_pairs.py" "tests/test_headscale_policy.py" \
+  "tests/test_public_repository.py" \
+  "tests/test_ci_change_classifier.py" "tests/test_ci_test_accounting.py" \
+  "tests/test_script_modes.py::test_every_directly_run_script_is_committed_executable" \
+  "tests/test_script_modes.py::test_the_pair_audit_entry_points_are_committed_executable"
+```
+
+CI starts on every pull request to `main` and every push to `main` or
+`features/*`. When every changed file is prose, it runs only the unit tests
+that read documentation and skips the integration suite; both required
+checks still report. Prose means Markdown files anywhere and, under `docs/`,
+files of type `.md`, `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg` or `.txt`.
+This includes `CHANGELOG.md` and Markdown runbooks, even when they ship in
+the release bundle. A change to any non-prose file runs the full suite, and
+so does any doubt: a tag, a release or manual run, a new branch or a force
+push, an empty diff, an unexpected checkout or a git error. The rules live in
+`classify_changes.py` under `.github/scripts/`.
+
+The documentation path selects top-level `tests/test_*.py` files whose
+text mentions `.md`, `docs/`, `README` or `CHANGELOG`.
+`test_documentation_path_covers_all_unit_documentation_tests` checks that
+the selection covers all matching unit tests;
+`test_integration_tier_has_no_documentation_tests` checks that no integration
+test matches.
+
+Every collected test belongs to exactly one CI tier, and a skip or expected
+failure that is not on the allowlist fails its tier: both live in
+`tests/accounting.toml` (see `tests/README.md`, "Tiers and skips in CI").
+CI's own concurrency group cancels a pull request's older CI run when a new
+push arrives; it never cancels or queues CI runs for pushes to `main`,
+release calls or tags. The release workflow has its own group.
 
 Do **not** run `pytest` directly — always go through `uv run` so the
 managed venv is used.

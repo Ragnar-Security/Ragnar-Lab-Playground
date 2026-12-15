@@ -173,10 +173,10 @@ def _skipped_live_cloud_run(extra_env):
     env.update({'AWS_CONFIG_FILE': os.devnull, 'AWS_SHARED_CREDENTIALS_FILE': os.devnull,
                 'COLUMNS': '400'}, **extra_env)
     result = subprocess.run(
-        [sys.executable, '-c', _NO_CLIENT_PROBE,
+        [sys.executable, '-X', 'utf8', '-c', _NO_CLIENT_PROBE,
          'tests/live/test_aws_contract.py', 'tests/live/test_gcp_contract.py',
          '-q', '-rs', '-p', 'no:cacheprovider'],
-        cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=300)
+        cwd=REPO_ROOT, env=env, capture_output=True, encoding='utf-8', timeout=300)
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert re.search(r'\d+ skipped', output), output

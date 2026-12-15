@@ -378,9 +378,9 @@ def test_append_from_another_process_during_import_is_not_lost(
         [{'vmid': 701, 'node': 'pve', 'vm_name': 'student-alice-vm',
           'vm_type': 'qemu'}], 'first worker')
     worker = subprocess.Popen(
-        [sys.executable, '-c', _SECOND_WORKER],
+        [sys.executable, '-X', 'utf8', '-c', _SECOND_WORKER],
         cwd=Path(__file__).parents[1], env=dict(os.environ),
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf-8')
     real_unlink = os.unlink
 
     def unlink_after_racing_append(path, *args, **kwargs):

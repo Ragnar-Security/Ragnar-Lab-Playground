@@ -191,8 +191,8 @@ def _imported_value(name, env_value):
         env[name] = env_value
     code = (f'import json, sys, app.config; '
             f"print(json.dumps(sys.modules['app.config'].{name}))")
-    result = subprocess.run([sys.executable, '-c', code], cwd=REPO, env=env,
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run([sys.executable, '-X', 'utf8', '-c', code], cwd=REPO, env=env,
+                            capture_output=True, encoding='utf-8', check=False)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout.strip().splitlines()[-1])
 

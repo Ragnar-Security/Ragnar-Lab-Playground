@@ -163,6 +163,8 @@ services:
     # so a 0.0.0.0 binding would expose MySQL to the internet regardless of
     # firewall rules. The app reaches the db over the compose network; host
     # tools (backups, maintenance scripts) connect to 127.0.0.1 on DB_PORT.
+    # A host that runs no such client can drop the publish with an override
+    # (docs/PRODUCTION_DEPLOYMENT.md, "Database port").
     ports:
       - "127.0.0.1:${DB_PORT:-3306}:3306"
     volumes:
@@ -176,7 +178,10 @@ services:
     # mysql shell session during a class without hitting "Too many connections".
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --max-connections=300
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD}"]
+      # The container's shell expands $$MYSQL_ROOT_PASSWORD from its own
+      # environment into MYSQL_PWD, so the password never appears in a process
+      # argument: every local user on the host can read those.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h localhost -u root --silent"]
       interval: 10s
       timeout: 5s
       retries: 5

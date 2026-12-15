@@ -164,13 +164,13 @@ def test_the_merge_tool_reads_the_cap_from_the_site_file_it_is_given(tmp_path):
     site = tmp_path / "site.env"
     site.write_text(f'PORTAL_HOST=portal-host\nVLAN_BANDS="{CUSTOM}"\n')
     env = {k: v for k, v in os.environ.items() if k != "VLAN_BANDS"}
-    tool = [sys.executable, str(ROOT / "scripts" / "build_students_merged.py")]
+    tool = [sys.executable, '-X', 'utf8', str(ROOT / "scripts" / "build_students_merged.py")]
 
     def merge(count, *layout):
         return subprocess.run(
             [*tool, *layout, _roster(tmp_path / f"c{count}.csv", count),
              _keys(tmp_path / f"k{count}.csv", count), str(tmp_path / "out.csv")],
-            env=env, capture_output=True, text=True, timeout=30)
+            env=env, capture_output=True, encoding='utf-8', timeout=30)
 
     over = merge(51, "--site-env", str(site))
     assert over.returncode != 0 and "51 students" in over.stderr and "at most 50" in over.stderr
@@ -193,11 +193,11 @@ def test_the_merge_tool_writes_the_roster_owner_only(tmp_path, existing):
     if existing:
         out.write_text("old\n")
         out.chmod(0o664)
-    tool = [sys.executable, str(ROOT / "scripts" / "build_students_merged.py")]
+    tool = [sys.executable, '-X', 'utf8', str(ROOT / "scripts" / "build_students_merged.py")]
     result = subprocess.run(
         ["bash", "-c", 'umask 002 && exec "$@"', "umask", *tool, "--bands", "",
          _roster(tmp_path / "c.csv", 2), _keys(tmp_path / "k.csv", 2), str(out)],
-        env=dict(os.environ), capture_output=True, text=True, timeout=30)
+        env=dict(os.environ), capture_output=True, encoding='utf-8', timeout=30)
     assert result.returncode == 0, result.stderr
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
 

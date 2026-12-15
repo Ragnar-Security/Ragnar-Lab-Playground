@@ -2,7 +2,7 @@
 """Render the per-student Headscale policy from the portal's network export.
 
     headscale_policy.py render BASE_POLICY.json SLOTS.json   # desired policy
-    headscale_policy.py diff CURRENT.json DESIRED.json       # unified diff
+    headscale_policy.py diff [--verbose] CURRENT.json DESIRED.json  # summary; full diff
     headscale_policy.py missing-peers NODES.json SLOTS.json STATUS.json [--staff-ips LIST]
     headscale_policy.py protection BASE_POLICY.json SLOTS.json NODES.json [--staff-ips LIST]
     headscale_policy.py jumpbox-check FACTS.json NODES.json SLOTS.json PROTECTION.json
@@ -27,6 +27,11 @@ they hold on the entry network. The cloud backends do not enforce that yet: a
 group's cloud slots, internal included, are granted as before. KOTH networks
 get no reverse rule: a box any player has rooted must not reach every player's
 devices.
+
+diff prints nothing when the two policies are equal. Otherwise it prints a
+summary that names no principal, so it can go to a shared log: the ACL rules
+added, removed and changed, by position, and the other sections that differ.
+--verbose prints the unified diff instead, which names every roster login.
 
 missing-peers reads `headscale nodes list -o json`, the slots export and
 `tailscale status --json` from the jumpbox, and prints each roster device, and
@@ -54,6 +59,7 @@ Standard library only: this runs on the operator's workstation.
 import argparse
 import copy
 import difflib
+import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -446,17 +452,19 @@ def jumpbox_problems(facts: Mapping[str, Any], nodes: Any, slots: Mapping[str, A
         if _identity_or_none((node.get("user") or {}).get("name") or "") in assigned.proxmox:
             roster_ips.update(str(ipaddress.ip_address(ip)) for ip in node.get("ip_addresses") or [])
     problems = []
-    items = ((facts.get("ssh_table") or {}).get("nftables") or []) if isinstance(facts, Mapping) else []
+    facts = facts if isinstance(facts, Mapping) else {}
+    items = (facts.get("ssh_table") or {}).get("nftables") or []
     rules = [i["rule"] for i in items if isinstance(i, Mapping) and "rule" in i]
-    if not any(any("drop" in e for e in r.get("expr") or [] if isinstance(e, Mapping)) for r in rules):
-        problems.append("the staff-only SSH filter (table inet jumpbox_ssh) is not installed: "
+    if facts.get("ssh_active") is not True or not any(
+            any("drop" in e for e in r.get("expr") or [] if isinstance(e, Mapping)) for r in rules):
+        problems.append("the staff-only SSH filter (table inet jumpbox_ssh) is not installed or active: "
                         "run jumpbox_configure.sh --apply --ssh-staff-only")
     for item in items:
         elems = (item.get("set") or {}).get("elem") if isinstance(item, Mapping) else None
         for elem in elems or []:
             if isinstance(elem, str) and elem in roster_ips:
                 problems.append(f"the staff-only SSH filter admits roster device {elem}")
-    listing = facts.get("listeners") if isinstance(facts, Mapping) else None
+    listing = facts.get("listeners")
     if not isinstance(listing, str):
         problems.append("could not list the jumpbox's listening sockets")
     else:
@@ -525,7 +533,18 @@ def _table_structure(listing: Any) -> List[Any]:
     items = (listing or {}).get("nftables") if isinstance(listing, Mapping) else None
     if not isinstance(items, list):
         raise ValueError("an nft table listing must be {\"nftables\": [...]}")
-    return [strip(item) for item in items if not (isinstance(item, Mapping) and "metainfo" in item)]
+    structure = [strip(item) for item in items
+                 if not (isinstance(item, Mapping) and "metainfo" in item)]
+    for item in structure:
+        elems = item.get("set", {}).get("elem")
+        if isinstance(elems, list):
+            elems.sort(key=canonical)
+    return structure
+
+
+def nft_table_fingerprint(listing: Any) -> str:
+    """Identify a loaded table without its per-load handles or live counters."""
+    return hashlib.sha256(canonical(_table_structure(listing)).encode()).hexdigest()
 
 
 def _base_rules(base_acls: List[Mapping[str, Any]]) -> List[Dict[str, Any]]:
@@ -574,6 +593,64 @@ def policy_diff(current: Mapping[str, Any], desired: Mapping[str, Any]) -> str:
     lines = difflib.unified_diff(canonical(current).splitlines(),
                                  canonical(desired).splitlines(),
                                  "current", "desired", lineterm="")
+    return "".join(f"{line}\n" for line in lines)
+
+
+def _positions(indices: Sequence[int]) -> str:
+    """acls[N] identifiers, consecutive runs folded into acls[N-M]."""
+    runs: List[List[int]] = []
+    for index in indices:
+        if runs and index == runs[-1][1] + 1:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    return ", ".join(f"acls[{a}]" if a == b else f"acls[{a}-{b}]" for a, b in runs)
+
+
+def policy_summary(current: Any, desired: Any) -> str:
+    """What differs between two policies, naming no principal; empty when equal.
+
+    ACL rules are compared in order and identified by position: a removed rule
+    by its index in the current policy, an added or changed one by its index
+    in the desired policy. Other sections are named, never shown: groups,
+    hosts and tagOwners list logins and addresses.
+    """
+    if canonical(current) == canonical(desired):
+        return ""
+    if not isinstance(current, Mapping) or not isinstance(desired, Mapping):
+        return "policy: the files differ (one is not a JSON object)\n"
+    sections = sorted(key for key in set(current) | set(desired)
+                      if key != "acls" and canonical(current.get(key)) != canonical(desired.get(key)))
+    lines = []
+    old, new = current.get("acls"), desired.get("acls")
+    if isinstance(old, list) and isinstance(new, list):
+        matcher = difflib.SequenceMatcher(a=[canonical(r) for r in old],
+                                          b=[canonical(r) for r in new], autojunk=False)
+        added: List[int] = []
+        removed: List[int] = []
+        changed: List[int] = []
+        for op, i1, i2, j1, j2 in matcher.get_opcodes():
+            if op == "equal":
+                continue
+            pairs = min(i2 - i1, j2 - j1) if op == "replace" else 0
+            changed += range(j1, j1 + pairs)
+            removed += range(i1 + pairs, i2)
+            added += range(j1 + pairs, j2)
+        if added or removed or changed:
+            unchanged = len(new) - len(added) - len(changed)
+            lines.append(f"policy: {len(added)} rule(s) added, {len(removed)} removed, "
+                         f"{len(changed)} changed, {unchanged} unchanged")
+        if added:
+            lines.append(f"  added:   {_positions(added)}")
+        if removed:
+            lines.append(f"  removed: {_positions(removed)} (positions in the current policy)")
+        if changed:
+            lines.append(f"  changed: {_positions(changed)}")
+    elif canonical(old) != canonical(new):
+        sections = sorted(sections + ["acls"])
+    if sections:
+        lines.append(f"  other sections that differ: {', '.join(sections)}")
+    lines.append("  (--verbose prints the full diff, which names roster logins)")
     return "".join(f"{line}\n" for line in lines)
 
 
@@ -642,7 +719,9 @@ def main(argv=None) -> int:
     render_cmd = commands.add_parser("render", help="print the desired policy")
     render_cmd.add_argument("base_policy")
     render_cmd.add_argument("slots")
-    diff_cmd = commands.add_parser("diff", help="print a diff; empty when equal")
+    diff_cmd = commands.add_parser("diff", help="print a summary of the change; empty when equal")
+    diff_cmd.add_argument("--verbose", action="store_true",
+                          help="print the full unified diff, which names roster logins")
     diff_cmd.add_argument("current")
     diff_cmd.add_argument("desired")
     peers_cmd = commands.add_parser("missing-peers",
@@ -701,7 +780,8 @@ def main(argv=None) -> int:
             output = json.dumps(protection(_load(args.base_policy), _load(args.slots),
                                            _load(args.nodes), staff), sort_keys=True) + "\n"
         else:
-            output = policy_diff(_load(args.current), _load(args.desired))
+            show = policy_diff if args.verbose else policy_summary
+            output = show(_load(args.current), _load(args.desired))
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -144,7 +144,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     can only cost an extra call, never a wrong verdict.
     """
     from ..proxmox_service import (
-        get_cluster_vm_index, VM_INDEX_DECISION_MAX_AGE,
+        describe_error, get_cluster_vm_index, VM_INDEX_DECISION_MAX_AGE,
     )
     if index is not None:
         try:
@@ -179,7 +179,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     except Exception as index_error:
         logger.warning("VM %s on %s: config unreadable (%s) and the cluster "
                        "inventory is unavailable (%s); treating as unknown",
-                       vmid, node, error_msg, index_error)
+                       vmid, node, error_msg, describe_error(index_error))
         return (VM_UNKNOWN, error_msg)
 
     try:
@@ -431,10 +431,21 @@ def user_can_modify_vm(user, vm):
 
     A staff-managed deployment is shown to its group's members but changed
     only by admins. The record's own bit decides, never the catalog, so
-    renaming or removing the catalog group leaves it protected.
+    renaming or removing the catalog group leaves it protected. A KoTH
+    machine is shown to its players and changed only by admins, through the
+    KoTH admin pages.
     """
-    return user_can_view_vm(user, vm) and (
-        bool(getattr(user, 'is_admin', False)) or not vm.staff_managed)
+    if not user_can_view_vm(user, vm):
+        return False
+    if getattr(user, 'is_admin', False):
+        return True
+    return not vm.staff_managed and vm.koth_game_id is None
+
+
+def record_group_name(vm):
+    """The deployment group a record belongs to: its template_name is
+    '<group>/<machine>'."""
+    return vm.template_name.split('/', 1)[0]
 
 
 def visible_vm_query(user, *, active):

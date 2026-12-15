@@ -925,6 +925,20 @@ class ProtectedVlan(db.Model):
     verified_at = db.Column(db.DateTime, nullable=False)
 
 
+class ProtectedVlanVerification(db.Model):
+    """Proof for the entire protected VLAN set, independent of individual tags."""
+
+    __tablename__ = 'protected_vlan_verification'
+
+    id = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    revision = db.Column(db.String(32), nullable=False)
+    status = db.Column(db.String(24), nullable=False)
+    file_sha256 = db.Column(db.String(64))
+    table_sha256 = db.Column(db.String(64))
+    ssh_sha256 = db.Column(db.String(64))
+    observed_at = db.Column(db.Double)
+
+
 class CoordinationState(db.Model):
     """Named rows that serialize a check-and-reserve across workers.
 

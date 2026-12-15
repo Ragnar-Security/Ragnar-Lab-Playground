@@ -445,8 +445,13 @@ def build_state_payload(game: KothGame, teams, boxes, *,
     """
     show_scores = game.show_scoreboard or reveal_hidden
     show_map = game.show_network_map or reveal_hidden
+    # The arena's catalog name is left out: the player page never shows it,
+    # and a hidden lab's name is not given to students. Admins read it from
+    # the KoTH admin API.
+    game_view = game.to_dict()
+    del game_view['deployment_group_name']
     return {
-        'game': game.to_dict(),
+        'game': game_view,
         'teams': [t.to_dict() for t in teams],
         'scores': latest_scores(game.id, teams=teams) if show_scores else {},
         'boxes': [b.to_dict() for b in boxes] if show_map else [],

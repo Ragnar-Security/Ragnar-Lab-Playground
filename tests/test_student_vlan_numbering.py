@@ -50,7 +50,8 @@ def test_a_failed_whitelist_seed_never_shows_the_keys(app, tmp_path, monkeypatch
             import_student_whitelist(str(path))
         assert StudentWhitelist.query.count() == 0
     error = raised.value
-    assert error.__cause__ is None and error.__suppress_context__
+    assert error.__cause__ is None
+    assert error.__context__ is None or error.__suppress_context__
     shown = ''.join(traceback.format_exception(error)) + capsys.readouterr().out + caplog.text
     assert 'IntegrityError' in shown
     assert SENTINEL_KEY not in shown
