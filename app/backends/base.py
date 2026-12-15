@@ -92,6 +92,12 @@ class VMRef:
 
 
 @dataclass(frozen=True)
+class LabNic:
+    """The lab MACs a Proxmox clone's existing NICs carry (app.lab_network.LabNicPlan)."""
+    plan: Any
+
+
+@dataclass(frozen=True)
 class VMSpec:
     vmid: int
     vm_name: str
@@ -107,6 +113,10 @@ class VMSpec:
     expires_at: datetime
     deployment_id: str           # the bundle's vmid_reservation_id
     owner: str                   # student login / group slug / koth
+    # Proxmox only: lab MACs for the NICs the clone already gets, and whether
+    # the guest is left stopped for an ordered start after every clone exists.
+    lab_nic: Optional[LabNic] = None
+    defer_start: bool = False
 
     @property
     def network_slot(self) -> int:

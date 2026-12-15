@@ -20,6 +20,7 @@ bundle carries only `DEPLOY-FROM-RELEASE.md`, `CHANGELOG.md` and the example fil
 - **[DEPLOYMENT.md](DEPLOYMENT.md)**: general deployment and verification, development stack
 - **[DOCKER.md](DOCKER.md)**: container architecture, volumes, networking
 - **[STAGING.md](STAGING.md)**: the permanent staging stack (isolated bridge, jumpbox, Headscale, portal) and the acceptance test that gates changes to the lab network
+- **[MULTI_MACHINE_LABS.md](MULTI_MACHINE_LABS.md)**: Proxmox QEMU lab addresses, DNS, ordered starts, activation and rollback
 - **[LOCAL_TEST_INSTANCE.md](LOCAL_TEST_INSTANCE.md)**: a throwaway local portal against a real Proxmox cluster
 
 ## Operating a term

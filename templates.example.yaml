@@ -158,3 +158,45 @@ deployment_groups:
   #       template_locations:
   #         node1: 7105
   #         node2: 7205
+
+  # A lab of several machines with fixed addresses, lab DNS and an ordered
+  # start (Proxmox QEMU machines only). `address` is the machine's host number
+  # on the lab's internal network, within LAB_FIXED_HOSTS; `dns` names the
+  # machine every machine of the lab uses as its DNS server, which needs an
+  # address; `start_after` starts a machine only once the named machines pass
+  # their `ready` check (`agent: true` for the guest agent, `tcp:` for up to
+  # eight ports at the fixed address, `timeout_seconds` 30-900, default 600).
+  # `address` and `dns` need LAB_FIXED_HOSTS and an activated site
+  # (docs/JUMPBOX.md, "Fixed lab addresses"); `start_after` with
+  # `ready: {agent: true}` needs neither. A ready check is liveness, not proof
+  # that a service works. VMIDs below are placeholders.
+  # - display_name: "directory-lab-example"
+  #   description: >
+  #     A directory server and a member machine that starts once it is ready.
+  #   enabled: true
+  #   group_mode: false
+  #   dns: "directory-server"
+  #   uptime_minutes: 240
+  #   extend_time_minutes: 120
+  #   templates:
+  #     - name: "member"
+  #       type: "qemu"
+  #       memory: 4096
+  #       cores: 2
+  #       entry_point: true
+  #       address: 20
+  #       start_after: ["directory-server"]
+  #       template_locations:
+  #         node1: 7106
+  #         node2: 7206
+  #     - name: "directory-server"
+  #       type: "qemu"
+  #       memory: 4096
+  #       cores: 2
+  #       address: 10
+  #       ready:
+  #         tcp: [53, 88, 389]
+  #         timeout_seconds: 900
+  #       template_locations:
+  #         node1: 7107
+  #         node2: 7207

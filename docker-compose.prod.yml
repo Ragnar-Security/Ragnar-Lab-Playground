@@ -89,6 +89,8 @@ services:
       # The VLAN layout every pool, pair and lab network derives from; the
       # same value as VLAN_BANDS in scripts/site.env, which the jumpbox routes.
       - VLAN_BANDS=${VLAN_BANDS:-}
+      # Fixed lab addresses and lab DNS; the same value as in scripts/site.env.
+      - LAB_FIXED_HOSTS=${LAB_FIXED_HOSTS:-}
       - AWS_REGION=${AWS_REGION:-}
       - AWS_AVAILABILITY_ZONE=${AWS_AVAILABILITY_ZONE:-}
       - AWS_LAB_VPC_ID=${AWS_LAB_VPC_ID:-}

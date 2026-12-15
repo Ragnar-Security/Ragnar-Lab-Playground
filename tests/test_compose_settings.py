@@ -29,7 +29,7 @@ COMPOSE_FILES = (
 )
 
 # Settings other than KOTH_* that must also reach every Compose file.
-REQUIRED_SETTINGS: List[str] = []
+REQUIRED_SETTINGS: List[str] = ['LAB_FIXED_HOSTS']
 
 # The ten KOTH_* settings config.py reads today, with the value each takes
 # when unset or empty, and a value that differs from it.
@@ -85,6 +85,14 @@ def mapping_errors(compose_text: str, names: Iterable[str]) -> List[str]:
         elif entries[name] != '${' + name + ':-}':
             errors.append(f'{name}: maps to {entries[name]!r}, not ${{{name}:-}}')
     return errors
+
+
+def test_compose_files_pass_lab_fixed_hosts():
+    assert "_env_text('LAB_FIXED_HOSTS'" in CONFIG.read_text(encoding='utf-8')
+    for compose_file in COMPOSE_FILES:
+        text = (REPO / compose_file).read_text(encoding='utf-8')
+        assert mapping_errors(text, ['LAB_FIXED_HOSTS']) == [], compose_file
+    assert 'LAB_FIXED_HOSTS=' in (REPO / '.env.example').read_text(encoding='utf-8')
 
 
 def test_config_reads_at_least_the_known_koth_names():

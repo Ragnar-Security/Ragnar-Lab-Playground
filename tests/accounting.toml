@@ -160,6 +160,21 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_lab_address_snapshot_mysql.py::test_address_check_sees_a_survivor_recovered_after_the_snapshot"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_vm_lab_network_migration_mysql.py::test_mysql_lab_network_migration_and_previous_image_insert"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_vm_lab_network_migration_mysql.py::test_migration_is_a_no_op_on_a_create_all_schema"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_purge_roster_mysql.py::test_a_purge_that_fails_partway_changes_nothing"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
