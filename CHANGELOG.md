@@ -49,7 +49,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    [`static_mac` migration](docs/MULTI_MACHINE_LABS.md#moving-from-a-static_mac-reservation)
    and destroy the affected labs before applying.
 3. Re-run `scripts/jumpbox_configure.sh --apply` on each jumpbox, even if
-   you do not use fixed addresses. It checks the complete dnsmasq
+   you do not use fixed addresses. Its dry run shows each `dhcp-range` line
+   gaining its `tag:vlan<N>`. It checks the complete dnsmasq
    configuration with the service's options before installing it. It then
    stops and starts dnsmasq. If no new process starts within ten seconds,
    it restores the previous dnsmasq files, service drop-in, network

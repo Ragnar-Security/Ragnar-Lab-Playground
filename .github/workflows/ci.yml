@@ -90,6 +90,11 @@ jobs:
       - name: Install dev dependencies
         run: uv sync --frozen --dev
 
+      # The jumpbox tests that check a rendered configuration with the real
+      # dnsmasq binary skip when it is missing.
+      - name: Install dnsmasq
+        run: sudo apt-get update -q && sudo apt-get install -y -q dnsmasq-base
+
       # A prose-only change still runs the tests that read documentation
       # (Markdown files, docs/, the README or the CHANGELOG), so a doc edit
       # cannot break a docs-versus-code check unnoticed. The ci_inventory

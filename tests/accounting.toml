@@ -130,33 +130,6 @@ tier = "unit"
 test = "tests/live/test_proxmox_contract.py::test_cleanup_removes_guests_after_an_injected_failure[unconfigured]"
 reason = "live Proxmox contract run is opt-in: set LIVE_PROXMOX=1"
 
-# These tests run the installed dnsmasq binary, which the runner may lack.
-
-[[skip]]
-tier = "unit"
-test = "tests/test_jumpbox_scripts.py::test_real_dnsmasq_candidate[clean]"
-reason = "dnsmasq is not installed"
-
-[[skip]]
-tier = "unit"
-test = "tests/test_jumpbox_scripts.py::test_real_dnsmasq_candidate[include-outside-d]"
-reason = "dnsmasq is not installed"
-
-[[skip]]
-tier = "unit"
-test = "tests/test_jumpbox_scripts.py::test_real_dnsmasq_candidate[bad-in-d]"
-reason = "dnsmasq is not installed"
-
-[[skip]]
-tier = "unit"
-test = "tests/test_jumpbox_scripts.py::test_rendered_lab_hosts_pass_dnsmasq_test[False]"
-reason = "dnsmasq is not installed"
-
-[[skip]]
-tier = "unit"
-test = "tests/test_jumpbox_scripts.py::test_rendered_lab_hosts_pass_dnsmasq_test[True]"
-reason = "dnsmasq is not installed"
-
 # Behaviour that differs on MySQL 8, checked against a disposable server named
 # by KOTH_TEST_MYSQL_URL. CI has no MySQL service; SQLite cannot show these.
 
