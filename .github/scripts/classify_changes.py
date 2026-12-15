@@ -20,9 +20,15 @@ What is compared:
   run): always full.
 
 Prose is a Markdown file anywhere, or a file under docs/ with one of the
-types in DOC_TYPES. Everything else runs the full suite. The classifier
-tests ensure that the documentation path runs every unit test that matches
-the documentation selector and that no integration test matches it.
+types in DOC_TYPES. Everything else runs the full suite.
+
+The documentation path selects top-level tests/test_*.py files whose text
+mentions .md, docs/, README or CHANGELOG. --documentation-tests prints
+these paths one per line and fails if none match.
+test_documentation_path_covers_all_unit_documentation_tests checks that
+the selection covers all matching unit tests;
+test_integration_tier_has_no_documentation_tests checks that no integration
+test matches.
 
 The diff runs with renames disabled, so a moved file counts under its old
 and its new path, and paths are read NUL-separated, so no file name can split
@@ -31,6 +37,7 @@ into two or hide behind quoting. Standard library only.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +45,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 DOC_TYPES = ('.md', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.txt')
+DOCUMENTATION_REFERENCES = re.compile(rb'\.md|docs/|README|CHANGELOG')
 
 
 class Unclassifiable(Exception):
@@ -61,6 +69,22 @@ def _commit(repo, revision):
 
 def is_prose(path):
     return path.endswith('.md') or (path.startswith('docs/') and path.endswith(DOC_TYPES))
+
+
+def documentation_tests(repo_root, *, candidates=None):
+    """Return sorted paths mentioning documentation, relative to the repository.
+
+    Without an explicit inventory, search only top-level test modules.
+    """
+    root = Path(repo_root)
+    if candidates is None:
+        candidates = (
+            path.relative_to(root).as_posix()
+            for path in (root / 'tests').glob('test_*.py', case_sensitive=True)
+            if path.is_file()
+        )
+    return sorted(path for path in candidates
+                  if DOCUMENTATION_REFERENCES.search((root / path).read_bytes()))
 
 
 def comparison(repo, event, sha, ref, head, before):
@@ -110,7 +134,17 @@ def main(argv=None):
     for name in ('event', 'sha', 'ref', 'head', 'before'):
         parser.add_argument(f'--{name}', default='')
     parser.add_argument('--repo', default=str(REPO))
+    parser.add_argument('--documentation-tests', action='store_true',
+                        help='print the paths to run on the prose-only path')
     args = parser.parse_args(argv)
+
+    if args.documentation_tests:
+        files = documentation_tests(args.repo)
+        if not files:
+            print('No documentation tests selected.', file=sys.stderr)
+            return 1
+        print('\n'.join(files))
+        return 0
 
     docs_only, files, why = classify(args.repo, args.event, args.sha, args.ref,
                                      args.head, args.before)

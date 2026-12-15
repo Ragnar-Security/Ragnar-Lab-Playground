@@ -74,6 +74,13 @@ so does any doubt: a tag, a release or manual run, a new branch or a force
 push, an empty diff, an unexpected checkout or a git error. The rules live in
 `classify_changes.py` under `.github/scripts/`.
 
+The documentation path selects top-level `tests/test_*.py` files whose
+text mentions `.md`, `docs/`, `README` or `CHANGELOG`.
+`test_documentation_path_covers_all_unit_documentation_tests` checks that
+the selection covers all matching unit tests;
+`test_integration_tier_has_no_documentation_tests` checks that no integration
+test matches.
+
 Every collected test belongs to exactly one CI tier, and a skip or expected
 failure that is not on the allowlist fails its tier: both live in
 `tests/accounting.toml` (see `tests/README.md`, "Tiers and skips in CI").

@@ -9,8 +9,8 @@ into the base.
 """
 
 import importlib.util
-import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,32 +29,33 @@ def _load(path, name):
 classifier = _load(SCRIPT, 'classify_changes')
 accounting = _load(SCRIPT.with_name('account_tests.py'), 'account_tests')
 
-# Match the grep patterns used by the prose-only unit step in ci.yml.
-DOCUMENTATION_REFERENCES = re.compile(rb'\.md|docs/|README|CHANGELOG')
 
-
-def _documentation_test_files(tier):
+def _tier_test_files(tier):
     tiers, _ = accounting.load_config(REPO / accounting.CONFIG)
     inventory = accounting.collect(REPO, accounting.tier_args(tiers[tier]))
     files = {item.split('::', 1)[0] for item in inventory['items']}
-    return {path for path in files if DOCUMENTATION_REFERENCES.search((REPO / path).read_bytes())}
+    assert files, f'{tier} tier collected no tests'
+    return files
 
 
 def test_integration_tier_has_no_documentation_tests():
-    matches = _documentation_test_files('integration')
+    matches = classifier.documentation_tests(REPO, candidates=_tier_test_files('integration'))
     assert not matches, (
         'Integration tests matching the documentation selector would be skipped on '
-        f'prose-only changes: {", ".join(sorted(matches))}'
+        f'prose-only changes: {", ".join(matches)}'
     )
 
 
 def test_documentation_path_covers_all_unit_documentation_tests():
-    candidates = {path.relative_to(REPO).as_posix() for path in (REPO / 'tests').glob('test_*.py')}
-    missing = _documentation_test_files('unit') - candidates
+    selected = classifier.documentation_tests(REPO)
+    assert selected, 'No documentation tests selected'
+    required = classifier.documentation_tests(REPO, candidates=_tier_test_files('unit'))
+    missing = set(required).difference(selected)
     assert not missing, (
-        'Unit tests matching the documentation selector outside tests/test_*.py would be '
-        f'skipped on prose-only changes: {", ".join(sorted(missing))}'
+        'Unit tests matching the documentation selector would be skipped on '
+        f'prose-only changes: {", ".join(sorted(missing))}'
     )
+
 
 BASE_FILES = {
     'app/views.py': 'VIEW = 1\n',
@@ -91,6 +92,39 @@ def _write(root, files):
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
+
+
+def test_documentation_test_cli_selects_sorted_top_level_matches(tmp_path):
+    _write(tmp_path, {
+        'tests/test_d.py': '# Mentions CHANGELOG\n',
+        'tests/test_c.py': '# Mentions README\n',
+        'tests/test_b.py': '# Mentions docs/\n',
+        'tests/test_a.py': '# Mentions .md\n',
+        'tests/test_other.py': '# Mentions neither\n',
+        'tests/helper.py': '# Mentions README\n',
+        'tests/integration/test_nested.py': '# Mentions README\n',
+    })
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), '--documentation-tests', '--repo', str(tmp_path)],
+        check=True, capture_output=True, text=True,
+    )
+
+    assert result.stdout.splitlines() == [
+        'tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py',
+    ]
+
+
+def test_documentation_test_cli_fails_when_selection_is_empty(tmp_path):
+    _write(tmp_path, {'tests/test_other.py': '# No documentation references\n'})
+
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), '--documentation-tests', '--repo', str(tmp_path)],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 1
+    assert result.stdout == ''
 
 
 @pytest.fixture
