@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import create_engine, text
 
 from app.models import db
+from scripts import rotate_headscale_keys as rotation
 
 ROOT = Path(__file__).resolve().parent.parent
 FIELDNAMES = ["SIS User ID", "SIS Login ID", "email", "headscale_key"]
@@ -76,6 +77,7 @@ def shown(k, *, created=False):
 if args == ["version"]:
     log("headscale version")
     print("headscale version v" + os.environ.get("HS_VERSION", "0.29.8"))
+    print("commit: example")
 elif args[:2] == ["users", "list"]:
     log("headscale users list")
     pause = os.environ.get("HS_PAUSE")
@@ -104,7 +106,10 @@ elif args[:2] == ["preauthkeys", "create"]:
         print("Created pre-auth key " + key["key"] + " (expires soon)")
         print("warning: " + key["key"], file=sys.stderr)
     else:
-        print(json.dumps(shown(key, created=True), indent="\t"))
+        response = shown(key, created=True)
+        if os.environ.get("CREATE_WRONG_OWNER"):
+            response["user"] = user(4)
+        print(json.dumps(response, indent="\t"))
 elif args[:2] == ["preauthkeys", "expire"]:
     if len(args) != 4 or args[2] != "--id":
         sys.exit(1)
@@ -112,8 +117,9 @@ elif args[:2] == ["preauthkeys", "expire"]:
     if not match or os.environ.get("EXPIRE_FAIL"):
         sys.exit(1)
     uid = match[0]["user_id"]
-    match[0]["exp"] = int(time.time()) - 1
-    json.dump(state, open(state_path, "w"))
+    if not os.environ.get("EXPIRE_NO_EFFECT"):
+        match[0]["exp"] = int(time.time()) - 1
+        json.dump(state, open(state_path, "w"))
     log(f"headscale preauthkeys expire {uid} {match[0]['id']}")
     print("Key expired")
 else:
@@ -447,6 +453,83 @@ def test_rotation_refuses_unsupported_headscale_before_changes(rig, version):
     assert rig.portal_csv.read_bytes() == rig.portal_csv_before
 
 
+@pytest.mark.parametrize(("replacement", "old_id", "message"), [
+    (6, 5, "an old key ID does not belong to this user"),
+    (5, 4, "no verified live replacement"),
+])
+def test_rotation_refuses_a_foreign_key_even_with_a_valid_user_id(rig, replacement, old_id, message):
+    state = json.loads(rig.hs_state.read_text())
+    state["keys"].append({"id": 6, "user_id": 3, "key": "second-alice-key",
+                          "reusable": True, "exp": FUTURE})
+    rig.hs_state.write_text(json.dumps(state))
+    rig.hold(rig.headscale_lock, token="this-run")
+    request = {"lock_token": "this-run", "users": {"alice": {
+        "id": 3, "key_ids": [old_id], "replacement_id": replacement,
+    }}}
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "rotate_headscale_keys.py"), "--remote", "expire"],
+        cwd=rig.headscale_dir, env=rig.env(), input=json.dumps(request),
+        capture_output=True, text=True, check=True,
+    )
+    assert json.loads(result.stdout)["failed"] == {"alice": message}
+    assert OLD["alice"] in rig.active_keys(3)
+    assert rig.active_keys(4) == {OLD["bob"]}
+
+
+def test_rotation_refuses_to_distribute_a_create_reply_from_another_owner(rig):
+    result = rig.run("--apply", "--yes", "--only", "alice", CREATE_WRONG_OWNER="1")
+    assert result.returncode != 0
+    assert "creating a key for alice failed" in result.stderr
+    assert OLD["alice"] in rig.active_keys(3) and rig.active_keys(4) == {OLD["bob"]}
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before
+    _assert_no_key_leaked(rig, result)
+
+
+def test_rotation_does_not_report_a_key_as_expired_when_it_is_still_live(rig):
+    result = rig.run("--apply", "--yes", "--only", "alice", EXPIRE_NO_EFFECT="1")
+    assert result.returncode != 0
+    assert "key ID 4 is still live" in result.stderr
+    assert OLD["alice"] in rig.active_keys(3)
+    assert rig.active_keys(4) == {OLD["bob"]}
+    _assert_no_key_leaked(rig, result)
+
+
+def test_rotation_preserves_previous_index_if_the_csv_cannot_be_replaced(rig, monkeypatch):
+    monkeypatch.chdir(rig.headscale_dir)
+    rig.hold(rig.headscale_lock, token="this-run")
+    index = rig.headscale_dir / "students_with_keys.ids"
+    old = {hashlib.sha256(OLD["alice"].encode()).hexdigest(): [3, 4, "1:0"]}
+    index.write_text(json.dumps(old))
+    index.chmod(0o600)
+    real_replace = os.replace
+
+    def fail_csv_replace(source, destination):
+        if destination == "students_with_keys.csv":
+            raise PermissionError("test interruption")
+        real_replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_csv_replace)
+    with pytest.raises(PermissionError):
+        rotation.remote_keyfile({
+            "lock_token": "this-run", "backup_dir": str(rig.backups), "stamp": "fixed",
+            "rows": {"alice": {"email": "alice@example.edu", "value": "new-alice-key",
+                               "id": 6, "user_id": 3, "created_at": "2:0"}},
+        })
+    assert rig.key_file.read_bytes() == rig.key_file_before
+    assert json.loads(index.read_text()) == {**old, hashlib.sha256(b"new-alice-key").hexdigest(): [3, 6, "2:0"]}
+    [index_backup] = rig.backups.glob("*.ids")
+    [csv_backup] = rig.backups.glob("*.csv")
+    assert json.loads(index_backup.read_text()) == old
+    assert csv_backup.read_bytes() == rig.key_file_before
+
+
+@pytest.mark.parametrize("version", ["0.29.8+dirty", "0.29.10"])
+def test_rotation_accepts_later_patch_with_version_details(rig, version):
+    result = rig.run(HS_VERSION=version)
+    assert result.returncode == 0, result.stderr
+    assert "Dry run: nothing was changed" in result.stdout
+
+
 def test_rotation_inventory_and_expiry_isolate_owners(rig):
     preview = rig.run()
     assert preview.returncode == 0, preview.stderr
@@ -562,6 +645,8 @@ def test_only_refuses_logins_outside_the_rotatable_roster(rig, login):
 def test_student_missing_from_headscale_stops_apply_before_any_key_is_created(rig):
     state = json.loads(rig.hs_state.read_text())
     state["users"] = [u for u in state["users"] if u["name"] != "bob"]
+    # Headscale 0.29.8 removes the user's pre-auth keys with the user.
+    state["keys"] = [key for key in state["keys"] if key["user_id"] != 4]
     rig.hs_state.write_text(json.dumps(state))
 
     result = rig.run("--apply", "--yes")
@@ -782,7 +867,11 @@ def test_apply_puts_the_new_keys_in_the_headscale_key_file_too(rig):
                                         f"staffer,staffer@example.edu,{OLD['staffer']}\n"
                                         f"infra,infra@example.edu,{OLD['infra']}\n")
     assert stat.S_IMODE(rig.key_file.stat().st_mode) == 0o600
-    assert sorted(p.name for p in rig.headscale_dir.iterdir()) == ["students_with_keys.csv"]
+    assert sorted(p.name for p in rig.headscale_dir.iterdir()) == ["students_with_keys.csv", "students_with_keys.ids"]
+    index = rig.headscale_dir / "students_with_keys.ids"
+    [created] = [row["id"] for row in rig.hs_keys() if row["key"] == new_alice]
+    assert json.loads(index.read_text()) == {hashlib.sha256(new_alice.encode()).hexdigest(): [3, created, "1:0"]}
+    assert stat.S_IMODE(index.stat().st_mode) == 0o600
     [backup] = [b for b in rig.backups.iterdir() if b.name.startswith("headscale-keys-")]
     assert backup.read_bytes() == rig.key_file_before
     assert stat.S_IMODE(backup.stat().st_mode) == 0o600

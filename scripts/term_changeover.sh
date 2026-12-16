@@ -317,7 +317,7 @@ def headscale_inventory():
         if value is None:
             return None
         if isinstance(value, dict):
-            return int(value.get("seconds", 0))
+            return int(value["seconds"]) + int(value.get("nanos", 0)) / 1e9
         text = str(value).replace("Z", "+00:00")
         if "." in text:
             head, _, tail = text.partition(".")
@@ -329,7 +329,7 @@ def headscale_inventory():
             return False
         try:
             expiry = epoch(key.get("expiration"))
-        except (TypeError, ValueError, AttributeError):
+        except (TypeError, ValueError, AttributeError, KeyError):
             fail("headscale preauthkeys list returned an entry without a valid expiration")
         return expiry is None or expiry > now
     path = os.path.join(os.getcwd(), "students_with_keys.csv")
@@ -365,7 +365,8 @@ def headscale_inventory():
                 index = json.load(handle)
             if not isinstance(index, dict) or any(
                     not re.fullmatch("[0-9a-f]{64}", digest) or not isinstance(pair, list)
-                    or len(pair) != 2 or any(type(i) is not int or i < 1 for i in pair)
+                    or len(pair) != 3 or any(type(i) is not int or i < 1 for i in pair[:2])
+                    or not isinstance(pair[2], str) or not re.fullmatch("-?[0-9]+:[0-9]{1,9}", pair[2])
                     for digest, pair in index.items()):
                 raise ValueError
         except (OSError, ValueError):
@@ -391,7 +392,12 @@ def headscale_inventory():
             fail("headscale preauthkeys list returned a key without a valid owner ID")
         owned = keys.get(str(owner["id"]))
         if owned is not None:
-            owned.append({"id": key["id"], "live": live(key, now)})
+            stamp = key.get("created_at")
+            sec = stamp.get("seconds") if isinstance(stamp, dict) else None
+            nanos = stamp.get("nanos", 0) if isinstance(stamp, dict) else None
+            if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+                fail("headscale preauthkeys list returned an invalid key creation time")
+            owned.append({"id": key["id"], "live": live(key, now), "created_at": "%d:%d" % (sec, nanos)})
     print(json.dumps({"users": users, "keys": keys, "key_file_mode": mode, "key_index": index,
                       "key_file": None if content is None else base64.b64encode(content).decode()}))
 headscale_inventory()'
@@ -444,17 +450,18 @@ dead_keys = unverified = retire_now = retire_all = 0
 with open(sys.argv[5], "w", encoding="utf-8") as active:
     for login in sorted(roster & names):
         owner = user_ids[login]
-        by_id = {key["id"]: key["live"] for key in listed_keys[str(owner)]}
+        by_id = {key["id"]: key for key in listed_keys[str(owner)]}
         file_id = None
         if login in keys:
             pair = index.get(sha(keys[login][1]))
-            if pair is None or pair[0] != owner or pair[1] not in by_id:
+            if (pair is None or pair[0] != owner or pair[1] not in by_id
+                    or pair[2] != by_id[pair[1]]["created_at"]):
                 unverified += 1
             else:
                 file_id = pair[1]
-                dead_keys += not by_id[file_id]
-        for key_id, live in by_id.items():
-            if not live:
+                dead_keys += not by_id[file_id]["live"]
+        for key_id, key in by_id.items():
+            if not key["live"]:
                 continue
             in_file = int(key_id == file_id)
             active.write("%s\t%s\t%d\n" % (owner, key_id, in_file))
@@ -752,7 +759,7 @@ fetch_headscale_keys_b64() {
 read_headscale_summary() {
     local summary
     summary="$(fetch_headscale_inventory | "$PYTHON" -c "$HEADSCALE_SUMMARY_PY" \
-        "$ROSTER" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "${VLAN_BANDS:-}" \
+        "$ROSTER" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF,tagged-devices" "${VLAN_BANDS:-}" \
         "$TMP_DIR/active-keys")" \
         || die "Could not compare the Canvas and Headscale rosters (above); nothing was changed by this step."
     IFS=$'\t' read -r ROSTER_COUNT USERS_REMOVE USERS_CREATE KEYS_MISSING KEYS_EXTRA KEYS_DEAD \
@@ -784,9 +791,8 @@ run_headscale_helper() {
             wc -c < "$input" | tr -d ' '; cat -- "$input")
 }
 
-# Stage 1 changes Headscale (and so issues new keys for every roster user)
-# when any user differs, or a key is missing, extra, or no longer accepted
-# by Headscale (expired or unknown). The apply and the dry-run preview both
+# Stage 1 changes Headscale when any user differs, or a key is missing,
+# extra, expired or not verified. The apply and the dry-run preview both
 # ask this, so the preview never says stages 2-4 are done while stage 1 is not.
 headscale_changes_pending() {
     ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA + KEYS_DEAD + KEYS_UNVERIFIED > 0))
@@ -1205,7 +1211,7 @@ printf 'Mode: %s\n' "$([[ "$APPLY" == 1 ]] && printf APPLY || printf 'DRY RUN (r
 printf 'Canvas export: %s\n' "$CANVAS"
 printf 'roster snapshot: sha256 %s (every stage reads this copy)\n' "$ROSTER_HASH"
 roster_students="$("$PYTHON" -c "$ROSTER_CHECK_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" \
-    "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "$VERBOSE" "$TMP_DIR/logins")" \
+    "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF,tagged-devices" "$VERBOSE" "$TMP_DIR/logins")" \
     || die "The Canvas export cannot be used (above); nothing was changed."
 printf 'students: %s\n\n' "$roster_students"
 version="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" \

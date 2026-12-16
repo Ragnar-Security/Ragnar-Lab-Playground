@@ -220,13 +220,17 @@ The script reads the current Headscale users and lists all pre-auth keys
 once per inventory. It selects keys by owner user ID and tracks each by
 key ID. The list's shortened key values are never used. The protected
 `students_with_keys.ids` file binds each issued key's full-value SHA-256
-digest to its owner and key IDs. A row without a matching index entry for
-a key that still belongs to that user is unverified and is reissued. If
-unverified rows are the only change, verified live rows are kept.
+digest to its owner ID, key ID and creation time. A row without a matching
+entry for the same key and owner is unverified and is reissued. The
+creation time distinguishes a key from an ID reused after restoring a
+database backup. If unverified rows are the only change, verified live
+rows are kept.
 
 It preserves `HEADSCALE_KEEP_USER`, every comma-separated staff user in
-`HEADSCALE_STAFF`, and tagged nodes. The helper identifies tagged nodes by
-their tags and node IDs, not by the user that registered them.
+`HEADSCALE_STAFF`, as well as the `tagged-devices` identity and tagged
+nodes. The helper identifies tagged nodes by their tags and node IDs,
+not by the user that registered them. A tagged student node survives
+changeover even if its original user leaves.
 
 Stage 1 has work when a user must go or be created, or when the key file
 lacks a roster user's key, holds a key for someone not on the roster, or
@@ -263,9 +267,10 @@ The orchestrator skips that apply call when Headscale already matches.
 This skip prevents a second run from rotating working keys.
 
 Before the helper asks Headscale for each key, it records in the owner-only
-`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs of the
-keys that user already has (never a key value). Any other key the user has
-afterwards was made by this run, even when Headscale's reply never arrived.
+`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs and
+creation times of their existing keys. A successful create response
+records its key ID and creation time too, never a key value. Comparing
+with the baseline also finds keys whose create reply never arrived.
 A failed run expires those keys and removes the journal. A run that died
 before it could (power loss, `kill -9`, a dropped session) leaves the
 journal, and the next `--apply` expires them before it creates any, so a
@@ -465,17 +470,20 @@ Once the portal holds the new roster (stage 2's files and stage 3's
 whitelist and accounts all verified, or already matching), `--apply` expires
 every pre-auth key that Headscale accepted before the run and that is not the
 key the roster now carries: each kept student's replaced key, and any other
-key a roster user still had. Removed users' keys go with the users; a user the
-helper fails to remove has its keys expired there and then, except the key
-the live key file holds. If that file has an unverified row for the user,
-the helper leaves all that user's keys active rather than guessing. A dry
-run reports the count (`old keys to expire once
-the portal holds the new roster: <N>`) and never reads complete while it is
-not `0`.
+key a roster user still had. A dry run reports the count (`old keys to
+expire once the portal holds the new roster: <N>`) and does not report
+completion while any such key remains live.
 
-A key is retired only once its replacement works. The script first reads
-Headscale and the portal again and stops, expiring nothing, unless every
-roster user's key in the key file is one Headscale accepts and the portal
+For a departing user, the helper expires the user's live keys and verifies
+expiry before attempting to remove the user. Headscale 0.29.8 deletes the
+user's key rows when deletion succeeds. If removal fails, the user remains
+with expired keys, the changeover stops without issuing new keys, and a
+retry attempts removal again. Continuing users' keys are not expired at
+this stage.
+
+For a continuing user, a key is retired only once its replacement works.
+The script first reads Headscale and the portal again and stops, expiring
+nothing, unless every roster user's key is one Headscale accepts and the portal
 roster and database hold those keys; it retires keys only of users whose
 key-file key Headscale accepts. On the Headscale host the helper checks the
 same again for each user before it expires anything.
@@ -712,11 +720,13 @@ undo_file() {   # undo_file check|apply '<printed line>' <live-file> [<host>]
 }
 ```
 
-### Restore Headscale: database, key files and policy together
+### Restore Headscale: database, key file and policy together
 
 On the Headscale host, in `<headscale-dir>`. Check every line first; nothing is changed until
-all checks pass. Use the key index and CSV lines from the **same backup run**, and restore the index
-first. If the index was absent, its `absent-before:` line removes it. Then stop Headscale, undo
+all checks pass. Restore the database, key index and CSV from the **same backup run**,
+with the index before the CSV. Restoring only the database can reuse key IDs while
+the other files still describe the newer database. If the index was absent, its
+`absent-before:` line removes it. Then stop Headscale, undo
 the stage 1 and stage 4 files, and start it, as one chain:
 the first command that fails stops the rest, so Headscale never starts with a mixed set. Leave a
 line empty if its stage printed none. `<host-policy-file>` is the stage 4 `backup:` path without its
@@ -861,7 +871,8 @@ lacks `scripts/update_headscale_keys.py`.
 1. Create one new reusable key per student on Headscale, expiring in `KEY_DAYS`.
 2. Back up the Headscale host's `students_with_keys.csv` and
    `students_with_keys.ids` together under `REMOTE_BACKUP_DIR`, then replace
-   them with owner-only (`0600`) files. The ID index is published first and
+   them with owner-only (`0600`) files. The ID index records the full-key
+   digest, owner ID, key ID and creation time. It is published first and
    still identifies rows in the previous CSV until the new CSV is in place.
 3. Write the new `data/students_merged.csv` locally, mode `0600`.
 4. Back up the portal's roster file to

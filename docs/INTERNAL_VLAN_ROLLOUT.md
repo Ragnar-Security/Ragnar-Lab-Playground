@@ -68,7 +68,8 @@ exactly the value the apply script used and pasting `undo_file` from
   nothing, a line from another host or without one, a mode other than
   `check`/`apply`, and a `backup:` line whose backup or live file is missing.
 - `DB_LINE`, `INDEX_LINE` and `KEYS_LINE` are the database, key ID index,
-  and key CSV lines from the same stage 1 backup; `POLICY_LINE` is stage
+  and key CSV lines from the same stage 1 backup. Never restore the
+  database alone: key IDs can be reused. `POLICY_LINE` is stage
   4's `backup:` line. Leave a line empty if its stage printed none:
   `undo_file` leaves that file alone.
 

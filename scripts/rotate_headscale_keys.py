@@ -128,6 +128,14 @@ def _id(value):
     return type(value) is int and value > 0
 
 
+def _created_at(row):
+    stamp = row['created_at']
+    sec, nanos = stamp['seconds'], stamp.get('nanos', 0)
+    if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+        raise ValueError
+    return f'{sec}:{nanos}'
+
+
 def _list_headscale(noun):
     proc = _headscale(noun, 'list', '-o', 'json')
     try:
@@ -208,7 +216,8 @@ def remote_create(request):
             if (not _id(uid) or uid != user_id or not _id(kid) or not isinstance(key, str)
                     or not key or any(c.isspace() or c == ',' for c in key)):
                 raise ValueError
-        except (ValueError, KeyError, TypeError):
+            stamp = _created_at(row)
+        except (ValueError, KeyError, TypeError, AttributeError):
             # Stop at the first failure: every extra key would be a live
             # credential that nobody receives. Headscale's own output is not
             # shown: whatever its shape, it can carry the new key.
@@ -216,7 +225,7 @@ def remote_create(request):
                   f"{proc.returncode}; its output is not shown because it can hold a key)",
                   file=sys.stderr)
             return {'keys': keys, 'failed': login}
-        keys[login] = {'value': key, 'id': kid}
+        keys[login] = {'value': key, 'id': kid, 'created_at': stamp}
     return {'keys': keys, 'failed': None}
 
 
@@ -286,7 +295,9 @@ def remote_keyfile(request):
     index = json.loads(prior_index) if prior_index is not None else {}
     if not isinstance(index, dict) or any(
             not re.fullmatch('[0-9a-f]{64}', digest) or not isinstance(pair, list)
-            or len(pair) != 2 or not all(map(_id, pair)) for digest, pair in index.items()):
+            or len(pair) != 3 or not all(map(_id, pair[:2]))
+            or not isinstance(pair[2], str) or not re.fullmatch(r'-?[0-9]+:[0-9]{1,9}', pair[2])
+            for digest, pair in index.items()):
         raise RuntimeError(f'{KEY_INDEX} is not a valid key ID index')
     out, seen, kept = [], set(), {}
     for number, line in enumerate((prior_csv or b'').decode('utf-8').splitlines(), 1):
@@ -307,7 +318,9 @@ def remote_keyfile(request):
     for login in sorted(rows.keys() - seen):
         out.append(f"{login},{rows[login]['email']},{rows[login]['value']}")
     for row in rows.values():
-        kept[hashlib.sha256(row['value'].encode()).hexdigest()] = [row['user_id'], row['id']]
+        kept[hashlib.sha256(row['value'].encode()).hexdigest()] = [
+            row['user_id'], row['id'], row['created_at'],
+        ]
     content = ''.join(line + '\n' for line in out).encode('utf-8')
 
     backups, stages = {}, {}
@@ -323,9 +336,14 @@ def remote_keyfile(request):
         for name, data in ((KEY_INDEX, json.dumps(kept).encode()), (KEY_FILE, content)):
             stages[name] = _write_new(data, '.', '.students_with_keys.')
         # Keep the previous file's entries until the new CSV is in place.
-        for name in (KEY_INDEX, KEY_FILE):
-            _fence(request)
-            os.replace(stages[name], name)
+        directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in (KEY_INDEX, KEY_FILE):
+                _fence(request)
+                os.replace(stages[name], name)
+                os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         for path in stages.values():
             path.unlink(missing_ok=True)

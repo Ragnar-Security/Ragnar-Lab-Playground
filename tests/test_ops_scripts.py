@@ -88,9 +88,9 @@ def _inventory(users, keys=None, key_file="", mode="600") -> str:
     ids = {name: uid for uid, name in users}
     return json.dumps({
         "users": [{"id": uid, "name": name} for uid, name in users],
-        "keys": {str(ids[name]): [{"id": kid, "live": live} for kid, _, live in items]
+        "keys": {str(ids[name]): [{"id": kid, "live": live, "created_at": "1:0"} for kid, _, live in items]
                  for name, items in (keys or {}).items()},
-        "key_index": {hashlib.sha256(value.encode()).hexdigest(): [ids[name], kid]
+        "key_index": {hashlib.sha256(value.encode()).hexdigest(): [ids[name], kid, "1:0"]
                       for name, items in (keys or {}).items() for kid, value, _ in items},
         "key_file_mode": None if key_file is None else mode,
         "key_file": None if key_file is None else base64.b64encode(key_file.encode()).decode(),
@@ -1457,7 +1457,7 @@ reads_sql = "exec mysql " in command
 sql = sys.stdin.read() if reads_sql else ""
 out = sys.stdout.write
 if "headscale version" in command:
-    out("headscale version v" + os.environ.get("HS_VERSION", "0.29.8") + "\\n")
+    out("headscale version v" + os.environ.get("HS_VERSION", "0.29.8") + "\\ncommit: example\\n")
 elif "headscale_inventory" in command:
     out(os.environ["INVENTORY"] + "\\n")
 elif "mkdir -m 700" in command:
@@ -1588,6 +1588,16 @@ def test_term_changeover_refuses_unsupported_versions_before_preflight(tmp_path,
     assert result.returncode != 0
     assert "0.29.8" in result.stderr
     assert not Path(env["EVENT_LOG"]).exists()
+
+
+@pytest.mark.parametrize("version", ["0.29.8+dirty", "0.29.10"])
+def test_term_changeover_accepts_later_patch_with_version_details(tmp_path, version):
+    repo, env, _, roster = _term_rig(tmp_path)
+    result = subprocess.run(
+        ["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+        env=dict(env, HS_VERSION=version), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "[4/4] Headscale policy" in result.stdout
 
 
 def test_term_changeover_dry_run_ends_with_the_policy_dry_run(tmp_path):
@@ -1933,7 +1943,7 @@ elif "preauthkeys list" in args:
     expired = open(expired_path).read().split() if os.path.exists(expired_path) else []
     now = int(time.time())
     print(json.dumps([{"id": kid, "user": {"id": ids[name], "name": name},
-                       "key": key[:4] + "-...", "reusable": True,
+                       "key": key[:4] + "-...", "reusable": True, "created_at": {"seconds": 1},
                        "expiration": {"seconds": now - 60 if str(kid) in expired else now + 86400}}
                       for name, values in keys.items() if name in ids for kid, key in values]))
 """
@@ -1955,7 +1965,7 @@ def _undo(line: str, live: Path, host: str = "") -> subprocess.CompletedProcess:
 # The outgoing term's files. The key file must parse: the script reads it.
 OUTGOING = {"keys": "olduser,olduser@example.edu,old-key\n", "local": "outgoing local roster\n",
             "portal": "outgoing portal roster\n",
-            "index": json.dumps({hashlib.sha256(b"old-key").hexdigest(): [2, 202]})}
+            "index": json.dumps({hashlib.sha256(b"old-key").hexdigest(): [2, 202, "1:0"]})}
 
 
 def _changeover_with_local_hosts(tmp_path: Path, prior: str):
@@ -1982,7 +1992,7 @@ if [[ "${2:-}" == --apply ]]; then
     (umask 077
      digest="$(printf '%s' "$key" | sha256sum | cut -d' ' -f1)"
      kid=203; [[ "$key" != new-key ]] || kid=103
-     printf '{"%s":[3,%s]}' "$digest" "$kid" > "$HS_DIR/students_with_keys.ids.new"
+     printf '{"%s":[3,%s,"1:0"]}' "$digest" "$kid" > "$HS_DIR/students_with_keys.ids.new"
      mv -f "$HS_DIR/students_with_keys.ids.new" "$HS_DIR/students_with_keys.ids"
      printf 'student1,student1@example.edu,%s\\n' "$key" > "$HS_DIR/students_with_keys.csv.new"
      mv -f "$HS_DIR/students_with_keys.csv.new" "$HS_DIR/students_with_keys.csv")
@@ -2171,7 +2181,7 @@ def test_term_changeover_refuses_a_headscale_host_without_memfd(tmp_path):
 
 # Catches the documented dry run failing on every real term change: stage 2
 # needs keys stage 1 has not issued yet, so it must wait, not fail.
-@pytest.mark.parametrize("index_entry", [None, [3, 99]])
+@pytest.mark.parametrize("index_entry", [None, [3, 99, "1:0"], [3, 77, "2:0"]])
 def test_term_changeover_does_not_use_list_values_or_a_different_owners_key_id(tmp_path, index_entry):
     def current(repo, hs, portal, backups):
         state = tmp_path / "state"
@@ -2181,7 +2191,7 @@ def test_term_changeover_does_not_use_list_values_or_a_different_owners_key_id(t
         (state / "hs-keys.json").write_text(json.dumps(
             {"student1": [[77, "full-secret"]], "olduser": [[99, "other-secret"]]}))
         digest = lambda key: hashlib.sha256(key.encode()).hexdigest()
-        index = {digest("other-secret"): [2, 99]}
+        index = {digest("other-secret"): [2, 99, "1:0"]}
         if index_entry is not None:
             index[digest("full-secret")] = index_entry
         (hs / "students_with_keys.ids").write_text(json.dumps(index))

@@ -201,8 +201,11 @@ ids = {"alice": 11, "bob": 12, "carol": 13}
 fixture = json.load(open(os.environ["HS_FIXTURE"]))
 if args == ["version"]:
     print("headscale version v" + os.environ.get("HS_VERSION", "0.29.8"))
+    print("commit: example")
 elif args[:2] == ["users", "list"]:
     users = [{"id": 1, "name": "keep-user"}, {"id": 2, "name": "olduser"}]
+    if os.environ.get("WITH_TAGGED_USER"):
+        users.append({"id": 2147455555, "name": "tagged-devices"})
     if os.environ.get("WITH_STUDENTS"):
         users += [dict(row, id=ids[login], name=login)
                   for row, login in zip(fixture["users"], ("alice", "bob"))]
@@ -224,20 +227,25 @@ elif args[:2] == ["preauthkeys", "create"]:
         # Headscale made the key; the reply never arrived whole.
         sys.exit(255)
     print(json.dumps(dict(fixture["create"], id=key["id"], key=key["key"],
-                          user={"id": uid})))
+                          user={"id": 12 if os.environ.get("CREATE_WRONG_OWNER") else uid})))
 elif args[:2] == ["preauthkeys", "list"]:
     if args != ["preauthkeys", "list", "-o", "json"]:
         sys.exit(1)
     print(json.dumps([dict(fixture["list"][0], id=k["id"], user={"id": k["user"]},
+                           created_at=k.get("created_at", fixture["list"][0]["created_at"]),
                            expiration={"seconds": 1 if k["expired"] else 4102444800})
                       for k in keys] or None))
+    if os.environ.get("STEAL_LOCK_ON_LIST"):
+        with open(".rotate.lock/owner", "w") as handle:
+            handle.write("token=another-run\\n")
 elif args[:2] == ["preauthkeys", "expire"]:
     if args[2:3] != ["--id"]:
         sys.exit(1)
-    for k in keys:
-        if str(k["id"]) == args[3]:
-            k["expired"] = True
-    save()
+    if not os.environ.get("EXPIRE_NO_EFFECT"):
+        for k in keys:
+            if str(k["id"]) == args[3]:
+                k["expired"] = True
+        save()
 """
 # The jq filters headscale_term_changeover.sh runs, on JSON from the stub above.
 JQ_STUB = """#!/usr/bin/env python3
@@ -299,7 +307,8 @@ def _helper(tmp_path, *, key_fail="", writable=True, roster_text=ROSTER, args=("
     keys.chmod(0o664)
     if key_index is not None:
         index = work / "students_with_keys.ids"
-        index.write_text(json.dumps({hashlib.sha256(value.encode()).hexdigest(): ids
+        index.write_text(json.dumps({hashlib.sha256(value.encode()).hexdigest():
+                                     [*ids, "1797428155:973764611"] if len(ids) == 2 else ids
                                      for value, ids in key_index.items()}))
         index.chmod(0o600)
     # Another name for the same inode: what an account sharing the old,
@@ -341,11 +350,43 @@ def test_headscale_helper_refuses_unsupported_versions(tmp_path, version):
     assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
 
 
+@pytest.mark.parametrize("version", ["0.29.8+dirty", "0.29.10"])
+def test_headscale_helper_accepts_later_patch_with_version_details(tmp_path, version):
+    result, _, _, _, _ = _helper(tmp_path, HS_VERSION=version, args=())
+    assert result.returncode == 0, result.stderr
+    assert "DRY RUN" in result.stdout
+
+
+def test_headscale_helper_refuses_a_replacement_whose_id_was_reused(tmp_path):
+    keys = [{"id": 70, "user": 2, "key": "superseded-key", "expired": False},
+            {"id": 71, "user": 2, "key": "unrelated-key", "expired": False,
+             "created_at": {"seconds": 1797428158}}]
+    result, _, _, calls, _ = _helper(
+        tmp_path, keys_state=keys, key_index={"old-key": [2, 71]},
+        args=("--retire",), roster_text="2 70\n")
+    assert result.returncode != 0
+    assert "no verified live replacement" in result.stderr
+    assert not any(call.startswith("preauthkeys expire") for call in calls)
+
+
+def test_headscale_helper_reports_lock_loss_with_exit_75(tmp_path):
+    keys = [{"id": 70, "user": 2, "key": "superseded-key", "expired": False},
+            {"id": 71, "user": 2, "key": "old-key", "expired": False}]
+    result, _, _, calls, work = _helper(
+        tmp_path, keys_state=keys, key_index={"old-key": [2, 71]},
+        args=("--retire",), roster_text="2 70\n", STEAL_LOCK_ON_LIST="1")
+    assert result.returncode == 75
+    assert not any(call.startswith("preauthkeys expire") for call in calls)
+    assert (work / ".rotate.lock" / "owner").read_text() == "token=another-run\n"
+
+
 def test_headscale_helper_accounts_for_tagged_node_by_id(tmp_path):
-    result, _, _, calls, _ = _helper(tmp_path, WITH_TAGGED="1", args=("--apply", "--verbose"))
+    result, _, _, calls, _ = _helper(tmp_path, WITH_TAGGED="1", WITH_TAGGED_USER="1",
+                                     args=("--apply", "--verbose"))
     assert result.returncode == 0, result.stderr
     assert "tagged infrastructure node IDs: 3" in result.stdout
     assert not any(call.startswith("nodes delete --identifier 3 ") for call in calls)
+    assert "users destroy --identifier 2147455555 --force" not in calls
 
 
 def test_the_headscale_helper_replaces_the_key_file_owner_only(tmp_path):
@@ -359,8 +400,8 @@ def test_the_headscale_helper_replaces_the_key_file_owner_only(tmp_path):
     index = work / "students_with_keys.ids"
     assert stat.S_IMODE(index.stat().st_mode) == 0o600
     assert json.loads(index.read_text()) == {
-        hashlib.sha256(b"key-11").hexdigest(): [11, 100],
-        hashlib.sha256(b"key-12").hexdigest(): [12, 101],
+        hashlib.sha256(b"key-11").hexdigest(): [11, 100, "1797428155:973764611"],
+        hashlib.sha256(b"key-12").hexdigest(): [12, 101, "1797428155:973764611"],
     }
 
 
@@ -383,11 +424,12 @@ def test_the_headscale_helper_stops_on_a_key_failure_and_keeps_the_live_file(tmp
 def test_the_headscale_helper_expires_an_earlier_runs_undelivered_keys_first(tmp_path):
     abandoned = [{"id": 89, "user": 11, "key": "before-11", "expired": False},
                  {"id": 90, "user": 11, "key": "abandoned-11", "expired": False},
-                 {"id": 91, "user": 2, "key": "old-key", "expired": False}]
-    # The dead run recorded user 11 with key 89 and user 2 with none, then
+                 {"id": 91, "user": 12, "key": "old-key", "expired": False}]
+    # The dead run recorded user 11 with key 89 and user 12 with none, then
     # asked for a key each; it never learned key 90's ID.
     result, keys, _, calls, work = _helper(
-        tmp_path, keys_state=abandoned, journal="11 89\n2 -\n", key_index={"old-key": [2, 91]})
+        tmp_path, keys_state=abandoned, journal="11 89\n12 -\n", key_index={"old-key": [12, 91]},
+        key_file="bob,bob@example.edu,old-key\n", WITH_STUDENTS="1")
     assert result.returncode == 0, result.stdout + result.stderr
     state = {k["id"]: k for k in _hs_keys(tmp_path)}
     assert state[90]["expired"] is True
@@ -432,6 +474,29 @@ def test_the_headscale_helper_names_logins_only_with_verbose(tmp_path):
 
 
 # Catches --retire expiring a key the live key file still holds.
+def test_headscale_helper_checks_expiry_before_reporting_retirement(tmp_path):
+    state = [{"id": 70, "user": 2, "key": "superseded-key", "expired": False},
+             {"id": 71, "user": 2, "key": "old-key", "expired": False}]
+    result, _, _, _, _ = _helper(
+        tmp_path, keys_state=state, roster_text="2 70\n", args=("--retire",),
+        EXPIRE_NO_EFFECT="1", key_index={"old-key": [2, 71]})
+    assert result.returncode != 0
+    assert "FAILED to expire key ID(s): 70" in result.stderr
+    assert "expired 0 key(s)" in result.stdout
+    assert {row["id"]: row["expired"] for row in _hs_keys(tmp_path)} == {70: False, 71: False}
+
+
+def test_headscale_helper_keeps_journal_when_expiry_did_not_take_effect(tmp_path):
+    state = [{"id": 89, "user": 11, "key": "baseline-key", "expired": False},
+             {"id": 90, "user": 11, "key": "undelivered-key", "expired": False}]
+    result, _, _, calls, work = _helper(
+        tmp_path, keys_state=state, journal="11 89\n", EXPIRE_NO_EFFECT="1")
+    assert result.returncode != 0
+    assert "key ID 90" in result.stderr
+    assert not any(call.startswith("preauthkeys create ") for call in calls)
+    assert (work / ".changeover-key-journal").read_text() == "11 89\n"
+
+
 def test_the_headscale_helper_retires_listed_keys_but_never_a_live_one(tmp_path):
     state = [{"id": 70, "user": 2, "key": "retired-key", "expired": False},
              {"id": 71, "user": 2, "key": "old-key", "expired": False}]
@@ -497,17 +562,89 @@ def test_the_headscale_helper_stops_when_the_live_key_file_cannot_be_read(tmp_pa
     assert {k["id"]: k["expired"] for k in _hs_keys(tmp_path)} == {70: False, 71: False}
 
 
-# Catches the fallback for a user Headscale would not remove expiring a key
-# the live key file holds.
-def test_the_headscale_helper_keeps_live_keys_when_a_user_cannot_be_removed(tmp_path):
+# A failed removal must not leave a departing user's keys usable.
+def test_headscale_helper_expires_departing_keys_before_attempting_to_remove_user(tmp_path):
     state = [{"id": 80, "user": 2, "key": "old-key", "expired": False},
-             {"id": 81, "user": 2, "key": "other-old-key", "expired": False}]
-    result, _, _, calls, _ = _helper(tmp_path, keys_state=state, DESTROY_FAIL="1",
-                                     key_index={"old-key": [2, 80]})
-    assert "FAILED to remove user id 2" in result.stdout
-    states = {k["id"]: k["expired"] for k in _hs_keys(tmp_path)}
-    assert states[80] is False and states[81] is True
-    assert "preauthkeys expire --id 81" in calls
+             {"id": 81, "user": 2, "key": "other-old-key", "expired": False},
+             {"id": 82, "user": 12, "key": "continuing-key", "expired": False}]
+    result, keys, _, calls, _ = _helper(tmp_path, keys_state=state, DESTROY_FAIL="1")
+    assert result.returncode != 0
+    assert "FAILED to remove user id 2" in result.stderr
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+    assert {row["id"]: row["expired"] for row in _hs_keys(tmp_path)} == {
+        80: True, 81: True, 82: False,
+    }
+    removal = calls.index("users destroy --identifier 2 --force")
+    assert calls.index("preauthkeys expire --id 80") < removal
+    assert calls.index("preauthkeys expire --id 81") < removal
+    assert "preauthkeys list -o json" in calls[calls.index("preauthkeys expire --id 81") + 1:removal]
+    assert not any(call.startswith("preauthkeys create ") for call in calls)
+
+
+def test_headscale_helper_rejects_a_create_reply_from_another_user(tmp_path):
+    result, keys, _, _, _ = _helper(tmp_path, CREATE_WRONG_OWNER="1")
+    assert result.returncode != 0
+    assert "could not read the new pre-auth key" in result.stderr
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+    assert [(row["user"], row["expired"]) for row in _hs_keys(tmp_path)] == [(11, True)]
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_headscale_helper_reconciles_only_if_delivery_is_known(tmp_path, changed):
+    contents = "alice,alice@example.edu,legacy-key\n"
+    digest = hashlib.sha256((contents + ("changed" if changed else "")).encode()).hexdigest()
+    state = [{"id": 89, "user": 11, "key": "legacy-key", "expired": False},
+             {"id": 90, "user": 11, "key": "possibly-delivered", "expired": False}]
+    result, _, _, calls, work = _helper(
+        tmp_path, WITH_STUDENTS="1", keys_state=state, key_file=contents,
+        journal=f"version=2 {digest}\n11 89@1797428155:973764611\n")
+    assert (result.returncode != 0) == changed
+    assert ("preauthkeys expire --id 90" in calls) != changed
+    assert (work / ".changeover-key-journal").exists() == changed
+    if changed:
+        assert "cannot verify whether the key was delivered" in result.stderr
+
+
+def test_headscale_helper_keeps_reused_ids_out_of_journal_cleanup(tmp_path):
+    state = [{"id": 89, "user": 11, "key": "old-baseline", "expired": False},
+             {"id": 90, "user": 11, "key": "reused-id", "expired": False}]
+    key_file = "alice,alice@example.edu,old-baseline\n"
+    digest = hashlib.sha256(key_file.encode()).hexdigest()
+    result, _, _, calls, _ = _helper(
+        tmp_path, WITH_STUDENTS="1", keys_state=state, key_file=key_file,
+        journal=f"version=2 {digest}\n11 89@1797428155:973764611\nissued 11 90 1:0\n")
+    assert result.returncode != 0
+    assert "key ID 90: creation time changed" in result.stderr
+    assert "preauthkeys expire --id 90" not in calls
+
+
+def test_headscale_helper_publishes_the_index_before_replacing_the_csv(tmp_path):
+    def fail_replacement(work):
+        mv = tmp_path / "bin" / "mv"
+        mv.write_text('#!/bin/bash\n[[ "${*: -1}" != students_with_keys.csv ]] || exit 1\nexec /bin/mv "$@"\n')
+        mv.chmod(0o755)
+
+    result, keys, _, _, work = _helper(tmp_path, prepare=fail_replacement)
+    assert result.returncode != 0
+    assert "could not move the new key file into place" in result.stderr
+    assert keys.read_text() == "olduser,olduser@example.edu,old-key\n"
+    index = work / "students_with_keys.ids"
+    assert json.loads(index.read_text())[hashlib.sha256(b"key-11").hexdigest()] == [
+        11, 100, "1797428155:973764611",
+    ]
+    assert all(row["expired"] for row in _hs_keys(tmp_path))
+
+
+def test_headscale_helper_does_not_trust_a_missing_index_key_during_recovery(tmp_path):
+    state = [{"id": 89, "user": 11, "key": "before", "expired": False},
+             {"id": 90, "user": 11, "key": "possibly-delivered", "expired": False}]
+    result, _, _, calls, work = _helper(
+        tmp_path, WITH_STUDENTS="1", keys_state=state, key_file="alice,alice@example.edu,old-key\n",
+        journal="11 89\n", key_index={"old-key": [11, 99]})
+    assert result.returncode != 0
+    assert "cannot verify whether the key was delivered" in result.stderr
+    assert "preauthkeys expire --id 90" not in calls
+    assert (work / ".changeover-key-journal").is_file()
 
 
 # Catches the helper removing last term's users before it knows it can write

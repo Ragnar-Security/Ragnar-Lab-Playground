@@ -130,6 +130,7 @@ for index in "${!PROTECTED_STAFF[@]}"; do
   [ -n "$staff" ] || { echo "HEADSCALE_STAFF contains an empty login" >&2; exit 1; }
   PROTECTED_STAFF[index]="$staff"
 done
+PROTECTED_STAFF+=("tagged-devices")
 OUT="students_with_keys.csv"
 INDEX="students_with_keys.ids"
 JOURNAL=".changeover-key-journal"
@@ -193,7 +194,7 @@ hold_lock() {
 }
 
 # --- reading keys -------------------------------------------------------------
-# Take one inventory per phase. Only IDs and liveness enter the shell.
+# Take one inventory per phase. Only IDs, creation times and liveness enter the shell.
 KEYS_PY='import json, sys, time
 from datetime import datetime
 def epoch(value):
@@ -213,28 +214,33 @@ try:
         seen.add(kid)
         owner = key.get("user")
         if owner is None:
-            print(0, kid, 0)
+            print(0, kid, 0, "-")
             continue
         uid = owner["id"]
         if type(uid) is not int or uid < 1:
             raise ValueError
         expiry = key.get("expiration")
         live = (key.get("reusable") or not key.get("used")) and (expiry is None or epoch(expiry) > now)
-        print(uid, kid, int(live))
+        stamp = key["created_at"]
+        sec, nanos = stamp["seconds"], stamp.get("nanos", 0)
+        if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+            raise ValueError
+        print(uid, kid, int(live), "%d:%d" % (sec, nanos))
 except (ValueError, TypeError, AttributeError, KeyError):
     sys.exit("invalid pre-auth key inventory")'
 
-declare -A KEY_IDS=() KEY_LIVE=() KEY_OWNER=() FILE_ID=()
+declare -A KEY_IDS=() KEY_LIVE=() KEY_OWNER=() KEY_TIME=() FILE_ID=()
 refresh_keys() {
-  local rows uid kid live
+  local rows uid kid live stamp
   rows="$(H preauthkeys list -o json 2>/dev/null | python3 -c "$KEYS_PY")" || return 1
-  KEY_IDS=() KEY_LIVE=() KEY_OWNER=()
-  while read -r uid kid live; do
+  KEY_IDS=() KEY_LIVE=() KEY_OWNER=() KEY_TIME=()
+  while read -r uid kid live stamp; do
     [ -n "$uid" ] || continue
     KEY_OWNER[$kid]="$uid"
     [ "$uid" != 0 ] || continue
     KEY_IDS[$uid]+="$kid "
     KEY_LIVE["$uid:$kid"]="$live"
+    KEY_TIME["$uid:$kid"]="$stamp"
   done < <(printf '%s\n' "$rows")
 }
 
@@ -256,8 +262,8 @@ except (ValueError, TypeError, KeyError):
 
 read_users() { H users list -o json 2>/dev/null | python3 -c "$USER_ROWS_PY"; }
 
-# An index entry is a SHA-256 digest of a full create value and its (owner,
-# key) IDs. Keep entries for the current CSV when preparing its replacement
+# An index entry binds a full create value's SHA-256 digest to the owner ID,
+# key ID and creation time. Keep old CSV entries while staging its replacement
 # so an interruption between the two renames cannot invalidate the old CSV.
 INDEX_PY='import hashlib, json, os, re, stat, sys
 mode, csv_path, index_path = sys.argv[1:4]
@@ -278,7 +284,8 @@ try:
     index = load(index_path) if regular(index_path) else {}
     if not isinstance(index, dict) or any(
             not re.fullmatch("[0-9a-f]{64}", digest) or not isinstance(pair, list)
-            or len(pair) != 2 or any(type(i) is not int or i < 1 for i in pair)
+            or len(pair) != 3 or any(type(i) is not int or i < 1 for i in pair[:2])
+            or not isinstance(pair[2], str) or not re.fullmatch("-?[0-9]+:[0-9]{1,9}", pair[2])
             for digest, pair in index.items()):
         raise ValueError
     csv, lines = {}, {}
@@ -299,15 +306,18 @@ try:
             if login in owners:
                 uid = owners[login]
                 pair = index.get(digest)
-                print(uid, pair[1] if pair and pair[0] == uid else "-")
+                if pair and pair[0] == uid:
+                    print(uid, pair[1], pair[2])
+                else:
+                    print(uid, "-", "-")
     elif mode == "keep":
         for login in sys.stdin.read().splitlines():
             print(lines[login].rstrip("\r\n"))
     else:
         kept = {digest: index[digest] for digest in csv.values() if digest in index}
         for line in sys.stdin:
-            uid, kid, digest = line.split()
-            kept[digest] = [int(uid), int(kid)]
+            uid, kid, stamp, digest = line.split()
+            kept[digest] = [int(uid), int(kid), stamp]
         with open(sys.argv[4], "w", encoding="utf-8") as handle:
             json.dump(kept, handle)
             handle.flush()
@@ -316,12 +326,12 @@ except (ValueError, OSError, TypeError):
     sys.exit("cannot read or stage " + csv_path + " and " + index_path + "; check their format, ownership and permissions")'
 
 load_live_keys() {
-  local rows uid kid
+  local rows uid kid stamp
   rows="$(printf '%s' "$USERS_JSON" | python3 -c "$INDEX_PY" read "$OUT" "$INDEX")" || return 1
   FILE_ID=()
-  while read -r uid kid; do
+  while read -r uid kid stamp; do
     [ -n "$uid" ] || continue
-    if [ "$kid" != "-" ] && [ -z "${KEY_LIVE["$uid:$kid"]+found}" ]; then
+    if [ "${KEY_TIME["$uid:$kid"]:-}" != "$stamp" ]; then
       kid="-"
     fi
     FILE_ID[$uid]="$kid"
@@ -348,9 +358,25 @@ retire_key_id() {
   fi
 }
 
+# Read back once after a batch. A successful CLI exit is not proof that
+# Headscale stopped accepting the key. Missing IDs are no longer usable.
+unconfirmed_expiries() {
+  local pair uid kid can_read=1
+  [ "$#" -gt 0 ] || return 0
+  refresh_keys || can_read=0
+  for pair; do
+    uid="${pair%%:*}"
+    kid="${pair#*:}"
+    if [ "$can_read" -eq 0 ] || [ "${KEY_OWNER[$kid]:-$uid}" != "$uid" ] \
+       || [ "${KEY_LIVE[$pair]:-0}" -eq 1 ]; then
+      printf '%s\n' "$kid"
+    fi
+  done
+}
+
 retire_listed() {
-  local file="$1" line uid kid extra outcome expired=0 gone=0 kept=0
-  local -a lines failed=()
+  local file="$1" line uid kid extra outcome expired=0 gone=0 kept=0 unconfirmed status
+  local -a lines failed=() attempted=()
   mapfile -t lines < "$file"
   refresh_keys && load_live_keys || return 1
   for line in "${lines[@]}"; do
@@ -360,18 +386,36 @@ retire_listed() {
       echo "invalid key ID line" >&2
       return 1
     fi
-    case "$(retire_key_id "$uid" "$kid")" in
-      expired) expired=$((expired+1)); KEY_LIVE["$uid:$kid"]=0 ;;
+    outcome="$(retire_key_id "$uid" "$kid")"
+    status=$?
+    [ "$status" -ne 75 ] || exit 75
+    case "$outcome" in
+      expired) attempted+=("$uid:$kid"); KEY_LIVE["$uid:$kid"]=0 ;;
       gone) gone=$((gone+1)) ;;
       kept) kept=$((kept+1)) ;;
       *) failed+=("$kid") ;;
     esac
+  done
+  expired="${#attempted[@]}"
+  unconfirmed="$(unconfirmed_expiries "${attempted[@]}")"
+  for kid in $unconfirmed; do
+    expired=$((expired-1))
+    failed+=("$kid")
   done
   echo "expired $expired key(s); $gone no longer live; $kept left active because the live key file holds them"
   if [ "${#failed[@]}" -gt 0 ]; then
     echo "FAILED to expire key ID(s): ${failed[*]} (expiry failed or no verified live replacement)" >&2
     return 1
   fi
+}
+
+fsync_path() {
+  python3 -c 'import os, sys
+fd = os.open(sys.argv[1], os.O_RDONLY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)' "$1"
 }
 
 live_file_digest() {
@@ -386,36 +430,72 @@ except FileNotFoundError:
 # Keys not in the recorded baseline were made during that run, including
 # one whose create reply was lost. Never touch a delivered key.
 reconcile_journal() {
-  local line uid baseline id unchanged=0 expired=0 kept=0 digest
-  local -a lines failed=()
+  local line uid baseline id unchanged=0 modern=0 expired=0 kept=0 digest unconfirmed
+  local record marker kid stamp extra known_baseline
+  local time_pattern='-?[0-9]+:[0-9]{1,9}'
+  local -a lines failed=() attempted=() baselines=()
+  local -A issued_time=()
   mapfile -t lines < "$JOURNAL"
   refresh_keys && load_live_keys || return 1
   if [[ "${lines[0]:-}" =~ ^version=2\ (-|[0-9a-f]{64})$ ]]; then
     digest="$(live_file_digest)" || return 1
     [ "$digest" != "${BASH_REMATCH[1]}" ] || unchanged=1
+    modern=1
     lines=("${lines[@]:1}")
   fi
   for line in "${lines[@]}"; do
     [ -n "$line" ] || continue
-    read -r uid baseline <<< "$line"
-    if [[ ! "$uid" =~ ^[1-9][0-9]*$ || ! "$baseline" =~ ^(-|[1-9][0-9]*(,[1-9][0-9]*)*)$ ]]; then
+    if [ "$modern" -eq 1 ] && [[ "$line" == issued\ * ]]; then
+      read -r marker uid kid stamp extra <<< "$line"
+      if [[ ! "$uid" =~ ^[1-9][0-9]*$ || ! "$kid" =~ ^[1-9][0-9]*$ \
+            || ! "$stamp" =~ ^${time_pattern}$ || -n "$extra" ]]; then
+        echo "invalid issued key in $(pwd)/$JOURNAL" >&2
+        return 1
+      fi
+      issued_time["$uid:$kid"]="$stamp"
+      continue
+    fi
+    read -r uid baseline extra <<< "$line"
+    record='[1-9][0-9]*'
+    [ "$modern" -eq 0 ] || record+="@$time_pattern"
+    if [[ ! "$uid" =~ ^[1-9][0-9]*$ || ! "$baseline" =~ ^(-|${record}(,${record})*)$ || -n "$extra" ]]; then
       echo "invalid journal line in $(pwd)/$JOURNAL" >&2
       return 1
     fi
+    baselines+=("$line")
+  done
+  for line in "${baselines[@]}"; do
+    read -r uid baseline <<< "$line"
     for id in ${KEY_IDS[$uid]:-}; do
       [ "${KEY_LIVE["$uid:$id"]}" -eq 1 ] || continue
-      [[ ",$baseline," != *",$id,"* ]] || continue
+      stamp="${KEY_TIME["$uid:$id"]}"
+      if [ "$modern" -eq 0 ]; then
+        [[ ",$baseline," != *",$id,"* ]] || continue
+      else
+        [[ ",$baseline," != *",$id@$stamp,"* ]] || continue
+        known_baseline="${issued_time["$uid:$id"]:-$stamp}"
+        if [[ ",$baseline," == *",$id@"* || "$known_baseline" != "$stamp" ]]; then
+          failed+=("key ID $id: creation time changed")
+          continue
+        fi
+      fi
       if [ "${FILE_ID[$uid]:-}" = "$id" ]; then
         kept=$((kept+1))
       elif [ "$unchanged" -eq 0 ] && [ "${FILE_ID[$uid]:-}" = "-" ]; then
         failed+=("key ID $id: cannot verify whether the key was delivered")
       elif HM preauthkeys expire --id "$id" >/dev/null 2>&1; then
         KEY_LIVE["$uid:$id"]=0
-        expired=$((expired+1))
+        attempted+=("$uid:$id")
       else
         failed+=("key ID $id")
       fi
     done
+  done
+  expired="${#attempted[@]}"
+  unconfirmed="$(unconfirmed_expiries "${attempted[@]}")"
+  for id in $unconfirmed; do
+    expired=$((expired-1))
+    failed+=("key ID $id")
   done
   echo "expired $expired undelivered key(s); $kept kept because the live key file holds them"
   if [ "${#failed[@]}" -gt 0 ]; then
@@ -428,8 +508,8 @@ if [ "$RETIRE" -eq 1 ]; then
   [ "$APPLY" -eq 0 ] && [ "$KEEP_VERIFIED" -eq 0 ] || { echo "$USAGE" >&2; exit 2; }
   hold_lock
   USERS_JSON="$(read_users)" || exit 1
-  retire_listed "$ROSTER" || exit 1
-  exit 0
+  retire_listed "$ROSTER"
+  exit "$?"
 fi
 
 # --- read the roster -------------------------------------------------------
@@ -594,6 +674,7 @@ rm -f -- "$JOURNAL"
 baseline_file="$(live_file_digest)" || exit 1
 ( umask 077 && set -C && printf 'version=2 %s\n' "$baseline_file" > "$JOURNAL" ) 2>/dev/null \
   || { echo "REFUSING: cannot create $(pwd)/$JOURNAL; nothing was changed." >&2; exit 1; }
+fsync_path . || { echo "REFUSING: cannot sync the journal directory; no keys changed." >&2; exit 1; }
 
 fail() {
   echo "FAILED: $*. The live $OUT is unchanged." >&2
@@ -616,11 +697,24 @@ who() {
 }
 
 # --- remove the previous term ---------------------------------------------
-# headscale refuses to destroy a user that still owns nodes:
-#   Cannot destroy user: user not empty: node(s) found
-# So the nodes go first. This is wanted anyway: last term's laptops should
-# not linger in the tailnet. Without this step only the
-# users that already have no nodes are removed and everyone else survives.
+# Departing users must not enroll new devices, even if user deletion fails.
+# Verify all their live keys have expired before removing any user or node.
+departure_ids=()
+for entry in "${DOOMED[@]}"; do
+  id="${entry%%|*}"
+  for kid in ${KEY_IDS[$id]:-}; do
+    [ "${KEY_LIVE["$id:$kid"]}" -eq 1 ] || continue
+    HM preauthkeys expire --id "$kid" >/dev/null 2>&1 \
+      || echo "    could not expire pre-auth key ID $kid of user id $id" >&2
+    departure_ids+=("$id:$kid")
+  done
+done
+unconfirmed="$(unconfirmed_expiries "${departure_ids[@]}")"
+if [ -n "$unconfirmed" ]; then
+  echo "FAILED: could not verify expiry of departing key ID(s): ${unconfirmed//$'\n'/ }. No users removed; re-run --apply." >&2
+  exit 1
+fi
+
 removed=0
 for entry in "${DOOMED[@]}"; do
   id="${entry%%|*}"; name="${entry##*|}"
@@ -628,34 +722,24 @@ for entry in "${DOOMED[@]}"; do
   [ "$VERBOSE" -eq 0 ] || label="$name (id $id)"
   fence
 
+  # Headscale refuses to destroy a user that still owns untagged nodes.
   read -r -a NODE_IDS <<< "${NODES_OF[$id]:-}"
   for nid in "${NODE_IDS[@]}"; do
-    [ -n "$nid" ] || continue
     HM nodes delete --identifier "$nid" --force >/dev/null 2>&1 \
-      || echo "    could not delete node $nid of $label"
+      || echo "    could not delete node $nid of $label" >&2
   done
-
   if HM users destroy --identifier "$id" --force >/dev/null 2>&1; then
     removed=$((removed+1))
     [ "$VERBOSE" -eq 0 ] || echo "  removed $label (${#NODE_IDS[@]} node(s))"
   else
-    # The user stays, so its keys would stay valid: expire them, except one
-    # the live key file holds.
-    echo "  FAILED to remove $label"
-    if [ "${FILE_ID[$id]:-}" = "-" ]; then
-      echo "    left keys active for $label: its key file row is unverified"
-      continue
-    fi
-    echo "    expiring its pre-auth keys other than its key file entry"
-    for kid in ${KEY_IDS[$id]:-}; do
-      [ "${KEY_LIVE["$id:$kid"]}" -eq 1 ] || continue
-      [ "${FILE_ID[$id]:-}" != "$kid" ] || continue
-      HM preauthkeys expire --id "$kid" >/dev/null 2>&1 \
-        || echo "    could not expire pre-auth key ID $kid of $label"
-    done
+    echo "FAILED to remove $label; the user's pre-auth keys are expired" >&2
   fi
 done
 echo "removed $removed of ${#DOOMED[@]} users"
+if [ "$removed" -ne "${#DOOMED[@]}" ]; then
+  echo "No new keys were issued and the key file is unchanged. Fix removal and re-run --apply." >&2
+  exit 1
+fi
 
 # --- create the new term ---------------------------------------------------
 created=0
@@ -694,11 +778,13 @@ except (ValueError, KeyError, TypeError):
     fail "could not create the user for $(who "$login" "$entry")"
   fi
   # The keys this user has now; any other key it has later was made here.
-  baseline="${KEY_IDS[$uid]:-}"
-  baseline="${baseline% }"
-  baseline="${baseline// /,}"
+  baseline=""
+  for kid in ${KEY_IDS[$uid]:-}; do
+    baseline+="${baseline:+,}$kid@${KEY_TIME["$uid:$kid"]}"
+  done
   printf '%s %s\n' "$uid" "${baseline:--}" >> "$JOURNAL" \
     || fail "could not record the user in $JOURNAL"
+  fsync_path "$JOURNAL" || fail "could not sync the issuance journal"
   # The output can hold the new key: parse it, never print it.
   created_json="$(HM preauthkeys create --user "$uid" --reusable --expiration "$KEY_DAYS" -o json 2>/dev/null)" \
     || fail "could not create a pre-auth key for $(who "$login" "$entry")"
@@ -709,15 +795,23 @@ try:
     if (type(uid) is not int or uid != int(sys.argv[1]) or type(kid) is not int or kid < 1
             or not isinstance(key, str) or not key or any(c.isspace() or c == "," for c in key)):
         raise ValueError
-    print(kid, hashlib.sha256(key.encode()).hexdigest(), key)
+    stamp = row["created_at"]
+    sec, nanos = stamp["seconds"], stamp.get("nanos", 0)
+    if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+        raise ValueError
+    print(kid, "%d:%d" % (sec, nanos), hashlib.sha256(key.encode()).hexdigest(), key)
 except (ValueError, KeyError, TypeError):
     sys.exit(1)' "$uid")" \
     || fail "could not read the new pre-auth key for $(who "$login" "$entry")"
   kid="${issued%% *}"
   issued="${issued#* }"
+  key_time="${issued%% *}"
+  issued="${issued#* }"
   digest="${issued%% *}"
   key="${issued#* }"
-  new_ids+=("$uid $kid $digest")
+  printf 'issued %s %s %s\n' "$uid" "$kid" "$key_time" >> "$JOURNAL" \
+    || fail "could not record the issued key in $JOURNAL"
+  new_ids+=("$uid $kid $key_time $digest")
   printf '%s,%s@%s,%s\n' "$login" "$login" "$EMAIL_DOMAIN" "$key" >> "$STAGED" \
     || fail "could not write the key for $(who "$login" "$entry")"
   created=$((created+1))
@@ -726,14 +820,17 @@ if [ "${#keep_rows[@]}" -gt 0 ]; then
   printf '%s\n' "${keep_rows[@]}" | python3 -c "$INDEX_PY" keep "$OUT" "$INDEX" >> "$STAGED" \
     || fail "could not carry over the verified key rows"
 fi
+fsync_path "$STAGED" && fsync_path "$JOURNAL" || fail "could not sync the staged key file and journal"
 printf '%s' "${new_ids[@]/%/$'\n'}" | python3 -c "$INDEX_PY" stage "$OUT" "$INDEX" "$STAGED_INDEX" \
   || fail "could not stage the key ID index"
 fence
 mv -f -- "$STAGED_INDEX" "$INDEX" || fail "could not move the key ID index into place"
 STAGED_INDEX=""
+fsync_path . || fail "could not sync the key ID index directory"
 fence
 mv -f -- "$STAGED" "$OUT" || fail "could not move the new key file into place"
 STAGED=""
+fsync_path . || { echo "Could not sync the key file directory; the issuance journal was kept." >&2; exit 1; }
 # Every key is in the live file now, so none is undelivered.
 rm -f -- "$JOURNAL"
 
