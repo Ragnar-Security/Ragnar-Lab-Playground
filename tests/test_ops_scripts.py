@@ -85,12 +85,13 @@ def _plan_line(kind: str, names) -> str:
 def _inventory(users, keys=None, key_file="", mode="600") -> str:
     """The JSON line term_changeover.sh's Headscale inventory prints. users:
     (id, name) pairs; keys: {name: [(key id, key value, live)]}."""
+    ids = {name: uid for uid, name in users}
     return json.dumps({
         "users": [{"id": uid, "name": name} for uid, name in users],
-        "keys": {name: [{"id": str(kid), "live": live,
-                         "sha256": hashlib.sha256(value.encode()).hexdigest()}
-                        for kid, value, live in items]
+        "keys": {str(ids[name]): [{"id": kid, "live": live} for kid, _, live in items]
                  for name, items in (keys or {}).items()},
+        "key_index": {hashlib.sha256(value.encode()).hexdigest(): [ids[name], kid]
+                      for name, items in (keys or {}).items() for kid, value, _ in items},
         "key_file_mode": None if key_file is None else mode,
         "key_file": None if key_file is None else base64.b64encode(key_file.encode()).decode(),
     })
@@ -171,6 +172,7 @@ def test_term_changeover_forwards_headscale_config_to_remote_helper(tmp_path):
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$SSH_LOG\"\n"
         "case \"$*\" in\n"
+        "  *'headscale version'*) printf 'headscale version v0.29.8\\n' ;;\n"
         f"  *headscale_inventory*) printf '%s\\n' '{inventory}' ;;\n"
         f"  *\"python3 -c\"*) printf '%s\\n%s\\n' '{_plan_line('remove', [])}' "
         f"'{_plan_line('create', ['student1'])}' ;;\n"
@@ -250,6 +252,7 @@ def test_term_changeover_delivers_roster_readable_only_by_owner_and_app_group(tm
         "#!/bin/sh\n"
         "printf '%s\\n=====\\n' \"$*\" >> \"$SSH_LOG\"\n"
         "case \"$*\" in\n"
+        "  *'headscale version'*) printf 'headscale version v0.29.8\\n' ;;\n"
         f"  *headscale_inventory*) printf '%s\\n' '{inventory}' ;;\n"
         "  *\"mkdir -m 700\"*) printf 'ACQUIRED\\n' ;;\n"
         f"  *\"python3 -c\"*) printf '%s\\n%s\\n' '{_plan_line('remove', [])}' "
@@ -1453,7 +1456,9 @@ def set_flag(name):
 reads_sql = "exec mysql " in command
 sql = sys.stdin.read() if reads_sql else ""
 out = sys.stdout.write
-if "headscale_inventory" in command:
+if "headscale version" in command:
+    out("headscale version v" + os.environ.get("HS_VERSION", "0.29.8") + "\\n")
+elif "headscale_inventory" in command:
     out(os.environ["INVENTORY"] + "\\n")
 elif "mkdir -m 700" in command:
     out("ACQUIRED\\n")
@@ -1576,6 +1581,15 @@ def test_term_changeover_refuses_a_windows_shell_or_filesystem(tmp_path, stub, v
 
 
 # Catches the policy stage running before the database stage it depends on.
+@pytest.mark.parametrize("version", ["0.27.1", "0.29.7", "0.30.0"])
+def test_term_changeover_refuses_unsupported_versions_before_preflight(tmp_path, version):
+    repo, env, _, roster = _term_rig(tmp_path)
+    result = _changeover(repo, dict(env, HS_VERSION=version), roster)
+    assert result.returncode != 0
+    assert "0.29.8" in result.stderr
+    assert not Path(env["EVENT_LOG"]).exists()
+
+
 def test_term_changeover_dry_run_ends_with_the_policy_dry_run(tmp_path):
     repo, env, config, roster = _term_rig(tmp_path)
     result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
@@ -1781,7 +1795,7 @@ def test_term_changeover_refuses_before_stage_1_when_the_policy_stage_could_not_
     events = log.read_text().splitlines() if log.exists() else []
     # Not one stage 1-3 command ran: no Headscale helper, roster copy, backup,
     # purge or portal restart, not even their read-only checks.
-    assert not [e for e in events if e.startswith("TERM ")], events
+    assert not [e for e in events if e.startswith("TERM ") and "headscale version" not in e], events
     assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(events)
     assert merged.read_bytes() == roster_before
     docker = _log(env, "DOCKER_LOG")
@@ -1872,7 +1886,9 @@ LOCAL_DOCKER_STUB = """#!/usr/bin/env python3
 import json, os, sys, time
 state = os.environ["TERM_STATE"]
 args = " ".join(sys.argv[1:])
-if "mysqldump" in args:
+if args.endswith("headscale version"):
+    print("headscale version v0.29.8")
+elif "mysqldump" in args:
     print("-- dump of the outgoing database")
     if not os.path.exists(os.path.join(state, "dump-truncated")):
         print("-- Dump completed on 2026-12-13 10:00:00")
@@ -1905,22 +1921,21 @@ elif "users list" in args and os.path.exists(os.path.join(state, "users-garbage"
 elif "users list" in args:
     print(json.dumps([{"id": ids[name], "name": name} for name in names]))
 elif "preauthkeys list" in args:
-    uid = int(sys.argv[sys.argv.index("-u") + 1])
-    name = next(name for name, number in ids.items() if number == uid)
     path = os.path.join(state, "hs-keys.json")
-    keys = [list(item) for item in (json.load(open(path)).get(name, []) if os.path.exists(path) else [])]
+    keys = json.load(open(path)) if os.path.exists(path) else {}
     keyfile = os.path.join(os.environ["HS_DIR"], "students_with_keys.csv")
-    if os.path.exists(keyfile):
+    if os.path.isfile(keyfile):
         for line in open(keyfile).read().splitlines():
             login, _, key = line.split(",")
-            if login == name and key not in [k for _, k in keys]:
-                keys.append([(100 if key == "new-key" else 200) + uid, key])
+            if login in ids and key not in [k for _, k in keys.get(login, [])]:
+                keys.setdefault(login, []).append([(100 if key == "new-key" else 200) + ids[login], key])
     expired_path = os.path.join(state, "expired")
     expired = open(expired_path).read().split() if os.path.exists(expired_path) else []
     now = int(time.time())
-    print(json.dumps([{"id": kid, "key": key, "reusable": True,
+    print(json.dumps([{"id": kid, "user": {"id": ids[name], "name": name},
+                       "key": key[:4] + "-...", "reusable": True,
                        "expiration": {"seconds": now - 60 if str(kid) in expired else now + 86400}}
-                      for kid, key in keys]))
+                      for name, values in keys.items() if name in ids for kid, key in values]))
 """
 
 
@@ -1939,7 +1954,8 @@ def _undo(line: str, live: Path, host: str = "") -> subprocess.CompletedProcess:
 
 # The outgoing term's files. The key file must parse: the script reads it.
 OUTGOING = {"keys": "olduser,olduser@example.edu,old-key\n", "local": "outgoing local roster\n",
-            "portal": "outgoing portal roster\n"}
+            "portal": "outgoing portal roster\n",
+            "index": json.dumps({hashlib.sha256(b"old-key").hexdigest(): [2, 202]})}
 
 
 def _changeover_with_local_hosts(tmp_path: Path, prior: str):
@@ -1963,8 +1979,13 @@ if [[ "${2:-}" == --apply ]]; then
     [[ ! -e "$TERM_STATE/helper-fails" ]] || exit 1
     key=new-key
     [[ ! -e "$TERM_STATE/next-key" ]] || key="$(cat "$TERM_STATE/next-key")"
-    (umask 077 && printf 'student1,student1@example.edu,%s\\n' "$key" > "$HS_DIR/students_with_keys.csv.new" \\
-        && mv -f "$HS_DIR/students_with_keys.csv.new" "$HS_DIR/students_with_keys.csv")
+    (umask 077
+     digest="$(printf '%s' "$key" | sha256sum | cut -d' ' -f1)"
+     kid=203; [[ "$key" != new-key ]] || kid=103
+     printf '{"%s":[3,%s]}' "$digest" "$kid" > "$HS_DIR/students_with_keys.ids.new"
+     mv -f "$HS_DIR/students_with_keys.ids.new" "$HS_DIR/students_with_keys.ids"
+     printf 'student1,student1@example.edu,%s\\n' "$key" > "$HS_DIR/students_with_keys.csv.new"
+     mv -f "$HS_DIR/students_with_keys.csv.new" "$HS_DIR/students_with_keys.csv")
     : > "$TERM_STATE/hs-applied"
 elif [[ "${2:-}" == --retire ]]; then
     cat -- "$1" >> "$TERM_STATE/retired"
@@ -2007,12 +2028,14 @@ def _run_with_local_hosts(tmp_path: Path, prior: str, *, local_data=True, portal
     if portal_data:
         (portal / "data").mkdir()
     (portal / "docker-compose.prod.yml").write_text("services: {}\n")
-    live = {"keys": hs / "students_with_keys.csv", "local": repo / "data" / "students_merged.csv",
-            "portal": portal / "data" / "students_merged.csv"}
+    live = {"index": hs / "students_with_keys.ids", "keys": hs / "students_with_keys.csv",
+            "local": repo / "data" / "students_merged.csv", "portal": portal / "data" / "students_merged.csv"}
     if prior == "present":
         for name, path in live.items():
             if path.parent.exists():
                 path.write_text(OUTGOING[name])
+                if name == "index":
+                    path.chmod(0o600)
     config = tmp_path / "site.env"
     config.write_text("\n".join([
         "PORTAL_HOST=portal-host", f"PORTAL_DIR={portal}", "PORTAL_COMPOSE=docker-compose.prod.yml",
@@ -2075,7 +2098,8 @@ def _headscale_host_files(tmp_path):
 
 HEADSCALE_HOST_FILES = ["headscale-host/headscale/data/db.sqlite",
                         "headscale-host/headscale_term_changeover.sh",
-                        "headscale-host/students_with_keys.csv"]
+                        "headscale-host/students_with_keys.csv",
+                        "headscale-host/students_with_keys.ids"]
 
 
 def _sha256(path):
@@ -2147,6 +2171,27 @@ def test_term_changeover_refuses_a_headscale_host_without_memfd(tmp_path):
 
 # Catches the documented dry run failing on every real term change: stage 2
 # needs keys stage 1 has not issued yet, so it must wait, not fail.
+@pytest.mark.parametrize("index_entry", [None, [3, 99]])
+def test_term_changeover_does_not_use_list_values_or_a_different_owners_key_id(tmp_path, index_entry):
+    def current(repo, hs, portal, backups):
+        state = tmp_path / "state"
+        (state / "extra-users").write_text("student1\n")
+        (hs / "students_with_keys.csv").write_text(
+            "student1,student1@example.edu,full-secret\nolduser,olduser@example.edu,other-secret\n")
+        (state / "hs-keys.json").write_text(json.dumps(
+            {"student1": [[77, "full-secret"]], "olduser": [[99, "other-secret"]]}))
+        digest = lambda key: hashlib.sha256(key.encode()).hexdigest()
+        index = {digest("other-secret"): [2, 99]}
+        if index_entry is not None:
+            index[digest("full-secret")] = index_entry
+        (hs / "students_with_keys.ids").write_text(json.dumps(index))
+
+    result, _, _ = _run_with_local_hosts(tmp_path, "present", first=(), setup=current)
+    assert result.returncode == 0, result.stderr
+    assert "legacy or unverified key rows to reissue: 1" in result.stdout
+    assert not (tmp_path / "state" / "retired").exists()
+
+
 def test_term_changeover_dry_run_previews_a_changed_roster(tmp_path):
     result, live, _ = _run_with_local_hosts(tmp_path, "present", first=())
     assert result.returncode == 0, result.stdout + result.stderr
@@ -2409,14 +2454,16 @@ def test_term_changeover_refuses_a_portal_without_data_before_stage_1(tmp_path):
 # behind as the incoming roster's credentials.
 def test_term_changeover_reports_absent_files_and_the_documented_rollback_deletes_them(tmp_path):
     lines, live, hs = _changeover_with_local_hosts(tmp_path, "absent")
-    absent = {"keys": f"absent-before: headscale-host:{live['keys']}",
+    absent = {"index": f"absent-before: headscale-host:{live['index']}",
+              "keys": f"absent-before: headscale-host:{live['keys']}",
               "local": f"absent-before: {live['local']}",
               "portal": f"absent-before: portal-host:{live['portal']}"}
     assert sorted(line for line in lines if line.startswith("absent-before: ")) == sorted(absent.values())
     backups = [line for line in lines if line.startswith("backup: ")]
     assert len(backups) == 2, lines  # the Headscale database and the MySQL dump, nothing else
     assert not any("students_" in line for line in backups), backups
-    for name, host in (("keys", "headscale-host"), ("local", ""), ("portal", "portal-host")):
+    for name, host in (("index", "headscale-host"), ("keys", "headscale-host"),
+                       ("local", ""), ("portal", "portal-host")):
         assert live[name].exists()
         undone = _undo(absent[name], live[name], host)
         assert undone.returncode == 0, undone.stderr
@@ -2433,11 +2480,13 @@ def test_term_changeover_reports_absent_files_and_the_documented_rollback_delete
 def test_term_changeover_backs_up_present_files_and_the_documented_rollback_restores_them(tmp_path):
     lines, live, _ = _changeover_with_local_hosts(tmp_path, "present")
     assert not [line for line in lines if line.startswith("absent-before: ")], lines
-    hosts = {"keys": "headscale-host", "local": "", "portal": "portal-host"}
-    patterns = {"keys": "headscale-keys-", "local": "term-changeover-backups", "portal": "students_merged-"}
+    hosts = {"index": "headscale-host", "keys": "headscale-host", "local": "", "portal": "portal-host"}
+    patterns = {"index": ".ids", "keys": "headscale-keys-", "local": "term-changeover-backups",
+                "portal": "students_merged-"}
     assert live["portal"].stat().st_mode & 0o777 == 0o640
     for name, path in live.items():
-        line = next(line for line in lines if patterns[name] in line)
+        line = next(line for line in lines if patterns[name] in line
+                    and (name != "keys" or line.endswith(".csv")))
         assert path.read_text() != OUTGOING[name], name
         undone = _undo(line, path, hosts[name])
         assert undone.returncode == 0, undone.stderr
@@ -2739,10 +2788,11 @@ def test_term_changeover_reminds_that_every_backup_holds_live_keys(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line.strip() for line in result.stdout.splitlines()]
     backups = [number for number, line in enumerate(lines) if line.startswith("backup: ")]
-    assert len(backups) == 5
+    assert len(backups) == 6
     for number in backups:
-        assert lines[number + 1].startswith(
-            "retention: holds live VPN pre-auth keys until they expire (KEY_DAYS=45d)")
+        if not lines[number].endswith(".ids"):
+            assert lines[number + 1].startswith(
+                "retention: holds live VPN pre-auth keys until they expire (KEY_DAYS=45d)")
 
 
 # ---- scripts/build_students_merged.py --------------------------------------

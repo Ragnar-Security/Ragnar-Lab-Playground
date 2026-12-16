@@ -1,0 +1,62 @@
+{
+  "version": "headscale version v0.29.8",
+  "users": [
+    {"id": 12, "name": "student-a", "created_at": {"seconds": 1797428155, "nanos": 614460074}},
+    {"id": 13, "name": "student-b", "created_at": {"seconds": 1797428156, "nanos": 105673092}}
+  ],
+  "create": {
+    "user": {"id": 12, "name": "student-a", "created_at": {"seconds": 1797428155, "nanos": 614460074}},
+    "id": 27,
+    "key": "[REDACTED]",
+    "reusable": true,
+    "expiration": {"seconds": 1797431755, "nanos": 973191820},
+    "created_at": {"seconds": 1797428155, "nanos": 973764611}
+  },
+  "list": [
+    {
+      "user": {"id": 12, "name": "student-a", "created_at": {"seconds": 1797428155, "nanos": 614460074}},
+      "id": 27,
+      "key": "[REDACTED]",
+      "reusable": true,
+      "expiration": {"seconds": 1797431755, "nanos": 973191820},
+      "created_at": {"seconds": 1797428155, "nanos": 973764611}
+    },
+    {
+      "user": {"id": 13, "name": "student-b", "created_at": {"seconds": 1797428156, "nanos": 105673092}},
+      "id": 28,
+      "key": "[REDACTED]",
+      "reusable": true,
+      "expiration": {"seconds": 1797431756, "nanos": 471467061},
+      "created_at": {"seconds": 1797428156, "nanos": 471931337}
+    }
+  ],
+  "nodes": [
+    {
+      "id": 3,
+      "machine_key": "[REDACTED]",
+      "node_key": "[REDACTED]",
+      "disco_key": "[REDACTED]",
+      "ip_addresses": ["192.0.2.1", "2001:db8::1"],
+      "name": "example-node",
+      "user": {"id": 2147455555, "name": "tagged-devices", "created_at": {"seconds": -62135596800}, "display_name": "Tagged Devices"},
+      "last_seen": {"seconds": 1797427618, "nanos": 161129250},
+      "pre_auth_key": {
+        "user": {"id": 1, "name": "infrastructure", "created_at": {"seconds": 1794977809, "nanos": 244549107}},
+        "id": 3,
+        "key": "[REDACTED]",
+        "used": true,
+        "expiration": {"seconds": 1794981840, "nanos": 938102898},
+        "created_at": {"seconds": 1794978240, "nanos": 939331786},
+        "acl_tags": ["tag:jumpbox"]
+      },
+      "created_at": {"seconds": 1794978266, "nanos": 392200416},
+      "register_method": 1,
+      "given_name": "example-node",
+      "online": true,
+      "approved_routes": ["198.51.100.0/24"],
+      "available_routes": ["198.51.100.0/24"],
+      "subnet_routes": ["198.51.100.0/24"],
+      "tags": ["tag:jumpbox"]
+    }
+  ]
+}

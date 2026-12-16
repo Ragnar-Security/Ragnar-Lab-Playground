@@ -65,14 +65,18 @@ def opt(*names):
 def user(uid):
     return next(u for u in state["users"] if u["id"] == uid)
 
-def shown(k):
-    out = {"user": user(k["user_id"]), "id": k["id"], "key": k["key"],
+def shown(k, *, created=False):
+    out = {"user": user(k["user_id"]), "id": k["id"],
+           "key": k["key"] if created else k["key"][:20] + "-...",
            "expiration": {"seconds": k["exp"]}, "created_at": {"seconds": 1}}
     if k["reusable"]:
         out["reusable"] = True
     return out
 
-if args[:2] == ["users", "list"]:
+if args == ["version"]:
+    log("headscale version")
+    print("headscale version v" + os.environ.get("HS_VERSION", "0.29.8"))
+elif args[:2] == ["users", "list"]:
     log("headscale users list")
     pause = os.environ.get("HS_PAUSE")
     if pause:
@@ -83,9 +87,10 @@ if args[:2] == ["users", "list"]:
             time.sleep(0.05)
     print(json.dumps(state["users"], indent="\t"))
 elif args[:2] == ["preauthkeys", "list"]:
-    uid = int(opt("-u", "--user"))
-    log(f"headscale preauthkeys list {uid}")
-    print(json.dumps([shown(k) for k in state["keys"] if k["user_id"] == uid], indent="\t"))
+    if args != ["preauthkeys", "list", "-o", "json"]:
+        sys.exit(1)
+    log("headscale preauthkeys list")
+    print(json.dumps([shown(k) for k in state["keys"]], indent="\t"))
 elif args[:2] == ["preauthkeys", "create"]:
     uid = int(opt("-u", "--user"))
     log(f"headscale preauthkeys create {uid} reusable={'--reusable' in args} expiration={opt('-e', '--expiration')}")
@@ -99,14 +104,14 @@ elif args[:2] == ["preauthkeys", "create"]:
         print("Created pre-auth key " + key["key"] + " (expires soon)")
         print("warning: " + key["key"], file=sys.stderr)
     else:
-        print(json.dumps(shown(key), indent="\t"))
+        print(json.dumps(shown(key, created=True), indent="\t"))
 elif args[:2] == ["preauthkeys", "expire"]:
-    uid = int(opt("-u", "--user"))
-    value = args[-1]
-    match = [k for k in state["keys"] if k["user_id"] == uid and k["key"] == value]
-    if not match or os.environ.get("EXPIRE_FAIL"):
-        print(f"Error expiring key {value}: not found", file=sys.stderr)
+    if len(args) != 4 or args[2] != "--id":
         sys.exit(1)
+    match = [k for k in state["keys"] if k["id"] == int(args[3])]
+    if not match or os.environ.get("EXPIRE_FAIL"):
+        sys.exit(1)
+    uid = match[0]["user_id"]
     match[0]["exp"] = int(time.time()) - 1
     json.dump(state, open(state_path, "w"))
     log(f"headscale preauthkeys expire {uid} {match[0]['id']}")
@@ -430,6 +435,27 @@ def test_each_missing_site_variable_is_named_before_any_host_is_contacted(rig, m
     assert result.returncode != 0
     assert missing in result.stderr
     assert rig.calls() == []
+
+
+@pytest.mark.parametrize("version", ["0.27.1", "0.29.7", "0.30.0"])
+def test_rotation_refuses_unsupported_headscale_before_changes(rig, version):
+    result = rig.run("--apply", "--yes", HS_VERSION=version)
+    assert result.returncode != 0
+    assert "0.29.8" in result.stderr
+    assert rig.mutations() == []
+    assert not rig.local_csv.exists()
+    assert rig.portal_csv.read_bytes() == rig.portal_csv_before
+
+
+def test_rotation_inventory_and_expiry_isolate_owners(rig):
+    preview = rig.run()
+    assert preview.returncode == 0, preview.stderr
+    assert "alice: 1 active key(s)" in preview.stdout
+    assert "bob: 1 active key(s)" in preview.stdout
+    result = rig.run("--apply", "--yes", "--only", "alice")
+    assert result.returncode == 0, result.stderr
+    assert OLD["alice"] not in rig.active_keys(3)
+    assert rig.active_keys(4) == {OLD["bob"]}
 
 
 def test_dry_run_reports_the_plan_and_changes_nothing(rig):

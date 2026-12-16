@@ -416,12 +416,11 @@ Headscale v0.27.1 and Tailscale v1.102.3 handle (measured: all 401
 auto-approved and served). `JUMPBOX_TS_ROUTES` is no longer read; the script
 refuses to run while it is set.
 
-Create the key with `--tags tag:jumpbox`. With an untagged key, Headscale
-v0.27 ignores the advertised tag when it resolves users, so the jumpbox
-stays a node of its user: if that user is in `group:staff`, the jumpbox
-gets the staff rule (`*:*`) and can open connections to every student
-device. `headscale nodes list -o json` must show `tag:jumpbox` in the
-node's `forced_tags`.
+Create the key with `--tags tag:jumpbox` so the jumpbox uses the
+tag's policy rather than the enrolling user's access. On Headscale 0.29,
+verify that `headscale nodes list -o json` shows `tag:jumpbox` in `tags`
+for the expected node ID. The tagged node is not owned by the enrolling
+user.
 
 Approve the routes in Headscale. Headscale 0.26 and later:
 
@@ -457,14 +456,9 @@ sudo tailscale status --json | python3 -c 'import json, sys; s = json.load(sys.s
 `['tag:jumpbox']` is correct. `None` means the node is untagged. Fix it in
 place on the Headscale host; re-enrolling is the fallback.
 
-**In place (the default; the jumpbox stays on the tailnet).** Headscale v0.27.1
-has `headscale nodes tag`, which takes `--identifier`/`-i` (the numeric node ID)
-and `--tags`/`-t` (a comma-separated list) and sets the node's forced tags. It
-replaces the node's whole tag list, so name every tag the node must carry. This
-was checked against `cmd/headscale/cli/nodes.go` at the `v0.27.1` tag, where
-`tagCmd` registers exactly those two flags and sends them as a `SetTags`
-request; confirm with `headscale nodes tag --help` on your version before
-running it.
+**In place (the default; the jumpbox stays on the tailnet).** Headscale 0.29
+uses `headscale nodes tag --identifier <node-id> --tags <tags>`, where
+`<tags>` is a comma-separated list. Supply every tag the node must carry.
 
 1. Find the node ID, and prove it is the jumpbox. `headscale nodes list -o json`
    lists every node: take the one whose `node_key` equals the `PublicKey`
@@ -473,12 +467,12 @@ running it.
 2. `headscale nodes tag --identifier <jumpbox-node-id> --tags tag:jumpbox`.
    `tag:jumpbox` must be in the policy's `tagOwners`.
 3. Verify on Headscale: `headscale nodes list -o json` shows `tag:jumpbox` in
-   that node's `forced_tags`, the node is online, and `headscale nodes
+   that node's `tags`, the node is online, and `headscale nodes
    list-routes --identifier <jumpbox-node-id>` still serves every `/24`.
 4. Verify on the jumpbox: the command above prints `['tag:jumpbox']`. The
    client learns it from the next network-map update, usually within seconds;
    if it still prints `None` after a minute, run `sudo tailscale status --json`
-   again before concluding anything, and treat Headscale's `forced_tags` as
+   again before concluding anything, and treat Headscale's `tags` as
    the authoritative record.
 5. Run `scripts/headscale_peer_watchdog.sh` once, and the site's student-access
    check (`docs/INTERNAL_VLAN_ROLLOUT.md`, "Run the access check after every
@@ -519,7 +513,7 @@ management address, not over the tailnet.
    `autoApprovers` covers them): `headscale nodes approve-routes --identifier
    <new-node-id> --routes "<the advertised list>"`. The aggregate is withdrawn
    later, by that staging, and not here.
-6. Verify. On Headscale, the new node's `forced_tags` contains `tag:jumpbox`
+6. Verify. On Headscale, the new node's `tags` contains `tag:jumpbox`
    and `headscale nodes list-routes` shows every route you advertised as
    approved and served; on the jumpbox, the command above prints
    `['tag:jumpbox']`. Run `scripts/headscale_peer_watchdog.sh` once, then the
