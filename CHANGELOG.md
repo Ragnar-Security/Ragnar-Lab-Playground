@@ -12,6 +12,18 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Fixed
+
+- Term changeover and key rotation identify Headscale keys by owner and
+  key ID. Term changeover preserves tagged infrastructure nodes.
+
+### Upgrade notes
+
+- Upgrade Headscale to 0.29.8 or a later 0.29.x before either command.
+  The first changeover reissues legacy keys for carried-over users.
+  Already-enrolled devices stay connected; only new enrollments need the
+  new key.
+
 ## [2.1.0] - 2026-12-15
 
 Security fixes for lab access, the term changeover, deployment settings and

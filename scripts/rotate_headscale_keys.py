@@ -30,17 +30,14 @@ Expiring a pre-auth key does not disconnect a node that already registered
 with it; it only stops new registrations. Students who reinstall or add a
 device after the rotation need the new key, which the portal now shows them.
 
-Key values travel over SSH stdin/stdout only, never in workstation arguments
-or in output. One exception, on the Headscale host: Headscale 0.27's
-`preauthkeys expire` takes the key itself as an argument (expiry by ID
-arrived in 0.28), so each key being expired is on that one command line,
-inside the container, for the length of the call. By then it has already
-been replaced. Keys are chosen for expiry by their server-side ID.
+Key values travel over SSH stdin/stdout only, never in arguments or logs.
+Headscale 0.29.8 and later 0.29.x list shortened values. Select and expire
+keys only by server-side key ID after verifying the owner user ID.
 
 The same file also runs on the Headscale host: the orchestrator sends its own
 source as `python3 -c <source> --remote <step>`, so the Headscale host needs
 no copy of this repository. That side uses only the standard library and the
-`docker compose exec -T headscale headscale` CLI (v0.27 flags).
+`docker compose exec -T headscale headscale` CLI.
 """
 
 import argparse
@@ -50,6 +47,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shlex
 import socket
@@ -74,6 +72,7 @@ DEFAULT_ROSTER_GID = '1000'
 # never change the rosters at the same time.
 LOCK_NAME = '.rotate.lock'
 KEY_FILE = 'students_with_keys.csv'
+KEY_INDEX = 'students_with_keys.ids'
 # A lock this old belongs to a run that died; --break-stale-lock may take it.
 # No real rotation comes close: it takes minutes, plus the confirmation prompt.
 STALE_LOCK_HOURS = 6
@@ -108,47 +107,86 @@ def _headscale(*args):
     )
 
 
+def _require_headscale_version():
+    proc = _headscale('version')
+    line = proc.stdout.partition('\n')[0]
+    match = re.fullmatch(r'headscale version v?0\.29\.([0-9]+)(?:\+[0-9A-Za-z.-]+)?', line)
+    if proc.returncode != 0 or not match or int(match[1]) < 8:
+        raise RuntimeError('Unsupported or unavailable Headscale version. Upgrade Headscale to '
+                           '0.29.8 or a later 0.29.x first; 0.30 and later are not supported.')
+
+
 def _epoch(value):
-    """Expiry as Unix seconds. The CLI marshals protobuf timestamps with
-    encoding/json ({"seconds": N}); accept RFC 3339 too in case a later
-    release switches to protojson."""
     if value is None:
         return None
     if isinstance(value, dict):
-        return int(value.get('seconds', 0))
-    text = str(value).replace('Z', '+00:00')
-    if '.' in text:
-        head, _, tail = text.partition('.')
-        digits = ''.join(c for c in tail if c.isdigit())
-        text = head + '.' + digits[:6] + tail[len(digits):]
-    return int(datetime.fromisoformat(text).timestamp())
+        return int(value['seconds']) + int(value.get('nanos', 0)) / 1e9
+    return datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
 
 
-def _list_keys(user_id):
-    proc = _headscale('preauthkeys', 'list', '-u', str(user_id), '-o', 'json')
-    if proc.returncode != 0:
-        raise RuntimeError(f"listing keys for user {user_id} failed")
-    return json.loads(proc.stdout or 'null') or []
+def _id(value):
+    return type(value) is int and value > 0
 
 
-def _active(key, now):
-    expiry = _epoch(key.get('expiration'))
-    return expiry is None or expiry > now
+def _created_at(row):
+    stamp = row['created_at']
+    sec, nanos = stamp['seconds'], stamp.get('nanos', 0)
+    if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+        raise ValueError
+    return f'{sec}:{nanos}'
+
+
+def _list_headscale(noun):
+    proc = _headscale(noun, 'list', '-o', 'json')
+    try:
+        if proc.returncode != 0:
+            raise ValueError
+        result = json.loads(proc.stdout)
+        if result is None:
+            return []
+        if isinstance(result, list) and all(isinstance(row, dict) for row in result):
+            return result
+    except ValueError:
+        pass
+    raise RuntimeError(f'headscale {noun} list failed or returned invalid JSON')
+
+
+def _list_keys():
+    """Return {key ID: (owner ID or None, live)}. List values are never read."""
+    result = {}
+    now = time.time()
+    for row in _list_headscale('preauthkeys'):
+        kid = row.get('id')
+        owner = row.get('user')
+        uid = owner.get('id') if isinstance(owner, dict) else None
+        if not _id(kid) or kid in result or (owner is not None and not _id(uid)):
+            raise RuntimeError('headscale preauthkeys list returned an invalid or duplicate identity')
+        try:
+            expiry = _epoch(row.get('expiration'))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            raise RuntimeError('headscale preauthkeys list returned an invalid expiration') from None
+        live = (row.get('reusable') or not row.get('used')) and (expiry is None or expiry > now)
+        result[kid] = uid, live
+    return result
 
 
 def remote_inventory(request):
-    proc = _headscale('users', 'list', '-o', 'json')
-    if proc.returncode != 0:
-        raise RuntimeError('headscale users list failed: ' + proc.stderr.strip())
-    ids = {user['name']: user['id'] for user in json.loads(proc.stdout or '[]')}
-    now = time.time()
-    users, missing = {}, []
+    ids, seen = {}, set()
+    for user in _list_headscale('users'):
+        uid, name = user.get('id'), user.get('name')
+        if not _id(uid) or uid in seen or not isinstance(name, str) or not name or name in ids:
+            raise RuntimeError('headscale users list returned an invalid or duplicate identity')
+        ids[name] = uid
+        seen.add(uid)
+    users, missing, by_owner = {}, [], {}
     for login in request['logins']:
         if login not in ids:
             missing.append(login)
-            continue
-        active = [str(k['id']) for k in _list_keys(ids[login]) if _active(k, now)]
-        users[login] = {'id': ids[login], 'active_key_ids': active}
+        else:
+            by_owner[ids[login]] = users[login] = {'id': ids[login], 'active_key_ids': []}
+    for kid, (uid, live) in _list_keys().items():
+        if live and uid in by_owner:
+            by_owner[uid]['active_key_ids'].append(kid)
     return {'users': users, 'missing': missing}
 
 
@@ -173,10 +211,13 @@ def remote_create(request):
         proc = _headscale('preauthkeys', 'create', '--user', str(user_id), '--reusable',
                           '--expiration', request['expiration'], '-o', 'json')
         try:
-            key = json.loads(proc.stdout)['key'] if proc.returncode == 0 else ''
-        except (ValueError, KeyError, TypeError):
-            key = ''
-        if not isinstance(key, str) or not key or any(c in key for c in ',\r\n'):
+            row = json.loads(proc.stdout) if proc.returncode == 0 else {}
+            key, kid, uid = row['key'], row['id'], row['user']['id']
+            if (not _id(uid) or uid != user_id or not _id(kid) or not isinstance(key, str)
+                    or not key or any(c.isspace() or c == ',' for c in key)):
+                raise ValueError
+            stamp = _created_at(row)
+        except (ValueError, KeyError, TypeError, AttributeError):
             # Stop at the first failure: every extra key would be a live
             # credential that nobody receives. Headscale's own output is not
             # shown: whatever its shape, it can carry the new key.
@@ -184,93 +225,130 @@ def remote_create(request):
                   f"{proc.returncode}; its output is not shown because it can hold a key)",
                   file=sys.stderr)
             return {'keys': keys, 'failed': login}
-        keys[login] = key
+        keys[login] = {'value': key, 'id': kid, 'created_at': stamp}
     return {'keys': keys, 'failed': None}
 
 
 def remote_expire(request):
-    expired, failed = {}, {}
-    now = time.time()
+    current = _list_keys()
+    expired, failed, attempted = {}, {}, {}
     for login, item in request['users'].items():
+        uid, replacement = item['id'], item['replacement_id']
         wanted = set(item['key_ids'])
-        try:
-            current = _list_keys(item['id'])
-        except RuntimeError as error:
-            failed[login] = str(error)
+        if (not _id(uid) or not _id(replacement) or replacement in wanted
+                or current.get(replacement) != (uid, True)):
+            failed[login] = 'no verified live replacement'
             continue
-        count = 0
-        for key in current:
-            if str(key['id']) not in wanted or not _active(key, now):
+        if any(not _id(kid) or (kid in current and current[kid][0] != uid) for kid in wanted):
+            failed[login] = 'an old key ID does not belong to this user'
+            continue
+        expired[login] = 0
+        for kid in sorted(wanted):
+            if current.get(kid) != (uid, True):
                 continue
-            # Headscale 0.27 expires a key by its value only (see the module
-            # docstring); the key is chosen by its ID.
             _fence(request)
-            proc = _headscale('preauthkeys', 'expire', '-u', str(item['id']), key['key'])
+            proc = _headscale('preauthkeys', 'expire', '--id', str(kid))
             if proc.returncode != 0:
-                failed[login] = f"key ID {key['id']} (headscale exit status {proc.returncode})"
+                failed[login] = f'key ID {kid} (headscale exit status {proc.returncode})'
                 break
-            count += 1
-        expired[login] = count
+            attempted[kid] = login
+    if attempted:
+        current = _list_keys()
+        for kid, login in attempted.items():
+            if kid in current and current[kid][1]:
+                failed[login] = f'key ID {kid} is still live'
+            else:
+                expired[login] += 1
     return {'expired': expired, 'failed': failed}
 
 
-def remote_keyfile(request):
-    """Put the new keys into the Headscale host's key file: back it up, then
-    replace it with a new owner-only file by rename. A row for a login not
-    yet in the file is added. Returns counts and the backup path, never keys."""
-    path = os.path.join(os.getcwd(), KEY_FILE)
-    rows = request['rows']
+def _key_artifact(path, *, index=False):
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        info = None
-    lines = []
-    if info is not None:
-        if not stat.S_ISREG(info.st_mode):
-            raise RuntimeError(f"{path} is not a regular file")
-        if info.st_uid != os.getuid():
-            raise RuntimeError(f"{path} is owned by uid {info.st_uid}, not by this account")
-        with open(path, encoding='utf-8', newline='') as handle:
-            lines = handle.read().splitlines()
-    out, seen = [], set()
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        parts = line.split(',')
-        if len(parts) != 3:
-            raise RuntimeError(f"{path} line {number} does not have three fields")
-        login = parts[0].strip().lower()
-        if login in rows:
-            out.append(f"{parts[0].strip()},{parts[1].strip()},{rows[login][1]}")
-            seen.add(login)
-        else:
-            out.append(line)
-    for login in sorted(set(rows) - seen):
-        out.append(f"{login},{rows[login][0]},{rows[login][1]}")
-    content = ''.join(line + '\n' for line in out).encode('utf-8')
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError(f'{path} must be a regular file owned by this account')
+    if index and stat.S_IMODE(info.st_mode) != 0o600:
+        raise RuntimeError(f'{path} must have mode 600')
+    return Path(path).read_bytes()
 
-    backup = None
-    _fence(request)
-    if info is not None:
-        backup_dir = request['backup_dir']
-        os.makedirs(backup_dir, mode=0o700, exist_ok=True)
-        os.chmod(backup_dir, 0o700)
-        fd, backup = tempfile.mkstemp(dir=backup_dir, suffix='.csv',
-                                      prefix=f"headscale-keys-pre-rotation-{request['stamp']}.")
-        with os.fdopen(fd, 'wb') as handle, open(path, 'rb') as live:
-            handle.write(live.read())
-    fd, staged = tempfile.mkstemp(dir=os.getcwd(), prefix='.students_with_keys.')
+
+def _write_new(content, directory, prefix, suffix=''):
+    fd, path = tempfile.mkstemp(dir=directory, prefix=prefix, suffix=suffix)
     try:
         with os.fdopen(fd, 'wb') as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        _fence(request)
-        os.replace(staged, path)
     except BaseException:
-        os.unlink(staged)
+        os.unlink(path)
         raise
-    return {'updated': len(seen), 'added': len(rows) - len(seen), 'backup': backup}
+    return Path(path)
+
+
+def remote_keyfile(request):
+    """Back up and replace the key CSV and its index, without exposing keys."""
+    rows = request['rows']
+    prior_csv = _key_artifact(KEY_FILE)
+    prior_index = _key_artifact(KEY_INDEX, index=True)
+    index = json.loads(prior_index) if prior_index is not None else {}
+    if not isinstance(index, dict) or any(
+            not re.fullmatch('[0-9a-f]{64}', digest) or not isinstance(pair, list)
+            or len(pair) != 3 or not all(map(_id, pair[:2]))
+            or not isinstance(pair[2], str) or not re.fullmatch(r'-?[0-9]+:[0-9]{1,9}', pair[2])
+            for digest, pair in index.items()):
+        raise RuntimeError(f'{KEY_INDEX} is not a valid key ID index')
+    out, seen, kept = [], set(), {}
+    for number, line in enumerate((prior_csv or b'').decode('utf-8').splitlines(), 1):
+        if not line.strip():
+            continue
+        parts = [part.strip() for part in line.split(',')]
+        if len(parts) != 3 or not parts[0] or not parts[2]:
+            raise RuntimeError(f'{KEY_FILE} line {number} is not a valid key row')
+        name, email, value = parts
+        login = name.lower()
+        if login in seen:
+            raise RuntimeError(f'{KEY_FILE} line {number} repeats a login')
+        seen.add(login)
+        digest = hashlib.sha256(value.encode()).hexdigest()
+        if digest in index:
+            kept[digest] = index[digest]
+        out.append(f"{name},{email},{rows[login]['value']}" if login in rows else line)
+    for login in sorted(rows.keys() - seen):
+        out.append(f"{login},{rows[login]['email']},{rows[login]['value']}")
+    for row in rows.values():
+        kept[hashlib.sha256(row['value'].encode()).hexdigest()] = [
+            row['user_id'], row['id'], row['created_at'],
+        ]
+    content = ''.join(line + '\n' for line in out).encode('utf-8')
+
+    backups, stages = {}, {}
+    _fence(request)
+    try:
+        for name, data in ((KEY_INDEX, prior_index), (KEY_FILE, prior_csv)):
+            if data is not None:
+                backup_dir = request['backup_dir']
+                os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+                os.chmod(backup_dir, 0o700)
+                prefix = f"headscale-keys-pre-rotation-{request['stamp']}."
+                backups[name] = _write_new(data, backup_dir, prefix, Path(name).suffix)
+        for name, data in ((KEY_INDEX, json.dumps(kept).encode()), (KEY_FILE, content)):
+            stages[name] = _write_new(data, '.', '.students_with_keys.')
+        # Keep the previous file's entries until the new CSV is in place.
+        directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for name in (KEY_INDEX, KEY_FILE):
+                _fence(request)
+                os.replace(stages[name], name)
+                os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        for path in stages.values():
+            path.unlink(missing_ok=True)
+    return {'updated': len(rows.keys() & seen), 'added': len(rows.keys() - seen),
+            'backups': {name: str(path) for name, path in backups.items()}}
 
 
 REMOTE_STEPS = {'inventory': remote_inventory, 'create': remote_create,
@@ -279,7 +357,8 @@ REMOTE_STEPS = {'inventory': remote_inventory, 'create': remote_create,
 
 def remote_main(step):
     try:
-        result = REMOTE_STEPS[step](json.load(sys.stdin))
+        _require_headscale_version()
+        result = {} if step == 'version' else REMOTE_STEPS[step](json.load(sys.stdin))
     except RuntimeError as error:  # this file's own messages, which never quote a key
         print(f"{step} failed: {error}", file=sys.stderr)
         return 1
@@ -462,6 +541,7 @@ class Rotation:
     # Headscale host --------------------------------------------------------
     # What a failure at each Headscale step leaves behind, for the error message.
     AFTERMATH = {
+        'version': "Nothing was changed.",
         'inventory': "Nothing was changed.",
         'create': ("Nothing was distributed and no key was expired; the next successful "
                    "run expires any unused new keys."),
@@ -540,20 +620,26 @@ class Rotation:
         if removed:
             print(f"  removed {removed} staging file(s) an interrupted run left")
 
-    def update_key_file(self, rows, stamp):
-        """Step 2: the Headscale host's key file gets the new keys too."""
+    def update_key_file(self, rows, stamp, issued, users):
+        """Step 2: install the new keys and their IDs on Headscale."""
         emails = {row['SIS Login ID'].strip().lower(): row['email'].strip() for row in rows}
         result = self.headscale('keyfile', {
-            'rows': {login: [emails[login], key] for login, key in self.new_keys.items()},
+            'rows': {login: dict(row, email=emails[login], user_id=users[login]['id'])
+                     for login, row in issued.items()},
             'backup_dir': self.env['REMOTE_BACKUP_DIR'],
             'stamp': stamp,
         })
-        if result['backup']:
-            print(f"  Headscale key file backup: {self.env['HEADSCALE_HOST']}:{result['backup']}")
-            print(_retention(self.env))
+        host = self.env['HEADSCALE_HOST']
+        for name in (KEY_INDEX, KEY_FILE):
+            backup = result['backups'].get(name)
+            if backup:
+                print(f"  backup: {host}:{backup}")
+                if name == KEY_FILE:
+                    print(_retention(self.env))
+            else:
+                print(f"  absent-before: {host}:{self.env['HEADSCALE_DIR'].rstrip('/')}/{name}")
         print(f"  updated {result['updated']} and added {result['added']} row(s) in "
-              f"{self.env['HEADSCALE_HOST']}:{self.env['HEADSCALE_DIR'].rstrip('/')}/{KEY_FILE} "
-              "(mode 0600)")
+              f"{host}:{self.env['HEADSCALE_DIR'].rstrip('/')}/{KEY_FILE} (mode 0600)")
 
     def deliver(self, data, digest, stamp):
         backup_dir = self.env['REMOTE_BACKUP_DIR']
@@ -656,6 +742,7 @@ class Rotation:
 
     def run(self, yes):
         print(f"Mode: {'APPLY' if self.apply else 'DRY RUN (read-only)'}")
+        self.headscale('version', {})
         # A dry run writes nothing, so it takes no lock. --apply takes both
         # locks before it reads the roster and keeps them through the expiry:
         # a run that read the roster before another run replaced it would
@@ -725,14 +812,15 @@ class Rotation:
             'users': {login: users[login]['id'] for login in targets},
             'expiration': self.env['KEY_DAYS'],
         })
-        self.new_keys = created['keys']
+        issued = created['keys']
+        self.new_keys = {login: row['value'] for login, row in issued.items()}
         if created['failed'] or set(self.new_keys) != set(targets):
             raise Abort(f"key creation stopped at {created['failed']}. Nothing was distributed and "
                         "no key was expired; the next successful run expires the unused new keys.")
         print(f"  created {len(self.new_keys)} reusable keys")
 
         print("[2/6] Replacing the Headscale key file")
-        self.update_key_file(rows, stamp)
+        self.update_key_file(rows, stamp, issued, users)
 
         print("[3/6] Writing the new roster locally")
         for row in rows:
@@ -753,7 +841,8 @@ class Rotation:
 
         print("[6/6] Expiring the old keys")
         stored = set(result['updated']) | set(result['unchanged'])
-        expire = {login: {'id': users[login]['id'], 'key_ids': users[login]['active_key_ids']}
+        expire = {login: {'id': users[login]['id'], 'key_ids': users[login]['active_key_ids'],
+                          'replacement_id': issued[login]['id']}
                   for login in targets if login in stored and users[login]['active_key_ids']}
         outcome = self.headscale('expire', {'users': expire}) if expire else {'expired': {}, 'failed': {}}
         expired = sum(outcome['expired'].values())

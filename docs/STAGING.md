@@ -10,8 +10,9 @@ Commands run on a Proxmox node use only what a node ships with (`pvesh`, `pveum`
 `python3`). Do not install packages on a production node to follow this guide. Commands on the
 portal host and the staging VMs say where they run.
 
-Targets Proxmox VE 9.2 (`pveversion` prints `pve-manager/9.2.x`) and Headscale v0.27.1. Re-check
-the privilege names in section 5 after a Proxmox upgrade.
+Targets Proxmox VE 9.2 (`pveversion` prints `pve-manager/9.2.x`) and Headscale 0.29.8 or a later
+0.29.x. Upgrade Headscale before running a staging changeover or key rotation. Re-check the
+privilege names in section 5 after a Proxmox upgrade.
 
 ## 1. Values, boundary and preconditions
 
@@ -189,7 +190,7 @@ mkdir -p /opt/headscale/config /opt/headscale/lib && chown -R ubuntu:ubuntu /opt
 cat > docker-compose.yml <<'EOF'
 services:
   headscale:
-    image: headscale/headscale:0.27.1
+    image: headscale/headscale:0.29.8
     command: serve
     restart: unless-stopped
     ports:
@@ -200,7 +201,7 @@ services:
 EOF
 ```
 
-Start from the release's example configuration (`config-example.yaml` at the `v0.27.1` tag of
+Start from the release's example configuration (`config-example.yaml` at the `v0.29.8` tag of
 `juanfont/headscale`) saved as `config/config.yaml`, and set:
 
 - `server_url: http://<STAGING_VPN_ADDR>:8080` and `listen_addr: 0.0.0.0:8080`;
@@ -223,8 +224,7 @@ docker compose exec -T headscale headscale users create zz-b
 docker compose exec -T headscale headscale users list
 ```
 
-The clients log in over plain HTTP: measured with Headscale v0.27.1 and Tailscale v1.104.7 (the
-client containers below) and v1.102.3 (the jumpbox's snap), all without TLS.
+The client containers and jumpbox use the staging server's plain HTTP URL.
 
 ### Two students
 

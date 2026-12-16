@@ -52,7 +52,7 @@ before undoing anything.
 ### Procedure R: restore Headscale as one set
 
 Only rollback uses this (section 8, item 3). It puts back, **with Headscale
-stopped**, the database and key file that the changeover's stage 1 replaced,
+stopped**, the database, key ID index and key CSV that stage 1 replaced,
 together with the policy file that stage 4 replaced. Headscale checks that
 every user the policy names exists, so the outgoing database must never
 start under the incoming policy, or the reverse. Run it on the Headscale
@@ -67,14 +67,18 @@ exactly the value the apply script used and pasting `undo_file` from
   `undo_file` requires exactly that prefix (IPv6-safe) and refuses, changing
   nothing, a line from another host or without one, a mode other than
   `check`/`apply`, and a `backup:` line whose backup or live file is missing.
-- `DB_LINE` and `KEYS_LINE` are the database and key-file lines stage 1
-  printed; `POLICY_LINE` is stage 4's `backup:` line. Leave a line empty if
-  its stage printed none: `undo_file` leaves that file alone.
+- `DB_LINE`, `INDEX_LINE` and `KEYS_LINE` are the database, key ID index,
+  and key CSV lines from the same stage 1 backup. Never restore the
+  database alone: key IDs can be reused. `POLICY_LINE` is stage
+  4's `backup:` line. Leave a line empty if its stage printed none:
+  `undo_file` leaves that file alone.
 
 ```bash
-DB_LINE='<stage 1 database line, or empty>'; KEYS_LINE='<stage 1 key-file line, or empty>'; POLICY_LINE='<stage 4 line, or empty>'
+DB_LINE='<stage 1 database line, or empty>'; INDEX_LINE='<stage 1 key ID index line, or empty>'
+KEYS_LINE='<stage 1 key CSV line, or empty>'; POLICY_LINE='<stage 4 line, or empty>'
 HOST_FILE='<host policy file>'
 undo_file check "$DB_LINE" "$PWD/headscale/data/db.sqlite" "$HEADSCALE_HOST" \
+  && undo_file check "$INDEX_LINE" "$PWD/students_with_keys.ids" "$HEADSCALE_HOST" \
   && undo_file check "$KEYS_LINE" "$PWD/students_with_keys.csv" "$HEADSCALE_HOST" \
   && undo_file check "$POLICY_LINE" "$HOST_FILE" "$HEADSCALE_HOST" && test -f "$HOST_FILE" && echo lines-ok
 [[ -n "$POLICY_LINE" ]] || sha256sum "$HOST_FILE"   # no stage-4 backup: must equal section 1's record
@@ -84,11 +88,12 @@ Expected: `lines-ok`, and without a stage-4 backup a hash equal to section
 1's record. Otherwise stop: nothing has been modified. Then:
 
 ```bash
-docker compose stop headscale
-undo_file apply "$DB_LINE" "$PWD/headscale/data/db.sqlite" "$HEADSCALE_HOST"
-undo_file apply "$KEYS_LINE" "$PWD/students_with_keys.csv" "$HEADSCALE_HOST"
-undo_file apply "$POLICY_LINE" "$HOST_FILE" "$HEADSCALE_HOST"
-docker compose start headscale
+docker compose stop headscale \
+  && undo_file apply "$DB_LINE" "$PWD/headscale/data/db.sqlite" "$HEADSCALE_HOST" \
+  && undo_file apply "$INDEX_LINE" "$PWD/students_with_keys.ids" "$HEADSCALE_HOST" \
+  && undo_file apply "$KEYS_LINE" "$PWD/students_with_keys.csv" "$HEADSCALE_HOST" \
+  && undo_file apply "$POLICY_LINE" "$HOST_FILE" "$HEADSCALE_HOST" \
+  && docker compose start headscale
 for i in $(seq 1 30); do docker compose exec -T headscale headscale policy get > /dev/null 2>&1 && break; sleep 1; done
 docker compose exec -T headscale headscale policy check --file '<HEADSCALE_POLICY_FILE>'   # must exit 0
 docker compose exec -T headscale headscale users list                                      # the outgoing roster, staff, infrastructure
@@ -405,7 +410,8 @@ Every enabled individual group with a single machine sets
 
 ## 5. Run the changeover
 
-Run `scripts/term_changeover.sh --apply <canvas-export>.csv`. Before stage 1
+Upgrade Headscale to 0.29.8 or a later 0.29.x before running
+`scripts/term_changeover.sh --apply <canvas-export>.csv`. Before stage 1
 it runs the policy preflight. On a Proxmox site it must print `ready: the
 jumpbox (<JUMPBOX_SSH>) answers and its Tailscale is Running.`; a failed
 preflight stops with `nothing was changed`. Then its four stages run
@@ -650,7 +656,7 @@ the narrowed policy students are already working under.
   match the jumpbox's own identity to the restored database. On the jumpbox,
   `tailscale status --json` gives `Self.PublicKey` and `Self.TailscaleIPs`;
   in `headscale nodes list -o json` the jumpbox's `node_key` and IP addresses
-  must be the same, the node must be online, `forced_tags` must contain
+  must be the same, the node must be online, `tags` must contain
   `tag:jumpbox`, and `headscale nodes list-routes` must serve every `/24`. If
   any of that differs, tag or re-enroll it again against the restored
   database before any student is told the VPN is open.
@@ -683,8 +689,8 @@ this order, skipping any item whose section never ran.
    - **Back to the outgoing roster.** Follow `docs/TERM_CHANGEOVER.md`
      "Rollback" with every `backup:` and `absent-before:` line section 5
      recorded, in its order:
-     1. Restore Headscale as one set with Procedure R: the database and key
-        file (stage 1) and the policy file (stage 4), all with Headscale
+     1. Restore Headscale as one set with Procedure R: the database, key ID
+        index and key CSV (stage 1) and the policy file (stage 4), all with Headscale
         stopped. A key file printed `absent-before:` is deleted, not left
         behind. Then start Headscale, run `policy check`, and read
         `headscale users list` and the staff and infrastructure nodes. If
@@ -699,7 +705,8 @@ this order, skipping any item whose section never ran.
         restored portal and logs `ok`, or restarts Headscale once and logs
         `recovered`. This release's `scripts/term_changeover.sh
         <outgoing-canvas-export>.csv` dry run reports stages 1-3 `nothing to
-        do`, and after item 5 the access check matches the section 1
+        do` if the backup had a key ID index. Otherwise it previews reissuing
+        the legacy rows. After item 5 the access check matches the section 1
         baseline.
 
      Never restore the policy file alone, or start Headscale between
