@@ -24,6 +24,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 - Term changeover and key rotation identify Headscale keys by owner and
   key ID. Term changeover preserves tagged infrastructure nodes.
+- The jumpbox protection check accepts the host's NTP client
+  (systemd-timesyncd) on its UDP socket. Before, the client's socket made
+  the check fail, and group and KoTH deploys stayed refused until the next
+  `apply_headscale_policy.sh --apply`.
 
 ### Security
 

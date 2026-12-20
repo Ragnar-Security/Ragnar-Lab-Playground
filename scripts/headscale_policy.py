@@ -405,6 +405,12 @@ def protection(base_policy: Mapping[str, Any], slots: Mapping[str, Any], nodes: 
 JUMPBOX_LISTENERS = frozenset({"sshd", "dnsmasq", "tailscaled", "systemd-resolve",
                                "systemd-network"})
 
+# systemd-timesyncd, the host's NTP client (ss shortens the name to
+# "systemd-timesyn"), holds a UDP socket on an ephemeral port while it waits
+# for a server's reply. It accepts nothing but that reply and relays nothing,
+# so it cannot carry a student's traffic. It is allowed on UDP sockets only.
+JUMPBOX_UDP_CLIENTS = frozenset({"systemd-timesyn"})
+
 
 def _listener_problems(listing: str) -> List[str]:
     problems = []
@@ -429,8 +435,11 @@ def _listener_problems(listing: str) -> List[str]:
             problems += [f"{name} listens on {local}" for name, pid in processes
                          if name != "sshd" and (name, pid) != ("systemd", "1")]
         else:
+            allowed = JUMPBOX_LISTENERS
+            if fields[0] == "udp":
+                allowed = allowed | JUMPBOX_UDP_CLIENTS
             problems += [f"{name} listens on {local}" for name, _ in processes
-                         if name not in JUMPBOX_LISTENERS]
+                         if name not in allowed]
     return problems
 
 
