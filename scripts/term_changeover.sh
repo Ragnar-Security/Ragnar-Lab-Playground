@@ -283,11 +283,9 @@ with open(sys.argv[6], "w", encoding="utf-8") as out:
 print(len(students))'
 
 # Runs on the Headscale host in HEADSCALE_DIR; stdin holds the roster's
-# logins. Prints one JSON line: every user, the pre-auth keys of each roster
-# user that exists (ID, whether Headscale still accepts it, and the SHA-256
-# of its value: key values never leave the host this way), and the key file
-# with its mode. The key file must be a regular file owned by this account.
-HEADSCALE_INVENTORY_PY='import base64, hashlib, json, os, stat, subprocess, sys, time
+# logins. Prints users, their key IDs and liveness, and the private key file
+# and its ID index. The shortened values from the CLI are unused.
+HEADSCALE_INVENTORY_PY='import base64, json, os, re, stat, subprocess, sys, time
 from datetime import datetime
 def headscale_inventory():
     def fail(text):
@@ -319,7 +317,7 @@ def headscale_inventory():
         if value is None:
             return None
         if isinstance(value, dict):
-            return int(value.get("seconds", 0))
+            return int(value["seconds"]) + int(value.get("nanos", 0)) / 1e9
         text = str(value).replace("Z", "+00:00")
         if "." in text:
             head, _, tail = text.partition(".")
@@ -331,7 +329,7 @@ def headscale_inventory():
             return False
         try:
             expiry = epoch(key.get("expiration"))
-        except (TypeError, ValueError, AttributeError):
+        except (TypeError, ValueError, AttributeError, KeyError):
             fail("headscale preauthkeys list returned an entry without a valid expiration")
         return expiry is None or expiry > now
     path = os.path.join(os.getcwd(), "students_with_keys.csv")
@@ -353,24 +351,54 @@ def headscale_inventory():
         if info.st_uid != os.getuid():
             fail("%s is owned by uid %d, not by this account (uid %d)." % (path, info.st_uid, os.getuid()))
         mode = "%o" % stat.S_IMODE(info.st_mode)
+    index_path = "students_with_keys.ids"
+    try:
+        index_info = os.lstat(index_path)
+    except FileNotFoundError:
+        index = {}
+    else:
+        if (not stat.S_ISREG(index_info.st_mode) or index_info.st_uid != os.getuid()
+                or stat.S_IMODE(index_info.st_mode) != 0o600):
+            fail(index_path + " must be a regular file owned by this account with mode 600")
+        try:
+            with open(index_path, encoding="utf-8") as handle:
+                index = json.load(handle)
+            if not isinstance(index, dict) or any(
+                    not re.fullmatch("[0-9a-f]{64}", digest) or not isinstance(pair, list)
+                    or len(pair) != 3 or any(type(i) is not int or i < 1 for i in pair[:2])
+                    or not isinstance(pair[2], str) or not re.fullmatch("-?[0-9]+:[0-9]{1,9}", pair[2])
+                    for digest, pair in index.items()):
+                raise ValueError
+        except (OSError, ValueError):
+            fail("cannot read " + index_path + " as a key ID index")
     wanted = set(sys.stdin.read().split())
     users = [{"id": user["id"], "name": user["name"]} for user in
              checked(headscale("users", "list"), {"id": (int,), "name": (str,)}, "users list")]
-    if any(not user["name"] for user in users):
-        fail("headscale users list returned a user without a name")
+    if (any(user["id"] < 1 or not user["name"] for user in users)
+            or len({user["name"] for user in users}) != len(users)
+            or len({user["id"] for user in users}) != len(users)):
+        fail("headscale users list returned an invalid or duplicate user identity")
     now = time.time()
-    keys = {}
-    for user in users:
-        if user["name"] in wanted:
-            listed = checked(headscale("preauthkeys", "list", "-u", str(user["id"])),
-                             {"id": (int,), "key": (str,)}, "preauthkeys list")
-            if any(not key["key"] for key in listed):
-                fail("headscale preauthkeys list returned a key without a value")
-            keys[user["name"]] = [
-                {"id": str(key["id"]), "live": live(key, now),
-                 "sha256": hashlib.sha256(key["key"].encode()).hexdigest()}
-                for key in listed]
-    print(json.dumps({"users": users, "keys": keys, "key_file_mode": mode,
+    keys = {str(user["id"]): [] for user in users if user["name"] in wanted}
+    seen = set()
+    for key in checked(headscale("preauthkeys", "list"), {"id": (int,)}, "preauthkeys list"):
+        if key["id"] < 1 or key["id"] in seen:
+            fail("headscale preauthkeys list returned an invalid or duplicate key ID")
+        seen.add(key["id"])
+        owner = key.get("user")
+        if owner is None:
+            continue
+        if not isinstance(owner, dict) or type(owner.get("id")) is not int or owner["id"] < 1:
+            fail("headscale preauthkeys list returned a key without a valid owner ID")
+        owned = keys.get(str(owner["id"]))
+        if owned is not None:
+            stamp = key.get("created_at")
+            sec = stamp.get("seconds") if isinstance(stamp, dict) else None
+            nanos = stamp.get("nanos", 0) if isinstance(stamp, dict) else None
+            if type(sec) is not int or type(nanos) is not int or not 0 <= nanos < 10**9:
+                fail("headscale preauthkeys list returned an invalid key creation time")
+            owned.append({"id": key["id"], "live": live(key, now), "created_at": "%d:%d" % (sec, nanos)})
+    print(json.dumps({"users": users, "keys": keys, "key_file_mode": mode, "key_index": index,
                       "key_file": None if content is None else base64.b64encode(content).decode()}))
 headscale_inventory()'
 
@@ -391,6 +419,7 @@ try:
     inventory = json.loads(sys.stdin.buffer.read())
     user_ids = {user["name"]: user["id"] for user in inventory["users"]}
     listed_keys = inventory["keys"]
+    index = inventory["key_index"]
     key_text = base64.b64decode(inventory["key_file"]).decode("utf-8") if inventory["key_file"] else ""
     key_file_mode = inventory["key_file_mode"]
 except (ValueError, KeyError, TypeError):
@@ -417,16 +446,25 @@ def sha(text):
 def plan(logins):
     logins = sorted(logins)
     return "%d %s" % (len(logins), sha("".join(login + "\n" for login in logins)))
-dead_keys = retire_now = retire_all = 0
+dead_keys = unverified = retire_now = retire_all = 0
 with open(sys.argv[5], "w", encoding="utf-8") as active:
     for login in sorted(roster & names):
-        file_key = sha(keys[login][1]) if login in keys else None
-        live = [key for key in listed_keys.get(login, []) if key["live"]]
-        if file_key is not None and file_key not in {key["sha256"] for key in live}:
-            dead_keys += 1
-        for key in live:
-            in_file = int(key["sha256"] == file_key)
-            active.write("%s\t%s\t%d\n" % (user_ids[login], key["id"], in_file))
+        owner = user_ids[login]
+        by_id = {key["id"]: key for key in listed_keys[str(owner)]}
+        file_id = None
+        if login in keys:
+            pair = index.get(sha(keys[login][1]))
+            if (pair is None or pair[0] != owner or pair[1] not in by_id
+                    or pair[2] != by_id[pair[1]]["created_at"]):
+                unverified += 1
+            else:
+                file_id = pair[1]
+                dead_keys += not by_id[file_id]["live"]
+        for key_id, key in by_id.items():
+            if not key["live"]:
+                continue
+            in_file = int(key_id == file_id)
+            active.write("%s\t%s\t%d\n" % (owner, key_id, in_file))
             retire_all += 1
             retire_now += 1 - in_file
 if key_file_mode is None:
@@ -444,7 +482,7 @@ if not missing_keys:
         writer.writerow([uid, login, email, key])
 digest = sha(out.getvalue()) if not missing_keys else "unavailable"
 print("\t".join(map(str, [len(students), len(remove), len(create), len(missing_keys), len(extra_keys),
-                          dead_keys, retire_now, retire_all, plan(remove), plan(create),
+                          dead_keys, unverified, retire_now, retire_all, plan(remove), plan(create),
                           key_file_state, digest])))'
 
 # Compares the portal database with the roster snapshot and the key file.
@@ -721,11 +759,11 @@ fetch_headscale_keys_b64() {
 read_headscale_summary() {
     local summary
     summary="$(fetch_headscale_inventory | "$PYTHON" -c "$HEADSCALE_SUMMARY_PY" \
-        "$ROSTER" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "${VLAN_BANDS:-}" \
+        "$ROSTER" "$REPO_ROOT" "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF,tagged-devices" "${VLAN_BANDS:-}" \
         "$TMP_DIR/active-keys")" \
         || die "Could not compare the Canvas and Headscale rosters (above); nothing was changed by this step."
     IFS=$'\t' read -r ROSTER_COUNT USERS_REMOVE USERS_CREATE KEYS_MISSING KEYS_EXTRA KEYS_DEAD \
-        RETIRE_NOW RETIRE_ALL PLAN_REMOVE PLAN_CREATE KEY_FILE_STATE DESIRED_HASH <<< "$summary"
+        KEYS_UNVERIFIED RETIRE_NOW RETIRE_ALL PLAN_REMOVE PLAN_CREATE KEY_FILE_STATE DESIRED_HASH <<< "$summary"
 }
 
 # Run this checkout's helper on the Headscale host with input file $1 (the
@@ -753,12 +791,11 @@ run_headscale_helper() {
             wc -c < "$input" | tr -d ' '; cat -- "$input")
 }
 
-# Stage 1 changes Headscale (and so issues new keys for every roster user)
-# when any user differs, or a key is missing, extra, or no longer accepted
-# by Headscale (expired or unknown). The apply and the dry-run preview both
+# Stage 1 changes Headscale when any user differs, or a key is missing,
+# extra, expired or not verified. The apply and the dry-run preview both
 # ask this, so the preview never says stages 2-4 are done while stage 1 is not.
 headscale_changes_pending() {
-    ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA + KEYS_DEAD > 0))
+    ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA + KEYS_DEAD + KEYS_UNVERIFIED > 0))
 }
 
 # The helper's dry run must plan exactly the removals and creations this
@@ -777,14 +814,15 @@ verify_helper_plan() {
 #   backup: <host>:<backup file>          a copy of the old file was written
 #   absent-before: <host>:<original>      there was no old file; a rollback deletes it
 # so a rollback restores by copy or by delete, never by guessing.
-# A backup line is followed by a reminder: every backup holds live VPN
-# pre-auth keys until they expire.
+# Backups containing live keys carry their retention reminder.
 report_artifact() {
     local state="$1" location="$2" original="$3"
     case "$state" in
         present)
             printf '  backup: %s\n' "$location"
-            printf '    retention: holds live VPN pre-auth keys until they expire (KEY_DAYS=%s); delete it then (docs/TERM_CHANGEOVER.md, "Backup retention").\n' "$KEY_DAYS"
+            if [[ "$original" != */students_with_keys.ids ]]; then
+                printf '    retention: holds live VPN pre-auth keys until they expire (KEY_DAYS=%s); delete it then (docs/TERM_CHANGEOVER.md, "Backup retention").\n' "$KEY_DAYS"
+            fi
             ;;
         absent) printf '  absent-before: %s\n' "$original" ;;
         *) die "Could not tell whether $original existed before the change." ;;
@@ -793,9 +831,9 @@ report_artifact() {
 
 # A backup is a new file mktemp creates (exclusively, 0600) under a name
 # nobody can predict, never a timestamped name someone could create first.
-# The remote side prints `db=<file>` and `keys=<file>` or `keys=absent`.
+# The remote side reports whether each of the key files was present.
 backup_headscale() {
-    local result db_backup keys_backup
+    local result db_backup file backup
     result="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "$HS_FENCE
         set -e
         umask 077
@@ -803,36 +841,43 @@ backup_headscale() {
         chmod 700 '$REMOTE_BACKUP_DIR'
         cd '$HEADSCALE_DIR'
         db=\$(mktemp --suffix=.sqlite '$REMOTE_BACKUP_DIR/headscale-db-$STAMP.XXXXXXXXXX')
-        keys=''
-        trap 'rm -f -- \"\$db\" \"\$keys\"' EXIT
+        keys='' index=''
+        trap 'rm -f -- \"\$db\" \"\$keys\" \"\$index\"' EXIT
         docker compose stop headscale >/dev/null
-        trap 'docker compose start headscale >/dev/null 2>&1 || true; rm -f -- \"\$db\" \"\$keys\"' EXIT
+        trap 'docker compose start headscale >/dev/null 2>&1 || true; rm -f -- \"\$db\" \"\$keys\" \"\$index\"' EXIT
         test -s '$HEADSCALE_DB'
         cat -- '$HEADSCALE_DB' > \"\$db\"
         if test -f students_with_keys.csv; then
             keys=\$(mktemp --suffix=.csv '$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.XXXXXXXXXX')
             cat -- students_with_keys.csv > \"\$keys\"
         fi
+        if test -f students_with_keys.ids; then
+            index=\$(mktemp --suffix=.ids '$REMOTE_BACKUP_DIR/headscale-keys-$STAMP.XXXXXXXXXX')
+            cat -- students_with_keys.ids > \"\$index\"
+        fi
         docker compose start headscale >/dev/null
         test -s \"\$db\"
         trap - EXIT
         echo \"db=\$db\"
-        if test -n \"\$keys\"; then echo \"keys=\$keys\"; else echo keys=absent; fi
+        echo \"students_with_keys.ids=\${index:-absent}\"
+        echo \"students_with_keys.csv=\${keys:-absent}\"
         for attempt in \$(seq 1 30); do
             docker compose exec -T headscale headscale users list -o json >/dev/null 2>&1 && exit 0
             sleep 1
         done
         exit 1")" || die "The Headscale backup or restart failed."
     db_backup="$(sed -n 's/^db=//p' <<< "$result")"
-    keys_backup="$(sed -n 's/^keys=//p' <<< "$result")"
     [[ "$db_backup" == /* ]] || die "The Headscale backup did not report its file."
     report_artifact present "$HEADSCALE_HOST:$db_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/$HEADSCALE_DB"
-    if [[ "$keys_backup" == absent ]]; then
-        report_artifact absent "" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
-    else
-        [[ "$keys_backup" == /* ]] || die "The Headscale backup did not report its key file."
-        report_artifact present "$HEADSCALE_HOST:$keys_backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/students_with_keys.csv"
-    fi
+    for file in students_with_keys.ids students_with_keys.csv; do
+        backup="$(awk -F= -v file="$file" '$1 == file { print substr($0, length(file) + 2) }' <<< "$result")"
+        if [[ "$backup" == absent ]]; then
+            report_artifact absent "" "$HEADSCALE_HOST:$HEADSCALE_DIR/$file"
+        else
+            [[ "$backup" == /* ]] || die "The Headscale backup did not report $file."
+            report_artifact present "$HEADSCALE_HOST:$backup" "$HEADSCALE_HOST:$HEADSCALE_DIR/$file"
+        fi
+    done
 }
 
 portal_mysql() {
@@ -1134,7 +1179,7 @@ retire_old_keys() {
     read_db_summary
     if headscale_changes_pending || [[ "$DESIRED_HASH" == unavailable || "$WHITELIST_EXACT" != 1 ]] \
        || [[ "$(file_hash_portal)" != "$DESIRED_HASH" ]]; then
-        die "The new keys are not all live and delivered (Headscale: $KEYS_MISSING missing, $KEYS_DEAD not accepted; portal roster and whitelist must match), so no old key was expired. Re-run --apply."
+        die "The new keys are not all live and delivered (Headscale: $KEYS_MISSING missing, $KEYS_DEAD not accepted, $KEYS_UNVERIFIED unverified; portal roster and whitelist must match), so no old key was expired. Re-run --apply."
     fi
     keys_to_retire "$retire"
     count="$(wc -l < "$retire" | tr -d ' ')"
@@ -1166,9 +1211,16 @@ printf 'Mode: %s\n' "$([[ "$APPLY" == 1 ]] && printf APPLY || printf 'DRY RUN (r
 printf 'Canvas export: %s\n' "$CANVAS"
 printf 'roster snapshot: sha256 %s (every stage reads this copy)\n' "$ROSTER_HASH"
 roster_students="$("$PYTHON" -c "$ROSTER_CHECK_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" \
-    "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF" "$VERBOSE" "$TMP_DIR/logins")" \
+    "$HEADSCALE_KEEP_USER,$HEADSCALE_STAFF,tagged-devices" "$VERBOSE" "$TMP_DIR/logins")" \
     || die "The Canvas export cannot be used (above); nothing was changed."
 printf 'students: %s\n\n' "$roster_students"
+version="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" \
+    "cd '$HEADSCALE_DIR' && docker compose exec -T headscale headscale version")" \
+    || die "Cannot read the Headscale version. Check the connection and ensure Headscale 0.29.8 or a later 0.29.x is installed first; nothing was changed."
+if [[ ! "${version%%$'\n'*}" =~ ^headscale\ version\ v?0\.29\.([0-9]+)(\+[0-9A-Za-z.-]+)?$ ]] \
+   || ((10#${BASH_REMATCH[1]} < 8)); then
+    die "Unsupported Headscale version. Upgrade Headscale to 0.29.8 or a later 0.29.x first; 0.30 and later are not supported. Nothing was changed."
+fi
 # Stage 4 runs after stages 1-3 have replaced the roster, so whatever it needs
 # (on a Proxmox site: JUMPBOX_SSH, SSH to the jumpbox and a Running Tailscale
 # there) is checked before stage 1 can change anything.
@@ -1208,19 +1260,34 @@ printf '  users to create: %s\n' "$USERS_CREATE"
 printf '  roster rows: %s\n' "$ROSTER_COUNT"
 ((KEYS_DEAD == 0)) \
     || printf '  keys in the key file Headscale no longer accepts (expired or unknown): %s\n' "$KEYS_DEAD"
+((KEYS_UNVERIFIED == 0)) \
+    || printf '  legacy or unverified key rows to reissue: %s\n' "$KEYS_UNVERIFIED"
 [[ "$KEY_FILE_STATE" != mode-* ]] \
     || printf '  key file mode %s: --apply sets it to 600.\n' "${KEY_FILE_STATE#mode-}"
 if ! headscale_changes_pending; then
     printf '  nothing to do: users and the protected key file match, and Headscale accepts every key in it.\n'
-elif ((APPLY == 0)); then
-    printf '  would replace keys for all %s roster users.\n' "$ROSTER_COUNT"
 else
-    STAMP="$(date +%Y%m%d-%H%M%S)"
-    backup_headscale
-    run_headscale_helper "$ROSTER" "$ROSTER_HASH" --apply || die "The Headscale helper failed (above)."
-    read_headscale_summary
-    ! headscale_changes_pending || die "Headscale did not reach the requested state."
-    printf '  verified: users and keys match the %s-row roster.\n' "$ROSTER_COUNT"
+    helper_options=(--apply)
+    replace_count="$ROSTER_COUNT"
+    if ((USERS_REMOVE + USERS_CREATE + KEYS_MISSING + KEYS_EXTRA + KEYS_DEAD == 0)); then
+        helper_options+=(--keep-verified)
+        replace_count="$KEYS_UNVERIFIED"
+    fi
+    if ((APPLY == 0)); then
+        if ((replace_count == ROSTER_COUNT)); then
+            printf '  would replace keys for all %s roster users.\n' "$ROSTER_COUNT"
+        else
+            printf '  would replace keys for %s of %s roster users.\n' "$replace_count" "$ROSTER_COUNT"
+        fi
+    else
+        STAMP="$(date +%Y%m%d-%H%M%S)"
+        backup_headscale
+        run_headscale_helper "$ROSTER" "$ROSTER_HASH" "${helper_options[@]}" \
+            || die "The Headscale helper failed (above)."
+        read_headscale_summary
+        ! headscale_changes_pending || die "Headscale did not reach the requested state."
+        printf '  verified: users and keys match the %s-row roster.\n' "$ROSTER_COUNT"
+    fi
 fi
 
 # A dry run of a changed roster reaches here before stage 1 has issued the
@@ -1297,7 +1364,7 @@ else
 fi
 if ((APPLY == 1)); then
     retire_old_keys
-elif ((PENDING_KEYS == 1)); then
+elif ((PENDING_KEYS == 1 && replace_count == ROSTER_COUNT)); then
     printf '  old keys to expire once the portal holds the new roster: %s (every key live now for a roster user)\n' "$RETIRE_ALL"
 else
     printf '  old keys to expire once the portal holds the new roster: %s\n' "$RETIRE_NOW"

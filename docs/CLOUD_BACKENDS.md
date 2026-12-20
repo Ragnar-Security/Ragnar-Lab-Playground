@@ -672,16 +672,11 @@ Join with a short-lived, single-use pre-auth key **created with
 headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox
 ```
 
-An untagged key plus `--advertise-tags` is not enough. Headscale v0.27
-treats a node as tagged only when the tag comes from the key or is forced,
-so such a router stays its user's node: excluded from `autogroup:member`
-but included in its user's identity. When that user is in `group:staff`
-(the owner of `tag:jumpbox` usually is), the router gets the staff rule
-(`*:*`) and can open connections to every student device and every
-infrastructure node. In `headscale nodes list -o json` the router must list
-`tag:jumpbox` in `forced_tags`, not only in `valid_tags`. The jumpbox joins
-the same way (`docs/JUMPBOX.md`, step 3). Then approve the route on the
-Headscale host:
+Verify that the router's node ID has `tag:jumpbox` in `tags` in
+`headscale nodes list -o json` on Headscale 0.29. The tagged router is not
+a device of its enrolling user; it gets the tag's access rather than the
+user's staff access. The jumpbox joins the same way (`docs/JUMPBOX.md`,
+step 3). Then approve the route on the Headscale host:
 
 ```bash
 headscale nodes list-routes

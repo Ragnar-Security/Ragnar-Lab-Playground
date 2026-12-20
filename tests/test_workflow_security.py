@@ -23,6 +23,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((REPO / '.github' / 'workflows').glob('*.yml'))
+CI = REPO / '.github' / 'workflows' / 'ci.yml'
 RELEASE = REPO / '.github' / 'workflows' / 'release.yml'
 SIGNER = ('--signer-workflow '
           'Ragnar-Security/Ragnar-Lab-Playground/.github/workflows/release.yml')
@@ -142,6 +143,54 @@ def _upstream(jobs, job_id):
             seen.add(other)
             todo.extend(_needs(jobs[other]))
     return seen
+
+
+def _expression(value):
+    if value is None:
+        return None
+    text = str(value).strip().removeprefix('${{').removesuffix('}}')
+    return ' '.join(text.split())
+
+
+def test_ci_reports_on_merge_queue_check_requests():
+    assert _load(CI)['on'].get('merge_group') == {'types': ['checks_requested']}
+
+
+@pytest.mark.parametrize(('check', 'job_id', 'suite'), [
+    ('Unit Tests', 'unit-tests', 'unit-suite'),
+    ('Integration Tests', 'integration-tests', 'integration-suite'),
+])
+def test_merge_queue_checks_run_with_their_required_jobs(check, job_id, suite):
+    jobs = _load(CI)['jobs']
+    assert jobs[job_id]['name'] == check
+    assert _expression(jobs[job_id].get('if')) == 'always()'
+    upstream = _upstream(jobs, job_id)
+    assert {'changes', 'test-tiers', suite} <= upstream
+    for dependency in upstream:
+        # Only these jobs may skip on prose. None of the conditions may
+        # exclude merge groups, and each check must run even if a need fails.
+        expected = ("needs.changes.outputs.docs_only == 'false'"
+                    if dependency in {'test-tiers', 'integration-suite'} else None)
+        assert _expression(jobs[dependency].get('if')) == expected, dependency
+
+
+def test_merge_queue_runs_do_not_share_or_cancel_ci_runs():
+    concurrency = _load(CI)['concurrency']
+    pr_only = "github.event_name == 'pull_request'"
+    assert _expression(concurrency['cancel-in-progress']) == pr_only
+    # A shared group can cancel a pending run even with cancellation off.
+    assert _expression(concurrency['group']) == (
+        pr_only + " && format('ci-pr-{0}', github.event.pull_request.number)"
+        " || format('ci-run-{0}', github.run_id)"
+    )
+
+
+def test_docker_hub_job_is_only_eligible_on_main_pushes():
+    condition = _expression(_load(CI)['jobs']['docker-push'].get('if'))
+    assert condition == (
+        "github.ref == 'refs/heads/main' && github.event_name == 'push'"
+        " && needs.changes.outputs.docs_only == 'false' && vars.PUBLISH_DOCKERHUB == 'true'"
+    )
 
 
 def test_approved_jobs_reach_the_approval_together():

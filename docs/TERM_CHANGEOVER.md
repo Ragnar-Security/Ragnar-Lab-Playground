@@ -14,6 +14,17 @@ follow `docs/INTERNAL_VLAN_ROLLOUT.md` for that one.
 
 ## Before you start
 
+**Upgrade Headscale before running a changeover or key rotation.** Both
+require Headscale 0.29.8 or a later 0.29.x; 0.30 and later are not supported.
+Run `docker compose exec -T headscale headscale version` in the Headscale
+Compose directory to check the running version.
+
+On the first changeover after the upgrade, expect a new key for every
+carried-over user whose key has not already been rotated with these scripts.
+The preview counts these separately as `legacy or unverified key rows to
+reissue`. Already-enrolled devices stay connected. Users need the new key
+only to enroll a device or reinstall it.
+
 The changeover runs on an operator machine, from a git checkout of the same
 release tag the portal runs (`/auth/health` reports its version), not from
 the release bundle: the bundle ships the portal stack only, without
@@ -205,22 +216,26 @@ Every stage must report `nothing to do`.
 
 ### 1. Inspect and update Headscale
 
-The script reads the current Headscale users, the pre-auth keys of every
-roster user and the protected key file. Key values do not leave the Headscale
-host this way: it reports each key's ID, whether Headscale still accepts it
-(not expired) and a SHA-256 of its value, which the script compares with the
-key file's. Each listing must be a JSON list of users or keys with their
-fields (or `null`, Headscale's empty list); missing output or any other
-shape stops the run without printing it.
+The script reads the current Headscale users and lists all pre-auth keys
+once per inventory. It selects keys by owner user ID and tracks each by
+key ID. The list's shortened key values are never used. The protected
+`students_with_keys.ids` file binds each issued key's full-value SHA-256
+digest to its owner ID, key ID and creation time. A row without a matching
+entry for the same key and owner is unverified and is reissued. The
+creation time distinguishes a key from an ID reused after restoring a
+database backup. If unverified rows are the only change, verified live
+rows are kept.
 
-It preserves the infrastructure user from `HEADSCALE_KEEP_USER` and every
-comma-separated staff user in `HEADSCALE_STAFF`.
+It preserves `HEADSCALE_KEEP_USER`, every comma-separated staff user in
+`HEADSCALE_STAFF`, as well as the `tagged-devices` identity and tagged
+nodes. The helper identifies tagged nodes by their tags and node IDs,
+not by the user that registered them. A tagged student node survives
+changeover even if its original user leaves.
 
 Stage 1 has work when a user must go or be created, or when the key file
 lacks a roster user's key, holds a key for someone not on the roster, or
-holds a key Headscale no longer accepts (expired, or unknown to it). The last
-case is reported as `keys in the key file Headscale no longer accepts
-(expired or unknown): <N>`: the presence of a key in the file is not enough.
+holds a key that is unverified or that Headscale no longer accepts. The
+preview reports expired keys separately from unverified rows.
 
 It runs this checkout's `scripts/headscale_term_changeover.sh` for changes,
 never a copy installed on the Headscale host, and never from a file there.
@@ -252,15 +267,21 @@ The orchestrator skips that apply call when Headscale already matches.
 This skip prevents a second run from rotating working keys.
 
 Before the helper asks Headscale for each key, it records in the owner-only
-`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs of the
-keys that user already has (never a key value). Any other key the user has
-afterwards was made by this run, even when Headscale's reply never arrived.
+`<HEADSCALE_DIR>/.changeover-key-journal` the user's ID and the IDs and
+creation times of their existing keys. A successful create response
+records its key ID and creation time too, never a key value. Comparing
+with the baseline also finds keys whose create reply never arrived.
 A failed run expires those keys and removes the journal. A run that died
 before it could (power loss, `kill -9`, a dropped session) leaves the
 journal, and the next `--apply` expires them before it creates any, so a
 rerun never leaves two undelivered keys live. A key the live key file holds
 was delivered and is kept. A successful run removes the journal once every
-key is in the key file.
+key is in the key file. If a journal from before the upgrade names keys
+whose delivery cannot be verified, the helper stops rather than risk
+expiring a delivered key. After confirming no run holds the roster lock,
+save that journal privately and move it out of `HEADSCALE_DIR`. Run the
+full changeover, not the helper alone, so it issues verified replacements
+and retires the old keys only after the portal holds the replacements.
 
 The helper changes Headscale only under the roster lock. Run by the
 changeover it checks the changeover's lock token before each change; run by
@@ -272,13 +293,14 @@ memory files against changes.
 
 Before a change, the script stops Headscale and copies its SQLite database.
 
-It also copies the existing student key file.
+It also backs up the student key CSV and its ID index when present, and
+reports an `absent-before:` line for either that was absent.
 
 The script starts Headscale before making roster changes.
 
-It prints `backup: <headscale-host>:<path>` for the database copy. For the key
-file it prints `backup:` with the copy's path, or, when there was no key file,
-`absent-before: <headscale-host>:<headscale-dir>/students_with_keys.csv`.
+It prints `backup: <headscale-host>:<path>` for the database copy, then the
+key ID index (`.ids`) and key CSV (`.csv`) in that order. Keep both lines
+for rollback, including any `absent-before:` line.
 
 After the change, it reads all users and keys again.
 
@@ -448,15 +470,20 @@ Once the portal holds the new roster (stage 2's files and stage 3's
 whitelist and accounts all verified, or already matching), `--apply` expires
 every pre-auth key that Headscale accepted before the run and that is not the
 key the roster now carries: each kept student's replaced key, and any other
-key a roster user still had. Removed users' keys go with the users; a user the
-helper fails to remove has its keys expired there and then, except a key the
-live key file holds. A dry run reports the count (`old keys to expire once
-the portal holds the new roster: <N>`) and never reads complete while it is
-not `0`.
+key a roster user still had. A dry run reports the count (`old keys to
+expire once the portal holds the new roster: <N>`) and does not report
+completion while any such key remains live.
 
-A key is retired only once its replacement works. The script first reads
-Headscale and the portal again and stops, expiring nothing, unless every
-roster user's key in the key file is one Headscale accepts and the portal
+For a departing user, the helper expires the user's live keys and verifies
+expiry before attempting to remove the user. Headscale 0.29.8 deletes the
+user's key rows when deletion succeeds. If removal fails, the user remains
+with expired keys, the changeover stops without issuing new keys, and a
+retry attempts removal again. Continuing users' keys are not expired at
+this stage.
+
+For a continuing user, a key is retired only once its replacement works.
+The script first reads Headscale and the portal again and stops, expiring
+nothing, unless every roster user's key is one Headscale accepts and the portal
 roster and database hold those keys; it retires keys only of users whose
 key-file key Headscale accepts. On the Headscale host the helper checks the
 same again for each user before it expires anything.
@@ -470,24 +497,21 @@ run ends `verified: the <N> old key(s) live before this run no longer
 work.` If an expiry fails, the run stops and names
 the key IDs that still work; rerun `--apply`, which expires them.
 
-Headscale 0.27's `preauthkeys expire` takes the key itself as an argument;
-expiry by ID arrived in 0.28. So each key being expired is on that one
-command line inside the Headscale container, where other accounts on the
-Headscale host can read the process list, for the length of the expire call
-only. By then the key has already been replaced. It never appears in the
-script's output or on a workstation command line. Key rotation expires keys
-the same way.
+Both tools use `preauthkeys expire --id <key-id>` after checking that the
+listed owner matches the user ID. Expiry does not put key values on a
+command line or in the output.
 
 #### Backup retention
 
-Every `backup:` line is followed by a reminder: the Headscale database and
-key file, both roster copies and the MySQL dump all hold the pre-auth keys
+Backups containing secrets carry a retention reminder: the Headscale
+database and key CSV, both roster copies and the MySQL dump hold the keys
 that were live when they were taken. Expiring the old keys stops new
 registrations with them, but a backup restored over the live files brings
 them back, and until `KEY_DAYS` pass a copy of a backup is a working
 credential for every student in it. They are owner-only (`0600`, in `0700`
 directories), and nothing deletes them automatically: keep them as long as a
-rollback may need them, then delete them. Once `KEY_DAYS` (for example
+rollback may need them, then delete them. Keep and delete each key CSV
+backup with its corresponding ID index backup. Once `KEY_DAYS` (for example
 `150d`) have passed since a run, its backups hold no working key. On each
 host, list what is older and delete it:
 
@@ -632,13 +656,15 @@ stopped**. Headscale checks that every user the policy names exists. Starting th
 under the incoming policy, or the reverse, can fail to start, and a re-render from the portal needs
 Headscale running. So the order is:
 
-1. Headscale, as one set: the database, the key file and the policy file.
+1. Headscale, as one set: the database, the key ID index and CSV, and the policy file.
 2. The roster files.
 3. MySQL, only if stage 3 purged or seeded.
 4. The checks.
 
 After the restore, the dry run with the *outgoing* term's export must report stages 1-3
-`nothing to do`.
+`nothing to do` if the restored key CSV had an index. If the index was absent, the
+preview reports those legacy rows as unverified. The rollback itself does not
+reissue or expire them.
 
 If you instead finish the changeover forward, fix the cause (for example `JUMPBOX_SSH`) and run
 `--apply` again with the *incoming* export. A completed stage is a no-op on a re-run. The dry run
@@ -696,8 +722,12 @@ undo_file() {   # undo_file check|apply '<printed line>' <live-file> [<host>]
 
 ### Restore Headscale: database, key file and policy together
 
-On the Headscale host, in `<headscale-dir>`. Check every line first; nothing is changed until all
-three pass. Then stop Headscale, undo the stage 1 and stage 4 files, and start it, as one chain:
+On the Headscale host, in `<headscale-dir>`. Check every line first; nothing is changed until
+all checks pass. Restore the database, key index and CSV from the **same backup run**,
+with the index before the CSV. Restoring only the database can reuse key IDs while
+the other files still describe the newer database. If the index was absent, its
+`absent-before:` line removes it. Then stop Headscale, undo
+the stage 1 and stage 4 files, and start it, as one chain:
 the first command that fails stops the rest, so Headscale never starts with a mixed set. Leave a
 line empty if its stage printed none. `<host-policy-file>` is the stage 4 `backup:` path without its
 `.<stamp>` suffix.
@@ -705,12 +735,15 @@ line empty if its stage printed none. `<host-policy-file>` is the stage 4 `backu
 ```bash
 ssh <headscale-host>
 cd <headscale-dir>
-DB_LINE='<stage 1 database line>'; KEYS_LINE='<stage 1 key-file line>'; POLICY_LINE='<stage 4 line>'
+DB_LINE='<stage 1 database line>'; INDEX_LINE='<stage 1 key ID index line>'
+KEYS_LINE='<stage 1 key CSV line>'; POLICY_LINE='<stage 4 line>'
 undo_file check "$DB_LINE" <headscale-dir>/headscale/data/db.sqlite <headscale-host> \
+  && undo_file check "$INDEX_LINE" <headscale-dir>/students_with_keys.ids <headscale-host> \
   && undo_file check "$KEYS_LINE" <headscale-dir>/students_with_keys.csv <headscale-host> \
   && undo_file check "$POLICY_LINE" <host-policy-file> <headscale-host> && echo lines-ok
 docker compose stop headscale \
   && undo_file apply "$DB_LINE" <headscale-dir>/headscale/data/db.sqlite <headscale-host> \
+  && undo_file apply "$INDEX_LINE" <headscale-dir>/students_with_keys.ids <headscale-host> \
   && undo_file apply "$KEYS_LINE" <headscale-dir>/students_with_keys.csv <headscale-host> \
   && undo_file apply "$POLICY_LINE" <host-policy-file> <headscale-host> \
   && { test ! -e <headscale-dir>/students_with_keys.csv || chmod 600 <headscale-dir>/students_with_keys.csv; } \
@@ -731,7 +764,8 @@ installed nothing. Check that the live policy file is the one recorded before th
 find out why before restoring anything else.
 
 Read the user list after the start. Confirm that the configured infrastructure and staff users
-still own their expected nodes. If Headscale does not start, read `docker compose logs headscale`:
+still exist and that expected infrastructure node IDs and tags are present. If Headscale does
+not start, read `docker compose logs headscale`:
 a user the policy names but the database lacks means the set is mixed. Undo the line that belongs
 with the other one, and start it again.
 
@@ -785,7 +819,9 @@ If any guest belongs to another service or you cannot verify its owner, stop bef
 
 ### Check the restored state
 
-Run the dry command with the restored term export. Stages 1-3 must report `nothing to do`.
+Run the dry command with the restored term export. Stages 1-3 must report
+`nothing to do` if the restored key CSV had an index; otherwise expect the
+legacy-row reissue preview.
 
 With the proxmox backend, check the jumpbox's peers against the restored roster. Run
 `scripts/headscale_peer_watchdog.sh` once: it reads the restored portal and logs `ok`, or it
@@ -810,6 +846,9 @@ scripts/rotate_headscale_keys.sh --apply --yes --allow-partial      # see "Parti
 scripts/rotate_headscale_keys.sh --apply --yes --break-stale-lock   # see "Rotation lock"
 ```
 
+Upgrade Headscale to 0.29.8 or a later 0.29.x before rotating keys. The script
+refuses older versions and 0.30 or later before taking locks.
+
 It needs `PORTAL_HOST`, `PORTAL_DIR`, `PORTAL_COMPOSE`, `HEADSCALE_HOST`,
 `HEADSCALE_DIR`, `HEADSCALE_KEEP_USER`, `HEADSCALE_STAFF`, `KEY_DAYS`, and
 `REMOTE_BACKUP_DIR`, and stops before contacting a host when one is unset.
@@ -830,11 +869,11 @@ lacks `scripts/update_headscale_keys.py`.
 `--apply` works in this order:
 
 1. Create one new reusable key per student on Headscale, expiring in `KEY_DAYS`.
-2. Back up the Headscale host's `students_with_keys.csv` to
-   `REMOTE_BACKUP_DIR/headscale-keys-pre-rotation-<stamp>-<pid>-<random>.*.csv`
-   on that host and replace it with a new owner-only (`0600`) file holding
-   the new keys, by rename. The term changeover reads that file, so after a
-   rotation it agrees with the portal instead of restoring the old keys.
+2. Back up the Headscale host's `students_with_keys.csv` and
+   `students_with_keys.ids` together under `REMOTE_BACKUP_DIR`, then replace
+   them with owner-only (`0600`) files. The ID index records the full-key
+   digest, owner ID, key ID and creation time. It is published first and
+   still identifies rows in the previous CSV until the new CSV is in place.
 3. Write the new `data/students_merged.csv` locally, mode `0600`.
 4. Back up the portal's roster file to
    `REMOTE_BACKUP_DIR/students_merged-pre-rotation-<stamp>-<pid>-<random>.csv`,
@@ -851,9 +890,12 @@ Step 5 is not optional. The dashboard shows the key from the database, and
 `init_db.py` reads the CSV only while the whitelist is empty, so a new CSV
 alone would leave students looking at a key that step 6 is about to expire.
 
-Each backup line is followed by the same retention reminder as the term
-changeover's ("Backup retention" above): the backups hold live keys until
-`KEY_DAYS` pass.
+Backups with live keys carry the changeover's retention reminder ("Backup
+retention" above). If undoing the key-file replacement before any expiry,
+use the `backup:` or `absent-before:` lines for the index and CSV from the
+same rotation. Check both lines with `undo_file`, then restore the index
+first and the CSV second. After expiry, restoring files alone cannot
+reactivate the old keys; fix the cause and rotate forward.
 
 Old keys are expired last because a failure at any earlier step must leave
 every student with a key that works. If the database update fails, the
@@ -869,10 +911,7 @@ The key values travel only over SSH standard input and output. They never
 appear in command arguments on the workstation or in the script's output: a
 failed key creation is reported by login and exit status without Headscale's
 own output, which can carry the new key, and a failed expiry by the key's ID.
-On Headscale 0.27 the expire call itself takes the key as an argument, inside
-the container, for the length of that call only, when the key has already
-been replaced ("Retire the old keys" above). Keep the regenerated
-`data/students_merged.csv` untracked, as always.
+Keep the regenerated `data/students_merged.csv` untracked, as always.
 
 Before step 1, under the lock, the run removes the staging files an
 interrupted run of either tool left on the workstation and on both hosts.

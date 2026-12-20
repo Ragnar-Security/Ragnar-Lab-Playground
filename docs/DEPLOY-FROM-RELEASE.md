@@ -126,7 +126,8 @@ The roster changeover (`scripts/term_changeover.sh`) and the Headscale policy
 scripts are not in this bundle. Run them on an operator machine from a git
 checkout of the same release tag as this portal, as
 `docs/TERM_CHANGEOVER.md` in the repository describes; that checkout's
-`scripts/site.env` points at this host.
+`scripts/site.env` points at this host. Upgrade Headscale to 0.29.8 or a later
+0.29.x before running a changeover or key rotation.
 
 ## Upgrading to a later release
 

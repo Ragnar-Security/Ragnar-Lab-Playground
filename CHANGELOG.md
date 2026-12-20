@@ -20,6 +20,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   the guest agent or TCP. If a start or check fails or times out, it cleans up
   the deployment. See [Multi-machine labs](docs/MULTI_MACHINE_LABS.md).
 
+### Fixed
+
+- Term changeover and key rotation identify Headscale keys by owner and
+  key ID. Term changeover preserves tagged infrastructure nodes.
+
 ### Security
 
 - The jumpbox ties each DHCP range to its own VLAN interface with
@@ -64,6 +69,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    For TCP readiness, install the staff IP with
    `scripts/apply_headscale_policy.sh --apply`. Verify reachability without
    opening portal ports to guests.
+6. Upgrade Headscale to 0.29.8 or a later 0.29.x before running the term
+   changeover or key rotation. The first changeover reissues legacy keys
+   for carried-over users. Already-enrolled devices stay connected; only
+   new enrollments need the new key.
 
 #### Rollback
 
