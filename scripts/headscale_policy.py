@@ -407,8 +407,11 @@ JUMPBOX_LISTENERS = frozenset({"sshd", "dnsmasq", "tailscaled", "systemd-resolve
 
 # systemd-timesyncd, the host's NTP client (ss shortens the name to
 # "systemd-timesyn"), holds a UDP socket on an ephemeral port while it waits
-# for a server's reply. It accepts nothing but that reply and relays nothing,
-# so it cannot carry a student's traffic. It is allowed on UDP sockets only.
+# for a server's reply. It never relays a packet or lets the sender choose a
+# destination, so it cannot carry a student's traffic. An unsolicited packet
+# can at most make it poll again. It is allowed on UDP sockets only, and the
+# name is the process's own comm, so this relies on no student having a shell
+# on the jumpbox (the staff-only SSH filter).
 JUMPBOX_UDP_CLIENTS = frozenset({"systemd-timesyn"})
 
 
