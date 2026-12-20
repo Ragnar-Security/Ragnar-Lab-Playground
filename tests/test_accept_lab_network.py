@@ -85,7 +85,7 @@ def test_accept_refuses_overlapping_mac_prefix(site, prefix, capsys):
     ({}, {'/': {'Sys.Audit': 1}, '/vms': {'VM.Audit': 1}}, 'mac_prefix'),
     ({'mac_prefix': 'BC:24:11'}, {'/': {}, '/vms': {'VM.Audit': 1}}, 'Sys.Audit on /'),
     ({'mac_prefix': 'BC:24:11'}, {'/': {'Sys.Audit': 1}, '/vms': {}}, 'VM.Audit on /vms'),
-    ({'mac_prefix': 'BC:24:11'}, {'/': {'Sys.Audit': 1}, '/vms': {'VM.Audit': 0}}, 'VM.Audit on /vms'),
+    ({'mac_prefix': 'BC:24:11'}, {'/': {'Sys.Audit': 0}, '/vms': {'VM.Audit': 0}}, 'VM.Audit on /vms'),
 ])
 def test_accept_refuses_an_incomplete_cluster_view(site, options, permissions, fragment, capsys):
     app, fake, expected = site
@@ -95,6 +95,13 @@ def test_accept_refuses_an_incomplete_cluster_view(site, options, permissions, f
     err = capsys.readouterr().err
     assert fragment in err and 'PROXMOX_AUDIT_TOKEN_ID' in err
     assert _recorded(app) is None
+
+
+def test_accepts_sys_audit_scoped_to_root_without_propagation(site):
+    app, fake, expected = site
+    fake.permissions = {'/': {'Sys.Audit': 0}, '/vms': {'VM.Audit': 1}}
+    assert accept_lab_network.main([expected, '--apply']) == 0
+    assert _recorded(app) == expected
 
 
 # Catches the portal's own token being widened for a one-off check: a

@@ -28,6 +28,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   (systemd-timesyncd) on its UDP socket. Before, the client's socket made
   the check fail, and group and KoTH deploys stayed refused until the next
   `apply_headscale_policy.sh --apply`.
+- Jumpbox configuration now checks that every lab VLAN has its IPv4 gateway
+  after Netplan runs. If a gateway is missing, it restores and reapplies the
+  previous configuration instead of reporting success.
+- Lab network activation accepts a Proxmox audit token with `Sys.Audit`
+  granted on `/` without propagation. `VM.Audit` must still cover all guests.
 
 ### Security
 

@@ -247,8 +247,23 @@ SITE = (
 # The jumpbox's advertisement for the default bands, built from the portal's
 # address arithmetic rather than the jumpbox's: one /24 per VLAN, by tag.
 _PORTAL_BANDS = parse_vlan_bands(_netgen().DEFAULT_BANDS)
-DEFAULT_ROUTES = ",".join(proxmox_slot_cidr(t, _PORTAL_BANDS) for t in sorted(
-    t for b in _PORTAL_BANDS for t in range(b.first, b.last + 1)))
+_PORTAL_TAGS = sorted(t for b in _PORTAL_BANDS for t in range(b.first, b.last + 1))
+DEFAULT_ROUTES = ",".join(proxmox_slot_cidr(t, _PORTAL_BANDS) for t in _PORTAL_TAGS)
+
+def _gateway_snapshot(bands):
+    """The IPv4 gateways as reported by ip after netplan applies the layout."""
+    interfaces = []
+    for band in bands:
+        for tag in range(band.first, band.last + 1):
+            network = ipaddress.ip_network(proxmox_slot_cidr(tag, bands))
+            interfaces.append({"ifname": f"vlan{tag}", "addr_info": [
+                {"family": "inet", "local": str(network.network_address + 1), "prefixlen": network.prefixlen},
+            ]})
+    return json.dumps(interfaces)
+
+
+DEFAULT_IP_ADDRESSES = _gateway_snapshot(_PORTAL_BANDS)
+IP_ADDRESS_CASE = '  "-j -4 address show") cat "$IP_ADDRESSES"; exit $? ;;\n'
 
 # Every --apply installs the lab egress table and enables its unit; the stubs
 # keep that unit's state in $UNIT_STATE_DIR so a converged run changes nothing.
@@ -286,7 +301,7 @@ PROTECTION_FILE = "etc/jumpbox/tailnet-protection.json"
 PROTECTION = {"vlans": [400, 450], "staff_ips": []}
 
 
-def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION):
+def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION, *, live_bands=None):
     sysroot = tmp_path / "root"
     for d in ("etc/netplan", "sys/class/net/ens18", "sys/class/net/ens19", "run"):
         (sysroot / d).mkdir(parents=True)
@@ -304,6 +319,10 @@ def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION):
     _tool(bin_dir, "systemctl", LOG_CALL + 'case "$*" in\n' + EGRESS_SYSTEMCTL_CASES + DNSMASQ_SYSTEMCTL_CASES + 'esac\nexit 0\n')
     _tool(bin_dir, "qemu-ga", "exit 0\n")  # guest agent already installed
     _tool(bin_dir, "findmnt", "echo /dev/vda1\n")
+    _tool(bin_dir, "ip", 'case "$*" in\n' + IP_ADDRESS_CASE + 'esac\nexit 1\n')
+    addresses = tmp_path / "ip-addresses.json"
+    addresses.write_text(DEFAULT_IP_ADDRESSES if live_bands is None else _gateway_snapshot(live_bands))
+    env["IP_ADDRESSES"] = str(addresses)
     env["JUMPBOX_SYSROOT"] = str(sysroot)
     env["UNIT_STATE_DIR"] = str(tmp_path)
     return env, sysroot
@@ -330,6 +349,13 @@ def test_configure_dry_run_shows_the_change_and_writes_nothing(tmp_path):
 
 def test_configure_apply_converges_and_a_second_run_changes_nothing(tmp_path):
     env, sysroot = _configure_env(tmp_path)
+    # networkd can add the gateway addresses after the netplan command returns.
+    (tmp_path / "ip-not-ready").touch()
+    _tool(tmp_path / "bin", "ip", (
+        'if [ "$*" = "-j -4 address show" ] && [ -f "$UNIT_STATE_DIR/ip-not-ready" ]; then\n'
+        '    rm "$UNIT_STATE_DIR/ip-not-ready"; echo "[]"; exit 0\n'
+        'fi\n'
+        'case "$*" in\n' + IP_ADDRESS_CASE + 'esac\nexit 1\n'))
     first = _run(CONFIGURE, ["--apply", "--no-try"], env)
     assert first.returncode == 0, first.stdout + first.stderr
     netplan = sysroot / NETPLAN
@@ -456,18 +482,63 @@ def test_configure_apply_refuses_without_nft_and_dry_run_only_notes_it(tmp_path)
     assert "nft not installed" in dry.stdout + dry.stderr
 
 
-def test_configure_uses_netplan_try_so_a_bad_change_reverts_itself(tmp_path):
-    env, sysroot = _configure_env(tmp_path)
+def _apply_with_netplan_try(env):
     controller, terminal = pty.openpty()
     try:
-        result = _run(CONFIGURE, ["--apply"], env, stdin=terminal)
+        return _run(CONFIGURE, ["--apply"], env, stdin=terminal)
     finally:
         os.close(terminal)
         os.close(controller)
+
+
+def test_configure_uses_netplan_try_so_a_bad_change_reverts_itself(tmp_path):
+    env, _ = _configure_env(tmp_path)
+    result = _apply_with_netplan_try(env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(tmp_path)
     assert "netplan try --timeout 120" in calls
     assert "netplan apply" not in calls
+
+
+@pytest.mark.parametrize("use_try, missing_gateway", [
+    (True, "vlan100"),
+    (False, "vlan500"),
+], ids=["try-reverted", "apply-wrong-prefix"])
+def test_configure_rolls_back_when_netplan_exits_zero_without_the_gateways(
+        tmp_path, use_try, missing_gateway):
+    env, sysroot = _configure_env(tmp_path)
+    managed = sysroot / NETPLAN
+    managed.write_text("network:\n  version: 2\n  ethernets:\n    ens19:\n      dhcp4: false\n")
+    managed.chmod(0o640)
+    unmanaged = managed.with_name("01-management.yaml")
+    unmanaged.write_text("network:\n  version: 2\n  ethernets:\n    ens18:\n      dhcp4: true\n")
+    archive = managed.with_name("02-custom-vlans.yaml.saved")
+    archive.write_text("network:\n  version: 2\n  vlans:\n    vlan100:\n      id: 100\n"
+                       "      link: ens19\n      addresses: [10.100.0.1/24]\n")
+    before = _tree(managed.parent)
+
+    addresses = Path(env["IP_ADDRESSES"])
+    live = json.loads(addresses.read_text())
+    if use_try:
+        live = [{"ifname": row["ifname"], "addr_info": []} for row in live]
+    else:
+        live[-1]["addr_info"][0]["prefixlen"] = 25
+    addresses.write_text(json.dumps(live))
+    _tool(tmp_path / "bin", "netplan", LOG_CALL + (
+        'case "$1" in\n'
+        '  try) echo "Reverting." ;;\n'
+        f'  apply) cat "$JUMPBOX_SYSROOT/{NETPLAN}" > "$UNIT_STATE_DIR/last-applied-netplan" ;;\n'
+        'esac\n'))
+
+    result = _apply_with_netplan_try(env) if use_try else _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Done." not in result.stdout
+    assert missing_gateway in result.stderr
+    assert _tree(managed.parent) == before
+    assert (tmp_path / "last-applied-netplan").read_bytes() == before[managed.name][0]
+    calls = _calls(tmp_path).splitlines()
+    assert calls.count("netplan apply") == (1 if use_try else 2)
+    assert "systemctl start dnsmasq" not in calls
 
 
 def test_configure_will_not_apply_netplan_without_a_terminal_to_confirm(tmp_path):
@@ -729,7 +800,7 @@ def _ssh_filter_env(tmp_path: Path, staff: str = STAFF):
         '  "is-active --quiet jumpbox-ssh-filter.service") [ -n "$UNIT_ACTIVE" ] || exit 1 ;;\n'
         'esac\nexit 0\n'))
     _tool(bin_dir, "ip", (
-        'case "$*" in\n'
+        'case "$*" in\n' + IP_ADDRESS_CASE +
         '  "-o route get "*|"-6 -o route get "*)\n'
         '    [ -z "$ROUTE_FAIL" ] || exit 1\n'
         '    for last; do :; done; echo "$last dev ${ROUTE_DEV:-ens18} src 192.0.2.5 uid 0" ;;\n'

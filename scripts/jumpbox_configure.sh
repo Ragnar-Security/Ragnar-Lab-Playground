@@ -368,7 +368,14 @@ rollback_dnsmasq() {
     restore_previous "$NETPLAN_FILE"
     [ "$LEASES_SAVED" -eq 1 ] && restore_previous "$DNSMASQ_LEASES"
     changed "$DNSMASQ_LIMITS_FILE" && run systemctl daemon-reload
-    [ "$NETPLAN_APPLIED" -eq 1 ] && run netplan apply
+    if [ "$NETPLAN_APPLIED" -eq 1 ]; then
+        if run netplan apply; then
+            printf 'Restored the prior state of %s and reapplied netplan.\n' "$NETPLAN_FILE" >&2
+        else
+            printf 'ERROR: netplan apply failed during rollback; check the live network.\n' >&2
+        fi
+        printf 'If you moved other netplan files aside for this run, move them back and run netplan apply again to restore their VLAN gateways.\n' >&2
+    fi
     if [ "$WAS_ACTIVE" -ne 1 ]; then
         end="dnsmasq was not running before this apply and is left stopped"
     else
@@ -1073,13 +1080,18 @@ if changed "$NETPLAN_FILE"; then
     cp "$TMP/netplan" "$TMP/np$NETPLAN_FILE"
     netplan generate --root-dir "$TMP/np" || die "netplan rejected the generated configuration"
     install_file "$NETPLAN_FILE" 600 "$TMP/netplan"
+    # Even an unsuccessful netplan command can have changed the live network.
+    NETPLAN_APPLIED=1
     if [ "$NO_TRY" -eq 1 ]; then
         run netplan apply || die "netplan apply failed"
     else
         say "netplan try: press ENTER within ${TRY_TIMEOUT}s once you have confirmed access, or it reverts."
         run netplan try --timeout "$TRY_TIMEOUT" || die "the network change was not confirmed"
     fi
-    NETPLAN_APPLIED=1
+    # A timed-out netplan try can revert and still return success, and networkd
+    # can finish setting up addresses after netplan apply returns.
+    python3 "$NETGEN" wait-gateways --bands "${VLAN_BANDS:-}" \
+        || die "the configured VLAN gateways are not live after netplan"
 fi
 
 if [ "$ROLLBACK_ARMED" -eq 1 ]; then

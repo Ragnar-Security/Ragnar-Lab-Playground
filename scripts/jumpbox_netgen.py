@@ -35,7 +35,9 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
+import time
 
 DEFAULT_BANDS = (
     "entry:100-199:0:0 "
@@ -162,6 +164,37 @@ def _ifname(name):
     return name
 
 
+def _vlan_gateways(bands):
+    for tag in vlan_tags(bands):
+        yield tag, f"vlan{tag}", gateway(tag, bands)
+
+
+def _wait_for_gateways(bands):
+    """Wait for the kernel to report each rendered IPv4 gateway."""
+    expected = [(name, address) for _, name, address in _vlan_gateways(bands)]
+    deadline = time.monotonic() + 30
+    interval = 0.5
+    while True:
+        try:
+            snapshot = subprocess.check_output(
+                ["ip", "-j", "-4", "address", "show"], timeout=deadline - time.monotonic())
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"cannot read live IPv4 addresses: {exc}") from None
+        live = {
+            (interface["ifname"], f"{addr['local']}/{addr['prefixlen']}")
+            for interface in json.loads(snapshot)
+            for addr in interface.get("addr_info", ())
+            if addr["family"] == "inet"
+        }
+        missing = next((pair for pair in expected if pair not in live), None)
+        if missing is None:
+            return
+        if deadline - time.monotonic() <= interval:
+            name, address = missing
+            raise ValueError(f"{name} does not have its IPv4 gateway {address}")
+        time.sleep(interval)
+
+
 def render_netplan(mgmt_if, trunk_if, bands):
     mgmt_if, trunk_if = _ifname(mgmt_if), _ifname(trunk_if)
     if mgmt_if == trunk_if:
@@ -177,12 +210,12 @@ def render_netplan(mgmt_if, trunk_if, bands):
         "      dhcp4: false",
         "  vlans:",
     ]
-    for tag in vlan_tags(bands):
+    for tag, name, address in _vlan_gateways(bands):
         lines += [
-            f"    vlan{tag}:",
+            f"    {name}:",
             f"      id: {tag}",
             f"      link: {trunk_if}",
-            f"      addresses: [{gateway(tag, bands)}]",
+            f"      addresses: [{address}]",
         ]
     return "\n".join(lines) + "\n"
 
@@ -933,7 +966,7 @@ def main(argv=None):
         "netplan", "dnsmasq", "dnsmasq-limits", "sysctl", "zeek-node", "zeek-networks", "vlans",
         "ssh-filter", "ssh-filter-unit", "isolate-vlans", "isolate-vlans-unit", "lab-egress",
         "lab-egress-unit", "staff-has", "ssh-source", "routes", "diff", "dnsmasq-lab-hosts",
-        "lab-leases", "dnsmasq-candidate"])
+        "lab-leases", "dnsmasq-candidate", "wait-gateways"])
     parser.add_argument("--bands", default=DEFAULT_BANDS)
     parser.add_argument("--mgmt-if")
     parser.add_argument("--trunk-if")
@@ -1028,6 +1061,9 @@ def main(argv=None):
                 out = render_lab_egress(*parse_protection(text))
             elif args.what == "netplan":
                 out = render_netplan(args.mgmt_if, args.trunk_if, bands)
+            elif args.what == "wait-gateways":
+                _wait_for_gateways(bands)
+                return 0
             elif args.what in ("dnsmasq-lab-hosts", "lab-leases"):
                 fixed_hosts = parse_fixed_hosts(args.fixed_hosts, dhcp_start=args.dhcp_start)
                 if fixed_hosts is None:

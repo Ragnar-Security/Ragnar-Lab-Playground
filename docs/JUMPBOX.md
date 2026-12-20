@@ -244,7 +244,8 @@ It also reads the whole cluster, and refuses while:
 
 - its credential cannot see the whole cluster. Proxmox lists only the guests a
   credential has `VM.Audit` on and hides `mac_prefix` without `Sys.Audit` on
-  `/`, so the script requires `Sys.Audit` on `/` and `VM.Audit` on `/vms`.
+  `/`. The script requires `Sys.Audit` on `/` (no propagation needed) and
+  `VM.Audit` on `/vms` with propagation to every guest.
   The portal's own token normally has neither, and must not be widened for
   this. Create a one-off read-only token instead (for example a user with the
   `PVEAuditor` role on `/`, propagated), pass it through the three
@@ -340,7 +341,11 @@ Behaviour to know:
   on the management address and press Enter once you have confirmed you still
   have access; if you lose access, the change reverts by itself. Without a
   terminal the script refuses. `--no-try` uses `netplan apply` instead, with
-  no automatic revert.
+  no automatic revert. After either command, the script waits up to 30 seconds
+  for every lab VLAN interface to have its configured IPv4 gateway. If a
+  gateway is missing, the script exits with an error, restores the netplan
+  file it changed (or removes it if it was new), and runs `netplan apply` on
+  the restored configuration.
 - **Validation first.** Before writing anything, the generated netplan is
   checked with `netplan generate` against a copy of `/etc/netplan`. dnsmasq is
   checked with `dnsmasq --test` on everything its service will load, with the
@@ -503,8 +508,10 @@ sudo jumpbox/jumpbox_configure.sh --apply       # netplan try: confirm within 12
 ```
 
 Run the `mv` immediately before `--apply`: until the new file is in place, a
-reboot would come up without the VLANs. If the hand-built file also defined
-the management NIC, the generated file defines it too. Leases survive the
+reboot would come up without the VLANs. If the apply rolls back, the script
+cannot recover the files you moved. Move them back and run `sudo netplan apply`
+to restore their VLAN gateways. If the hand-built file also defined the
+management NIC, the generated file defines it too. Leases survive the
 dnsmasq restart because they are kept in `/var/lib/misc/dnsmasq.leases`. If a
 hand-built config differs from the plan above, for example a pool ending at
 `.255` or ranges for VLANs that have no interface, the dry-run diff shows the

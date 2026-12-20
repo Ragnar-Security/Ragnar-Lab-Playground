@@ -89,12 +89,14 @@ def _privileges(proxmox, path: str) -> dict:
 def visibility_problems(proxmox) -> List[str]:
     """Why this credential may not see the whole cluster, or [] when it does."""
     problems = []
-    if not _privileges(proxmox, '/').get('Sys.Audit'):
+    # A 0 means the privilege is held on this path but does not propagate.
+    # Datacenter options are checked at /; VM.Audit must cover /vms/<id>.
+    if 'Sys.Audit' not in _privileges(proxmox, '/'):
         problems.append('the credential lacks Sys.Audit on /, so Proxmox hides the '
                         f'datacenter mac_prefix from it; {AUDIT_HINT}')
     if not _privileges(proxmox, '/vms').get('VM.Audit'):
-        problems.append('the credential lacks VM.Audit on /vms, so Proxmox lists only some '
-                        f'guests to it; {AUDIT_HINT}')
+        problems.append('the credential lacks VM.Audit on /vms with propagation, so Proxmox '
+                        f'lists only some guests to it; {AUDIT_HINT}')
     return problems
 
 
