@@ -12,6 +12,16 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-21
+
+Multi-machine labs: fixed internal addresses, lab DNS and ordered starts
+with readiness checks. It also fixes the term changeover and key rotation
+for Headscale 0.29, stops hosts on group and KoTH internal networks from
+opening connections to staff and portal addresses, closes a DHCP cross-VLAN
+leak on the jumpbox, and makes the jumpbox scripts fail safely when a network
+change does not take effect. It adds one migration, so read the upgrade notes
+before you upgrade from 2.1.0.
+
 ### Added
 
 - Proxmox QEMU labs can reserve internal addresses (`address`), use a named
