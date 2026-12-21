@@ -433,6 +433,20 @@ def test_failed_deploy_leftover_is_reported_as_cleanup(portal, lab, login, owner
     assert portal.clones() == []
 
 
+# Catches a live deployment beside a leftover being reported as cleanup only.
+def test_leftover_beside_a_live_deployment_keeps_the_slot_refusal(portal):
+    portal.set_catalog(catalog(ordinary_lab(), solo_lab()))
+    portal.ordinary_record()
+    portal.add_record(vmid=870, vm_name='leftover',
+                      template_name='failed-deploy-leftover/Ordinary Lab/srv',
+                      created_by='member', student_name='team-a', owner_group='team-a')
+    status, body = _post(portal.client('member'), '/create', deployment_group='Ordinary Lab')
+    assert body == {'success': False, 'error': (
+        "Your group already has an active deployment of 'Ordinary Lab'. "
+        "Any member can destroy it.")}
+    assert portal.clones() == []
+
+
 # Catches the feature changing anything for a catalog that never uses it:
 # payload shapes, the slot rule and its wording, detail, time remaining,
 # extend and destroy.
