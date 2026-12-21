@@ -414,6 +414,39 @@ ORIGIN_RECORD_KEYS = {'id', 'vmid', 'vm_name', 'vm_type', 'node', 'backend',
                       'deletion_alert_sent', 'destroyed_at'}
 
 
+# Catches a failed deploy's cleanup row being reported as the owner's active
+# deployment ("destroy it"), when only the expiry pass can remove it.
+@pytest.mark.parametrize('lab,login,owner_group', [
+    ('Ordinary Lab', 'member', 'team-a'),
+    ('Solo Lab', 'member', None),
+])
+def test_failed_deploy_leftover_is_reported_as_cleanup(portal, lab, login, owner_group):
+    portal.set_catalog(catalog(ordinary_lab(), solo_lab()))
+    portal.add_record(vmid=870, vm_name='leftover',
+                      template_name=f'failed-deploy-leftover/{lab}/srv',
+                      created_by=login, student_name=owner_group or login,
+                      owner_group=owner_group)
+    status, body = _post(portal.client(login), '/create', deployment_group=lab)
+    assert status == 409
+    assert body['error'] == ('A machine from an earlier failed deploy is still being '
+                             'cleaned up; try again in a few minutes')
+    assert portal.clones() == []
+
+
+# Catches a live deployment beside a leftover being reported as cleanup only.
+def test_leftover_beside_a_live_deployment_keeps_the_slot_refusal(portal):
+    portal.set_catalog(catalog(ordinary_lab(), solo_lab()))
+    portal.ordinary_record()
+    portal.add_record(vmid=870, vm_name='leftover',
+                      template_name='failed-deploy-leftover/Ordinary Lab/srv',
+                      created_by='member', student_name='team-a', owner_group='team-a')
+    status, body = _post(portal.client('member'), '/create', deployment_group='Ordinary Lab')
+    assert body == {'success': False, 'error': (
+        "Your group already has an active deployment of 'Ordinary Lab'. "
+        "Any member can destroy it.")}
+    assert portal.clones() == []
+
+
 # Catches the feature changing anything for a catalog that never uses it:
 # payload shapes, the slot rule and its wording, detail, time remaining,
 # extend and destroy.

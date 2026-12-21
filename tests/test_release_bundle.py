@@ -120,7 +120,7 @@ def test_bundle_holds_the_deploy_files(clone, bundle):
         'docker-compose.prod.yml', 'docker-compose.release.yml', 'Caddyfile',
         '.env.example', 'templates.example.yaml', 'scripts/preflight_env.py',
         'app/production_policy.py', 'app/backends/network_slots.py',
-        'scripts/backup-database.sh',
+        'scripts/jumpbox_netgen.py', 'scripts/backup-database.sh',
         'scripts/systemd/vm-automation-backup.service',
         'scripts/systemd/vm-automation-backup.timer',
         'scripts/systemd/vm-automation-backup.env.example',

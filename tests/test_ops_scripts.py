@@ -1158,6 +1158,23 @@ def test_apply_accepts_a_socket_activated_sshd(tmp_path, args):
     assert "proxy" not in result.stderr
 
 
+# Catches the jumpbox check refusing the host's own NTP client, whose UDP
+# socket on an ephemeral port shows up while it waits for a server (the check
+# then stayed failed until the next apply), and an allowance so broad that a
+# TCP service with the same process name would pass.
+@pytest.mark.parametrize("line,passes", [
+    ('udp   UNCONN 0      0            0.0.0.0:56091     0.0.0.0:*    '
+     'users:(("systemd-timesyn",pid=999,fd=7))', True),
+    ('tcp   LISTEN 0      4096         0.0.0.0:8080      0.0.0.0:*    '
+     'users:(("systemd-timesyn",pid=999,fd=8))', False),
+])
+def test_apply_accepts_only_the_ntp_clients_udp_socket(tmp_path, line, passes):
+    env, _, _, _ = _policy_rig(tmp_path, SS_OUT=UBUNTU_2404_SS + "\n" + line)
+    result = _apply_policy(env, "--apply")
+    assert (result.returncode == 0) == passes, result.stderr
+    assert ("systemd-timesyn listens on" in result.stderr) != passes
+
+
 # Catches the staff-only requirement blocking a site with nothing protected
 # (no group or KOTH game), which still gets an empty drop and an empty record.
 def test_apply_with_nothing_protected_needs_no_staff_only_jumpbox(tmp_path):

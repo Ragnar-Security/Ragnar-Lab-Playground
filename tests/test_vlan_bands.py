@@ -268,7 +268,8 @@ def test_a_custom_layout_gives_the_jumpbox_the_portals_addresses():
 
 
 def test_jumpbox_configure_reads_vlan_bands_from_site_env(tmp_path):
-    env, sysroot = _configure_env(tmp_path, f'VLAN_BANDS="{CUSTOM}"\n')
+    env, sysroot = _configure_env(tmp_path, f'VLAN_BANDS="{CUSTOM}"\n',
+                                  live_bands=parse_vlan_layout(CUSTOM).bands)
     result = _run(CONFIGURE, ["--apply", "--no-try"], env)
     assert result.returncode == 0, result.stdout + result.stderr
     import yaml
