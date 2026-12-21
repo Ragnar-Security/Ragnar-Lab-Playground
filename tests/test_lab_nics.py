@@ -341,6 +341,12 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
     status, body = _create(portal, 'Staff Lab')
     assert status == 409 and 'still being cleaned up' in body['error']
     assert len(portal.clones()) == clones
+    # The same lab again: the leftover is cleanup, not the group's active
+    # deployment, so the owner is told to wait rather than to destroy it.
+    status, body = _create(portal)
+    assert status == 409
+    assert body['error'] == vm_creation.LAB_ADDRESS_CLEANUP
+    assert len(portal.clones()) == clones
 
 
 

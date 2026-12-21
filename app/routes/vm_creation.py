@@ -1342,6 +1342,15 @@ LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
                     'try again when it finishes')
 
 
+def _only_failed_deploy_leftovers(records):
+    """True when every one of `records` (at least one) is the cleanup row of
+    an earlier failed deploy. The expiry pass removes those on its own, so the
+    owner is told to wait, not to destroy a deployment they cannot see."""
+    return bool(records) and all(
+        (record.template_name or '').startswith(FAILED_DEPLOY_MARKER + '/')
+        for record in records)
+
+
 def _lab_address_refusal(addresses):
     """Why one of `addresses` cannot be used now, or None. A live record holds
     an address (a failed deploy's cleanup row too), and so does a survivor
@@ -2240,7 +2249,9 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
             existing = VMRecord.query.filter_by(
                 created_by_user_id=user.id, destroyed=False,
                 owner_group_id=None,
-            ).first()
+            ).all()
+            if _only_failed_deploy_leftovers(existing):
+                return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409
             if existing:
                 return jsonify({
                     'success': False,
@@ -2273,7 +2284,10 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         return None
 
     # A staff-managed lab never takes the group's one ordinary slot.
-    if live.filter_by(staff_managed=False).first() is not None:
+    ordinary = live.filter_by(staff_managed=False).all()
+    if _only_failed_deploy_leftovers(ordinary):
+        return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409
+    if ordinary:
         if user.is_admin:
             return jsonify({'success': False,
                             'error': (f"Group {group.name!r} already has an active deployment of "

@@ -33,6 +33,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   previous configuration instead of reporting success.
 - Lab network activation accepts a Proxmox audit token with `Sys.Audit`
   granted on `/` without propagation. `VM.Audit` must still cover all guests.
+- Redeploying a lab while a machine from an earlier failed deploy is still
+  being cleaned up now returns HTTP 409 with "try again in a few minutes".
+  Before, it told the student to destroy an active deployment they could not
+  see.
 
 ### Security
 
