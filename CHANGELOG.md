@@ -42,7 +42,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   only as replies to connections the staff address started. Before, a player
   on an internal network could connect to any service on a staff device or
   the portal host's Tailscale address. Re-run `jumpbox_configure.sh --apply`
-  (upgrade note 3) to install the new rule.
+  (upgrade note 3) to install the new rule; it also cuts off any connection
+  such a host had already opened.
 - The jumpbox ties each DHCP range to its own VLAN interface with
   `dhcp-range=tag:vlan<N>,...`. A guest can no longer request an address
   from another VLAN's pool using DHCP option 118. Fixed reservations did

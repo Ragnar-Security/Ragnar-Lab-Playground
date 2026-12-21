@@ -871,10 +871,12 @@ def render_lab_egress(internal_vlans=(), staff_ips=()):
     those networks are reached by pivoting through a host on the entry network,
     never straight from the VPN. Staff devices and the portal host (KOTH service
     probes, beacon reads, readiness checks) keep their access. A host on an
-    internal network may only answer them (conntrack established or related),
-    never open a connection to a staff address, so a player there cannot reach
-    a staff device's or the portal host's services. The jumpbox's own DHCP and
-    DNS (the input hook) are untouched.
+    internal network may only answer them (the reply direction of a tracked
+    connection), never open a connection to a staff address, so a player there
+    cannot reach a staff device's or the portal host's services. Matching the
+    reply direction, not only the state, also stops a connection the host
+    opened before this rule was loaded. The jumpbox's own DHCP and DNS (the
+    input hook) are untouched.
     """
     lines = [f"# {HEADER}",
              f"table inet {EGRESS_TABLE}",
@@ -892,8 +894,10 @@ def render_lab_egress(internal_vlans=(), staff_ips=()):
         rules += [f"{to_internal} ip saddr @tailnet_staff_v4 accept",
                   f"{to_internal} ip6 saddr @tailnet_staff_v6 accept",
                   f"{to_internal} counter drop",
-                  f"{from_internal} ip daddr @tailnet_staff_v4 ct state established,related accept",
-                  f"{from_internal} ip6 daddr @tailnet_staff_v6 ct state established,related accept",
+                  f"{from_internal} ip daddr @tailnet_staff_v4 ct direction reply "
+                  "ct state established,related accept",
+                  f"{from_internal} ip6 daddr @tailnet_staff_v6 ct direction reply "
+                  "ct state established,related accept",
                   f"{from_internal} counter drop"]
     rules += ['iifname "vlan*" oifname "vlan*" return',
               f'iifname "vlan*" oifname != "{TAILNET_IF}" counter drop']
