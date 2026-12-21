@@ -210,6 +210,18 @@ fixed-address machine a dependency with `ready`. Only machines named in
 lab's final wave has none; those machines can come up on pool addresses
 without a readiness check of their own if the jumpbox is stale.
 
+Turning `LAB_FIXED_HOSTS` off removes the jumpbox's lab hosts file but not
+the leases it handed out. Those leases never expire, and dnsmasq does not give
+a leased address to another MAC, for example a `JUMPBOX_DHCP_RESERVATIONS`
+entry for the same host number. After you destroy the labs, free the addresses
+on the jumpbox:
+
+```bash
+sudo systemctl stop dnsmasq
+sudo sed -i -E '/^[0-9]+ (02|06|0a):4c:/d' /var/lib/misc/dnsmasq.leases
+sudo systemctl start dnsmasq
+```
+
 ### TCP readiness network path
 
 On a Headscale site, give the portal's tailnet node a route to the internal
