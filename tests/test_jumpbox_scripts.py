@@ -1221,8 +1221,10 @@ TAILNET_RULES = [
     'iifname "tailscale0" oifname @tailnet_internal ip saddr @tailnet_staff_v4 accept',
     'iifname "tailscale0" oifname @tailnet_internal ip6 saddr @tailnet_staff_v6 accept',
     'iifname "tailscale0" oifname @tailnet_internal counter drop',
-    'iifname @tailnet_internal oifname "tailscale0" ip daddr @tailnet_staff_v4 accept',
-    'iifname @tailnet_internal oifname "tailscale0" ip6 daddr @tailnet_staff_v6 accept',
+    'iifname @tailnet_internal oifname "tailscale0" ip daddr @tailnet_staff_v4 '
+    'ct state established,related accept',
+    'iifname @tailnet_internal oifname "tailscale0" ip6 daddr @tailnet_staff_v6 '
+    'ct state established,related accept',
     'iifname @tailnet_internal oifname "tailscale0" counter drop',
 ]
 
@@ -1248,9 +1250,10 @@ def _nft_sets(text):
     return sets
 
 
-def _nft_verdict(rules, iif, oif, policy="accept", sets=None, src=None, dst=None):
+def _nft_verdict(rules, iif, oif, policy="accept", sets=None, src=None, dst=None, ct="new"):
     """First-match verdict of one table's forward rules for one packet: its
-    interface pair and, for rules that match one, its source or destination.
+    interface pair, for rules that match one its source or destination, and
+    for rules that match one its conntrack state (`new`, `established`, ...).
 
     `return` in a base chain ends that chain with its policy."""
     def matches(spec, name):
@@ -1270,11 +1273,12 @@ def _nft_verdict(rules, iif, oif, policy="accept", sets=None, src=None, dst=None
         return any(addr in ipaddress.ip_network(n) for n in sets[set_name])
     for rule in rules:
         m = re.fullmatch(r'iifname (.+?) oifname (.+?)(?: (ip6?) (saddr|daddr) @(\w+))?'
-                         r' (?:counter )?(accept|drop|return)', rule)
+                         r'(?: ct state ([a-z,]+))? (?:counter )?(accept|drop|return)', rule)
         assert m, f"unparsed rule {rule!r}"
         if matches(m.group(1), iif) and matches(m.group(2), oif) and (
-                m.group(3) is None or address_matches(m.group(3), m.group(4), m.group(5))):
-            return policy if m.group(6) == "return" else m.group(6)
+                m.group(3) is None or address_matches(m.group(3), m.group(4), m.group(5))) and (
+                m.group(6) is None or ct in m.group(6).split(",")):
+            return policy if m.group(7) == "return" else m.group(7)
     return policy
 
 
@@ -1349,7 +1353,14 @@ def test_lab_egress_drops_the_tailnet_to_and_from_internal_networks_but_staff():
                 ("tailscale0", "vlan250", {"src": student}, False),  # internal outside the band
                 ("vlan250", "tailscale0", {"dst": student}, False),
                 ("tailscale0", "vlan400", {"src": staff}, True),
-                ("vlan400", "tailscale0", {"dst": staff}, True),
+                # A box may answer staff, but never open a connection to a
+                # staff device or the portal host (measured on staging: a
+                # protected box reached the portal host's Tailscale service).
+                ("vlan400", "tailscale0", {"dst": staff, "ct": "established"}, True),
+                ("vlan400", "tailscale0", {"dst": staff, "ct": "related"}, True),
+                ("vlan400", "tailscale0", {"dst": staff}, False),
+                ("vlan450", "tailscale0", {"dst": "fd7a:115c:a1e0::a"}, False),
+                ("vlan450", "tailscale0", {"dst": "fd7a:115c:a1e0::a", "ct": "established"}, True),
                 ("tailscale0", "vlan401", {"src": student}, True),  # not assigned: not protected
                 ("tailscale0", "vlan300", {"src": student}, True),  # group entry
                 ("vlan300", "tailscale0", {"dst": student}, True),
