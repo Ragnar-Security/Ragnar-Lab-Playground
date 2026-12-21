@@ -1074,9 +1074,14 @@ if dnsmasq_changed || [ "$SERVICE_MISSING" -eq 1 ]; then
 fi
 
 if changed "$NETPLAN_FILE"; then
-    # Validate against a copy of the live tree before touching it.
-    mkdir -p "$TMP/np/etc/netplan"
-    cp "$R"/etc/netplan/*.yaml "$TMP/np/etc/netplan/" 2>/dev/null || true
+    # Generate from the same YAML hierarchy netplan reads on the live system.
+    for netplan_dir in /lib/netplan /etc/netplan /run/netplan; do
+        mkdir -p "$TMP/np$netplan_dir"
+        for yaml in "$R$netplan_dir"/*.yaml; do
+            [ -f "$yaml" ] || continue
+            cp -- "$yaml" "$TMP/np$netplan_dir/"
+        done
+    done
     cp "$TMP/netplan" "$TMP/np$NETPLAN_FILE"
     netplan generate --root-dir "$TMP/np" || die "netplan rejected the generated configuration"
     install_file "$NETPLAN_FILE" 600 "$TMP/netplan"
@@ -1092,6 +1097,10 @@ if changed "$NETPLAN_FILE"; then
     # can finish setting up addresses after netplan apply returns.
     python3 "$NETGEN" wait-gateways --bands "${VLAN_BANDS:-}" \
         || die "the configured VLAN gateways are not live after netplan"
+    # Old gateways can still be live after a revert if only the trunk or
+    # management settings changed.
+    python3 "$NETGEN" check-networkd "$TMP/np/run/systemd/network" "$R/run/systemd/network" \
+        || die "the generated network configuration is not live after netplan"
 fi
 
 if [ "$ROLLBACK_ARMED" -eq 1 ]; then

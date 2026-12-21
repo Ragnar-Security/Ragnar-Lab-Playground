@@ -14,6 +14,7 @@ import shutil
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -301,6 +302,15 @@ PROTECTION_FILE = "etc/jumpbox/tailnet-protection.json"
 PROTECTION = {"vlans": [400, 450], "staff_ips": []}
 
 
+NETWORKD_DIR = "run/systemd/network"
+NETWORKD_CONFIG = "10-netplan-ens19.network"
+NETPLAN_GENERATE_CASE = (
+    f'  generate) staged="$3/{NETWORKD_DIR}"; mkdir -p "$staged";\n'
+    f'    printf "[Match]\\nName=ens19\\n[Network]\\nVLAN=vlan100\\n" > "$staged/{NETWORKD_CONFIG}";\n'
+    '    printf "%s\\n" "$staged" > "$UNIT_STATE_DIR/netplan-stage" ;;\n'
+)
+
+
 def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION, *, live_bands=None):
     sysroot = tmp_path / "root"
     for d in ("etc/netplan", "sys/class/net/ens18", "sys/class/net/ens19", "run"):
@@ -314,8 +324,12 @@ def _configure_env(tmp_path: Path, site_extra: str = "", protection=PROTECTION, 
             protection if isinstance(protection, str) else json.dumps(protection))
     env = _base_env(tmp_path, SITE + site_extra)
     bin_dir = tmp_path / "bin"
-    for name in ("netplan", "sysctl", "apt-get", "snap", "dnsmasq", "lvextend", "nft"):
+    for name in ("sysctl", "apt-get", "snap", "dnsmasq", "lvextend", "nft"):
         _tool(bin_dir, name, LOG_CALL)
+    _tool(bin_dir, "netplan", LOG_CALL + 'case "$1" in\n' + NETPLAN_GENERATE_CASE + (
+        f'  apply|try) live="$JUMPBOX_SYSROOT/{NETWORKD_DIR}"; mkdir -p "$live";\n'
+        '    staged=$(cat "$UNIT_STATE_DIR/netplan-stage"); cp "$staged"/10-netplan-* "$live/" ;;\n'
+        'esac\n'))
     _tool(bin_dir, "systemctl", LOG_CALL + 'case "$*" in\n' + EGRESS_SYSTEMCTL_CASES + DNSMASQ_SYSTEMCTL_CASES + 'esac\nexit 0\n')
     _tool(bin_dir, "qemu-ga", "exit 0\n")  # guest agent already installed
     _tool(bin_dir, "findmnt", "echo /dev/vda1\n")
@@ -500,6 +514,96 @@ def test_configure_uses_netplan_try_so_a_bad_change_reverts_itself(tmp_path):
     assert "netplan apply" not in calls
 
 
+@pytest.mark.parametrize("difference", ["different-content", "missing", "extra"])
+def test_configure_rolls_back_when_netplan_try_leaves_old_networkd_files(tmp_path, difference):
+    env, sysroot = _configure_env(tmp_path)
+    managed = sysroot / NETPLAN
+    managed.write_text("network:\n  version: 2\n  ethernets:\n    ens20:\n      dhcp4: false\n")
+    live = sysroot / NETWORKD_DIR
+    live.mkdir(parents=True)
+    _tool(tmp_path / "bin", "netplan", LOG_CALL + 'case "$1" in\n' + NETPLAN_GENERATE_CASE + (
+        '  try) echo "Reverting." ;;\n'
+        f'  apply) cat "$JUMPBOX_SYSROOT/{NETPLAN}" > "$UNIT_STATE_DIR/last-applied-netplan" ;;\n'
+        'esac\n'))
+    if difference != "missing":
+        trunk = "ens20" if difference == "different-content" else "ens19"
+        (live / NETWORKD_CONFIG).write_text(f"[Match]\nName={trunk}\n[Network]\nVLAN=vlan100\n")
+    if difference == "extra":
+        (live / "10-netplan-ens20.network").write_text("[Match]\nName=ens20\n")
+    before = managed.read_bytes()
+
+    result = _apply_with_netplan_try(env)
+    assert result.returncode != 0, result.stderr
+    assert "Done." not in result.stdout
+    assert "networkd" in result.stderr
+    assert managed.read_bytes() == before
+    assert (tmp_path / "last-applied-netplan").read_bytes() == before
+    calls = _calls(tmp_path).splitlines()
+    assert calls.index("netplan try --timeout 120") < calls.index("netplan apply")
+    assert "systemctl start dnsmasq" not in calls
+
+
+def test_configure_reapplies_the_previous_network_when_netplan_apply_errors(tmp_path):
+    env, sysroot = _configure_env(tmp_path)
+    managed = sysroot / NETPLAN
+    managed.write_text("network:\n  version: 2\n  ethernets:\n    ens20:\n      dhcp4: false\n")
+    before = managed.read_bytes()
+    _tool(tmp_path / "bin", "netplan", LOG_CALL + 'case "$1" in\n' + NETPLAN_GENERATE_CASE + (
+        '  apply)\n'
+        '    last="$UNIT_STATE_DIR/last-applied-netplan";\n'
+        '    if [ ! -f "$last" ]; then touch "$last"; exit 1; fi\n'
+        f'    cat "$JUMPBOX_SYSROOT/{NETPLAN}" > "$last" ;;\n'
+        'esac\n'))
+
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode != 0, result.stderr
+    assert "Done." not in result.stdout
+    assert managed.read_bytes() == before
+    assert _calls(tmp_path).splitlines().count("netplan apply") == 2
+    assert (tmp_path / "last-applied-netplan").read_bytes() == before
+
+
+def test_gateway_wait_allows_more_time_for_a_large_layout(monkeypatch):
+    ng = _netgen()
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def snapshot(*args, timeout):
+        return DEFAULT_IP_ADDRESSES if now > 30 else "[]"
+
+    monkeypatch.setattr(ng, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(ng.subprocess, "check_output", snapshot)
+    assert ng.main(["wait-gateways"]) == 0
+
+
+@pytest.mark.parametrize("wake_at", [29.9, 31], ids=["just-before-deadline", "after-deadline"])
+def test_gateway_wait_preserves_missing_gateway_diagnostic_at_deadline(monkeypatch, capsys, wake_at):
+    ng = _netgen()
+    now = 0
+
+    def snapshot(command, *, timeout):
+        nonlocal now
+        if now == 0:
+            now = 29
+        elif timeout < 1 or now >= 30.05:
+            raise subprocess.TimeoutExpired(command, timeout)
+        else:
+            now = 30.1
+        return "[]"
+
+    def sleep(seconds):
+        nonlocal now
+        now = wake_at
+
+    monkeypatch.setattr(ng, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(ng.subprocess, "check_output", snapshot)
+    assert ng.main(["wait-gateways", "--bands", "entry:100-100:0:0"]) != 0
+    assert "vlan100 does not have its IPv4 gateway 10.100.0.1/24" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("use_try, missing_gateway", [
     (True, "vlan100"),
     (False, "vlan500"),
@@ -524,8 +628,7 @@ def test_configure_rolls_back_when_netplan_exits_zero_without_the_gateways(
     else:
         live[-1]["addr_info"][0]["prefixlen"] = 25
     addresses.write_text(json.dumps(live))
-    _tool(tmp_path / "bin", "netplan", LOG_CALL + (
-        'case "$1" in\n'
+    _tool(tmp_path / "bin", "netplan", LOG_CALL + 'case "$1" in\n' + NETPLAN_GENERATE_CASE + (
         '  try) echo "Reverting." ;;\n'
         f'  apply) cat "$JUMPBOX_SYSROOT/{NETPLAN}" > "$UNIT_STATE_DIR/last-applied-netplan" ;;\n'
         'esac\n'))

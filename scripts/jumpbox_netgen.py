@@ -29,6 +29,7 @@ Ubuntu jumpbox.
 
 import argparse
 import difflib
+import filecmp
 import hashlib
 import ipaddress
 import json
@@ -38,6 +39,7 @@ import shlex
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 DEFAULT_BANDS = (
     "entry:100-199:0:0 "
@@ -172,12 +174,12 @@ def _vlan_gateways(bands):
 def _wait_for_gateways(bands):
     """Wait for the kernel to report each rendered IPv4 gateway."""
     expected = [(name, address) for _, name, address in _vlan_gateways(bands)]
-    deadline = time.monotonic() + 30
-    interval = 0.5
-    while True:
+    # Give networkd extra time to configure larger VLAN sets.
+    deadline = time.monotonic() + 30 + 0.05 * len(expected)
+    missing = expected[0]
+    while time.monotonic() < deadline:
         try:
-            snapshot = subprocess.check_output(
-                ["ip", "-j", "-4", "address", "show"], timeout=deadline - time.monotonic())
+            snapshot = subprocess.check_output(["ip", "-j", "-4", "address", "show"], timeout=3)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(f"cannot read live IPv4 addresses: {exc}") from None
         live = {
@@ -189,10 +191,27 @@ def _wait_for_gateways(bands):
         missing = next((pair for pair in expected if pair not in live), None)
         if missing is None:
             return
-        if deadline - time.monotonic() <= interval:
-            name, address = missing
-            raise ValueError(f"{name} does not have its IPv4 gateway {address}")
-        time.sleep(interval)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(0.5, remaining))
+
+    name, address = missing
+    raise ValueError(f"{name} does not have its IPv4 gateway {address}")
+
+
+def _check_networkd(staged_dir, live_dir):
+    """Require the live netplan-owned files to match the staged generation."""
+    staged = {p.name: p for p in Path(staged_dir).glob("10-netplan-*")}
+    live = {p.name: p for p in Path(live_dir).glob("10-netplan-*")}
+    if not staged:
+        raise ValueError("netplan generated no systemd-networkd configuration")
+    for name in sorted(staged.keys() | live.keys()):
+        if name not in live:
+            raise ValueError(f"netplan's live systemd-networkd configuration is missing {name}")
+        if name not in staged:
+            raise ValueError(f"netplan's live systemd-networkd configuration still contains {name}")
+        if not filecmp.cmp(staged[name], live[name], shallow=False):
+            raise ValueError(f"netplan's live systemd-networkd configuration differs at {name}")
 
 
 def render_netplan(mgmt_if, trunk_if, bands):
@@ -966,7 +985,7 @@ def main(argv=None):
         "netplan", "dnsmasq", "dnsmasq-limits", "sysctl", "zeek-node", "zeek-networks", "vlans",
         "ssh-filter", "ssh-filter-unit", "isolate-vlans", "isolate-vlans-unit", "lab-egress",
         "lab-egress-unit", "staff-has", "ssh-source", "routes", "diff", "dnsmasq-lab-hosts",
-        "lab-leases", "dnsmasq-candidate", "wait-gateways"])
+        "lab-leases", "dnsmasq-candidate", "wait-gateways", "check-networkd"])
     parser.add_argument("--bands", default=DEFAULT_BANDS)
     parser.add_argument("--mgmt-if")
     parser.add_argument("--trunk-if")
@@ -992,7 +1011,7 @@ def main(argv=None):
     parser.add_argument("--replace", action="append", default=[],
                         help="dnsmasq-candidate: PATH=NEWFILE, or PATH= for a removed file")
     parser.add_argument("--label", help="diff: path shown in the header")
-    parser.add_argument("files", nargs="*", help="diff: CURRENT GENERATED")
+    parser.add_argument("files", nargs="*", help="diff: CURRENT GENERATED; check-networkd: STAGED LIVE")
     # Callers put options between WHAT and the files (`diff --label L CUR GEN`).
     # Ubuntu 24.04's Python 3.12.3, the jumpbox's python3, matches the empty
     # nargs="*" before those options and then rejects the files as
@@ -1010,6 +1029,9 @@ def main(argv=None):
             with open(generated_path) as fh:
                 generated = fh.read()
             sys.stdout.write(unified_diff(args.label or current_path, current, generated))
+            return 0
+        if args.what == "check-networkd":
+            _check_networkd(*args.files)
             return 0
         if args.what == "dnsmasq-candidate":
             replace = {}

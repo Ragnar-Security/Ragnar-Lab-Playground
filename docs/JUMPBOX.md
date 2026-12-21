@@ -341,14 +341,17 @@ Behaviour to know:
   on the management address and press Enter once you have confirmed you still
   have access; if you lose access, the change reverts by itself. Without a
   terminal the script refuses. `--no-try` uses `netplan apply` instead, with
-  no automatic revert. After either command, the script waits up to 30 seconds
-  for every lab VLAN interface to have its configured IPv4 gateway. If a
-  gateway is missing, the script exits with an error, restores the netplan
-  file it changed (or removes it if it was new), and runs `netplan apply` on
-  the restored configuration.
-- **Validation first.** Before writing anything, the generated netplan is
-  checked with `netplan generate` against a copy of `/etc/netplan`. dnsmasq is
-  checked with `dnsmasq --test` on everything its service will load, with the
+  no automatic revert. After either command, the script waits for every lab
+  VLAN interface to have its configured IPv4 gateway, with a timeout of 30
+  seconds plus 0.05 seconds per VLAN. It also checks that the live
+  systemd-networkd files match the newly generated configuration. If either
+  check fails, the script restores the netplan file it changed (or removes
+  it if it was new), runs `netplan apply` on the restored configuration,
+  and exits with an error.
+- **Validation first.** Before writing the network file, the script runs
+  `netplan generate` against a copy of the YAML files in `/lib/netplan`,
+  `/etc/netplan`, and `/run/netplan`. dnsmasq is checked with `dnsmasq --test`
+  on everything its service will load, with the
   service's own options: `/etc/dnsmasq.conf` (or the `--conf-file` in
   `DNSMASQ_OPTS`), every file it includes, the `CONFIG_DIR` of
   `/etc/default/dnsmasq` (normally `/etc/dnsmasq.d`) and `DNSMASQ_OPTS`, all
@@ -508,11 +511,11 @@ sudo jumpbox/jumpbox_configure.sh --apply       # netplan try: confirm within 12
 ```
 
 Run the `mv` immediately before `--apply`: until the new file is in place, a
-reboot would come up without the VLANs. If the apply rolls back, the script
-cannot recover the files you moved. Move them back and run `sudo netplan apply`
-to restore their VLAN gateways. If the hand-built file also defined the
-management NIC, the generated file defines it too. Leases survive the
-dnsmasq restart because they are kept in `/var/lib/misc/dnsmasq.leases`. If a
+reboot would come up without the VLANs. If the apply rolls back, the lab VLANs
+stay down until you move the hand-built files back and run `sudo netplan apply`.
+If the hand-built file also defined the management NIC, the generated file
+defines it too. Leases survive the dnsmasq restart because they are kept in
+`/var/lib/misc/dnsmasq.leases`. If a
 hand-built config differs from the plan above, for example a pool ending at
 `.255` or ranges for VLANs that have no interface, the dry-run diff shows the
 difference for the dnsmasq file. For the netplan file it says only that the
