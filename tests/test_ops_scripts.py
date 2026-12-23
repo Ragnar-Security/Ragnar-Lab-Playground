@@ -1380,6 +1380,23 @@ def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
     assert policy.read_text() == original
 
 
+def test_watchdog_defers_restart_while_headscale_roster_is_locked(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path, PEERS="after-restart")
+    lock = Path(env["HEADSCALE_DIR"]) / ".rotate.lock"
+    lock.mkdir()
+
+    blocked = _watchdog(env)
+    assert blocked.returncode != 0
+    assert _restarts(env) == 0
+    assert not Path(env["HEADSCALE_WATCHDOG_STATE"]).exists()
+    assert lock.is_dir()
+
+    lock.rmdir()
+    recovered = _watchdog(env)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert _restarts(env) == 1
+
+
 def test_watchdog_fails_after_one_restart_for_a_staff_address_without_a_node(tmp_path):
     env, _, _ = _watchdog_rig(tmp_path, JUMPBOX_TAILNET_STAFF_IPS="100.64.0.9")
     result = _watchdog(env)

@@ -147,6 +147,12 @@ last="$(cat "$STATE_FILE" 2>/dev/null || true)"
 if ((now - last < MIN_INTERVAL)); then
     die "Headscale was restarted at $(date -u -d "@$last" +%FT%TZ) and the devices are still missing; not restarting it again before $(date -u -d "@$((last + MIN_INTERVAL))" +%FT%TZ). Students cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
 fi
+# A restart can interrupt a key creation while a roster operation holds the lock.
+roster_lock="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cd '$HEADSCALE_DIR' &&
+    if test -e .rotate.lock || test -L .rotate.lock; then echo locked; else echo clear; fi")" \
+    || die "Could not check the Headscale roster lock; not restarting Headscale."
+[[ "$roster_lock" == clear ]] \
+    || die "Headscale roster lock is not clear; deferring the restart until a later watchdog run."
 mkdir -p "$(dirname "$STATE_FILE")"
 printf '%s\n' "$now" > "$STATE_FILE"
 log "restarting Headscale once."

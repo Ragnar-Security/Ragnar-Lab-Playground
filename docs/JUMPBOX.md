@@ -721,6 +721,9 @@ device name carries the student's login; set `HEADSCALE_WATCHDOG_VERBOSE=1` in
 - If the jumpbox's Tailscale is not `Running`, it logs that and exits 1
   without touching Headscale, since a restart cannot fix it.
 - If devices are missing, it restarts Headscale once and checks again.
+  While the Headscale roster lock (`<HEADSCALE_DIR>/.rotate.lock`) is held,
+  it instead logs that the restart was deferred and exits 1 without starting
+  the restart interval.
   It restarts at most once per `HEADSCALE_WATCHDOG_MIN_RESTART_INTERVAL`
   seconds (default 1800). Within that interval a still-missing device only
   logs an error and exits 1, so a fault that a restart cannot fix never turns
