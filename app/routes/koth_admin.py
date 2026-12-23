@@ -61,6 +61,15 @@ def game_lock_held(game_id: int) -> bool:
         return lock is not None and lock.locked()
 
 
+def _survivors_of_game(game_id: int, entries, vmids=()) -> list:
+    """The pending survivor entries of this game's guests, or of `vmids`."""
+    prefix = f'koth-{game_id}-'
+    return [entry for entry in entries
+            if entry.get('koth_game_id') == game_id
+            or str(entry.get('vm_name') or '').startswith(prefix)
+            or entry.get('vmid') in vmids]
+
+
 def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
     """Destroy all KOTH VMs for this game — both the ones we have a
     VMRecord for AND any stranded VMs in Proxmox whose record never landed
@@ -72,9 +81,21 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
     handlers — Proxmox is the source of truth here, not our DB.
 
     Returns the number confirmed destroyed. Redeploy supplies `blockers`
-    to require fresh inventory confirmation before it can clone again.
+    to require fresh inventory confirmation before it can clone again, and
+    to destroy nothing while a survivor entry waits to be imported: its guest
+    may be listed under another name, or not at all.
     """
     # KOTH is Proxmox-only (template validation refuses a cloud KOTH group).
+
+    survivors = []
+    if blockers is not None:
+        # Before the records: an entry leaves the file once its record committed.
+        try:
+            survivors = untracked_survivors.pending_survivors()
+        except OSError:
+            logger.exception("KOTH redeploy: cannot read the pending survivor file")
+            blockers.append('the pending survivor file cannot be read')
+            return 0
 
     # 1. Destroy any VMs we have a record for.
     record_vms = VMRecord.query.filter(
@@ -109,6 +130,13 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
             return 0
 
     all_infos = record_infos + stranded_infos
+    waiting = _survivors_of_game(game_id, survivors, {info['vmid'] for info in all_infos})
+    if waiting:
+        names = sorted({f"{entry.get('vm_name') or 'a machine'} (VMID {entry.get('vmid')})"
+                        for entry in waiting})
+        blockers.append(f"a failed deploy is still being cleaned up: {', '.join(names)}; "
+                        'try again in a few minutes')
+        return 0
     if not all_infos:
         return 0
     # cleanup_vms now returns the set of vmids it actually destroyed (or
@@ -220,10 +248,7 @@ def _deletion_blockers(game_id: int, survivors) -> List[str]:
         reasons.append("the pending survivor file cannot be read, so this game's guests "
                        "cannot be ruled out")
     else:
-        prefix = f'koth-{game_id}-'
-        pending = [entry for entry in survivors
-                   if entry.get('koth_game_id') == game_id
-                   or str(entry.get('vm_name') or '').startswith(prefix)]
+        pending = _survivors_of_game(game_id, survivors)
         if pending:
             reasons.append(f'{len(pending)} pending survivor entry(ies) name guests of this '
                            'game; the next expiry pass imports them as VM records, then POST '

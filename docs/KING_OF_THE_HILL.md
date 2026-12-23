@@ -169,7 +169,7 @@ The card also has a **claim mode** selector (`BOTH`, `BEACON`, `FILE`) with its 
 
 And action buttons:
 
-- **REDEPLOY** — clones replacements only after Proxmox confirms the old machines are gone. If any remain or inventory cannot be read, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears, and box positions persist when template names match.
+- **REDEPLOY** — clones replacements only after Proxmox confirms the old machines are gone. If any remain, inventory cannot be read, or an earlier failed deploy of the game is still being cleaned up, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears, and box positions persist when template names match.
 - **REFRESH IPS** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
 - **END GAME** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
 - **FORCE RESET (STUCK?)** — shown while a game is `deploying`: puts it back to `draft` and destroys partial VMs (`force-reset`). Use it only when a deploy is genuinely stuck.

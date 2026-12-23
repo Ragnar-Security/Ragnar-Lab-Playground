@@ -42,6 +42,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   timed game does not end by itself, its machines expire 15 minutes later.
 - KoTH redeploy waits until every old machine is confirmed gone. If one is
   not, it creates nothing, names the machine and can be retried.
+- KoTH redeploy also waits, and destroys nothing, while an earlier failed
+  deploy of the game is still being cleaned up.
 - Ending or editing an old KoTH game no longer affects the running game's
   scoring.
 - KoTH flags with non-ASCII characters can be submitted, and a malformed

@@ -1120,6 +1120,63 @@ def test_redeploy_requires_confirmed_empty_arena(app, admin_client, blocked_by):
     clone.assert_called_once()
 
 
+# Catches a redeploy cloning beside a guest an earlier failed redeploy left,
+# which only the survivor file knows: by its game, its name, or its VMID while
+# Proxmox lists it under another name.
+@pytest.mark.parametrize('entry', [
+    {'vmid': 9502, 'vm_name': 'renamed', 'koth_game_id': 'this'},
+    {'vmid': 9502, 'vm_name': 'koth-{game}-box'},
+    {'vmid': 9501, 'vm_name': 'renamed'},
+    None,
+], ids=['game', 'name', 'vmid', 'unreadable'])
+def test_redeploy_waits_for_a_pending_survivor(app, admin_client, entry):
+    import json
+    import os
+    from datetime import datetime, timedelta
+    from app.models import VMRecord
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        db.session.add(VMRecord(
+            vmid=9501, vm_name=f'koth-{game_id}-box', vm_type='qemu', node='pve',
+            template_name='arena/box', student_name=str(game_id), koth_game_id=game_id,
+            expires_at=datetime.now() + timedelta(hours=1)))
+        db.session.commit()
+    path = os.environ['UNTRACKED_SURVIVORS_FILE']
+    if entry is None:
+        os.makedirs(path)
+    else:
+        entry = dict(entry, vm_name=entry['vm_name'].format(game=game_id))
+        if 'koth_game_id' in entry:
+            entry['koth_game_id'] = game_id
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps({
+                'node': 'pve', 'vm_type': 'qemu', 'backend': 'proxmox', **entry}) + '\n')
+    backend = StaticInventoryBackend([{'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
+                                       'name': f'koth-{game_id}-box'}])
+
+    def cleanup(infos, **_kwargs):
+        backend.inventory.clear()
+        return {info['vmid'] for info in infos}
+
+    with patch('app.routes.koth_admin.load_template_config',
+               return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=backend), \
+            patch('app.routes.koth_admin.cleanup_vms', side_effect=cleanup) as teardown, \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]) as clone:
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+        assert response.status_code == 409, response.data
+        assert not teardown.called and not clone.called
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).status == 'active'
+        # The game can still be ended.
+        response = admin_client.post(f'/koth/api/games/{game_id}/end')
+        assert response.status_code == 200, response.data
+        assert teardown.called
+
+
 # Catches the activation and a visibility change each waiting for a lock the
 # other holds: the activation has written the game's row but not committed.
 def test_visibility_patch_and_activation_do_not_wait_for_each_other(app, admin_client):
