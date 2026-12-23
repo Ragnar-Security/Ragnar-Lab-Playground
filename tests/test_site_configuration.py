@@ -173,7 +173,7 @@ def test_admin_configuration_error_is_not_retried(app, monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "admin123")
     create_calls = []
 
-    def create_test_app():
+    def create_test_app(**_):
         create_calls.append(True)
         return app
 
@@ -263,7 +263,7 @@ def test_configuration_error_fails_at_once_instead_of_waiting_for_database(
     ready' hides the real cause behind a misleading message."""
     create_calls = []
 
-    def create_misconfigured_app():
+    def create_misconfigured_app(**_):
         create_calls.append(True)
         if failure == "samesite":
             return create_app(testing=True)
@@ -350,7 +350,7 @@ def test_production_without_seeding_needs_no_admin_password(app, monkeypatch):
     monkeypatch.setenv("FLASK_ENV", "production")
     monkeypatch.setenv("SEED_ADMIN_ACCOUNT", "false")
     monkeypatch.delenv("ADMIN_PASSWORD", raising=False)
-    monkeypatch.setattr(init_db, "create_app", lambda: app)
+    monkeypatch.setattr(init_db, "create_app", lambda **_: app)
     monkeypatch.setattr(init_db, "verify_schema", lambda: None)
     monkeypatch.setattr(init_db, "import_student_whitelist", lambda: None)
 

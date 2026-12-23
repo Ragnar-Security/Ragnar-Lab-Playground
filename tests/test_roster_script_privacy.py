@@ -38,7 +38,8 @@ def _identities(text):
     return [value for pair in STUDENTS for value in pair if value in text]
 
 
-@pytest.mark.parametrize('tool', [import_students, migrate_add_vlan], ids=['import', 'vlan-migration'])
+@pytest.mark.parametrize('tool', [import_students, migrate_add_vlan, init_db],
+                         ids=['import', 'vlan-migration', 'initialize-db'])
 def test_roster_maintenance_leaves_an_in_progress_koth_deployment_alone(
         app, tmp_path, monkeypatch, tool):
     with app.app_context():
@@ -55,6 +56,11 @@ def test_roster_maintenance_leaves_an_in_progress_koth_deployment_alone(
     monkeypatch.setattr(tool, 'create_app', open_portal)
     if tool is import_students:
         import_students.import_students_from_csv(str(_roster(tmp_path / 'roster.csv')))
+    elif tool is init_db:
+        monkeypatch.setenv('SEED_ADMIN_ACCOUNT', 'false')
+        monkeypatch.delenv('SEED_TEST_STUDENT', raising=False)
+        monkeypatch.setattr(init_db, 'import_student_whitelist', lambda: None)
+        init_db.init_database()
     else:
         # The DDL is MySQL-specific; exercise the real factory against a live game in SQLite.
         monkeypatch.setattr(tool, 'migrate_vm_records_table', lambda: None)
