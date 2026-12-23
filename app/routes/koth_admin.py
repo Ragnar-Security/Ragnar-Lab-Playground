@@ -30,7 +30,7 @@ from ..koth_layout import compute_layout
 from .koth import koth_bp
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX
-from ..backends.template_spec import resolve_group_backend
+from ..backends.template_spec import backend_block, resolve_group_backend
 from .vm_creation import (
     FAILED_DEPLOY_MARKER, deploy_bundle, DeployFailed, cleanup_vms, named_instances,
 )
@@ -1109,7 +1109,10 @@ def _materialize_koth_boxes(game, group, vm_records, *, reuse_existing=False):
 
     boxes_in_order = []
     for t in group['templates']:
-        rec = rec_by_template.get(t['name'])
+        # Match the clone's effective name, but keep the catalog name for
+        # the box's identity, services and flag scope.
+        effective_name = backend_block(t, BACKEND_PROXMOX).get('name', 'vm')
+        rec = rec_by_template.get(effective_name)
         if rec is None:
             # deploy_bundle should produce one record per template; defensive.
             continue

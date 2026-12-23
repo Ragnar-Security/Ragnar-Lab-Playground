@@ -879,6 +879,40 @@ class KothDeployTestCase(unittest.TestCase):
             s['user_id'] = u.id
             s['session_version'] = u.session_version
 
+    def test_deploy_links_box_for_nested_proxmox_name(self):
+        from datetime import datetime, timedelta
+        from app.models import VMRecord
+
+        self._login(self.admin)
+        game = KothGame(name='arena', deployment_group_name='Proxmox KOTH',
+                        entry_vlan_tag=550, internal_vlan_tag=551, status='draft')
+        db.session.add(game)
+        db.session.commit()
+        record_verified_protection([551])
+        catalog = proxmox_koth_catalog()
+        template = catalog['deployment_groups'][0]['templates'][0]
+        template['proxmox'] = {'name': 'guest-name'}
+        template['koth_services'] = [{'name': 'HTTPS', 'port': 443}]
+
+        def clone(**_kwargs):
+            record = VMRecord(vmid=9010, vm_name=f'koth-{game.id}-guest-name',
+                              vm_type='qemu', node='pve', student_name=str(game.id),
+                              template_name='Proxmox KOTH/guest-name', koth_game_id=game.id,
+                              expires_at=datetime.now() + timedelta(hours=1))
+            db.session.add(record)
+            db.session.commit()
+            return [record]
+
+        with patch('app.routes.koth_admin.load_template_config', return_value=catalog), \
+                patch('app.routes.koth_admin.deploy_bundle', side_effect=clone), \
+                patch('app.routes.koth_admin._start_scheduler'):
+            response = self.client.post(f'/koth/api/games/{game.id}/deploy')
+        self.assertEqual(response.status_code, 200, response.data)
+        box, = response.json['boxes']
+        self.assertEqual(box['name'], 'box1')
+        self.assertEqual(box['vm_record_id'], VMRecord.query.filter_by(vmid=9010).one().id)
+        self.assertEqual(box['services'], [{'name': 'HTTPS', 'port': 443, 'status': 'closed'}])
+
     def test_deploy_clones_each_template(self):
         from unittest.mock import patch
         from app.models import KothBox, VMRecord
