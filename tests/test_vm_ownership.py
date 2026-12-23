@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.proxmox_service import get_next_available_vmid, release_vmid_reservation
 from app.routes import vm_lifecycle
+from app.untracked_survivors import recover_untracked_survivors
 from tests.test_admin_only_groups import (
     _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
@@ -285,7 +286,6 @@ def test_conflicting_survivor_claims_refuse_the_deletion(neighbours, claims):
     _survivors(*((vmid, neighbours.ids.get(owner)) for vmid, owner in claims))
     response = _delete_group(neighbours)
     assert response.status_code == 409, response.data
-    assert 'VMID 840' in response.get_json()['error']
     assert _group_exists(neighbours)
     assert 840 in neighbours.fake.guests and neighbours.deletes() == []
 
@@ -305,14 +305,17 @@ def test_a_survivor_imported_during_the_check_is_still_seen(neighbours, monkeypa
     neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
     _survivors((840, neighbours.ids['team-a-b']))
     real = student_groups.pending_survivors
+    reads = []
 
     def import_after_read():
         entries = real()
-        os.unlink(os.environ['UNTRACKED_SURVIVORS_FILE'])
-        neighbours.add_record(
-            vmid=840, vm_name='group-team-a-b-entry', template_name='Lab Two/entry',
-            created_by='admin', student_name='team-a-b', owner_group='team-a',
-            guest=False)
+        reads.append(entries)
+        if len(reads) == 2:  # The one that sorts the listed guests.
+            os.unlink(os.environ['UNTRACKED_SURVIVORS_FILE'])
+            neighbours.add_record(
+                vmid=840, vm_name='group-team-a-b-entry', template_name='Lab Two/entry',
+                created_by='admin', student_name='team-a-b', owner_group='team-a',
+                guest=False)
         return entries
     monkeypatch.setattr(student_groups, 'pending_survivors', import_after_read)
     response = _delete_group(neighbours)
@@ -329,16 +332,53 @@ def test_unreadable_survivor_files_refuse_the_deletion(neighbours):
     assert _group_exists(neighbours) and 851 in neighbours.fake.guests
 
 
-# Catches the evidence a pending survivor entry gives being ignored.
-def test_deleting_a_group_destroys_its_own_pending_survivor(neighbours):
-    neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
-    _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'],
-                    vm_name='group-team-a-b-entry',
-                    template_name='failed-deploy-leftover/Lab One/b-entry',
-                    owner_group_id=neighbours.ids['team-a'])
-    response = _delete_group(neighbours)
-    assert response.status_code == 200, response.data
-    assert 840 not in neighbours.fake.guests
+# Catches a group's networks being given away while a machine that only the
+# survivor file knows, on Proxmox or a cloud, may still use them.
+@pytest.mark.parametrize('listed,backend', [
+    (True, 'proxmox'), (False, 'proxmox'), (False, 'aws')])
+def test_a_group_waits_for_its_own_pending_survivor(portal, listed, backend):
+    vmid = portal.ordinary_record()
+    if listed:
+        portal.fake.add_guest(840, 'group-team-a-web', node='node1')
+    _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'], vm_name='group-team-a-web',
+                    template_name='failed-deploy-leftover/Ordinary Lab/web',
+                    owner_group_id=portal.ids['team-a'], backend=backend,
+                    vm_type='qemu' if backend == 'proxmox' else backend)
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert 'group-team-a-web (VMID 840)' in response.get_json()['error']
+    assert _group_exists(portal)
+    assert vmid in portal.fake.guests and portal.deletes() == []
+
+    if backend == 'proxmox':
+        # Imported, it is a record like any other.
+        with portal.app.app_context():
+            recover_untracked_survivors()
+        assert _delete_group(portal).status_code == 200
+        assert not {vmid, 840} & set(portal.fake.guests)
+
+
+# Catches the group row being deleted on the check made before the teardown.
+@pytest.mark.parametrize('imported', [False, True])
+def test_a_survivor_added_during_the_teardown_keeps_the_group(
+        portal, monkeypatch, imported):
+    vmid = portal.ordinary_record()
+
+    def add_survivor():
+        _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'],
+                        vm_name='group-team-a-web',
+                        template_name='failed-deploy-leftover/Ordinary Lab/web',
+                        owner_group_id=portal.ids['team-a'])
+        if imported:
+            _in_thread(recover_in_context)
+
+    def recover_in_context():
+        with portal.app.app_context():
+            return recover_untracked_survivors()
+    _on_delete_of(portal, monkeypatch, vmid, add_survivor)
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert _group_exists(portal) and portal.record(vmid)['destroyed'] is True
 
 
 # Catches a guest a create still reserves being swept with the group.

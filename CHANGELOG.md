@@ -29,6 +29,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Deleting a group no longer destroys another group's machine. The delete is
   refused, before anything is destroyed, when a machine's owner is unclear
   or a KoTH game uses the group. The message names the machine and what to do.
+- A group cannot be deleted while one of its failed deploys is still being
+  cleaned up, because the leftover machine may still use the group's VLANs.
 - A group's VLANs cannot be changed, and the group cannot be deleted, while
   one of its labs is deploying.
 - Destroy and Extend no longer act on a different Proxmox guest that reused

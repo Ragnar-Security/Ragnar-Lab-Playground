@@ -247,9 +247,42 @@ def delete_group(group_id):
         if not held:
             return jsonify({'error': 'This group is already being deleted or is being '
                                      'added to a KOTH game; try again shortly'}), 409
-        # Decide on rows read under the lock.
+        refusal = _survivor_refusal(group_id)
+        if refusal is not None:
+            return refusal
+        # Decide on rows read under the lock, and after the survivor file: an
+        # entry imported since then is one of the records.
         db.session.rollback()
         return _delete_group_locked(group_id)
+
+
+def _still_being_cleaned_up(machines=''):
+    return jsonify({
+        'error': ('A failed deploy of this group is still being cleaned up'
+                  f'{machines}. The group was kept; try again in a few minutes.'),
+    }), 409
+
+
+def _survivors_unreadable(group_id):
+    logger.exception("delete_group: survivor files unreadable for group %s", group_id)
+    return jsonify({
+        'error': ('The failed-deploy survivor files cannot be read, so the owner of '
+                  "this group's machines cannot be checked. The group was kept. The "
+                  'portal log names the file; make it readable, then retry.'),
+    }), 503
+
+
+def _survivor_refusal(group_id):
+    """The error response while a machine of this group waits in the survivor
+    files, on any backend; None otherwise. Such a machine may still use the
+    group's networks, though no record, and perhaps no listing, shows it."""
+    try:
+        machines = [f"{entry['vm_name']} (VMID {entry['vmid']})"
+                    for entry in pending_survivors()
+                    if entry.get('owner_group_id') == group_id]
+    except OSError:
+        return _survivors_unreadable(group_id)
+    return _still_being_cleaned_up(': ' + ', '.join(machines)) if machines else None
 
 
 def _split_stranded(candidates, group_id, expected_names):
@@ -385,14 +418,7 @@ def _delete_group_locked(group_id):
         try:
             stranded, unclear = _split_stranded(candidates, group_id, expected_names)
         except OSError:
-            logger.exception("delete_group: survivor files unreadable for group %s",
-                             group_name)
-            return jsonify({
-                'error': ('The failed-deploy survivor files cannot be read, so the '
-                          "owner of this group's machines cannot be checked. Nothing "
-                          'was changed. The portal log names the file; make it '
-                          'readable, then retry.'),
-            }), 503
+            return _survivors_unreadable(group_id)
     if unclear:
         names = ', '.join(f"{vm['name']} (VMID {vm['vmid']} on {vm['node']})"
                           for vm in unclear)
@@ -470,8 +496,12 @@ def _delete_group_locked(group_id):
                 'failed_vmids': failed_vmids,
             }), 500
 
-    # The teardown may have taken minutes. Lock the row first: on MySQL a team
-    # insert holds it until its commit, so the check after it sees that team.
+    # The teardown may have taken minutes, so check again.
+    refusal = _survivor_refusal(group_id)
+    if refusal is not None:
+        return refusal
+    # Lock the row first: on MySQL a team insert holds it until its commit, so
+    # the check after it sees that team.
     db.session.rollback()
     group = db.session.get(StudentGroup, group_id, with_for_update=True)
     games = _koth_games_of(group_id)
@@ -482,6 +512,10 @@ def _delete_group_locked(group_id):
                       'meanwhile, so the group was kept; its machines are already '
                       'destroyed. Delete the game first, then retry.'),
         }), 409
+    if _active_vm_count(group_id):
+        # A survivor imported since the first check is a live record now.
+        db.session.rollback()
+        return _still_being_cleaned_up()
     # What the foreign key does by itself where a migration created it, but
     # not on a database first created by an earlier release's models.
     VMRecord.query.filter_by(owner_group_id=group_id).update(
