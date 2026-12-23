@@ -358,6 +358,30 @@ def test_a_group_waits_for_its_own_pending_survivor(portal, listed, backend):
         assert not {vmid, 840} & set(portal.fake.guests)
 
 
+# Catches a VLAN pair being given away while a machine that only the survivor
+# file knows may still use it.
+@pytest.mark.parametrize('change', ['put', 'import'])
+def test_a_group_with_a_pending_survivor_keeps_its_vlans(portal, change):
+    _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'], vm_name='group-team-a-web',
+                    template_name='failed-deploy-leftover/Ordinary Lab/web',
+                    owner_group_id=portal.ids['team-a'])
+    admin = portal.client('admin')
+    url = f"/admin/groups/{portal.ids['team-a']}"
+    if change == 'put':
+        response = admin.put(url, json={'entry_vlan_tag': 355, 'internal_vlan_tag': 455})
+    else:
+        response = _apply_groups(admin, {
+            'name': 'team-a', 'display_name': 'Team A', 'members': ['member'],
+            'entry_vlan_tag': 355, 'internal_vlan_tag': 455})
+    assert response.status_code == 409, response.data
+    assert 'group-team-a-web (VMID 840)' in response.get_json()['error']
+    with portal.app.app_context():
+        group = db.session.get(StudentGroup, portal.ids['team-a'])
+        assert (group.entry_vlan_tag, group.internal_vlan_tag) == (300, 400)
+    # The rest of the group stays editable.
+    assert admin.put(url, json={'display_name': 'Renamed'}).status_code == 200
+
+
 # Catches the group row being deleted on the check made before the teardown.
 @pytest.mark.parametrize('imported', [False, True])
 def test_a_survivor_added_during_the_teardown_keeps_the_group(

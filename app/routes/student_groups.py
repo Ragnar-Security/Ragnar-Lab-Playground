@@ -189,6 +189,12 @@ def update_group(group_id):
     with _deploys_excluded({group.name: group.id} if changes_pair else {}) as busy:
         if busy:
             return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        if changes_pair:
+            refusal = _survivor_refusal(group_id)
+            if refusal is not None:
+                return refusal
+            # An entry imported since the file was read is a record now.
+            db.session.rollback()
         try:
             with group_vlans_locked():
                 return _update_group_locked(group_id, data)
@@ -259,15 +265,15 @@ def delete_group(group_id):
 def _still_being_cleaned_up(machines=''):
     return jsonify({
         'error': ('A failed deploy of this group is still being cleaned up'
-                  f'{machines}. The group was kept; try again in a few minutes.'),
+                  f'{machines}. The group was not changed; try again in a few minutes.'),
     }), 409
 
 
 def _survivors_unreadable(group_id):
-    logger.exception("delete_group: survivor files unreadable for group %s", group_id)
+    logger.exception("survivor files unreadable for group %s", group_id)
     return jsonify({
         'error': ('The failed-deploy survivor files cannot be read, so the owner of '
-                  "this group's machines cannot be checked. The group was kept. The "
+                  "this group's machines cannot be checked. The group was not changed. The "
                   'portal log names the file; make it readable, then retry.'),
     }), 503
 
@@ -807,6 +813,12 @@ def apply_yaml():
     with _deploys_excluded(renumbered) as busy:
         if busy:
             return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        for group_id in renumbered.values():
+            refusal = _survivor_refusal(group_id)
+            if refusal is not None:
+                return refusal
+        # An entry imported since the file was read is a record now.
+        db.session.rollback()
         try:
             with group_vlans_locked():
                 return _apply_plan_locked(groups, renumbered)
