@@ -430,21 +430,8 @@ def tick_stats() -> dict:
 
 
 # --- shared state payload -------------------------------------------------
-def build_state_payload(game: KothGame, teams, boxes, *,
-                        reveal_hidden: bool = False) -> dict:
-    """The one state shape both `GET /koth/api/state` and the SSE `scan`
-    event return.
-
-    Keeping them identical is what lets the player page render straight
-    from the pushed event. It used to answer every `scan` by re-fetching
-    `/koth/api/state`, so one tick cost one full-state request per open
-    tab — the fan-out that exhausted the DB pool and the worker.
-
-    `reveal_hidden=True` ignores the instructor's hide switches and is for
-    admins only. The bus always carries the redacted student view.
-    """
-    show_scores = game.show_scoreboard or reveal_hidden
-    show_map = game.show_network_map or reveal_hidden
+def build_state_payload(game: KothGame, teams, boxes, *, include_scores=True) -> dict:
+    """Build the scan once; the state and stream routes apply access policy."""
     # The arena's catalog name is left out: the player page never shows it,
     # and a hidden lab's name is not given to students. Admins read it from
     # the KoTH admin API.
@@ -453,13 +440,31 @@ def build_state_payload(game: KothGame, teams, boxes, *,
     return {
         'game': game_view,
         'teams': [t.to_dict() for t in teams],
-        'scores': latest_scores(game.id, teams=teams) if show_scores else {},
-        'boxes': [b.to_dict() for b in boxes] if show_map else [],
-        'hidden': {
-            'scoreboard': not show_scores,
-            'network_map': not show_map,
-        },
+        'scores': latest_scores(game.id, teams=teams) if include_scores else {},
+        'boxes': [b.to_dict() for b in boxes],
+        'hidden': {'scoreboard': False, 'network_map': False},
     }
+
+
+def state_view(payload, team_id, show_scores, show_map):
+    """Keep team-private data even when the public scoreboard or map is hidden."""
+    if show_scores and show_map:
+        return payload
+    game = payload['game']
+    boxes = payload['boxes']
+    scores = payload['scores']
+    if not show_map:
+        game = {k: v for k, v in game.items() if k not in ('entry_vlan_tag', 'internal_vlan_tag')}
+        game['show_network_map'] = False
+        boxes = ([b for b in boxes if b['owner_team_id'] == team_id]
+                 if team_id is not None else [])
+    if not show_scores:
+        if show_map:
+            game = dict(game)
+        game['show_scoreboard'] = False
+        scores = {key: score for key, score in scores.items() if str(key) == str(team_id)}
+    return {**payload, 'game': game, 'boxes': boxes, 'scores': scores,
+            'hidden': {'scoreboard': not show_scores, 'network_map': not show_map}}
 
 
 def latest_scores(game_id: int, *, teams=None) -> dict:

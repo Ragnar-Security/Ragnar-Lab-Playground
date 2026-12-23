@@ -1,9 +1,12 @@
 """Player + spectator KOTH routes (read-only state, my-team, SSE stream)."""
 
 import hmac
+import json
 import logging
 import random
+import threading
 import time
+from functools import lru_cache
 from flask import current_app, jsonify, render_template, request, Response
 from sqlalchemy.exc import IntegrityError
 
@@ -23,6 +26,43 @@ STREAM_REVALIDATE_SEC = KOTH_STREAM_REVALIDATE_SEC
 # Longest silence on an open stream; the ping keeps proxies from closing it.
 STREAM_KEEPALIVE_SEC = 15
 
+# The supported single worker shares one visibility lookup across all
+# streams. A settings commit invalidates it before another frame can be
+# selected, including frames buffered before the change.
+_stream_policy_lock = threading.Lock()
+_STREAM_POLICY = 'koth_stream_policy'
+
+
+def commit_visibility_settings():
+    with _stream_policy_lock:
+        db.session.commit()
+        current_app.extensions.pop(_STREAM_POLICY, None)
+
+
+def _stream_policy(app, game_id):
+    with _stream_policy_lock:
+        cached = app.extensions.get(_STREAM_POLICY)
+        if cached is not None and cached[0] == game_id:
+            return cached[1]
+        with app.app_context():
+            row = (db.session.query(KothGame.show_scoreboard, KothGame.show_network_map)
+                   .filter_by(id=game_id).first())
+            app.extensions[_STREAM_POLICY] = (game_id, tuple(row) if row else (False, False))
+        return app.extensions[_STREAM_POLICY][1]
+
+
+@lru_cache(maxsize=32)
+def _decode_event(frame):
+    event_line, _, body = frame.partition('\n')
+    return event_line.removeprefix('event: '), json.loads(body.removeprefix('data: '))
+
+
+@lru_cache(maxsize=64)
+def _scoped_scan(frame, team_id, show_scores, show_map):
+    _, payload = _decode_event(frame)
+    view = koth_scorer.state_view(payload, team_id, show_scores, show_map)
+    return f'event: scan\ndata: {json.dumps(view)}\n\n'
+
 
 def _active_game():
     return KothGame.query.filter_by(is_active=True).first()
@@ -32,25 +72,17 @@ def _is_admin(user):
     return bool(user and user.is_admin)
 
 
-def _user_team(game, user):
-    if user is None:
-        return None
-    membership = StudentGroupMember.query.filter_by(user_id=user.id).first()
-    if not membership:
-        return None
-    return KothTeam.query.filter_by(
-        game_id=game.id, student_group_id=membership.group_id).first()
+def _user_team(game_id, user_id):
+    return (KothTeam.query
+            .join(StudentGroupMember, StudentGroupMember.group_id == KothTeam.student_group_id)
+            .filter(KothTeam.game_id == game_id, StudentGroupMember.user_id == user_id)
+            .first())
 
 
 @koth_bp.route('/koth', methods=['GET'])
 @login_required
 def player_page():
-    user = get_authenticated_user()
-    # The page needs to know this before the first SSE frame: admins see
-    # the unredacted state, which is deliberately never put on the shared
-    # event bus, so their client re-fetches on each scan. Students render
-    # straight from the pushed frame.
-    return render_template('koth.html', current_user_is_admin=_is_admin(user))
+    return render_template('koth.html')
 
 
 @koth_bp.route('/koth/api/state', methods=['GET'])
@@ -62,10 +94,15 @@ def state():
         return ('', 204)
     teams = KothTeam.query.filter_by(game_id=game.id).all()
     boxes = KothBox.query.filter_by(game_id=game.id).all()
-    # Same builder the scoring tick publishes on the `scan` event, so the
-    # player page can render a pushed frame without re-fetching this.
-    return jsonify(koth_scorer.build_state_payload(
-        game, teams, boxes, reveal_hidden=_is_admin(user)))
+    show_scores = game.show_scoreboard or _is_admin(user)
+    show_map = game.show_network_map or _is_admin(user)
+    team_id = None
+    if not (show_scores and show_map):
+        team = _user_team(game.id, user.id)
+        team_id = team.id if team else None
+    payload = koth_scorer.build_state_payload(game, teams, boxes,
+                                              include_scores=show_scores or team_id is not None)
+    return jsonify(koth_scorer.state_view(payload, team_id, show_scores, show_map))
 
 
 @koth_bp.route('/koth/api/my-team', methods=['GET'])
@@ -75,7 +112,7 @@ def my_team():
     game = _active_game()
     if game is None:
         return jsonify({'error': 'no active game'}), 404
-    team = _user_team(game, user)
+    team = _user_team(game.id, user.id)
     if team is None:
         return jsonify({'error': 'not on a team'}), 404
     return jsonify({'team': team.to_dict(include_token=True)})
@@ -98,7 +135,7 @@ def submit_flag():
     game = _active_game()
     if game is None:
         return jsonify({'error': 'no active game'}), 404
-    team = _user_team(game, user)
+    team = _user_team(game.id, user.id)
     if team is None:
         return jsonify({'error': 'you are not on a participating team'}), 403
 
@@ -190,38 +227,24 @@ def stream():
     session_version = user.session_version
     game = _active_game()
     followed_game_id = game.id if game else None
+    is_admin = _is_admin(user)
+    team = _user_team(followed_game_id, user_id) if game and not is_admin else None
+    followed_team_id = team.id if team else None
     app = current_app._get_current_object()
     db.session.remove()
 
-    def still_allowed(game_id):
-        """(may this stream continue?, id of the game it now follows).
-
-        Ends the stream when the session was revoked (logout, password
-        change, disabled or deleted account) or when the game it follows is
-        no longer the active one. A stream opened between games follows the
-        next game to start; closing it instead would only make every tab
-        reconnect every 5 s until then.
-        """
+    def revalidate(game_id):
+        """Refresh audience and followed game, or close a revoked stream."""
         with app.app_context():
-            try:
-                current_version = (
-                    db.session.query(User.session_version)
-                    .filter(
-                        User.id == user_id,
-                        User.disabled.is_(False),
-                    )
-                    .scalar()
-                )
-                if current_version != session_version:
-                    return False, game_id
-                active = (db.session.query(KothGame.id)
-                          .filter(KothGame.is_active.is_(True)).first())
-                active_id = active[0] if active else None
-                if game_id is not None and active_id != game_id:
-                    return False, game_id
-                return True, active_id
-            finally:
-                db.session.remove()
+            account = db.session.get(User, user_id)
+            if account is None or account.disabled or account.session_version != session_version:
+                return None
+            active = db.session.query(KothGame.id).filter_by(is_active=True).scalar()
+            if game_id is not None and active != game_id:
+                return None
+            admin = _is_admin(account)
+            team = _user_team(active, user_id) if active and not admin else None
+            return active, admin, team.id if team else None
 
     def gen():
         # Subscribe INSIDE the generator. A WSGI server that closes a
@@ -231,9 +254,8 @@ def stream():
         # frames for the life of the process — and with max_requests=0
         # this worker never recycles to clear it.
         sub = koth_scorer.event_bus.subscribe()
-        # Frames arrive already serialized: the bus builds each one once
-        # per publish instead of once per subscriber. With 60 open tabs
-        # that is 1 json.dumps per tick instead of 60.
+        # Full frames and the redacted view for each audience are serialized
+        # once, not once per tab.
         # Every stream wakes on the same publish, so a check on each wake
         # ran once per open tab per tick, all at once: one pooled DB
         # connection each (measured: pool peak = open tabs). Check every
@@ -242,7 +264,7 @@ def stream():
         # the check deadline, so a revoked session or an ended game loses
         # its stream within STREAM_REVALIDATE_SEC even when nothing is
         # published.
-        game_id = followed_game_id
+        game_id, admin, team_id = followed_game_id, is_admin, followed_team_id
         next_check = time.monotonic() + random.uniform(0, STREAM_REVALIDATE_SEC)
         try:
             # Tell the browser not to hammer us if the stream drops.
@@ -252,19 +274,40 @@ def stream():
                 frames = sub.drain(timeout=max(0.0, wait))
                 now = time.monotonic()
                 if now >= next_check:
-                    allowed, game_id = still_allowed(game_id)
-                    if not allowed:
+                    audience = revalidate(game_id)
+                    if audience is None:
                         return
+                    game_id, admin, team_id = audience
                     next_check = now + STREAM_REVALIDATE_SEC
                 if not frames:
                     yield ": ping\n\n"
                     continue
                 for frame in frames:
-                    yield frame
-                # The game this stream showed is over; the browser
-                # reconnects (retry above) to whatever comes next.
-                if any(frame.startswith('event: game_ended') for frame in frames):
-                    return
+                    event, payload = _decode_event(frame)
+                    event_game_id = (payload['game']['id'] if event == 'scan'
+                                     else payload.get('game_id'))
+                    if game_id is None:
+                        audience = revalidate(None)
+                        if audience is None:
+                            return
+                        game_id, admin, team_id = audience
+                    if game_id is None or game_id != event_game_id:
+                        continue
+                    if event == 'game_ended':
+                        yield frame
+                        return
+                    if admin:
+                        yield frame
+                        continue
+                    show_scores, show_map = _stream_policy(app, game_id)
+                    if event == 'scan':
+                        yield (frame if show_scores and show_map else
+                               _scoped_scan(frame, team_id, show_scores, show_map))
+                    elif event == 'claim' and (show_map or payload['team_id'] == team_id):
+                        yield frame
+                    elif event == 'flag' and ((show_scores and show_map)
+                                              or payload['team_id'] == team_id):
+                        yield frame
         finally:
             koth_scorer.event_bus.unsubscribe(sub)
 

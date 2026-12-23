@@ -112,20 +112,22 @@
       td.colSpan = 3;
       const div = document.createElement('div');
       div.className = 'koth-hidden';
-      div.textContent = 'HIDDEN BY INSTRUCTOR';
+      div.textContent = Object.keys(state.scores).length
+        ? 'SCOREBOARD HIDDEN · YOUR TEAM ONLY' : 'HIDDEN BY INSTRUCTOR';
       td.appendChild(div);
       tr.appendChild(td); tbody.appendChild(tr);
-      return;
     }
-    const teams = state.teams.map(t => ({ ...t, score: state.scores[t.id] || 0 }));
+    const teams = state.teams
+      .filter(t => !state.hidden.scoreboard || Object.hasOwn(state.scores, t.id))
+      .map(t => ({ ...t, score: state.scores[t.id] || 0 }));
     teams.sort((a, b) => b.score - a.score);
     teams.forEach((t, idx) => {
       const tr = document.createElement('tr');
       const flash = (lastScores[t.id] !== undefined && lastScores[t.id] !== t.score);
       if (flash) tr.classList.add('koth-flash');
       const rank = document.createElement('span');
-      rank.className = idx === 0 ? 'koth-rank koth-rank-1' : 'koth-rank';
-      rank.textContent = String(idx + 1).padStart(2, '0');
+      rank.className = !state.hidden.scoreboard && idx === 0 ? 'koth-rank koth-rank-1' : 'koth-rank';
+      rank.textContent = state.hidden.scoreboard ? '—' : String(idx + 1).padStart(2, '0');
       const tdRank = document.createElement('td');
       tdRank.appendChild(rank);
       const swatch = document.createElement('span');
@@ -145,7 +147,10 @@
 
   function renderMap(state) {
     const mapDiv = document.getElementById('cy');
-    if (state.hidden.network_map) {
+    document.getElementById('koth-map-title').textContent =
+      state.hidden.network_map && state.boxes.length ? 'NETWORK MAP · YOUR BOXES ONLY' : 'NETWORK MAP';
+    if (state.hidden.network_map && state.boxes.length === 0) {
+      if (cy !== null) cy.destroy();
       mapDiv.innerHTML = '<div class="koth-hidden">HIDDEN BY INSTRUCTOR</div>';
       cy = null;
       return;
@@ -359,10 +364,8 @@
     updateCountdownFromState(state);
   }
 
-  // The one place that fetches full state over HTTP. Callers: bootstrap, the
-  // admin scan path (admin data is deliberately not on the shared bus), and
-  // the degraded-polling fallback. Never call it per-viewer on a scan: that
-  // thundering herd exhausted the DB pool.
+  // Fetch state only for bootstrap and degraded polling. Fetching on every
+  // scan exhausted the DB pool; each stream now carries the viewer's state.
   async function loadState() {
     const state = await fetchJSON('/koth/api/state');
     if (state) applyState(state);
@@ -392,7 +395,6 @@
   // unless we explicitly .close() it.
   let activeStream = null;
 
-  const IS_ADMIN = root.dataset.isAdmin === '1';
   const POLL_AFTER_ERRORS = 3;
   const POLL_INTERVAL_MS = 20000;
   let consecutiveErrors = 0;
@@ -443,12 +445,8 @@
       if (es.readyState === EventSource.CLOSED ||
           consecutiveErrors >= POLL_AFTER_ERRORS) startPolling();
     };
-    // scan carries the complete student-visible state; render it directly.
+    // The scan is scoped for this viewer, including staff.
     es.addEventListener('scan', (e) => {
-      if (IS_ADMIN) {
-        loadState().catch(() => {});
-        return;
-      }
       try { applyState(JSON.parse(e.data)); } catch (_) {}
     });
     // claim/flag only log; the scan that follows carries ownership and scores.

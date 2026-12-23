@@ -578,7 +578,11 @@ def _update_settings(game_id):
     # Recompute ends_at whenever duration touched on an active game.
     if 'duration_minutes' in data or 'extend_minutes' in data:
         game.ends_at = _compute_ends_at(game)
-    db.session.commit()
+    if 'show_scoreboard' in data or 'show_network_map' in data:
+        from .koth_player import commit_visibility_settings
+        commit_visibility_settings()
+    else:
+        db.session.commit()
     if 'scan_interval_sec' in data:
         from .. import koth_scorer
         if game.is_active:
@@ -1220,7 +1224,8 @@ def deploy(game_id):
             game.is_active = True
             game.started_at = datetime.now()
             game.ends_at = _compute_ends_at(game)
-            db.session.commit()
+            from .koth_player import commit_visibility_settings
+            commit_visibility_settings()
         except DeployFailed as e:
             logger.exception('KOTH deploy failed')
             db.session.rollback()
