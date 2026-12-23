@@ -442,27 +442,34 @@ def create_game():
         exp_val=defaults['exp_val'],
         created_by=get_authenticated_user().id,
     )
-    db.session.add(game)
-    db.session.flush()
+    from .student_groups import group_rows_held
+    with group_rows_held(team_group_ids) as held:
+        if not held:
+            return jsonify({'error': 'a team group is being deleted or added to '
+                                     'another game; try again shortly'}), 409
+        # Read the groups under the lock, not in the request's earlier snapshot.
+        db.session.rollback()
+        db.session.add(game)
+        db.session.flush()
 
-    teams = []
-    for i, gid in enumerate(team_group_ids):
-        sg = db.session.get(StudentGroup, gid)
-        if sg is None:
-            db.session.rollback()
-            return jsonify({'error': f'unknown student_group {gid}'}), 400
-        # Index directly — the team-count cap above guarantees i < len.
-        # The previous modulo wrap silently masked the cap and let the
-        # 9th team's INSERT fail with a UNIQUE violation on `color`.
-        color = KOTH_TEAM_COLORS[i]
-        team = KothTeam(
-            game_id=game.id, student_group_id=sg.id, color=color,
-            submission_token=KothTeam.new_token(),
-            display_name=sg.display_name,
-        )
-        db.session.add(team)
-        teams.append(team)
-    db.session.commit()
+        teams = []
+        for i, gid in enumerate(team_group_ids):
+            sg = db.session.get(StudentGroup, gid)
+            if sg is None:
+                db.session.rollback()
+                return jsonify({'error': f'unknown student_group {gid}'}), 400
+            # Index directly — the team-count cap above guarantees i < len.
+            # The previous modulo wrap silently masked the cap and let the
+            # 9th team's INSERT fail with a UNIQUE violation on `color`.
+            color = KOTH_TEAM_COLORS[i]
+            team = KothTeam(
+                game_id=game.id, student_group_id=sg.id, color=color,
+                submission_token=KothTeam.new_token(),
+                display_name=sg.display_name,
+            )
+            db.session.add(team)
+            teams.append(team)
+        db.session.commit()
     return jsonify({
         'game': game.to_dict(),
         'teams': [t.to_dict(include_token=True) for t in teams],

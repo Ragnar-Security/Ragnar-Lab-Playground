@@ -26,9 +26,10 @@ from ..vlan_allocator import (
 )
 from .. import network_protection, vm_provisioning
 from .vm_creation import (
-    _acquire_deploy_lock, _expected_vm_names, _pending_claims, _survivor_view,
-    _vm_name_prefix, cleanup_vms, named_instances,
+    _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
+    named_instances,
 )
+from ..untracked_survivors import pending_survivors
 
 logger = logging.getLogger(__name__)
 
@@ -40,24 +41,18 @@ DEPLOY_RUNNING = 'A deploy for group {name!r} is in progress; try again when it 
 
 
 @contextmanager
-def _deploys_excluded(groups):
-    """Keep /create off `groups` ({name: id}) while the block runs.
-
-    Yields None with every group's deploy lock held, or the name of a group
-    that is deploying now with none held. /create reads its group's VLAN pair
-    under the same lock and uses it until its records commit, so a pair that
-    changes, or a group that goes, under this lock is never one in use. The
-    locks are never waited for, so holding them while waiting for the
-    admission lock or a VMID lock cannot deadlock.
-    """
+def _all_locked(keys):
+    """Yield None with the lock of every key held for the block, or the key
+    another request holds with none held. The locks are never waited for, so
+    holding them while waiting for the admission lock or a VMID lock cannot
+    deadlock."""
     held = []
     busy = None
     try:
-        for name, group_id in groups.items():
-            lock = _acquire_deploy_lock(_vm_name_prefix(
-                owning_identifier=name, owner_group_id=group_id))
+        for key in keys:
+            lock = _acquire_deploy_lock(key)
             if lock is None:
-                busy = name
+                busy = key
                 while held:
                     held.pop().release()
                 break
@@ -66,6 +61,33 @@ def _deploys_excluded(groups):
     finally:
         for lock in held:
             lock.release()
+
+
+@contextmanager
+def _deploys_excluded(groups):
+    """Keep /create off `groups` ({name: id}) while the block runs.
+
+    Yields None, or the name of a group that is deploying now. /create reads
+    its group's VLAN pair under the same lock and uses it until its records
+    commit, so a pair that changes, or a group that goes, under this lock is
+    never one in use.
+    """
+    names = {_vm_name_prefix(owning_identifier=name, owner_group_id=group_id): name
+             for name, group_id in groups.items()}
+    with _all_locked(names) as busy:
+        yield names.get(busy)
+
+
+@contextmanager
+def group_rows_held(group_ids):
+    """Exclude deleting a group and making it a KOTH team from each other.
+
+    Yields False when another request is doing either to one of the groups.
+    Apart from the deploy lock, so a running deploy does not stop a game from
+    being created.
+    """
+    with _all_locked({f'group-row/{group_id}' for group_id in group_ids}) as busy:
+        yield busy is None
 
 
 def _group_response(group):
@@ -218,66 +240,75 @@ def delete_group(group_id):
     group = db.session.get(StudentGroup, group_id)
     if not group:
         return jsonify({'error': 'group not found'}), 404
-    with _deploys_excluded({group.name: group.id}) as busy:
+    with _deploys_excluded({group.name: group.id}) as busy, \
+            group_rows_held([group_id]) as held:
         if busy:
             return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        if not held:
+            return jsonify({'error': 'This group is already being deleted or is being '
+                                     'added to a KOTH game; try again shortly'}), 409
         # Decide on rows read under the lock.
         db.session.rollback()
         return _delete_group_locked(group_id)
 
 
-def _another_group_makes(vm_name, group_id, templates):
-    """True when a lab of another group could be the one named `vm_name`:
-    group and machine names both may hold hyphens. Without the catalog
-    (`templates` None) the prefix alone decides."""
-    for other_id, slug in db.session.query(StudentGroup.id, StudentGroup.name).filter(
-            StudentGroup.id != group_id):
-        if templates is None:
-            if vm_name.startswith(_vm_name_prefix(
-                    owning_identifier=slug, owner_group_id=other_id)):
-                return True
-        elif vm_name in _expected_vm_names(
-                templates, owning_identifier=slug, owner_group_id=other_id):
-            return True
-    return False
+def _split_stranded(candidates, group_id, expected_names):
+    """(the group's own, unclear) among guests whose name starts like the
+    group's.
 
-
-def _split_stranded(candidates, group_id, templates, owns):
-    """(the group's own, unclear) among guests found only by their name.
-
-    A live record or pending survivor entry says whose a guest is; one that
-    is another owner's is in neither list. A guest nothing tracks is unclear
-    while a create reserves its VMID or another group could have made it.
+    A live record or a pending survivor entry for the VMID says whose a guest
+    is; one that is another owner's is in neither list. An entry that only
+    shares the name proves nothing, but entries that disagree, or one that
+    names no group (a corrupt line), make the guest unclear.
+    A guest without such proof is unclear while a create reserves its
+    VMID or when its name starts like another group's too: group and machine
+    names both may hold hyphens, and a lab since dropped from the catalog may
+    have made it. Otherwise it is the group's if the catalog has its name, and
+    is left alone if not. Raises OSError when the survivor files cannot be
+    read.
     """
     from ..models import VMRecord
-    # Reservations before records: a create releases its reservation only
-    # after its record committed, so one of the two reads sees it.
+    # A create releases its reservation, and recovery drops a survivor entry,
+    # only after the record committed; with the records read last, one of the
+    # reads sees the guest's owner.
     reserved = {vm['vmid'] for vm in candidates if is_vmid_reserved(vm['vmid'])}
+    pending = pending_survivors()
     db.session.rollback()
-    records = {record.vmid: record for record in VMRecord.query.filter(
+    recorded = dict(db.session.query(VMRecord.vmid, VMRecord.owner_group_id).filter(
         VMRecord.vmid.in_([vm['vmid'] for vm in candidates]),
-        VMRecord.destroyed == False)}  # noqa: E712
+        VMRecord.destroyed == False))  # noqa: E712
+    other_prefixes = tuple(
+        _vm_name_prefix(owning_identifier=slug, owner_group_id=other_id)
+        for other_id, slug in db.session.query(StudentGroup.id, StudentGroup.name)
+        .filter(StudentGroup.id != group_id))
     own, unclear = [], []
     for vm in candidates:
-        try:
-            claims = [_survivor_view(entry)
-                      for entry in _pending_claims(vm['vmid'], vm['name'])]
-        except OSError:
-            logger.exception("delete_group: survivor files unreadable for VM %s",
-                             vm['vmid'])
+        proven = {entry.get('owner_group_id') for entry in pending
+                  if entry.get('vmid') == vm['vmid']}
+        if vm['vmid'] in recorded:
+            proven.add(recorded[vm['vmid']])
+        claimed = proven | {entry.get('owner_group_id') for entry in pending
+                            if entry.get('vm_name') == vm['name']}
+        if len(claimed) > 1 or None in claimed:
             unclear.append(vm)
-            continue
-        if vm['vmid'] in records:
-            claims.append(records[vm['vmid']])
-        if claims:
-            if all(owns(claim) for claim in claims):
+        elif proven:
+            if proven == {group_id}:
                 own.append(vm)
-        elif vm['vmid'] in reserved or _another_group_makes(
-                vm['name'], group_id, templates):
+        elif (vm['vmid'] in reserved or vm['name'].startswith(other_prefixes)
+              or claimed - {group_id}):
             unclear.append(vm)
-        else:
+        elif vm['name'] in expected_names:
             own.append(vm)
     return own, unclear
+
+
+def _koth_games_of(group_id):
+    """The KOTH games this group is a team in, named for an error; '' if none."""
+    games = (db.session.query(KothGame.id, KothGame.name)
+             .join(KothTeam, KothTeam.game_id == KothGame.id)
+             .filter(KothTeam.student_group_id == group_id)
+             .order_by(KothGame.id).all())
+    return ', '.join(f'{name!r} (id {game_id})' for game_id, name in games)
 
 
 def _delete_group_locked(group_id):
@@ -291,14 +322,10 @@ def _delete_group_locked(group_id):
 
     # The database refuses to delete a group a KOTH team points at, so say so
     # before anything is destroyed.
-    games = (db.session.query(KothGame.id, KothGame.name)
-             .join(KothTeam, KothTeam.game_id == KothGame.id)
-             .filter(KothTeam.student_group_id == group_id)
-             .order_by(KothGame.id).all())
+    games = _koth_games_of(group_id)
     if games:
-        names = ', '.join(f'{name!r} (id {game_id})' for game_id, name in games)
         return jsonify({
-            'error': (f'Group {group_name!r} is a team in KOTH game {names}; '
+            'error': (f'Group {group_name!r} is a team in KOTH game {games}; '
                       'delete the game first. Nothing was changed.'),
         }), 409
 
@@ -322,7 +349,6 @@ def _delete_group_locked(group_id):
     } for vm in VMRecord.query.filter_by(owner_group_id=group_id, destroyed=False)]
     known = {(vm['vmid'], vm['node']) for vm in active}
     expected_names = {vm['vm_name'] for vm in active}
-    configured_templates = None
     try:
         configured_templates = [
             template
@@ -349,22 +375,33 @@ def _delete_group_locked(group_id):
         candidates = [
             vm for vm in named_instances(get_backend(BACKEND_PROXMOX),
                                          f"group-{group_name}-")
-            if vm.get('name') in expected_names
-            and (vm['vmid'], vm['node']) not in known]
+            if (vm['vmid'], vm['node']) not in known]
     except Exception:
         logger.exception(
             "delete_group: name-prefix sweep failed for group %s "
             "(continuing with VMRecord-known VMs only)", group_name)
     stranded, unclear = [], []
     if candidates:
-        stranded, unclear = _split_stranded(
-            candidates, group_id, configured_templates, owns)
+        try:
+            stranded, unclear = _split_stranded(candidates, group_id, expected_names)
+        except OSError:
+            logger.exception("delete_group: survivor files unreadable for group %s",
+                             group_name)
+            return jsonify({
+                'error': ('The failed-deploy survivor files cannot be read, so the '
+                          "owner of this group's machines cannot be checked. Nothing "
+                          'was changed. The portal log names the file; make it '
+                          'readable, then retry.'),
+            }), 503
     if unclear:
-        names = ', '.join(f"{vm['name']} (VMID {vm['vmid']})" for vm in unclear)
+        names = ', '.join(f"{vm['name']} (VMID {vm['vmid']} on {vm['node']})"
+                          for vm in unclear)
         return jsonify({
-            'error': (f'Cannot tell whether {names} belongs to this group or to '
-                      'another one. Nothing was changed. Wait for running deploys '
-                      'to finish, or remove the machine in Proxmox, then retry.'),
+            'error': (f'Cannot tell which group owns {names}. Nothing was changed. '
+                      'If a deploy is running or has just failed, retry in a few '
+                      'minutes. Otherwise compare the VLAN tags of its network '
+                      "devices in Proxmox with each group's VLANs to find the owner, "
+                      'remove the machine in Proxmox once nobody needs it, then retry.'),
         }), 409
 
     total_to_destroy = len(active) + len(stranded)
@@ -433,11 +470,23 @@ def _delete_group_locked(group_id):
                 'failed_vmids': failed_vmids,
             }), 500
 
+    # The teardown may have taken minutes. Lock the row first: on MySQL a team
+    # insert holds it until its commit, so the check after it sees that team.
+    db.session.rollback()
+    group = db.session.get(StudentGroup, group_id, with_for_update=True)
+    games = _koth_games_of(group_id)
+    if games:
+        db.session.rollback()
+        return jsonify({
+            'error': (f'Group {group_name!r} became a team in KOTH game {games} '
+                      'meanwhile, so the group was kept; its machines are already '
+                      'destroyed. Delete the game first, then retry.'),
+        }), 409
     # What the foreign key does by itself where a migration created it, but
     # not on a database first created by an earlier release's models.
     VMRecord.query.filter_by(owner_group_id=group_id).update(
         {'owner_group_id': None}, synchronize_session=False)
-    db.session.delete(db.session.get(StudentGroup, group_id))
+    db.session.delete(group)
     db.session.commit()
     return jsonify({
         'deleted': True,

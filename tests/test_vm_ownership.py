@@ -10,6 +10,7 @@ Every route runs through production code; only the Proxmox API is a fake.
 
 import hashlib
 import io
+import json
 import os
 import threading
 from contextlib import contextmanager
@@ -20,7 +21,7 @@ import yaml
 from sqlalchemy import event
 
 from app.models import (
-    KothGame, KothTeam, StudentGroup, User, VMRecord, db,
+    KothGame, KothTeam, StudentGroup, StudentGroupMember, User, VMRecord, db,
 )
 from app.proxmox_service import get_next_available_vmid, release_vmid_reservation
 from app.routes import vm_lifecycle
@@ -241,6 +242,93 @@ def test_deleting_a_group_refuses_a_guest_of_unclear_owner(neighbours):
     assert neighbours.deletes() == []
 
 
+# Catches the current catalog being taken as proof that no other group could
+# have made a guest: a lab since dropped from it may have.
+@pytest.mark.parametrize('labs', [
+    [ordinary_lab('Lab One', [machine('b-entry', entry_point=True)])],
+    [ordinary_lab('Lab Three', [machine('other', entry_point=True)])],
+], ids=['only-this-groups-lab', 'neither-lab'])
+def test_a_retired_lab_still_makes_the_owner_unclear(neighbours, labs):
+    neighbours.set_catalog(catalog(*labs))
+    neighbours.fake.add_guest(850, 'group-team-a-b-entry', node='node1')
+    response = _delete_group(neighbours)
+    assert response.status_code == 409, response.data
+    error = response.get_json()['error']
+    assert 'group-team-a-b-entry (VMID 850 on node1)' in error
+    assert _group_exists(neighbours)
+    assert 850 in neighbours.fake.guests and neighbours.deletes() == []
+
+
+def _survivors(*entries):
+    with open(os.environ['UNTRACKED_SURVIVORS_FILE'], 'w', encoding='utf-8') as handle:
+        for vmid, owner in entries:
+            handle.write(json.dumps({
+                'vmid': vmid, 'node': 'node1', 'vm_name': 'group-team-a-b-entry',
+                'vm_type': 'qemu', 'backend': 'proxmox', 'student_name': 'someone',
+                'template_name': 'failed-deploy-leftover/Lab/entry',
+                'owner_group_id': owner}) + '\n')
+
+
+# Catches a guest whose claims disagree, or that is claimed only through its
+# name, being skipped (its VLANs are then given away under it) or destroyed.
+@pytest.mark.parametrize('claims', [
+    [(840, 'team-a'), (999, 'team-a-b')],
+    [(840, 'team-a-b'), (999, 'team-a')],
+    [(840, 'team-a'), (840, 'team-a-b')],
+    [(999, 'team-a-b')],
+    [(999, 'team-a')],
+    [(840, None)],
+], ids=['vmid-ours', 'vmid-theirs', 'same-vmid', 'name-theirs', 'name-ours',
+        'no-owner'])
+def test_conflicting_survivor_claims_refuse_the_deletion(neighbours, claims):
+    neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
+    _survivors(*((vmid, neighbours.ids.get(owner)) for vmid, owner in claims))
+    response = _delete_group(neighbours)
+    assert response.status_code == 409, response.data
+    assert 'VMID 840' in response.get_json()['error']
+    assert _group_exists(neighbours)
+    assert 840 in neighbours.fake.guests and neighbours.deletes() == []
+
+
+# Catches an agreed claim of the neighbour's blocking this group for good.
+def test_a_survivor_that_is_the_neighbours_does_not_block_the_deletion(neighbours):
+    neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
+    _survivors((840, neighbours.ids['team-a-b']))
+    response = _delete_group(neighbours)
+    assert response.status_code == 200, response.data
+    assert 840 in neighbours.fake.guests
+
+
+# Catches a survivor imported between the two reads being seen by neither.
+def test_a_survivor_imported_during_the_check_is_still_seen(neighbours, monkeypatch):
+    from app.routes import student_groups
+    neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
+    _survivors((840, neighbours.ids['team-a-b']))
+    real = student_groups.pending_survivors
+
+    def import_after_read():
+        entries = real()
+        os.unlink(os.environ['UNTRACKED_SURVIVORS_FILE'])
+        neighbours.add_record(
+            vmid=840, vm_name='group-team-a-b-entry', template_name='Lab Two/entry',
+            created_by='admin', student_name='team-a-b', owner_group='team-a',
+            guest=False)
+        return entries
+    monkeypatch.setattr(student_groups, 'pending_survivors', import_after_read)
+    response = _delete_group(neighbours)
+    # The file named the neighbour and the record this group: both were read.
+    assert response.status_code == 409, response.data
+    assert 840 in neighbours.fake.guests
+
+
+def test_unreadable_survivor_files_refuse_the_deletion(neighbours):
+    os.makedirs(os.environ['UNTRACKED_SURVIVORS_FILE'])
+    neighbours.fake.add_guest(851, 'group-team-a-entry', node='node1')
+    response = _delete_group(neighbours)
+    assert response.status_code == 503, response.data
+    assert _group_exists(neighbours) and 851 in neighbours.fake.guests
+
+
 # Catches the evidence a pending survivor entry gives being ignored.
 def test_deleting_a_group_destroys_its_own_pending_survivor(neighbours):
     neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
@@ -279,6 +367,79 @@ def test_deleting_a_koth_team_group_is_refused_before_any_teardown(portal):
     assert response.status_code == 409, response.data
     assert vmid in portal.fake.guests and portal.deletes() == []
     assert portal.record(vmid)['destroyed'] is False and _group_exists(portal)
+
+
+def _create_game(portal):
+    return portal.client('admin').post('/koth/api/games', json={
+        'name': 'g', 'deployment_group_name': 'Arena', 'entry_vlan_tag': 550,
+        'internal_vlan_tag': 551, 'team_group_ids': [portal.ids['team-a']]})
+
+
+def _in_thread(call):
+    """`call`'s answer, from a thread and so a database session of its own."""
+    answers = []
+    other = threading.Thread(target=lambda: answers.append(call()))
+    other.start()
+    other.join(10)
+    assert not other.is_alive()
+    return answers[0]
+
+
+# Catches a game taking a group as a team while the group's VMs are being
+# destroyed, which then makes the database refuse to delete the group.
+def test_a_group_being_deleted_cannot_join_a_koth_game(portal, monkeypatch):
+    vmid = portal.ordinary_record()
+    games = []
+    _on_delete_of(portal, monkeypatch, vmid,
+                  lambda: games.append(_in_thread(lambda: _create_game(portal))))
+    response = _delete_group(portal)
+    assert response.status_code == 200, response.data
+    assert [game.status_code for game in games] == [409]
+    assert not _group_exists(portal)
+    with portal.app.app_context():
+        assert (KothGame.query.count(), KothTeam.query.count()) == (0, 0)
+
+
+# Catches a deletion starting while a game that takes the group is not yet
+# committed, and so not visible to the deletion's check.
+def test_a_group_joining_a_koth_game_cannot_be_deleted(portal, monkeypatch):
+    vmid = portal.ordinary_record()
+    deletions = []
+    real = KothTeam.new_token
+
+    def delete_meanwhile():
+        deletions.append(_in_thread(lambda: _delete_group(portal)))
+        return real()
+    monkeypatch.setattr(KothTeam, 'new_token', delete_meanwhile)
+    assert _create_game(portal).status_code == 201
+    assert [deletion.status_code for deletion in deletions] == [409]
+    assert vmid in portal.fake.guests and _group_exists(portal)
+
+
+# Catches a running lab deploy stopping a game from being created.
+def test_a_deploying_group_can_join_a_koth_game(portal):
+    with _deploy_held(portal, 'before_clone', 'member', 'Ordinary Lab') as deploy:
+        assert _create_game(portal).status_code == 201
+    assert deploy['answer'][1]['success'] is True, deploy
+
+
+# Catches the group row being deleted on the check made before the teardown.
+def test_a_team_added_during_the_teardown_keeps_the_group(portal, monkeypatch):
+    vmid = portal.ordinary_record()
+
+    def add_team():
+        with db.engine.begin() as conn:
+            game_id = conn.execute(KothGame.__table__.insert().values(
+                name='Arena', deployment_group_name='Arena',
+                entry_vlan_tag=550, internal_vlan_tag=551)).inserted_primary_key[0]
+            conn.execute(KothTeam.__table__.insert().values(
+                game_id=game_id, student_group_id=portal.ids['team-a'],
+                color='#ff0000', submission_token='t' * 32, display_name='Team A'))
+    _on_delete_of(portal, monkeypatch, vmid, add_team)
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert 'already destroyed' in response.get_json()['error']
+    assert _group_exists(portal) and portal.record(vmid)['destroyed'] is True
 
 
 # Catches the retained destroyed records blocking the group's own deletion on
@@ -368,15 +529,6 @@ def _extend(portal):
     return _post(portal.client('member'), '/extend', deployment_group='Ordinary Lab')
 
 
-def _extend_meanwhile(portal, answers):
-    """A whole second /extend, from inside the first. In a thread of its own:
-    a nested request on this one would share the first request's session."""
-    other = threading.Thread(target=lambda: answers.append(_extend(portal)))
-    other.start()
-    other.join(10)
-    assert not other.is_alive()
-
-
 # Catches a second request that starts while the first is still writing using
 # the same window again.
 def test_an_extension_during_an_extension_is_refused(portal, monkeypatch, expiring_lab):
@@ -389,7 +541,7 @@ def test_an_extension_during_an_extension_is_refused(portal, monkeypatch, expiri
         # /extend reads the catalog between its eligibility check and its writes.
         if pending:
             pending.pop()
-            _extend_meanwhile(portal, second)
+            second.append(_in_thread(lambda: _extend(portal)))
         return real()
     monkeypatch.setattr(template_manager, 'load_template_config', load_and_overlap)
 
@@ -411,7 +563,7 @@ def test_an_extension_decides_on_the_expiry_the_last_one_left(
         selected = real(user, action)
         if pending:
             pending.pop()
-            _extend_meanwhile(portal, first)
+            first.append(_in_thread(lambda: _extend(portal)))
         return selected
     monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_and_overlap)
 
