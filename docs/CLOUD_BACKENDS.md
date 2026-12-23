@@ -1112,8 +1112,8 @@ What the policy grants:
 
 The export runs `create_app(start_background_tasks=False)`: no KOTH boot
 recovery and no scorer start beside the live server. The other one-shot
-tools that build the app (`scripts/init_db.py`, `cleanup_db.py`,
-`import_students.py`, `migrate_add_vlan.py`) still run that startup recovery,
+tools that build the app (`scripts/init_db.py`, `import_students.py`,
+`migrate_add_vlan.py`) still run that startup recovery,
 so running one beside the server can revert a KOTH game stuck in
 `deploying` to `draft` and start a second scorer if a game is active.
 

@@ -229,9 +229,9 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
 15. **One-shot tools run beside the live server.** `create_app()` runs KOTH
     boot recovery (a `deploying` game reverts to `draft`, an active game's
     scorer starts) unless called with `start_background_tasks=False`, which
-    `scripts/export_network_slots.py` does. `init_db.py`, `cleanup_db.py`,
-    `import_students.py` and `migrate_add_vlan.py` still run the recovery;
-    a new one-shot tool must pass `start_background_tasks=False`.
+    `scripts/export_network_slots.py` does. `init_db.py`, `import_students.py`
+    and `migrate_add_vlan.py` still run the recovery; a new one-shot tool must
+    pass `start_background_tasks=False`.
 
 ### Changing the roster between semesters
 

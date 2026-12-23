@@ -12,6 +12,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Removed
+
+- Unused operator scripts. Use these instead:
+  - `add_missing_columns.py`: run `scripts/migrate_db.py`, which adds the same
+    column and table.
+  - `scripts/fix_database.sh`, which deleted the database volume: run the
+    migrations (see `docs/PRODUCTION_DEPLOYMENT.md`, "Redeploy an Existing
+    Production Host").
+  - `scripts/deploy_auth.sh`: set the values in `.env`, start the stack as
+    `docs/DEVELOPMENT.md` or `docs/PRODUCTION_DEPLOYMENT.md` describes, and
+    import the roster with `scripts/import_students.py`.
+  - `scripts/cleanup_db.py`, which deleted every VM record without destroying
+    the machines: destroy VMs from the portal.
+  - `app.py`: start the portal with `run.py` or `run_prod.py`.
+
 ## [2.2.0] - 2026-12-21
 
 Multi-machine labs: fixed internal addresses, lab DNS and ordered starts
