@@ -1457,7 +1457,7 @@ def test_watchdog_skips_a_portal_without_the_proxmox_backend(tmp_path):
 # ---- scripts/term_changeover.sh, fourth stage -------------------------------
 
 TERM_SSH_STUB = """#!/usr/bin/env python3
-import os, subprocess, sys
+import json, os, sqlite3, subprocess, sys
 args = sys.argv[1:]
 while args and args[0] == "-o":
     args = args[2:]
@@ -1504,6 +1504,22 @@ elif "SELECT login_id, sis_user_id" in sql:
     out("student1\\t1001\\tfake-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
 elif "SELECT (SELECT COUNT(*)" in sql:
     out("0\\t0\\t1\\t0\\t0\\t0\\t0\\n")
+elif "FROM vm_records" in sql:
+    conn = sqlite3.connect(":memory:")
+    conn.create_function("SUBSTRING_INDEX", 3, lambda value, delim, count: value.split(delim, count)[0])
+    conn.executescript('''
+        CREATE TABLE users (id INT, is_admin BOOL);
+        INSERT INTO users VALUES (1, 1), (2, 0);
+        CREATE TABLE vm_records (id INT, template_name TEXT, vm_name TEXT, student_name TEXT,
+                                 created_by_user_id INT, owner_group_id INT, koth_game_id INT,
+                                 destroyed BOOL);
+    ''')
+    rows = json.loads(os.environ.get("VM_ROWS", "[]"))
+    if os.environ.get("VM_AFTER_BACKUP") and "DB BACKUP" in open(os.environ["EVENT_LOG"]).read():
+        rows.append([9, "Late lab/router", "student-private-login-router", "private-name", 2, None, None, 0])
+    conn.executemany("INSERT INTO vm_records VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    for row in conn.execute(sql):
+        out("\\t".join(map(str, row)) + "\\n")
 """
 POLICY_STAGE_STUB = f"""#!/usr/bin/env bash
 printf 'STAGE INPUTS base=%s file=%s\\n' "${{HEADSCALE_BASE_POLICY-unset}}" \\
@@ -1633,6 +1649,74 @@ def test_term_changeover_dry_run_ends_with_the_policy_dry_run(tmp_path):
                       "[3/4] Production database", "[4/4] Headscale policy"]
     assert POLICY_FILE_CURRENT in result.stdout.splitlines()
     assert "No changes were made" in result.stdout
+
+
+@pytest.mark.parametrize("creator, group, game", [
+    (2, None, None), (1, 5, None), (1, None, 7),
+], ids=["student", "group", "koth"])
+def test_term_changeover_refuses_before_any_change_with_live_roster_machines(
+        tmp_path, creator, group, game):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_ROWS"] = json.dumps([
+        [4, "Example lab/router", "student-private-login-router", "private-name", creator, group, game, 0],
+        [5, "Example lab/client", "student-private-login-client", "private-name", creator, group, game, 0],
+        [6, "Expired lab/router", "student-private-login-old", "private-name", 2, None, None, 1],
+        [7, "Staff lab/router", "student-admin-router", "admin-name", 1, None, None, 0],
+    ])
+    dry = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert dry.returncode == 0, dry.stderr
+    assert "live student machines: 2" in dry.stdout
+    assert dry.stdout.count("Example lab") == 1
+    assert "Expired lab" not in dry.stdout and "Staff lab" not in dry.stdout
+    assert "private-login" not in dry.stdout + dry.stderr
+    assert "private-name" not in dry.stdout + dry.stderr
+
+    result = _changeover(repo, env, roster)
+    assert result.returncode != 0
+    assert "[1/4]" not in result.stdout
+    assert "private-login" not in result.stdout + result.stderr
+    assert not (repo / "data" / ".changeover").exists()
+    assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(_events(env))
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [[7, "Staff lab/router", "student-admin-router", "admin-name", 1, None, None, 0]],
+], ids=["none", "admin"])
+def test_term_changeover_purges_when_no_live_roster_machines_remain(tmp_path, rows):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_ROWS"] = json.dumps(rows)
+    result = _changeover(repo, env, roster)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PURGE" in _events(env)
+
+
+def test_term_changeover_rechecks_for_live_roster_machines_after_backup(tmp_path):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_AFTER_BACKUP"] = "1"
+    dry = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert dry.returncode == 0, dry.stderr
+
+    result = _changeover(repo, env, roster)
+    assert result.returncode != 0
+    assert "Late lab" in result.stdout + result.stderr
+    events = _events(env)
+    assert "DB BACKUP" in events
+    assert "PURGE" not in events and "PORTAL RESTART" not in events
+    assert "live student machines: 0" in dry.stdout
+
+
+def test_term_changeover_can_resume_without_purging_a_completed_roster(tmp_path):
+    repo, env, _, roster = _term_rig(tmp_path)
+    (Path(env["TERM_STATE"]) / "seeded").touch()
+    env["VM_ROWS"] = json.dumps([
+        [4, "New lab/router", "student-private-login-router", "private-name", 2, None, None, 0],
+    ])
+    result = _changeover(repo, env, roster)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PURGE" not in _events(env)
 
 
 # Catches the orchestrator no longer recognising the policy stage's

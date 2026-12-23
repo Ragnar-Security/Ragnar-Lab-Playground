@@ -147,6 +147,9 @@ It reports these counts:
 - Local and production roster files to replace.
 - Whitelist rows to delete.
 - Whitelist rows to seed.
+- Live student machines, with their catalog deployment names but no student
+  identifiers. This includes group and King of the Hill machines, even if
+  an administrator launched them; it excludes an administrator's own machines.
 - Old pre-auth keys to expire once the portal holds the new roster.
 
 A real term change needs new keys, and stage 1 issues them only under
@@ -158,13 +161,28 @@ and everyone staying already has a key: stage 1 still issues new keys for
 every roster user. Stage 2
 builds the `<N>`-row roster and replaces both files, stage 3 backs up,
 purges, seeds and restarts the portal, and stage 4 previews the policy from
-the roster the portal holds now. The run exits 0 and ends with `Changes
-pending; run --apply.`, never with `complete`. A dry run that finds an error
+the roster the portal holds now. The run exits 0 and reports pending changes,
+never `complete`. If the purge is blocked by live machines, the dry run
+reports that instead of asking you to apply. A dry run that finds an error
 still exits non-zero: a `students_with_keys.csv` on the Headscale host that is
 a directory, a symbolic link or unreadable (only a missing one counts as no
 keys yet, as in `--apply`), or a failing policy stage.
 
-Review every count before applying the change.
+Review every count before applying the change. **Before a roster change
+that purges the database, destroy all outgoing students' machines through
+the portal, including group deployments, and tear down any King of the Hill
+deployment.** Wait for deletion to succeed; stopping a VM or deleting its
+database row does not release it safely. Re-run the dry run until it reports
+zero live student machines.
+
+Keep access to deployment actions blocked at your ingress during the
+changeover and let any in-progress deployments finish before applying.
+Keep the portal application running: the script checks it can read the new
+roster before purging. The roster lock does not stop new deployment requests.
+If a live machine blocks the final check, the database was not purged, but
+earlier stages may already have changed Headscale or delivered the roster.
+Destroy the remaining machine through the portal, restore the maintenance
+restriction if you lifted it, and re-run `--apply`.
 
 ```bash
 scripts/term_changeover.sh --apply <canvas-export>.csv
@@ -422,7 +440,10 @@ verifies the result: `verified: the whitelist and every account hold the
 which still work.
 
 A different set of students means the database still represents another
-roster. Only then does the script purge and reseed.
+roster. Only then does the script purge and reseed. If it plans a purge,
+`--apply` checks for live student machines before stage 1 and refuses to
+change anything if it finds any. It repeats the check after the backup,
+immediately before the purge.
 
 The script prints the delete count and seed count.
 

@@ -914,11 +914,43 @@ fetch_portal_accounts_b64() {
 # Also writes the rows a key update needs to $TMP_DIR/key-updates.
 read_db_summary() {
     local summary
-    summary="$({ fetch_headscale_keys_b64; fetch_portal_whitelist_b64; fetch_portal_accounts_b64; } \
-        | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/key-updates")" \
+    summary="$({
+        if [[ "${1:-}" == identities-only ]]; then
+            printf '\n'
+        else
+            fetch_headscale_keys_b64 || exit 1
+        fi
+        fetch_portal_whitelist_b64 && fetch_portal_accounts_b64
+    } | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/key-updates")" \
         || die "Could not compare the portal whitelist with the roster."
     IFS=$'\t' read -r WHITELIST_CURRENT WHITELIST_DELETE WHITELIST_SEED WHITELIST_EXACT \
         IDENTITIES_SAME KEYS_STALE <<< "$summary"
+}
+
+# Group and KoTH machines can have an administrator as their creator, but
+# the purge removes their ownership too. Use the catalog deployment name
+# stored before the slash in template_name; VM hostnames embed logins.
+report_live_student_machines() {
+    LIVE_STUDENT_DEPLOYMENTS="$(portal_mysql "
+        SELECT COALESCE(NULLIF(SUBSTRING_INDEX(vm.template_name, '/', 1), ''), '(unnamed deployment)')
+        FROM vm_records AS vm LEFT JOIN users AS creator ON creator.id=vm.created_by_user_id
+        WHERE vm.destroyed IS NOT TRUE
+          AND (creator.is_admin=0 OR vm.owner_group_id IS NOT NULL OR vm.koth_game_id IS NOT NULL);")" \
+        || die "Could not check for live student machines."
+    local -a names=()
+    if [[ -n "$LIVE_STUDENT_DEPLOYMENTS" ]]; then
+        mapfile -t names <<< "$LIVE_STUDENT_DEPLOYMENTS"
+    fi
+    printf '  live student machines: %s\n' "${#names[@]}"
+    if ((${#names[@]} > 0)); then
+        printf '%s\n' "${names[@]}" | LC_ALL=C sort -u | sed 's/^/    deployment: /'
+    fi
+}
+
+require_no_live_student_machines() {
+    report_live_student_machines
+    [[ -z "$LIVE_STUDENT_DEPLOYMENTS" ]] \
+        || die "Refusing to purge while student machines still exist. Destroy them through the portal and re-run (docs/TERM_CHANGEOVER.md). $1"
 }
 
 file_hash_local() {
@@ -1125,6 +1157,7 @@ purge_and_seed_database() {
     before_vms="$(portal_mysql "SELECT vm_records.id FROM vm_records JOIN users ON users.id=vm_records.created_by_user_id WHERE users.is_admin=1 AND vm_records.destroyed=0 ORDER BY vm_records.id;")"
     check_container_reads_roster
     backup_portal_database
+    require_no_live_student_machines "Nothing was purged; earlier stages may already have run."
     portal_mysql_file "$PURGE_SQL"
 
     counts="$(portal_mysql "SELECT (SELECT COUNT(*) FROM student_whitelist),(SELECT COUNT(*) FROM users WHERE is_admin=0),(SELECT COUNT(*) FROM users WHERE is_admin=1),(SELECT COUNT(*) FROM student_groups),(SELECT COUNT(*) FROM student_group_members),(SELECT COUNT(*) FROM student_lab_assignments),(SELECT COUNT(*) FROM koth_games);")"
@@ -1232,6 +1265,13 @@ if ((APPLY == 1)); then
 fi
 require_remote_access
 if ((APPLY == 1)); then
+    # Only an identity change calls for a purge. This check precedes even
+    # staging-directory creation and must not depend on stage 1's keys.
+    read_db_summary identities-only
+    if ((IDENTITIES_SAME == 0)); then
+        printf '[preflight] Live student machines\n'
+        require_no_live_student_machines "Nothing was changed."
+    fi
     printf '[preflight] Paths the stages write\n'
     prepare_apply_paths
     printf '  ready: data/ and the backup directories exist and are writable.\n'
@@ -1331,6 +1371,9 @@ fi
 
 read_db_summary
 printf '\n[3/4] Production database\n'
+if ((APPLY == 0)); then
+    report_live_student_machines
+fi
 if ((PENDING_KEYS == 0 && IDENTITIES_SAME == 0)); then
     printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"
     printf '  whitelist rows to seed: %s\n' "$WHITELIST_SEED"
@@ -1400,7 +1443,9 @@ if [[ "$policy_output" == *$'\n  jumpbox protection: '* ]] \
 fi
 
 printf '\n'
-if ((APPLY == 0 && PENDING_KEYS == 1)); then
+if ((APPLY == 0 && IDENTITIES_SAME == 0)) && [[ -n "$LIVE_STUDENT_DEPLOYMENTS" ]]; then
+    printf 'No changes were made. Destroy the live student machines before running --apply.\n'
+elif ((APPLY == 0 && PENDING_KEYS == 1)); then
     printf "Changes pending; run --apply. No changes were made; stages 2-4 wait for stage 1's new keys.\n"
 elif ((APPLY == 0)); then
     if ! headscale_changes_pending && ((POLICY_CURRENT == 1 && RETIRE_NOW == 0)) \
