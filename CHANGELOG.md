@@ -17,13 +17,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Unused operator scripts. Use these instead:
   - `add_missing_columns.py`: run `scripts/migrate_db.py`, which adds the same
     column and table.
-  - `scripts/fix_database.sh`, which deleted the database volume: run the
+  - `fix_database.sh`, which deleted the database volume: run the
     migrations (see `docs/PRODUCTION_DEPLOYMENT.md`, "Redeploy an Existing
     Production Host").
-  - `scripts/deploy_auth.sh`: set the values in `.env`, start the stack as
+  - `deploy_auth.sh`: set the values in `.env`, start the stack as
     `docs/DEVELOPMENT.md` or `docs/PRODUCTION_DEPLOYMENT.md` describes, and
     import the roster with `scripts/import_students.py`.
-  - `scripts/cleanup_db.py`, which deleted every VM record without destroying
+  - `cleanup_db.py`, which deleted every VM record without destroying
     the machines: destroy VMs from the portal.
   - `app.py`: start the portal with `run.py` or `run_prod.py`.
 
@@ -215,7 +215,7 @@ settings, so read the upgrade notes before you upgrade from 2.0.0.
   account has a published password.
 - The student import and roster scripts show counts, not logins or SIS IDs.
   Database errors do not show values that can contain pre-auth keys.
-- `scripts/deploy_auth.sh` makes `.env` owner-only before it writes a secret
+- `deploy_auth.sh` makes `.env` owner-only before it writes a secret
   to it.
 - `scripts/preflight_env.py` checks the Proxmox token settings. It warns if
   other users can read or write `.env`.
