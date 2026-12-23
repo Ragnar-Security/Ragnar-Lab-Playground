@@ -187,6 +187,33 @@ EXISTING = (
 )
 
 
+def test_setup_advertises_the_configured_https_site(site, monkeypatch):
+    monkeypatch.delenv('SITE_DOMAIN', raising=False)
+    site.env.write_text(EXISTING + "SITE_DOMAIN=workbench.example.test\n")
+    result = site('n\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'https://workbench.example.test' in result.stdout
+    assert ':5000' not in result.stdout
+
+
+def test_overwriting_env_keeps_an_owner_only_copy_of_the_exact_previous_file(site):
+    original = EXISTING.replace('\n', '\r\n').encode()
+    site.env.write_bytes(original)
+    site.env.chmod(0o644)
+
+    result = site(f'y\npve.other.test\nsvc@pve\nportal\n{SECRET}\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert parse_env(site.env)['PROXMOX_HOST'] == 'pve.other.test'
+    [name] = _leftovers(site.dir)
+    backup = site.dir / name
+    assert backup.read_bytes() == original
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert name in result.stdout
+    assert 'root pw that is live' not in result.stdout + result.stderr
+
+
 def test_keeping_an_existing_env_changes_no_value(site):
     site.env.write_text(EXISTING)
 

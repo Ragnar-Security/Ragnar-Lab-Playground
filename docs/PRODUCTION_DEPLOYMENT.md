@@ -68,6 +68,9 @@ answer before writing and replaces the file in one step, so an interrupted run
 changes nothing. On a host that already has `.env`, answering No to "overwrite"
 keeps every value in it: only a generated secret that is absent or empty is
 filled in, because the database volume and live sessions depend on the others.
+If you choose to overwrite it, the wizard reports the path of the mode-0600
+backup of the original file. Keep that backup private. Overwriting `.env`
+does not change the passwords in an existing database volume.
 The connection test reads the values from the written file.
 
 **Critical settings to configure:**
