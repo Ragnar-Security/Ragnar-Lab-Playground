@@ -492,7 +492,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         # koth_admin's get_backend.
         # cleanup_vms now returns the set of vmids actually destroyed;
         # simulate a successful cleanup by echoing back every attempted vmid.
-        def fake_cleanup(payload):
+        def fake_cleanup(payload, **_kwargs):
             return {item['vmid'] for item in payload}
 
         with patch('app.routes.koth_admin.get_backend',
@@ -687,7 +687,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         # cleanup_vms now returns the set of vmids actually destroyed;
         # echo every attempted vmid back to simulate a successful cleanup.
         with patch('app.routes.koth_admin.cleanup_vms',
-                   side_effect=lambda payload: {item['vmid'] for item in payload}), \
+                   side_effect=lambda payload, **_: {item['vmid'] for item in payload}), \
              patch('app.routes.koth_admin.get_backend',
                    return_value=StaticInventoryBackend([])):
             r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
@@ -1024,6 +1024,114 @@ def test_koth_cloud_group_redeploy_is_refused_before_teardown(app, admin_client)
     assert attempted == []
     with app.app_context():
         assert db.session.get(KothGame, game_id).status == 'active'
+
+
+@pytest.mark.parametrize('blocked_by', ['vm', 'inventory', 'late_vm'])
+def test_redeploy_requires_confirmed_empty_arena(app, admin_client, blocked_by):
+    from datetime import datetime, timedelta
+    from app.models import VMRecord
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        for vmid in (9501, 9502):
+            db.session.add(VMRecord(
+                vmid=vmid, vm_name=f'koth-{game_id}-box{vmid}', vm_type='qemu',
+                node='pve', template_name='Proxmox KOTH/box', student_name=str(game_id),
+                koth_game_id=game_id, expires_at=datetime.now() + timedelta(hours=1),
+            ))
+        db.session.commit()
+    old_guests = [{'vmid': vmid, 'node': 'pve', 'vm_type': 'qemu',
+                   'name': f'koth-{game_id}-box{vmid}'} for vmid in (9501, 9502)]
+    retry = False
+    reads = 0
+
+    def inventory(_backend, _prefix):
+        nonlocal reads
+        reads += 1
+        if blocked_by == 'inventory' and not retry:
+            raise RuntimeError('inventory offline')
+        if retry:
+            return []
+        if reads == 1:
+            return old_guests
+        return [old_guests[-1]]
+
+    def cleanup(infos, **_kwargs):
+        return {vm['vmid'] for vm in infos
+                if vm['vmid'] != 9502 or retry or blocked_by != 'vm'}
+
+    with patch('app.routes.koth_admin.load_template_config',
+               return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend'), \
+            patch('app.routes.koth_admin.named_instances', side_effect=inventory), \
+            patch('app.routes.koth_admin.cleanup_vms', side_effect=cleanup), \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]) as clone:
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+        assert response.status_code == 409, response.data
+        assert ('inventory' if blocked_by == 'inventory' else '9502') in response.json['error']
+        clone.assert_not_called()
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).status == 'active'
+            if blocked_by == 'vm':
+                assert not VMRecord.query.filter_by(vmid=9502).one().destroyed
+        retry = True
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+    assert response.status_code == 200, response.data
+    clone.assert_called_once()
+
+
+def test_inactive_game_settings_and_end_leave_running_scorer_unchanged(app, admin_client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app import koth_scorer
+
+    previous_id = _commit_game(app, 'Previous', status='ended')
+    current_id = _commit_game(app, 'Current', status='active')
+    with app.app_context():
+        current = db.session.get(KothGame, current_id)
+        current.is_active = True
+        current.scan_interval_sec = 31
+        db.session.commit()
+    gate = Barrier(2)
+
+    def update_previous():
+        gate.wait(timeout=3)
+        return admin_client.patch(f'/koth/api/games/{previous_id}',
+                                  json={'scan_interval_sec': 2})
+
+    def end_previous():
+        gate.wait(timeout=3)
+        return admin_client.post(f'/koth/api/games/{previous_id}/end')
+
+    def interval():
+        scheduler = koth_scorer._scheduler
+        assert scheduler is not None, 'the current game lost its scorer'
+        return scheduler.get_job('koth_tick').trigger.interval.total_seconds()
+
+    try:
+        koth_scorer.start_scheduler(app)
+        with patch('app.routes.koth_admin.get_backend', return_value=StaticInventoryBackend([])):
+            assert admin_client.patch(f'/koth/api/games/{previous_id}', json={
+                'scan_interval_sec': 2,
+            }).status_code == 200
+            assert interval() == 31
+            assert admin_client.post(f'/koth/api/games/{previous_id}/end').status_code == 200
+            assert interval() == 31
+
+            with ThreadPoolExecutor(2) as pool:
+                update = pool.submit(update_previous)
+                end = pool.submit(end_previous)
+                assert update.result(timeout=5).status_code in (200, 409)
+                assert end.result(timeout=5).status_code in (200, 409)
+        assert interval() == 31
+        response = admin_client.patch(f'/koth/api/games/{current_id}',
+                                      json={'scan_interval_sec': 23})
+        assert response.status_code == 200, response.data
+        assert interval() == 23
+    finally:
+        koth_scorer.stop_scheduler()
 
 
 # Catches KOTH deploy/redeploy leaving the backend to deploy_bundle's default.

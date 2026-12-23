@@ -186,23 +186,6 @@ class ScorerTestCase(unittest.TestCase):
     # INTERVAL setting on container restart, causing APScheduler to
     # constantly skip jobs with "max instances reached").
     # -------------------------------------------------------------------
-    def test_resolve_initial_interval_uses_active_game_setting(self):
-        from app import koth_scorer
-        self.game.scan_interval_sec = 45
-        db.session.commit()
-        self.assertEqual(
-            koth_scorer._resolve_initial_interval(self.app, fallback=12),
-            45)
-
-    def test_resolve_initial_interval_falls_back_when_no_active_game(self):
-        from app import koth_scorer
-        self.game.is_active = False
-        self.game.status = 'ended'
-        db.session.commit()
-        self.assertEqual(
-            koth_scorer._resolve_initial_interval(self.app, fallback=99),
-            99)
-
     def test_start_scheduler_picks_up_db_interval_at_boot(self):
         # End-to-end: start_scheduler with no explicit interval_sec must
         # query the DB for the active game's setting. We mock APScheduler

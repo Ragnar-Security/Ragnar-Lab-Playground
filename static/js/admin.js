@@ -323,7 +323,8 @@ function loadAdminVMs() {
         let html = '<table class="table table-hover table-sm"><thead><tr><th><input type="checkbox" id="select-all-vms"></th><th>VMID</th><th>Name</th><th>Student</th><th>Group</th><th>Node</th><th>Status</th><th>Expires</th></tr></thead><tbody>';
         data.vms.forEach(v => {
             const vmStatus = v.destroyed ? '<span class="badge bg-secondary">Destroyed</span>' : '<span class="badge bg-success">Active</span>';
-            const expires = v.destroyed ? '-' : new Date(v.expires_at).toLocaleString();
+            const expires = v.destroyed ? '-' : v.game_managed_expiry
+                ? 'Until the game ends' : new Date(v.expires_at).toLocaleString();
             html += '<tr><td><input type="checkbox" class="vm-checkbox" value="' + escapeHtml(v.id) + '"' + (v.destroyed ? ' disabled' : '') + '></td><td>' + escapeHtml(v.vmid) + '</td><td>' + escapeHtml(v.vm_name) + '</td><td>' + escapeHtml(v.student_name) + '</td><td>' + escapeHtml(v.template_name) + '</td><td>' + escapeHtml(v.node) + '</td><td>' + vmStatus + '</td><td>' + escapeHtml(expires) + '</td></tr>';
         });
         html += '</tbody></table>';

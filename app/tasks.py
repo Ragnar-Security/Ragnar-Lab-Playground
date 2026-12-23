@@ -26,7 +26,7 @@ from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
 from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
-from .models import db, NodeMemoryReservation, VMRecord, AdminAlert
+from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
 from . import coordination, vm_provisioning
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,14 @@ def initialize_vm_monitoring(app):
         logger.error(f"Error initializing VM monitoring: {str(e)}")
 
 
+def game_controls_vm_lifetime(record, game):
+    """Arena boxes follow the game lifecycle; failed clones follow expiry."""
+    if record.destroyed or game is None or game.status not in ('active', 'deploying'):
+        return False
+    from .routes.vm_creation import FAILED_DEPLOY_MARKER
+    return not (record.template_name or '').startswith(f'{FAILED_DEPLOY_MARKER}/')
+
+
 def check_and_destroy_expired_vms(app):
     """
     Background task that checks and destroys expired VMs created by this app
@@ -303,7 +311,7 @@ def check_and_destroy_expired_vms(app):
                             retry_info = f" (retry {vm_record.deletion_retry_count}/{VM_DELETION_MAX_RETRIES})" if vm_record.deletion_retry_count > 0 else ""
                             if _deletion_retry_due(vm_record, current_time):
                                 logger.info(f"[Worker {worker_id}] VM {vm_record.vmid} ({vm_record.vm_name}) has EXPIRED{retry_info}")
-                                expired_vms.append(vm_record)
+                                expired_vms.append((vm_record.id, vm_record.vmid))
                             else:
                                 logger.info(f"[Worker {worker_id}] VM {vm_record.vmid} deletion retry is in backoff{retry_info}")
                         else:
@@ -311,15 +319,14 @@ def check_and_destroy_expired_vms(app):
                     except Exception as e:
                         logger.info(f"[Worker {worker_id}] Error checking VM {vm_record.vmid}: {str(e)}")
                 
-                for candidate in expired_vms:
-                    vmid = candidate.vmid
-                    record_id = candidate.id
+                # Later rows can disappear while an earlier VM is destroyed.
+                for record_id, vmid in expired_vms:
                     with vm_lifecycle_lock(vmid):
                         # End MySQL's REPEATABLE READ snapshot while holding
                         # the VMID lock, then load the current row.
                         db.session.rollback()
                         vm_record = db.session.get(VMRecord, record_id)
-                        if vm_record is None or vm_record.destroyed:
+                        if vm_record is None or vm_record.destroyed or vm_record.vmid != vmid:
                             continue
                         # The batch was selected before this lock was held,
                         # so an extension may have committed since. The
@@ -330,6 +337,10 @@ def check_and_destroy_expired_vms(app):
                                 f"[Worker {worker_id}] VM {vmid} was extended "
                                 f"to {vm_record.expires_at}; not destroying")
                             continue
+                        if vm_record.koth_game_id is not None:
+                            game = db.session.get(KothGame, vm_record.koth_game_id)
+                            if game_controls_vm_lifetime(vm_record, game):
+                                continue
 
                         ref = VMRef.from_record(vm_record)
                         deleted = _destroy_expired(ref)

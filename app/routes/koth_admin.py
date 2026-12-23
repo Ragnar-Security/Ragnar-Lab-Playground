@@ -31,7 +31,9 @@ from .koth import koth_bp
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX
 from ..backends.template_spec import resolve_group_backend
-from .vm_creation import deploy_bundle, DeployFailed, cleanup_vms, named_instances
+from .vm_creation import (
+    FAILED_DEPLOY_MARKER, deploy_bundle, DeployFailed, cleanup_vms, named_instances,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +56,7 @@ def _acquire_game_lock(game_id: int) -> Optional["threading.Lock"]:
     return lock if lock.acquire(blocking=False) else None
 
 
-def _destroy_game_vms(game_id: int) -> int:
+def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
     """Destroy all KOTH VMs for this game — both the ones we have a
     VMRecord for AND any stranded VMs in Proxmox whose record never landed
     (e.g. the deploy worker was SIGTERM'd mid-clone).
@@ -64,41 +66,42 @@ def _destroy_game_vms(game_id: int) -> int:
     SIGTERM'd deploys, since SIGTERM doesn't trigger our Python except
     handlers — Proxmox is the source of truth here, not our DB.
 
-    Idempotent — VMs already destroyed (or already absent in Proxmox) are
-    skipped. Returns the total count of VMs destroyed.
+    Returns the number confirmed destroyed. Redeploy supplies `blockers`
+    to require fresh inventory confirmation before it can clone again.
     """
     # KOTH is Proxmox-only (template validation refuses a cloud KOTH group).
 
     # 1. Destroy any VMs we have a record for.
-    record_vms = VMRecord.query.filter_by(koth_game_id=game_id, destroyed=False).all()
-    record_keys = {(v.vmid, v.node) for v in record_vms}
+    record_vms = VMRecord.query.filter(
+        VMRecord.koth_game_id == game_id, VMRecord.destroyed.is_not(True)).all()
+    record_ids = {v.vmid: v.id for v in record_vms}
     record_infos = [
         {
             'vmid': v.vmid,
             'node': v.node,
             'vm_type': v.vm_type,
             'vm_name': v.vm_name,
+            'provider_id': v.provider_id,
         }
         for v in record_vms
     ]
 
     # 2. Sweep Proxmox for stranded VMs matching the name prefix that we
     # have NO record for. These are the SIGTERM-orphaned ones.
+    prefix = f'koth-{game_id}-'
     stranded_infos = []
     try:
-        for vm in named_instances(get_backend(BACKEND_PROXMOX),
-                                  f"koth-{game_id}-"):
-            if (vm['vmid'], vm['node']) not in record_keys:
-                stranded_infos.append({
-                    'vmid': vm['vmid'],
-                    'node': vm['node'],
-                    'vm_type': vm['vm_type'],
-                    'vm_name': vm.get('name'),
-                })
+        backend = get_backend(BACKEND_PROXMOX)
+        stranded_infos = [
+            dict(vm, vm_name=vm['name'])
+            for vm in named_instances(backend, prefix)
+            if vm['vmid'] not in record_ids
+        ]
     except Exception:
-        logger.exception(
-            "_destroy_game_vms: Proxmox stranded-VM sweep failed for game %d "
-            "(continuing with VMRecord-known VMs only)", game_id)
+        logger.exception("KOTH inventory unavailable for game %d", game_id)
+        if blockers is not None:
+            blockers.append('Proxmox inventory could not be read')
+            return 0
 
     all_infos = record_infos + stranded_infos
     if not all_infos:
@@ -107,14 +110,29 @@ def _destroy_game_vms(game_id: int) -> int:
     # were already 404'd). Mark VMRecord.destroyed only for those — Proxmox
     # can refuse a destroy (lock, snapshot, storage) and the previous code
     # would mark the row anyway, hiding orphans.
-    destroyed = cleanup_vms(all_infos)
-    now = datetime.now()
-    for v in record_vms:
-        if v.vmid in destroyed:
-            v.destroyed = True
-            v.destroyed_at = now
-    db.session.commit()
-    missing = [info['vmid'] for info in all_infos if info['vmid'] not in destroyed]
+    destroyed = cleanup_vms(all_infos, owns=lambda record: record.koth_game_id == game_id)
+    remaining = {info['vmid'] for info in all_infos if info['vmid'] not in destroyed}
+    if blockers is not None:
+        try:
+            present = {vm['vmid'] for vm in named_instances(backend, prefix)}
+        except Exception:
+            logger.exception("KOTH post-cleanup inventory unavailable for game %d", game_id)
+            blockers.append('Proxmox inventory could not be read after cleanup')
+            # Keep tracking the old rows so another attempt can verify them.
+            destroyed = set()
+        else:
+            remaining.update(present)
+            destroyed -= present
+        blockers.extend(f'VM {vmid} not confirmed gone' for vmid in sorted(remaining))
+
+    retired_ids = [record_ids[vmid] for vmid in destroyed if vmid in record_ids]
+    if retired_ids:
+        VMRecord.query.filter(VMRecord.id.in_(retired_ids),
+                              VMRecord.koth_game_id == game_id).update({
+            'destroyed': True, 'destroyed_at': datetime.now(),
+        })
+        db.session.commit()
+    missing = sorted(remaining)
     if missing:
         logger.error(
             "KOTH game %d: %d VM(s) could not be destroyed: %s — VMRecord(s) "
@@ -473,6 +491,17 @@ def create_game():
 @login_required
 @admin_required
 def update_settings(game_id):
+    lock = _acquire_game_lock(game_id)
+    if lock is None:
+        return jsonify({'error': 'another operation in progress for this game'}), 409
+    try:
+        db.session.rollback()
+        return _update_settings(game_id)
+    finally:
+        lock.release()
+
+
+def _update_settings(game_id):
     game = db.session.get(KothGame, game_id)
     if game is None:
         return jsonify({'error': 'not found'}), 404
@@ -552,7 +581,8 @@ def update_settings(game_id):
     db.session.commit()
     if 'scan_interval_sec' in data:
         from .. import koth_scorer
-        koth_scorer.reschedule(game.scan_interval_sec)
+        if game.is_active:
+            koth_scorer.reschedule(game.scan_interval_sec, game_id=game_id)
     return jsonify({'game': game.to_dict()})
 
 
@@ -572,34 +602,17 @@ def end_game(game_id):
     VMRecords that survived a previous attempt (recovery path for stranded
     VMs from earlier bugs).
     """
-    game = db.session.get(KothGame, game_id)
-    if game is None:
-        return jsonify({'error': 'not found'}), 404
     lock = _acquire_game_lock(game_id)
     if lock is None:
         return jsonify({'error': 'another operation in progress for this game'}), 409
     try:
         from .. import koth_scorer
-        koth_scorer.stop_scheduler()
-        was_active = game.is_active
-        game.status = 'ended'
-        game.is_active = False
-        if game.ended_at is None:
-            game.ended_at = datetime.now()
-        db.session.commit()
-        # Drop this game's backoff / IP-refresh bookkeeping. The tick-driven
-        # auto-end already does; this is the path an instructor actually
-        # uses, and with max_requests=0 the worker never recycles to clear
-        # it. Must run after the commit so the box rows are still readable.
-        koth_scorer.forget_game(game.id)
-        # Open scoreboards show the game as over and their streams close,
-        # as on auto-end. Only for the game that was running: re-ending an
-        # old game to clean up its VMs must not close a later game's streams.
-        if was_active:
-            koth_scorer.event_bus.publish('game_ended', {
-                'game_id': game.id, 'reason': 'ended_by_admin',
-            })
-        destroyed = _destroy_game_vms(game.id)
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if game is None:
+            return jsonify({'error': 'not found'}), 404
+        koth_scorer.mark_game_ended(game, 'ended_by_admin')
+        destroyed = _destroy_game_vms(game_id)
         return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
     finally:
         lock.release()
@@ -1125,20 +1138,32 @@ def _materialize_koth_boxes(game, group, vm_records, *, reuse_existing=False):
 
 
 def _start_scheduler(game):
-    """Start the scoring scheduler at the game's configured tick interval.
-
-    `start_scheduler` is idempotent — if it's already running (e.g. from
-    boot recovery), the explicit `interval_sec` arg is ignored and we
-    follow up with `reschedule` to bring the running scheduler in line
-    with the game we just deployed.
-    """
+    """Start the game's scoring scheduler at its configured tick interval."""
     from flask import current_app
     from .. import koth_scorer
     koth_scorer.start_scheduler(
         current_app._get_current_object(),
         interval_sec=game.scan_interval_sec,
     )
-    koth_scorer.reschedule(game.scan_interval_sec)
+
+
+def _recover_crashed_deploy(game_id, status):
+    """Make any committed but unusable clones eligible for the expiry pass."""
+    db.session.rollback()
+    game = db.session.get(KothGame, game_id)
+    if game is not None and game.status == 'deploying':
+        retry_at = datetime.now() - timedelta(seconds=1)
+        prefix = f'{FAILED_DEPLOY_MARKER}/'
+        for vm in VMRecord.query.filter_by(koth_game_id=game_id, destroyed=False):
+            if not vm.template_name.startswith(prefix):
+                vm.template_name = (prefix + vm.template_name)[:255]
+                vm.expires_at = retry_at
+        game.status = status
+        db.session.commit()
+    try:
+        _destroy_game_vms(game_id)
+    except Exception:
+        logger.exception('KOTH post-crash VM cleanup also failed')
 
 
 @koth_bp.route('/koth/api/games/<int:game_id>/deploy', methods=['POST'])
@@ -1206,16 +1231,7 @@ def deploy(game_id):
             return jsonify({'error': f'deploy failed: {e}'}), 500
         except Exception as e:
             logger.exception('KOTH deploy crashed (non-DeployFailed exception)')
-            db.session.rollback()
-            game = db.session.get(KothGame, game_id)
-            if game and game.status == 'deploying':
-                game.status = 'draft'
-                db.session.commit()
-            # Best-effort cleanup of any VMs that did get created before the crash.
-            try:
-                _destroy_game_vms(game_id)
-            except Exception:
-                logger.exception('KOTH post-crash VM cleanup also failed')
+            _recover_crashed_deploy(game_id, 'draft')
             return jsonify({'error': f'deploy crashed: {e}'}), 500
 
         _start_scheduler(game)
@@ -1256,9 +1272,20 @@ def redeploy(game_id):
         game.status = 'deploying'
         db.session.commit()
 
-        # Tear down old VMs in Proxmox + mark destroyed in DB before re-cloning,
-        # so the load balancer sees the freed capacity when picking nodes.
-        _destroy_game_vms(game.id)
+        blockers = []
+        try:
+            _destroy_game_vms(game_id, blockers=blockers)
+        except Exception:
+            logger.exception('KOTH redeploy could not confirm arena teardown')
+            db.session.rollback()
+            blockers.append('old arena teardown could not be confirmed')
+        if blockers:
+            game.status = 'active'
+            db.session.commit()
+            return jsonify({
+                'error': 'redeploy blocked: ' + '; '.join(blockers),
+                'blockers': blockers,
+            }), 409
 
         try:
             vm_records = deploy_bundle(
@@ -1286,15 +1313,7 @@ def redeploy(game_id):
             return jsonify({'error': f'redeploy failed: {e}'}), 500
         except Exception as e:
             logger.exception('KOTH redeploy crashed (non-DeployFailed exception)')
-            db.session.rollback()
-            game = db.session.get(KothGame, game_id)
-            if game and game.status == 'deploying':
-                game.status = 'active'
-                db.session.commit()
-            try:
-                _destroy_game_vms(game_id)
-            except Exception:
-                logger.exception('KOTH post-crash VM cleanup also failed')
+            _recover_crashed_deploy(game_id, 'active')
             return jsonify({'error': f'redeploy crashed: {e}'}), 500
 
         return jsonify({

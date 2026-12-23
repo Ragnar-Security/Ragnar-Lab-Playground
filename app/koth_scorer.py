@@ -366,7 +366,7 @@ def run_tick(game_id: int) -> None:
     if game.ends_at is not None and datetime.now() >= game.ends_at:
         logger.info("KOTH game %d (%r) auto-ending: ends_at=%s reached",
                     game.id, game.name, game.ends_at)
-        _auto_end(game)
+        _auto_end(game_id)
         return
 
     started = time.monotonic()
@@ -490,29 +490,39 @@ def latest_scores(game_id: int, *, teams=None) -> dict:
 
 
 # --- game end -------------------------------------------------------------
-def _auto_end(game: KothGame) -> None:
-    """Tick-driven auto-end: mark ended, tell open scoreboards, stop the
-    scheduler, then destroy the VMs.
+def _auto_end(game_id: int) -> None:
+    from .routes.koth_admin import _acquire_game_lock, _destroy_game_vms
 
-    The game ends before the VMs go: teardown is serial Proxmox work that
-    can take minutes, and players' scoreboards must not wait for it.
-    `koth_admin` is imported lazily to avoid a routes <-> scorer cycle.
-    """
+    lock = _acquire_game_lock(game_id)
+    if lock is None:
+        return
+    try:
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if (game is None or game.status != 'active' or not game.is_active
+                or game.ends_at is None or datetime.now() < game.ends_at):
+            return
+        mark_game_ended(game, 'duration_elapsed')
+        _destroy_game_vms(game_id)
+    except Exception:
+        logger.exception("auto-end failed for game %d", game_id)
+    finally:
+        lock.release()
+
+
+def mark_game_ended(game: KothGame, reason: str) -> None:
+    """Under the game lock, close its scoreboard before slow VM teardown."""
+    game_id = game.id
+    was_active = game.is_active
     game.status = 'ended'
     game.is_active = False
     if game.ended_at is None:
         game.ended_at = datetime.now()
     db.session.commit()
-    forget_game(game.id)
-    event_bus.publish('game_ended', {
-        'game_id': game.id, 'reason': 'duration_elapsed',
-    })
-    stop_scheduler()
-    try:
-        from .routes.koth_admin import _destroy_game_vms
-        _destroy_game_vms(game.id)
-    except Exception:
-        logger.exception("auto-end: VM destroy failed for game %d", game.id)
+    if was_active:
+        stop_scheduler(game_id=game_id)
+        event_bus.publish('game_ended', {'game_id': game_id, 'reason': reason})
+    forget_game(game_id)
 
 
 def forget_game(game_id: int) -> None:
@@ -529,76 +539,59 @@ def forget_game(game_id: int) -> None:
 
 # --- scheduler ------------------------------------------------------------
 _scheduler = None
+_scheduler_game_id = None
 _scheduler_lock = threading.Lock()
 
 
-def _resolve_initial_interval(app, fallback=12):
-    """The active game's `scan_interval_sec`, else `fallback`.
-
-    Without this, restarting the container reverted the effective tick
-    rate to a hard-coded 12 s until the admin re-PATCHed the setting.
-    """
-    try:
-        with app.app_context():
-            game = KothGame.query.filter_by(is_active=True).first()
-            if game and game.scan_interval_sec:
-                return int(game.scan_interval_sec)
-    except Exception:
-        logger.exception("could not read scan_interval_sec at boot; using fallback")
-    return fallback
-
-
 def start_scheduler(app, interval_sec=None):
-    """Start the scoring scheduler if it isn't running. Idempotent.
-
-    `interval_sec` overrides the per-game value (the deploy path passes
-    the freshly-saved setting); omitted, the active game's value is read
-    from the DB.
-    """
-    global _scheduler
+    """Start a scheduler bound to the current game's ID and interval."""
+    global _scheduler, _scheduler_game_id
     with _scheduler_lock:
-        if _scheduler is not None:
+        with app.app_context():
+            active = (db.session.query(KothGame.id, KothGame.scan_interval_sec)
+                      .filter_by(is_active=True).first())
+        if active is None:
+            return
+        game_id, seconds = active
+        if _scheduler is not None and _scheduler_game_id == game_id:
             return
         try:
             from apscheduler.schedulers.background import BackgroundScheduler
         except ImportError:
             logger.warning("APScheduler not installed; KOTH scheduler disabled")
             return
-        _scheduler = BackgroundScheduler(daemon=True)
 
         def tick():
             with app.app_context():
-                game = KothGame.query.filter_by(is_active=True).first()
-                if not game:
-                    return
                 try:
-                    run_tick(game.id)
+                    run_tick(game_id)
                 except Exception:
                     logger.exception("KOTH tick failed")
-                finally:
-                    # The tick owns its session; leaving it checked out
-                    # parks a pooled DB connection between runs.
-                    db.session.remove()
 
-        seconds = interval_sec if interval_sec is not None else _resolve_initial_interval(app)
-        _scheduler.add_job(tick, 'interval', seconds=seconds, id='koth_tick')
-        _scheduler.start()
+        if _scheduler is not None:
+            _scheduler.shutdown(wait=False)
+        scheduler = BackgroundScheduler(daemon=True)
+        seconds = interval_sec if interval_sec is not None else seconds
+        scheduler.add_job(tick, 'interval', seconds=seconds, id='koth_tick')
+        scheduler.start()
+        _scheduler = scheduler
+        _scheduler_game_id = game_id
         logger.info("KOTH scheduler started (tick interval %ds)", seconds)
 
 
-def stop_scheduler():
-    global _scheduler
+def stop_scheduler(*, game_id=None):
+    global _scheduler, _scheduler_game_id
     with _scheduler_lock:
-        if _scheduler is not None:
+        if _scheduler is not None and (game_id is None or game_id == _scheduler_game_id):
             _scheduler.shutdown(wait=False)
             _scheduler = None
+            _scheduler_game_id = None
 
 
-def reschedule(interval_sec: int):
-    """Update the tick interval in place (admin changed the setting)."""
-    global _scheduler
+def reschedule(interval_sec: int, *, game_id: int):
+    """Update only the scheduler bound to the edited game."""
     with _scheduler_lock:
-        if _scheduler is None:
+        if _scheduler is None or _scheduler_game_id != game_id:
             return
         job = _scheduler.get_job('koth_tick')
         if job:
