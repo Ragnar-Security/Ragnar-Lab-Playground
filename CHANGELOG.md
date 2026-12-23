@@ -41,8 +41,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Two simultaneous Extend requests extend a lab once. The refusal message now
   states the actual rule: one machine must have under 60 minutes left.
 - KoTH machines stay up until the game ends, not until the lab's
-  `uptime_minutes` run out. If a game's scorer stops, it is restarted; if a
-  timed game does not end by itself, its machines expire 15 minutes later.
+  `uptime_minutes` run out. If a game's scorer stops, it is restarted. If a
+  timed game still does not end by itself, its machines are removed 15 minutes
+  after its end time, or when `uptime_minutes` run out if that is later.
 - KoTH redeploy waits until every old machine is confirmed gone. If one is
   not, it creates nothing, names the machine and can be retried.
 - KoTH redeploy also waits, and destroys nothing, while an earlier failed
