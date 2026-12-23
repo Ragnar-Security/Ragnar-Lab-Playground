@@ -39,7 +39,7 @@ from ..backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, LabNic, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
-    backend_block, resolve_group_backend, validate_group_backends,
+    backend_block, machine_name, resolve_group_backend, validate_group_backends,
 )
 from ..utils import sanitize_name
 from ..lab_access import LabAccess
@@ -518,23 +518,15 @@ def _vm_name_prefix(*, owning_identifier, owner_group_id=None, koth_game_id=None
     return f"student-{sanitize_name(owning_identifier)}-"
 
 def _expected_vm_names(templates, *, owning_identifier,
-                       owner_group_id=None, koth_game_id=None):
+                       owner_group_id=None, koth_game_id=None,
+                       backend_name=BACKEND_PROXMOX):
     """Return only the exact VM names one deployment can create."""
+    names = [machine_name(template, backend_name) for template in templates]
     if koth_game_id is not None:
-        return {
-            build_koth_vm_name(koth_game_id, template.get('name', 'vm'))
-            for template in templates
-        }
+        return {build_koth_vm_name(koth_game_id, name) for name in names}
     if owner_group_id is not None:
-        return {
-            build_group_vm_name(
-                owning_identifier, template.get('name', 'vm'))
-            for template in templates
-        }
-    return {
-        build_vm_name(owning_identifier, template.get('name', 'vm'))
-        for template in templates
-    }
+        return {build_group_vm_name(owning_identifier, name) for name in names}
+    return {build_vm_name(owning_identifier, name) for name in names}
 
 
 def named_instances(backend, prefix):
@@ -618,7 +610,8 @@ def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
                 ),
                 {},
             )
-            config = extract_template_config(matching_template)
+            config = extract_template_config(
+                backend_block(matching_template, BACKEND_PROXMOX))
             payload.append({
                 'vmid': vm['vmid'],
                 'node': vm['node'],
@@ -822,6 +815,7 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         owning_identifier=owning_identifier,
         owner_group_id=owner_group_id,
         koth_game_id=koth_game_id,
+        backend_name=backend_name,
     )
 
     prefix = _vm_name_prefix(owning_identifier=owning_identifier,
