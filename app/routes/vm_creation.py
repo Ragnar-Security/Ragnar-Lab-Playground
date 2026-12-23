@@ -188,7 +188,10 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
         'cores': config['cores'],
         'storage': config['storage_device'],
         'ostype': 'debian',
-        'ostemplate': config['ostemplate']
+        'ostemplate': config['ostemplate'],
+        # Set by the create itself, so a container that outlives a create
+        # nobody waited for still carries the date the orphan reaper needs.
+        'description': f"Expires: {expiration_time.isoformat()}",
     }
 
     # Configure networks with VLAN tags
@@ -198,11 +201,12 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
     if entry_vlan_tag:
         params['net1'] = f'name=eth1,bridge={bridge},tag={internal_vlan_tag},ip=dhcp'
 
-
-    proxmox.nodes(node).lxc.create(**params)
-    proxmox.nodes(node).lxc(vmid).config.put(
-        description=f"Expires: {expiration_time.isoformat()}"
-    )
+    # Proxmox lists the container, locked and without a hostname, before this
+    # returns, so cleanup after a timeout finds it and refuses to call it gone.
+    task_upid = proxmox.nodes(node).lxc.create(**params)
+    task_result = wait_for_proxmox_task(proxmox, node, task_upid, timeout=300)
+    if not task_result['success']:
+        raise Exception(f"Container create failed: {task_result.get('error', 'Unknown')}")
 
 
 def _lab_nic_macs(config, lab_nic, entry_vlan_tag):

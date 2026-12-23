@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from proxmoxer.core import ResourceException
 
 from app import coordination, proxmox_service, vm_provisioning
 from app.backends import register_backend_factory
@@ -725,6 +726,66 @@ def test_proxmox_create_retries_a_clone_collision_once(app, proxmox_portal):
     assert api.guests[launched.vmid]['name'] == spec.vm_name
     assert api.guests[launched.vmid]['status'] == 'running'
     assert claims == [(vmid, NODE), (None, None), (launched.vmid, NODE)]
+
+
+def _slow_container_create(api, monkeypatch, *, polls):
+    """Answer a container create as Proxmox does: the UPID at once, while the
+    container is listed locked and without a hostname until its task has been
+    read `polls` times, and refuses every change before that."""
+    answer = api.handle
+    creating = {}
+
+    def handle(method, parts, kwargs):
+        if method == 'GET' and parts[2:3] == ('tasks',) and parts[3] in creating:
+            pending = creating[parts[3]]
+            pending['polls'] -= 1
+            if pending['polls'] > 0:
+                return {'status': 'running'}
+            api.guests[pending['vmid']].update(pending['finished'])
+            del creating[parts[3]]
+        if (method in ('POST', 'PUT', 'DELETE')
+                and any(parts[3:4] == (str(p['vmid']),) for p in creating.values())):
+            raise ResourceException(500, 'Internal Server Error',
+                                    f'CT {parts[3]} is locked (create)')
+        result = answer(method, parts, kwargs)
+        if method == 'POST' and parts[2:] == ('lxc',):
+            guest = api.guests[int(kwargs['vmid'])]
+            creating[result] = {
+                'vmid': guest['vmid'], 'polls': polls,
+                'finished': {'name': guest['name'], 'config': guest['config']}}
+            guest.update(name=f"CT{guest['vmid']}", config={'lock': 'create'})
+        return result
+    monkeypatch.setattr(api, 'handle', handle)
+
+
+# Catches a container being configured or started before Proxmox has finished
+# creating it.
+def test_container_is_started_only_after_its_create_finished(
+        app, proxmox_portal, monkeypatch):
+    api = proxmox_portal
+    _slow_container_create(api, monkeypatch, polls=3)
+    monkeypatch.setattr('app.proxmox_service.time.sleep', lambda seconds: None)
+    [record] = _deploy(app, [_lxc('ct')])
+    guest = api.guests[record.vmid]
+    assert (guest['status'], guest['config']['hostname']) == ('running', record.vm_name)
+    assert guest['config']['description'].startswith('Expires: ')
+
+
+# Catches a container whose create outlived the wait being dropped as gone.
+def test_container_still_being_created_after_the_wait_stays_tracked(
+        app, proxmox_portal, monkeypatch):
+    api = proxmox_portal
+    _slow_container_create(api, monkeypatch, polls=1000)
+
+    def timed_out(*args, **kwargs):
+        raise TimeoutError('create did not complete')
+    monkeypatch.setattr(vm_creation, 'wait_for_proxmox_task', timed_out)
+    with pytest.raises(DeployFailed):
+        _deploy(app, [_lxc('ct')])
+    [vmid] = set(api.guests) - {TEMPLATE_VMID}
+    with app.app_context():
+        record = VMRecord.query.filter_by(vmid=vmid, destroyed=False).one()
+        assert record.expires_at <= datetime.now()
 
 
 # Catches the adapter wiring the owner's VLAN tags onto the wrong NICs.
