@@ -141,6 +141,18 @@ class TestTemplateManager(unittest.TestCase):
 
         self._assert_refused('templates.yaml', 'secret-lab-name')
 
+    def test_load_template_config_not_utf8(self):
+        with open('templates.yaml', 'wb') as catalog:
+            catalog.write(b'deployment_groups: caf\xe9')
+
+        self._assert_refused('templates.yaml', "can't decode byte")
+
+    def test_load_template_config_impossible_date(self):
+        with open('templates.yaml', 'w') as catalog:
+            catalog.write('deployment_groups: 2026-13-45')
+
+        self._assert_refused('templates.yaml', 'month')
+
     def _assert_refused(self, *detail):
         """The log tells operators what is wrong and where. The error's own
         text reaches students, so it carries neither."""

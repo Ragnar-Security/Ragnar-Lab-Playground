@@ -46,7 +46,8 @@ def load_template_config():
         if not isinstance(config, dict):
             raise _catalog_unusable("must contain a YAML mapping")
         return config
-    except (OSError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        # ValueError: bytes that are not UTF-8, or an impossible date.
         raise _catalog_unusable(f"could not be loaded: {exc}") from exc
 
 
