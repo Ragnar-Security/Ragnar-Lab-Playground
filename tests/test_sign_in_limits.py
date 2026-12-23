@@ -2,12 +2,16 @@
 classmates behind the same address, and a mistaken student each observe."""
 
 import importlib
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
+from functools import partial
 
 import pytest
+from sqlalchemy import update
 from sqlalchemy.pool import QueuePool
 
 from app import coordination, create_app
-from app.models import StudentWhitelist, User, db
+from app.models import CoordinationState, PasswordResetFailure, StudentWhitelist, User, db
 
 PASSWORD = 'Correct-Horse-9'
 SIS = '100000001'
@@ -66,7 +70,8 @@ def test_guessing_one_login_from_one_address_is_stopped(students, clock, monkeyp
         assert _sign_in(students, 'victim', 'wrong-guess').status_code == 200
 
     hashed = []
-    monkeypatch.setattr(User, 'check_password', lambda self, password: hashed.append(1) or True)
+    monkeypatch.setattr('app.auth.check_password_hash',
+                        lambda password_hash, password: hashed.append(1) or True)
     blocked = _sign_in(students, 'victim')
     assert blocked.status_code == 429
     assert blocked.get_json()['success'] is False and blocked.get_json()['error']
@@ -86,16 +91,114 @@ def test_one_address_cannot_lock_a_classmate_out_elsewhere(students):
     assert _signed_in(_sign_in(students, 'victim', address=HOME))
 
 
-# Requests that all passed the check before any failure was recorded.
-def test_a_burst_from_one_address_cannot_lock_a_classmate_out_elsewhere(students):
-    from app.auth import _attempt_limiter
-    with students.app_context():
-        limiter = _attempt_limiter('login')
-        for _ in range(60):
-            limiter.record_failure(CAMPUS, 'victim')
+def _at_once(requests):
+    """Start every request at the same time; returns the futures."""
+    pool = ThreadPoolExecutor(max_workers=len(requests))
+    futures = [pool.submit(request) for request in requests]
+    pool.shutdown(wait=False)
+    return futures
 
-        assert limiter.blocked(CAMPUS, 'victim')
-        assert not limiter.blocked(HOME, 'victim')
+
+# Catches simultaneous guesses all passing the limit before one is recorded.
+def test_simultaneous_guesses_do_not_exceed_the_limit(students, monkeypatch):
+    checked = []
+    release = threading.Event()
+
+    def slow_check(password_hash, password):
+        checked.append(password)
+        release.wait(60)
+        return False
+
+    monkeypatch.setattr('app.auth.check_password_hash', slow_check)
+    guesses = _at_once([partial(_sign_in, students, 'victim', f'guess-{n}') for n in range(30)])
+    finished = as_completed(guesses, timeout=30)
+    try:
+        refused = [next(finished).result().status_code for _ in range(20)]
+    except TimeoutError:
+        refused = []
+    finally:
+        release.set()
+    wait(guesses)
+    monkeypatch.undo()
+
+    assert len(checked) == 10
+    assert refused == [429] * 20
+    assert _signed_in(_sign_in(students, 'victim', address=HOME))
+
+
+def sign_in_a_class(app, monkeypatch, size=60):
+    """`size` students sign in from one address, and no password check ends
+    until all have begun. Returns the responses."""
+    with app.app_context():
+        for number in range(size):
+            db.session.add(User(login_id=f'class-{number}', password_hash='stored'))
+        db.session.commit()
+    everyone_checking = threading.Barrier(size, timeout=60)
+
+    def check(password_hash, password):
+        everyone_checking.wait()
+        return True
+
+    monkeypatch.setattr('app.auth.check_password_hash', check)
+    return [future.result() for future in _at_once(
+        [partial(_sign_in, app, f'class-{number}') for number in range(size)])]
+
+
+# Far fewer connections than students: none may be held during the check.
+def test_a_class_can_sign_in_at_once_from_one_address(tmp_path, monkeypatch):
+    app = create_app(testing=True, test_config={
+        'SQLALCHEMY_DATABASE_URI': f"sqlite:///{tmp_path / 'class.db'}",
+        'SQLALCHEMY_ENGINE_OPTIONS': {
+            'poolclass': QueuePool, 'pool_size': 5, 'max_overflow': 0, 'pool_timeout': 30}})
+    with app.app_context():
+        db.create_all()
+
+    assert all(map(_signed_in, sign_in_a_class(app, monkeypatch)))
+    # Every attempt was given back: a second class has the whole allowance.
+    with app.app_context():
+        assert PasswordResetFailure.query.count() == 0
+
+
+# Catches guessing going unlimited while failures cannot be recorded. The
+# failure table itself still answers reads here.
+def test_nothing_is_checked_while_the_counts_cannot_be_written(students, monkeypatch):
+    checked = []
+    monkeypatch.setattr('app.auth.check_password_hash',
+                        lambda password_hash, password: checked.append(1) or True)
+    with students.app_context():
+        CoordinationState.__table__.drop(db.engine)
+
+    for response in (_sign_in(students, 'victim'), _register(students, 'newcomer')):
+        assert response.status_code == 503
+        assert response.get_json()['success'] is False
+        assert 'temporarily unavailable' in response.get_json()['error']
+    assert checked == []
+    with students.app_context():
+        assert User.query.filter_by(login_id='newcomer').first() is None
+
+
+def test_a_verified_sign_in_survives_a_failure_to_give_the_attempt_back(students, monkeypatch):
+    def outage_during_check(password_hash, password):
+        CoordinationState.__table__.drop(db.engine)
+        return True
+
+    monkeypatch.setattr('app.auth.check_password_hash', outage_during_check)
+
+    assert _signed_in(_sign_in(students, 'victim'))
+
+
+# Catches the old password opening a session that outlives the reset.
+def test_a_reset_during_the_password_check_retires_the_session(students, monkeypatch):
+    def reset_during_check(password_hash, password):
+        with db.engine.begin() as conn:
+            conn.execute(update(User.__table__).values(session_version=User.session_version + 1))
+        return True
+
+    monkeypatch.setattr('app.auth.check_password_hash', reset_during_check)
+    client = students.test_client()
+    client.post('/auth/login', json={'login_id': 'victim', 'password': PASSWORD})
+
+    assert client.get('/auth/me').status_code == 401
 
 
 # Catches a failed attempt holding one connection while it waits for another:
@@ -140,10 +243,14 @@ def test_guessing_one_login_from_many_addresses_is_stopped(students):
     assert _signed_in(_sign_in(students, 'classmate', address=HOME))
 
 
-def test_correct_passwords_use_no_allowance(students):
+def test_successful_attempts_use_no_allowance(students):
     for _ in range(12):
         assert _signed_in(_sign_in(students, 'classmate'))
         assert _sign_in(students, 'gone').status_code == 403
+    assert _signed_in(_register(students, 'newcomer'))
+
+    with students.app_context():
+        assert PasswordResetFailure.query.count() == 0
 
 
 def test_each_form_has_its_own_allowance(students):

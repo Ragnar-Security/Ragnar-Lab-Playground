@@ -49,6 +49,7 @@ import threading
 import time
 
 from sqlalchemy import delete, func, insert, select
+from werkzeug.security import check_password_hash
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,8 @@ class _SharedSlidingWindow:
             lambda conn: self.record_on(conn, key))
 
     def record_on(self, conn, key):
-        """Record on `conn`, whose transaction holds the limiter's row."""
+        """Record on `conn`, whose transaction holds the limiter's row, and
+        return the new row's id."""
         table = self._table
         key_hash = self._hash(key)
         now = self.clock()
@@ -211,8 +213,8 @@ class _SharedSlidingWindow:
                 .offset(self.limit - 1)).scalars().all()
             if stale:
                 conn.execute(delete(table).where(table.c.id.in_(stale)))
-        conn.execute(insert(table).values(
-            scope=self.scope, key_hash=key_hash, failed_at=now))
+        return conn.execute(insert(table).values(
+            scope=self.scope, key_hash=key_hash, failed_at=now)).inserted_primary_key[0]
 
 
 class PasswordResetLimiter:
@@ -279,6 +281,11 @@ class AttemptLimiter:
     many logins, and the per-login limit stops guessing one login from many
     addresses.
 
+    An attempt is counted before its password or identity is checked and given
+    back when that succeeds, so simultaneous requests cannot pass a limit
+    together, and none is checked while the counts cannot be written. One
+    whose worker dies in between stays counted.
+
     The address is request.remote_addr, so behind a proxy the limits need
     TRUSTED_PROXY_HOPS (docs/AUTHENTICATION.md, "Attempt limits").
     """
@@ -295,32 +302,30 @@ class AttemptLimiter:
         self._by_address = window('addr', self.PER_ADDRESS)
         self._by_login = window('id', self.PER_LOGIN)
 
-    @staticmethod
-    def _pair(address, login_id):
-        return f'{address} {login_id}'
+    def take(self, address, login_id):
+        """Count an attempt. Returns what give_back() needs, or None when a
+        limit is reached. Raises when the counts cannot be written."""
+        keys = ((self._by_pair, f'{address} {login_id}'),
+                (self._by_address, address),
+                (self._by_login, login_id))
 
-    def blocked(self, address, login_id):
-        with db.engine.connect() as conn:
-            return (self._by_pair.blocked_on(conn, self._pair(address, login_id))
-                    or self._by_address.blocked_on(conn, address)
-                    or self._by_login.blocked_on(conn, login_id))
+        def take(conn):
+            if any(window.blocked_on(conn, key) for window, key in keys):
+                return None
+            return [window.record_on(conn, key) for window, key in keys]
 
-    def record_failure(self, address, login_id):
-        pair = self._pair(address, login_id)
-        # Return the connection the caller looked the account up on. Requests
-        # that each hold one while waiting for a second can exhaust the pool.
-        db.session.rollback()
+        return coordination.run_locked(db.engine, coordination.PASSWORD_RESET_LIMITER, take)
 
-        def record(conn):
-            self._by_address.record_on(conn, address)
-            # Simultaneous requests can all pass blocked() before the first
-            # failure is recorded. Those beyond the pair limit do not count
-            # against the login, or one burst would lock its owner out.
-            if not self._by_pair.blocked_on(conn, pair):
-                self._by_pair.record_on(conn, pair)
-                self._by_login.record_on(conn, login_id)
-
-        coordination.run_locked(db.engine, coordination.PASSWORD_RESET_LIMITER, record)
+    def give_back(self, attempt):
+        """Stop counting a successful attempt. On a database error it stays
+        counted, which is no reason to refuse someone who proved who they are."""
+        table = PasswordResetFailure.__table__
+        try:
+            coordination.run_locked(
+                db.engine, coordination.PASSWORD_RESET_LIMITER,
+                lambda conn: conn.execute(delete(table).where(table.c.id.in_(attempt))))
+        except Exception:
+            logger.warning("A successful attempt stays counted as failed", exc_info=True)
 
 
 def _attempt_limiter(flow):
@@ -332,14 +337,36 @@ def _attempt_limiter(flow):
     return limiters[flow]
 
 
+def _take_attempt(flow, form, login_id):
+    """Count an attempt at `flow`, which messages call `form`. Returns
+    (attempt, None), or (None, response) when the request must be refused."""
+    try:
+        attempt = _attempt_limiter(flow).take(request.remote_addr or 'unknown', login_id)
+    except Exception:
+        # Without a count there is no limit, so nothing may be checked.
+        logger.exception("Refusing %s: the attempt limits cannot be written", form)
+        return None, (jsonify({
+            'success': False,
+            'error': f'{form.capitalize()} is temporarily unavailable. Try again in a few '
+                     'minutes, or tell an administrator if this continues.',
+        }), 503)
+    if attempt is None:
+        return None, (jsonify({
+            'success': False,
+            'error': f'Too many failed {form} attempts. Try again later or ask an administrator.',
+        }), 429)
+    return attempt, None
+
+
 def _find_by_login(model, login_id):
-    """The `model` row whose login ID is `login_id`, ignoring only case.
+    """The `model` row whose login ID is `login_id`, ignoring only case and
+    surrounding spaces, which every caller strips from what was submitted.
 
     MySQL's default collation also ignores accents and zero-width characters.
     The attempt limits count each such spelling as another login, so accepting
     them would give a guesser a fresh allowance per spelling."""
     row = model.query.filter_by(login_id=login_id).first()
-    return row if row is not None and row.login_id.lower() == login_id else None
+    return row if row is not None and row.login_id.strip().lower() == login_id else None
 
 
 # One message for an unknown login, a wrong or missing SIS ID and an existing
@@ -483,6 +510,7 @@ def register():
     Status Codes:
         200: Registration succeeded, or failed with ``success: false``
         429: Too many failed attempts for this login ID or client address
+        503: The attempt limits cannot be written
     
     Example:
         POST /auth/register
@@ -520,13 +548,9 @@ def register():
         if problem:
             return jsonify({'success': False, 'error': problem})
 
-        limiter = _attempt_limiter('register')
-        client_address = request.remote_addr or 'unknown'
-        if limiter.blocked(client_address, login_id):
-            return jsonify({
-                'success': False,
-                'error': 'Too many registration attempts. Try again later or ask an administrator.',
-            }), 429
+        attempt, refusal = _take_attempt('register', 'registration', login_id)
+        if refusal:
+            return refusal
 
         # The SIS User ID must match the whitelist entry. A row without one
         # fails closed, as in the reset path: there is nothing to prove.
@@ -534,7 +558,6 @@ def register():
         existing_user = User.query.filter_by(login_id=login_id).first()
         stored_sis = whitelisted.sis_user_id if whitelisted else None
         if not _sis_matches(stored_sis, sis_user_id) or existing_user is not None:
-            limiter.record_failure(client_address, login_id)
             return jsonify({'success': False, 'error': _REGISTRATION_REFUSED})
 
         # Create new user with pre-assigned VLANs and headscale key from whitelist
@@ -559,6 +582,7 @@ def register():
         
         db.session.add(user)
         db.session.commit()
+        _attempt_limiter('register').give_back(attempt)
         
         # Auto-login after registration
         session.permanent = True  # Enable session expiration (2 hours)
@@ -602,6 +626,7 @@ def login():
         200: Login succeeded, or failed with ``success: false``
         403: The account is disabled
         429: Too many failed attempts for this login ID or client address
+        503: The attempt limits cannot be written
     
     Example:
         POST /auth/login
@@ -631,23 +656,23 @@ def login():
         if not login_id or not password:
             return jsonify({'success': False, 'error': 'Login ID and password are required'})
         
-        # Before the password check, which is deliberately slow.
-        limiter = _attempt_limiter('login')
-        client_address = request.remote_addr or 'unknown'
-        if limiter.blocked(client_address, login_id):
-            return jsonify({
-                'success': False,
-                'error': 'Too many failed sign-in attempts. Try again later or ask an administrator.',
-            }), 429
+        attempt, refusal = _take_attempt('login', 'sign-in', login_id)
+        if refusal:
+            return refusal
 
         user = _find_by_login(User, login_id)
+        password_hash = user.password_hash if user else None
+        session_version = user.session_version if user else None
+        # Return the connection: the password check is deliberately slow, and
+        # a class signing in at once would otherwise hold one each.
+        db.session.rollback()
 
-        if not user or not user.check_password(password):
-            limiter.record_failure(client_address, login_id)
+        if password_hash is None or not check_password_hash(password_hash, password):
             return jsonify({
                 'success': False,
                 'error': 'Invalid login ID or password'
             })
+        _attempt_limiter('login').give_back(attempt)
 
         if user.disabled:
             return jsonify({'success': False, 'error': 'Account has been disabled'}), 403
@@ -659,7 +684,9 @@ def login():
         # Set session
         session.permanent = True  # Enable session expiration (2 hours)
         session['user_id'] = user.id
-        session['session_version'] = user.session_version
+        # The version read with the password: a reset that finished during the
+        # check must also retire this session.
+        session['session_version'] = session_version
         session['login_id'] = user.login_id
         session['full_name'] = user.full_name
         session['is_admin'] = user.is_admin

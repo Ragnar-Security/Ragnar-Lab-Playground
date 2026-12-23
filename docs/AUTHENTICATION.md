@@ -281,9 +281,8 @@ Authorize through `get_authenticated_user()` / `@login_required`, never through 
 
 ## Attempt limits
 
-Sign-in and registration each count failed attempts over the last 15 minutes.
-Successful ones do not count, and neither form uses up the other's allowance or
-that of the password reset.
+Sign-in and registration each limit failed attempts over the last 15 minutes.
+Neither form uses up the other's allowance or that of the password reset.
 
 | Failed attempts counted for | Limit | Why |
 |-----------------------------|-------|-----|
@@ -291,9 +290,27 @@ that of the password reset.
 | One address, any login ID | 100 | Stops a sweep over many accounts; loose because a whole class can share one campus address |
 | One login ID, any address | 50 | Stops guessing one account from many addresses; one address adds at most 10, so it cannot lock a classmate out elsewhere |
 
-Past a limit the form answers 429 until enough failures are older than 15
-minutes. The counts are in the `password_reset_failures` table, so every
-gunicorn worker shares them and a restart does not clear them.
+Past a limit the form answers 429, even to the right password, until enough
+failures are older than 15 minutes. The counts are in the
+`password_reset_failures` table, so every gunicorn worker shares them and a
+restart does not clear them.
+
+An attempt counts from the moment it arrives and is given back when it succeeds.
+So attempts still being checked use the limits too, and one cut off by a crash
+stays counted for 15 minutes. While the counts cannot be written, both forms
+answer 503 and check nothing.
+
+**Locking someone out on purpose.** Someone who controls five or more addresses
+can fill the 50 for one login ID. That person then cannot sign in from anywhere
+for up to 15 minutes. Refused attempts do not extend this, but new failures once
+it ends can renew it. Sessions that are already signed in keep working, and a
+reset link does not lift the limit. To help the student at once, clear the
+sign-in counts in MySQL. Doing so also forgets real guessing, so check the access
+log for the addresses to block if it happens again:
+
+```sql
+DELETE FROM password_reset_failures WHERE scope LIKE 'login%';
+```
 
 **Behind a reverse proxy, set `TRUSTED_PROXY_HOPS`** to the number of proxies in
 front of the portal. With `0`, the default, the portal ignores
