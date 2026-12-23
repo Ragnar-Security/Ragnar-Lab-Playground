@@ -602,6 +602,8 @@ The script performs a vzdump on the source node, transfers the backup via SCP, r
 
 Prerequisites: SSH key-based access to both nodes, vzdump/qmrestore installed, sufficient disk space in `/var/lib/vz/dump`.
 
+The source node copies the backup to the target itself, so root on the source node also needs key-based SSH access to root on the target node; keys on your own machine are not enough.
+
 ## Testing
 
 ### Unit tests
