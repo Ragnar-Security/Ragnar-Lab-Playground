@@ -563,6 +563,25 @@ def test_admin_only_machine_names_must_not_overlap_other_group_labs(portal):
     assert portal.clones() == []
 
 
+# Catches the check reading a name that Proxmox clones do not get.
+def test_machine_name_overlap_uses_the_name_the_guest_gets():
+    def overlaps(ordinary, staff, **group):
+        config = catalog(
+            dict(ordinary_lab(machines=[ordinary]), **group),
+            dict(staff_lab(machines=[staff]), **group))
+        return [error for error in _errors(config) if 'machine name(s) entry' in error]
+
+    entry = machine('entry', entry_point=True)
+    renamed = dict(machine('box', entry_point=True), proxmox={'name': 'Entry'})
+    away = dict(machine('entry', entry_point=True), proxmox={'name': 'box'})
+
+    assert overlaps(entry, renamed)
+    assert not overlaps(entry, away)
+    # A cloud machine ignores the proxmox block and keeps its own name.
+    assert not overlaps(entry, renamed, backend='aws')
+    assert overlaps(entry, away, backend='aws')
+
+
 # --- the durable bit -----------------------------------------------------------
 
 # Catches the protection following the catalog: renaming the lab, clearing

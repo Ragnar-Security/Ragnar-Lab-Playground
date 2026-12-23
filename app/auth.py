@@ -16,6 +16,7 @@ Security:
     - Passwords are hashed using werkzeug.security (PBKDF2)
     - Session cookies are signed with SECRET_KEY
     - Login IDs must match Canvas whitelist
+    - Failed sign-ins and registrations are limited (AttemptLimiter)
     - Session lifetime is PERMANENT_SESSION_LIFETIME (default 2 hours)
 
 Example Usage:
@@ -48,6 +49,7 @@ import threading
 import time
 
 from sqlalchemy import delete, func, insert, select
+from werkzeug.security import check_password_hash
 
 logger = logging.getLogger(__name__)
 
@@ -159,22 +161,27 @@ class _SharedSlidingWindow:
                 .where(self._live(self.clock() - self.window))).scalar()
 
     def blocked(self, key):
-        table = self._table
         with db.engine.connect() as conn:
-            failures = conn.execute(
-                select(func.count()).select_from(table)
-                .where(self._live(self.clock() - self.window),
-                       table.c.key_hash == self._hash(key))).scalar()
+            return self.blocked_on(conn, key)
+
+    def blocked_on(self, conn, key):
+        table = self._table
+        failures = conn.execute(
+            select(func.count()).select_from(table)
+            .where(self._live(self.clock() - self.window),
+                   table.c.key_hash == self._hash(key))).scalar()
         return failures >= self.limit
 
     def record(self, key):
-        key_hash = self._hash(key)
         coordination.run_locked(
             db.engine, coordination.PASSWORD_RESET_LIMITER,
-            lambda conn: self._record(conn, key_hash))
+            lambda conn: self.record_on(conn, key))
 
-    def _record(self, conn, key_hash):
+    def record_on(self, conn, key):
+        """Record on `conn`, whose transaction holds the limiter's row, and
+        return the new row's id."""
         table = self._table
+        key_hash = self._hash(key)
         now = self.clock()
         in_scope = table.c.scope == self.scope
         conn.execute(delete(table).where(
@@ -206,8 +213,8 @@ class _SharedSlidingWindow:
                 .offset(self.limit - 1)).scalars().all()
             if stale:
                 conn.execute(delete(table).where(table.c.id.in_(stale)))
-        conn.execute(insert(table).values(
-            scope=self.scope, key_hash=key_hash, failed_at=now))
+        return conn.execute(insert(table).values(
+            scope=self.scope, key_hash=key_hash, failed_at=now)).inserted_primary_key[0]
 
 
 class PasswordResetLimiter:
@@ -264,6 +271,110 @@ def _password_reset_limiter():
             clock=coordination.lease_clock, shared=True)
     return limiter
 
+
+class AttemptLimiter:
+    """Caps failed attempts at one form, `flow`, in the shared database.
+
+    A whole class signs in from one campus address, and a limit on the login
+    alone would let anyone lock a classmate out. So the tight limit is on one
+    login from one address. The looser per-address limit stops a sweep over
+    many logins, and the per-login limit stops guessing one login from many
+    addresses.
+
+    An attempt is counted before its password or identity is checked and given
+    back when that succeeds, so simultaneous requests cannot pass a limit
+    together, and none is checked while the counts cannot be written. One
+    whose worker dies in between stays counted.
+
+    The address is request.remote_addr, so behind a proxy the limits need
+    TRUSTED_PROXY_HOPS (docs/AUTHENTICATION.md, "Attempt limits").
+    """
+
+    WINDOW_SECONDS = 15 * 60
+    PER_LOGIN_AND_ADDRESS = 10
+    PER_ADDRESS = 100
+    PER_LOGIN = 50
+
+    def __init__(self, flow, clock):
+        def window(key, limit):
+            return _SharedSlidingWindow(f'{flow}_{key}', limit, self.WINDOW_SECONDS, clock)
+        self._by_pair = window('pair', self.PER_LOGIN_AND_ADDRESS)
+        self._by_address = window('addr', self.PER_ADDRESS)
+        self._by_login = window('id', self.PER_LOGIN)
+
+    def take(self, address, login_id):
+        """Count an attempt. Returns what give_back() needs, or None when a
+        limit is reached. Raises when the counts cannot be written."""
+        keys = ((self._by_pair, f'{address} {login_id}'),
+                (self._by_address, address),
+                (self._by_login, login_id))
+
+        def take(conn):
+            if any(window.blocked_on(conn, key) for window, key in keys):
+                return None
+            return [window.record_on(conn, key) for window, key in keys]
+
+        return coordination.run_locked(db.engine, coordination.PASSWORD_RESET_LIMITER, take)
+
+    def give_back(self, attempt):
+        """Stop counting a successful attempt. On a database error it stays
+        counted, which is no reason to refuse someone who proved who they are."""
+        table = PasswordResetFailure.__table__
+        try:
+            coordination.run_locked(
+                db.engine, coordination.PASSWORD_RESET_LIMITER,
+                lambda conn: conn.execute(delete(table).where(table.c.id.in_(attempt))))
+        except Exception:
+            logger.warning("A successful attempt stays counted as failed", exc_info=True)
+
+
+def _attempt_limiter(flow):
+    """The limiter for `flow`: 'login' or 'register'. Scopes are stored in 16
+    characters, and must differ from the reset limiter's."""
+    limiters = current_app.extensions.setdefault('attempt_limiters', {})
+    if flow not in limiters:
+        limiters[flow] = AttemptLimiter(flow, clock=coordination.lease_clock)
+    return limiters[flow]
+
+
+def _take_attempt(flow, form, login_id):
+    """Count an attempt at `flow`, which messages call `form`. Returns
+    (attempt, None), or (None, response) when the request must be refused."""
+    try:
+        attempt = _attempt_limiter(flow).take(request.remote_addr or 'unknown', login_id)
+    except Exception:
+        # Without a count there is no limit, so nothing may be checked.
+        logger.exception("Refusing %s: the attempt limits cannot be written", form)
+        return None, (jsonify({
+            'success': False,
+            'error': f'{form.capitalize()} is temporarily unavailable. Try again in a few '
+                     'minutes, or tell an administrator if this continues.',
+        }), 503)
+    if attempt is None:
+        return None, (jsonify({
+            'success': False,
+            'error': f'Too many failed {form} attempts. Try again later or ask an administrator.',
+        }), 429)
+    return attempt, None
+
+
+def _find_by_login(model, login_id):
+    """The `model` row whose login ID is `login_id`, ignoring only case and
+    surrounding spaces, which every caller strips from what was submitted.
+
+    MySQL's default collation also ignores accents and zero-width characters.
+    The attempt limits count each such spelling as another login, so accepting
+    them would give a guesser a fresh allowance per spelling."""
+    row = model.query.filter_by(login_id=login_id).first()
+    return row if row is not None and row.login_id.strip().lower() == login_id else None
+
+
+# One message for an unknown login, a wrong or missing SIS ID and an existing
+# account, for the same reason as _RESET_IDENTITY_FAILED below.
+_REGISTRATION_REFUSED = (
+    'We could not create an account with that login ID and SIS User ID. Check both, '
+    'and try signing in: you may already have an account. If neither helps, ask an '
+    'administrator.')
 
 # One message for an unknown login, a missing account, a missing SIS ID on
 # file and a wrong SIS ID: distinct messages would let anyone probe which
@@ -397,8 +508,9 @@ def register():
             error (str): Error message if failed
     
     Status Codes:
-        200: Registration successful
-        400: Invalid input or login ID not whitelisted
+        200: Registration succeeded, or failed with ``success: false``
+        429: Too many failed attempts for this login ID or client address
+        503: The attempt limits cannot be written
     
     Example:
         POST /auth/register
@@ -436,32 +548,18 @@ def register():
         if problem:
             return jsonify({'success': False, 'error': problem})
 
-        # Check if login ID is in the whitelist
-        whitelisted = StudentWhitelist.query.filter_by(login_id=login_id).first()
+        attempt, refusal = _take_attempt('register', 'registration', login_id)
+        if refusal:
+            return refusal
 
-        if not whitelisted:
-            return jsonify({
-                'success': False,
-                'error': 'Login ID not found. Please use your Canvas login ID.'
-            })
-
-        # Verify SIS User ID matches the whitelist entry. A row without one
+        # The SIS User ID must match the whitelist entry. A row without one
         # fails closed, as in the reset path: there is nothing to prove.
-        if not _sis_matches(whitelisted.sis_user_id, sis_user_id):
-            return jsonify({
-                'success': False,
-                'error': 'SIS User ID does not match our records for this Login ID.'
-            })
-        
-        # Check if user already exists
+        whitelisted = _find_by_login(StudentWhitelist, login_id)
         existing_user = User.query.filter_by(login_id=login_id).first()
-        
-        if existing_user:
-            return jsonify({
-                'success': False,
-                'error': 'An account with this login ID already exists. Please login instead.'
-            })
-        
+        stored_sis = whitelisted.sis_user_id if whitelisted else None
+        if not _sis_matches(stored_sis, sis_user_id) or existing_user is not None:
+            return jsonify({'success': False, 'error': _REGISTRATION_REFUSED})
+
         # Create new user with pre-assigned VLANs and headscale key from whitelist
         user = User(
             login_id=login_id,
@@ -484,6 +582,7 @@ def register():
         
         db.session.add(user)
         db.session.commit()
+        _attempt_limiter('register').give_back(attempt)
         
         # Auto-login after registration
         session.permanent = True  # Enable session expiration (2 hours)
@@ -524,8 +623,10 @@ def login():
             error (str): Error message if failed
     
     Status Codes:
-        200: Login successful
-        400: Invalid credentials
+        200: Login succeeded, or failed with ``success: false``
+        403: The account is disabled
+        429: Too many failed attempts for this login ID or client address
+        503: The attempt limits cannot be written
     
     Example:
         POST /auth/login
@@ -555,14 +656,23 @@ def login():
         if not login_id or not password:
             return jsonify({'success': False, 'error': 'Login ID and password are required'})
         
-        # Find user
-        user = User.query.filter_by(login_id=login_id).first()
-        
-        if not user or not user.check_password(password):
+        attempt, refusal = _take_attempt('login', 'sign-in', login_id)
+        if refusal:
+            return refusal
+
+        user = _find_by_login(User, login_id)
+        password_hash = user.password_hash if user else None
+        session_version = user.session_version if user else None
+        # Return the connection: the password check is deliberately slow, and
+        # a class signing in at once would otherwise hold one each.
+        db.session.rollback()
+
+        if password_hash is None or not check_password_hash(password_hash, password):
             return jsonify({
                 'success': False,
                 'error': 'Invalid login ID or password'
             })
+        _attempt_limiter('login').give_back(attempt)
 
         if user.disabled:
             return jsonify({'success': False, 'error': 'Account has been disabled'}), 403
@@ -574,7 +684,9 @@ def login():
         # Set session
         session.permanent = True  # Enable session expiration (2 hours)
         session['user_id'] = user.id
-        session['session_version'] = user.session_version
+        # The version read with the password: a reset that finished during the
+        # check must also retire this session.
+        session['session_version'] = session_version
         session['login_id'] = user.login_id
         session['full_name'] = user.full_name
         session['is_admin'] = user.is_admin
@@ -639,8 +751,8 @@ def reset_password():
                 'error': 'Too many password reset attempts. Try again later or ask an administrator.',
             }), 429
 
-        whitelisted = StudentWhitelist.query.filter_by(login_id=login_id).first()
-        user = User.query.filter_by(login_id=login_id).first()
+        whitelisted = _find_by_login(StudentWhitelist, login_id)
+        user = _find_by_login(User, login_id)
         stored_sis = whitelisted.sis_user_id if whitelisted else None
         if not _sis_matches(stored_sis, sis_user_id) or user is None:
             limiter.record_failure(client_address, login_id)
