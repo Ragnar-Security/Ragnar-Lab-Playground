@@ -17,7 +17,19 @@ logger = logging.getLogger(__name__)
 
 
 class TemplateConfigError(Exception):
-    """Raised when the operator-supplied template catalog cannot be used."""
+    """Raised when the operator-supplied template catalog cannot be used.
+
+    Routes return its text to students, so a message must never quote the
+    catalog's path or contents. Log those instead (_catalog_unusable)."""
+
+
+def _catalog_unusable(detail):
+    """Log `detail` for operators and return the error to raise. Scripts show
+    the log line too: without logging configured, Python prints it on stderr."""
+    logger.error("Template catalog %s %s", TEMPLATES_FILE, detail)
+    return TemplateConfigError(
+        'The lab catalog could not be loaded. Ask an administrator to check '
+        'the portal log.')
 
 
 def load_template_config():
@@ -30,18 +42,12 @@ def load_template_config():
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
             config = yaml.safe_load(catalog)
         if config is None:
-            raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} is empty"
-            )
+            raise _catalog_unusable("is empty")
         if not isinstance(config, dict):
-            raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} must contain a YAML mapping"
-            )
+            raise _catalog_unusable("must contain a YAML mapping")
         return config
     except (OSError, yaml.YAMLError) as exc:
-        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
-        logger.error(message)
-        raise TemplateConfigError(message) from exc
+        raise _catalog_unusable(f"could not be loaded: {exc}") from exc
 
 
 def get_enabled_deployment_groups(config):

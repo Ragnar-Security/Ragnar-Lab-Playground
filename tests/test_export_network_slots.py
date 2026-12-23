@@ -2,6 +2,10 @@
 
 import importlib
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +13,7 @@ from app.models import KothGame, StudentGroup, StudentGroupMember, StudentWhitel
 from scripts import export_network_slots
 from scripts.export_network_slots import collect_network_slots
 
+ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BANDS = "entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4"
 
 
@@ -217,3 +222,22 @@ def test_export_leaves_a_deploying_game_and_the_scorer_alone(app, production_db,
     assert started == []
     koth = json.loads(capsys.readouterr().out)["koth"]
     assert [game["game_id"] for game in koth][0] == game_id
+
+
+# Catches an operator tool telling the operator only the student-safe text.
+@pytest.mark.parametrize("script", ["export_network_slots.py", "record_protected_vlans.py"])
+def test_an_unusable_catalog_is_explained_to_the_operator(tmp_path, script):
+    catalog = tmp_path / "templates.yaml"
+    catalog.write_text("deployment_groups: *broken-lab", encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / script)], cwd=ROOT,
+        capture_output=True, text=True, timeout=60,
+        env={**os.environ, "TEMPLATES_FILE": str(catalog), "FLASK_ENV": "development",
+             "PROXMOX_HOST": "proxmox.example.test", "PROXMOX_USER": "root@pam",
+             "PROXMOX_PASSWORD": "placeholder", "DATABASE_URL": "sqlite://"})
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert str(catalog) in result.stderr
+    assert "broken-lab" in result.stderr
