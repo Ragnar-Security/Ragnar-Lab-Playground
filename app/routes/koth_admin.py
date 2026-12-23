@@ -710,11 +710,10 @@ _SUBMISSION_LIMIT_ERROR = (
 )
 
 
-def _supported_submission_limit(data):
+def _submission_limit_matches(value, limit=1):
     # The field is retained for compatibility, not configurable.
-    value = data.get('submission_count_limit', 1)
-    return (type(value) is int and value == 1
-            or isinstance(value, str) and value.strip() == '1')
+    return (type(value) is int and value == limit
+            or isinstance(value, str) and value.strip() == str(limit))
 
 
 @koth_bp.route('/koth/api/games/<int:game_id>/flags', methods=['POST'])
@@ -741,7 +740,7 @@ def add_flag(game_id):
     import math as _math
     if not _math.isfinite(points) or points < 0:
         return jsonify({'error': 'points must be a finite number >= 0'}), 400
-    if not _supported_submission_limit(data):
+    if not _submission_limit_matches(data.get('submission_count_limit', 1)):
         return jsonify({'error': _SUBMISSION_LIMIT_ERROR}), 400
     flag = KothFlag(game_id=game.id, name=name, value=value,
                     points=points, box_id=data.get('box_id'))
@@ -836,7 +835,7 @@ def upload_flags(game_id):
             return jsonify({'error': f'row {i}: points must be a finite number'}), 400
         if points < 0:
             return jsonify({'error': f'row {i}: points must be >= 0'}), 400
-        if not _supported_submission_limit(row):
+        if not _submission_limit_matches(row.get('submission_count_limit', 1)):
             return jsonify({'error': f'row {i}: {_SUBMISSION_LIMIT_ERROR}'}), 400
         box_name = row.get('box_name')
         box_id = None
@@ -961,9 +960,11 @@ def update_flag(game_id, flag_id):
                 return jsonify({'error': f'box_name {bn!r} not in this game'}), 400
             flag.box_id = box.id
     if 'submission_count_limit' in data:
-        if not _supported_submission_limit(data):
+        limit = data['submission_count_limit']
+        if _submission_limit_matches(limit):
+            flag.submission_count_limit = 1
+        elif not _submission_limit_matches(limit, flag.submission_count_limit):
             return jsonify({'error': _SUBMISSION_LIMIT_ERROR}), 400
-        flag.submission_count_limit = 1
 
     db.session.commit()
     return jsonify({'flag': {

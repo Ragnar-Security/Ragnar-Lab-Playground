@@ -128,6 +128,23 @@ class FlagSubmitTestCase(unittest.TestCase):
         self.assertEqual(KothFlag.query.count(), 1)
         self.assertEqual(flag.submission_count_limit, 1)
 
+    def test_edit_accepts_unchanged_legacy_limit_from_current_game(self):
+        game, _, flag = self._seed_active_game(submission_count_limit=2)
+        self._login(self.admin)
+        saved = self.client.get('/koth/api/games/current').json['flags'][0]
+        self.assertEqual(saved['submission_count_limit'], 2)
+        endpoint = f'/koth/api/games/{game.id}/flags/{flag.id}'
+        edited = self.client.patch(endpoint, json={
+            'name': 'Renamed bonus',
+            'submission_count_limit': saved['submission_count_limit'],
+        })
+        self.assertEqual(edited.status_code, 200, edited.data)
+        self.assertEqual(edited.json['flag']['name'], 'Renamed bonus')
+        self.assertEqual(edited.json['flag']['submission_count_limit'], 2)
+        self.assertEqual(self.client.patch(endpoint, json={
+            'submission_count_limit': 3,
+        }).status_code, 400)
+
     def test_correct_value_accepted_and_credits_team(self):
         game, team, flag = self._seed_active_game(flag_value='good-uuid',
                                                   points=10)
