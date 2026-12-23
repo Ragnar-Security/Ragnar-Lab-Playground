@@ -288,13 +288,12 @@ def destroy_vm():
         destroyed_vms = []
         failed_vms = []
 
-        # Destroy each VM in the deployment group.
-        for candidate in vm_records:
-            record_id = candidate.id
-            vmid = candidate.vmid
-            expected_identity = (
-                candidate.vm_name, candidate.node, candidate.vm_type)
-
+        # Capture identities first: each rollback and commit below expires
+        # the loaded objects, and touching one whose row was retired
+        # meanwhile would raise and abandon the rest of the group.
+        targets = [(vm.id, vm.vmid, (vm.vm_name, vm.node, vm.vm_type))
+                   for vm in vm_records]
+        for record_id, vmid, expected_identity in targets:
             with vm_lifecycle_lock(vmid):
                 # End MySQL's REPEATABLE READ snapshot under the lock so this
                 # lookup sees any concurrent retirement or replacement.

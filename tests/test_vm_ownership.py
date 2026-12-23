@@ -305,3 +305,51 @@ def test_deleting_a_group_with_enforced_foreign_keys(portal, monkeypatch, ondele
     assert not _group_exists(portal) and vmid not in portal.fake.guests
     record = portal.record(vmid)
     assert record['destroyed'] is True and record['owner_group_id'] is None
+
+
+# --- a record retired while its lab is being destroyed --------------------------
+
+def _on_delete_of(portal, monkeypatch, vmid, change):
+    """Run `change` once, when Proxmox is asked to delete `vmid`."""
+    answer = portal.fake.handle
+    pending = [change]
+
+    def handle(method, parts, kwargs):
+        if method == 'DELETE' and parts[3:] == (str(vmid),) and pending:
+            pending.pop()()
+        return answer(method, parts, kwargs)
+    monkeypatch.setattr(portal.fake, 'handle', handle)
+
+
+def _three_machine_lab(portal):
+    return [portal.add_record(
+        vmid=801 + index, vm_name=f'group-team-a-m{index}',
+        template_name=f'Ordinary Lab/m{index}', created_by='member',
+        student_name='team-a', owner_group='team-a') for index in range(3)]
+
+
+def _retire(portal, vmid):
+    """What another request that destroyed `vmid` leaves: no row, no guest."""
+    del portal.fake.guests[vmid]
+    with db.engine.begin() as conn:
+        conn.execute(VMRecord.__table__.delete().where(VMRecord.__table__.c.vmid == vmid))
+
+
+# Catches one record retired by another request ending the batch with a group
+# left behind its destroyed VMs, or a lab half destroyed.
+@pytest.mark.parametrize('request_', ['delete group', 'destroy lab'])
+def test_a_record_retired_meanwhile_does_not_abandon_the_rest(
+        portal, monkeypatch, request_):
+    first, second, third = _three_machine_lab(portal)
+    _on_delete_of(portal, monkeypatch, first, lambda: _retire(portal, second))
+    if request_ == 'delete group':
+        response = _delete_group(portal)
+        assert response.status_code == 200, response.data
+        assert not _group_exists(portal)
+    else:
+        _status, body = _post(portal.client('member'), '/destroy',
+                              deployment_group='Ordinary Lab')
+        assert body['success'] is True, body
+    assert not {first, second, third} & set(portal.fake.guests)
+    with portal.app.app_context():
+        assert VMRecord.query.filter_by(destroyed=False).count() == 0
