@@ -548,22 +548,23 @@ _scheduler_game_id = None
 _scheduler_lock = threading.Lock()
 
 
-def start_scheduler(app, interval_sec=None):
-    """Start a scheduler bound to the current game's ID and interval."""
+def start_scheduler(app, interval_sec=None, *, game_id=None):
+    """Start the bound scorer, or recover the current active game at boot or expiry."""
+    from apscheduler.schedulers.background import BackgroundScheduler
+
     global _scheduler, _scheduler_game_id
     with _scheduler_lock:
-        with app.app_context():
-            active = (db.session.query(KothGame.id, KothGame.scan_interval_sec)
-                      .filter_by(is_active=True).first())
-        if active is None:
-            return
-        game_id, seconds = active
-        if _scheduler is not None and _scheduler_game_id == game_id:
-            return
-        try:
-            from apscheduler.schedulers.background import BackgroundScheduler
-        except ImportError:
-            logger.warning("APScheduler not installed; KOTH scheduler disabled")
+        if game_id is None:
+            with app.app_context():
+                active = (db.session.query(KothGame.id, KothGame.scan_interval_sec)
+                          .filter_by(is_active=True, status='active').first())
+            if active is None:
+                return
+            game_id, saved_interval = active
+            if interval_sec is None:
+                interval_sec = saved_interval
+        if (_scheduler is not None and _scheduler_game_id == game_id
+                and _scheduler.running and _scheduler.get_job('koth_tick') is not None):
             return
 
         def tick():
@@ -573,22 +574,22 @@ def start_scheduler(app, interval_sec=None):
                 except Exception:
                     logger.exception("KOTH tick failed")
 
-        if _scheduler is not None:
-            _scheduler.shutdown(wait=False)
         scheduler = BackgroundScheduler(daemon=True)
-        seconds = interval_sec if interval_sec is not None else seconds
-        scheduler.add_job(tick, 'interval', seconds=seconds, id='koth_tick')
+        scheduler.add_job(tick, 'interval', seconds=interval_sec, id='koth_tick')
         scheduler.start()
+        if _scheduler is not None and _scheduler.running:
+            _scheduler.shutdown(wait=False)
         _scheduler = scheduler
         _scheduler_game_id = game_id
-        logger.info("KOTH scheduler started (tick interval %ds)", seconds)
+        logger.info("KOTH scheduler started (tick interval %ds)", interval_sec)
 
 
 def stop_scheduler(*, game_id=None):
     global _scheduler, _scheduler_game_id
     with _scheduler_lock:
         if _scheduler is not None and (game_id is None or game_id == _scheduler_game_id):
-            _scheduler.shutdown(wait=False)
+            if _scheduler.running:
+                _scheduler.shutdown(wait=False)
             _scheduler = None
             _scheduler_game_id = None
 

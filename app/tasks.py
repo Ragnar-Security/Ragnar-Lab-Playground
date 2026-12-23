@@ -248,12 +248,26 @@ def initialize_vm_monitoring(app):
         logger.error(f"Error initializing VM monitoring: {str(e)}")
 
 
+_KOTH_EXPIRY_GRACE = timedelta(minutes=15)
+
+
 def game_controls_vm_lifetime(record, game):
-    """Arena boxes follow the game lifecycle; failed clones follow expiry."""
+    """Keep live arenas exempt while deployment or timed teardown can run."""
     if record.destroyed or game is None or game.status not in ('active', 'deploying'):
         return False
     from .routes.vm_creation import FAILED_DEPLOY_MARKER
-    return not (record.template_name or '').startswith(f'{FAILED_DEPLOY_MARKER}/')
+    if (record.template_name or '').startswith(f'{FAILED_DEPLOY_MARKER}/'):
+        return False
+    if game.status == 'deploying':
+        from .routes.koth_admin import game_lock_held
+        return game_lock_held(game.id)
+    return game.ends_at is None or datetime.now() < game.ends_at + _KOTH_EXPIRY_GRACE
+
+
+def _resume_koth_scorer():
+    from flask import current_app
+    from .koth_scorer import start_scheduler
+    start_scheduler(current_app._get_current_object())
 
 
 def check_and_destroy_expired_vms(app):
@@ -402,6 +416,7 @@ def check_and_destroy_expired_vms(app):
                 # Last: a shared cloud router is a cost, not a safety concern,
                 # so stopping one never delays any phase above.
                 _stop_idle_cloud_routers()
+                _run_durable_step(_resume_koth_scorer)
         
         except Exception as e:
             logger.error(f"Error in expiration checker: {str(e)}")

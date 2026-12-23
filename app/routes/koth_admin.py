@@ -41,9 +41,8 @@ STAFF_ONLY_KOTH = ('deployment group {name!r} is deployed by staff only and '
                    'cannot host a KOTH game')
 
 
-# Per-game in-process locks to reject concurrent deploy/redeploy/end/cleanup
-# attempts within a single Flask worker. Multi-worker setups need a DB-level
-# lock (status='deploying' is the canonical marker for cross-worker sync).
+# The portal runs one worker, so the expiry pass can distinguish a live
+# deploy from an abandoned 'deploying' row using the in-process lock.
 _game_locks: Dict[int, "threading.Lock"] = {}
 _game_locks_mutex = threading.Lock()
 
@@ -54,6 +53,12 @@ def _acquire_game_lock(game_id: int) -> Optional["threading.Lock"]:
     with _game_locks_mutex:
         lock = _game_locks.setdefault(game_id, threading.Lock())
     return lock if lock.acquire(blocking=False) else None
+
+
+def game_lock_held(game_id: int) -> bool:
+    with _game_locks_mutex:
+        lock = _game_locks.get(game_id)
+        return lock is not None and lock.locked()
 
 
 def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
@@ -111,18 +116,25 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
     # can refuse a destroy (lock, snapshot, storage) and the previous code
     # would mark the row anyway, hiding orphans.
     destroyed = cleanup_vms(all_infos, owns=lambda record: record.koth_game_id == game_id)
-    remaining = {info['vmid'] for info in all_infos if info['vmid'] not in destroyed}
+    targets = {info['vmid'] for info in all_infos}
+    remaining = targets - destroyed
     if blockers is not None:
         try:
-            present = {vm['vmid'] for vm in named_instances(backend, prefix)}
+            present = {
+                vm.vmid for vm in backend.list_managed()
+                if vm.kind == 'instance' and vm.vmid is not None
+                and (vm.vmid in targets or (not vm.is_template
+                                           and (vm.name or '').startswith(prefix)))
+            }
         except Exception:
             logger.exception("KOTH post-cleanup inventory unavailable for game %d", game_id)
             blockers.append('Proxmox inventory could not be read after cleanup')
             # Keep tracking the old rows so another attempt can verify them.
             destroyed = set()
         else:
-            remaining.update(present)
-            destroyed -= present
+            remaining = present
+            # The expiry pass may have removed a VM before cleanup took its lock.
+            destroyed = targets - present
         blockers.extend(f'VM {vmid} not confirmed gone' for vmid in sorted(remaining))
 
     retired_ids = [record_ids[vmid] for vmid in destroyed if vmid in record_ids]
@@ -1157,6 +1169,7 @@ def _start_scheduler(game):
     koth_scorer.start_scheduler(
         current_app._get_current_object(),
         interval_sec=game.scan_interval_sec,
+        game_id=game.id,
     )
 
 
@@ -1233,8 +1246,17 @@ def deploy(game_id):
             game.is_active = True
             game.started_at = datetime.now()
             game.ends_at = _compute_ends_at(game)
+            # Claim the singleton before starting a scheduler for this game.
+            # The tick cannot see the activation until it commits.
+            db.session.flush()
+            _start_scheduler(game)
             from .koth_player import commit_visibility_settings
-            commit_visibility_settings()
+            try:
+                commit_visibility_settings()
+            except Exception:
+                from ..koth_scorer import stop_scheduler
+                stop_scheduler(game_id=game_id)
+                raise
         except DeployFailed as e:
             logger.exception('KOTH deploy failed')
             db.session.rollback()
@@ -1248,7 +1270,6 @@ def deploy(game_id):
             _recover_crashed_deploy(game_id, 'draft')
             return jsonify({'error': f'deploy crashed: {e}'}), 500
 
-        _start_scheduler(game)
         return jsonify({
             'game': game.to_dict(),
             'boxes': [b.to_dict() for b in boxes],

@@ -395,6 +395,15 @@ def test_bulk_destroy_skips_already_destroyed_record(mock_api, app, client):
     endpoints[100].delete.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def _stop_test_scorer():
+    from app import koth_scorer
+
+    koth_scorer.stop_scheduler()
+    yield
+    koth_scorer.stop_scheduler()
+
+
 class _StopExpiryLoop(BaseException):
     pass
 
@@ -532,18 +541,81 @@ def test_expiry_preserves_arena_past_its_catalog_uptime(
     proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {})
-    _run_one_expiry_cycle(app)
+    from app.routes.koth_admin import _acquire_game_lock
+
+    lock = _acquire_game_lock(game_id) if status == "deploying" else None
+    try:
+        _run_one_expiry_cycle(app)
+        with app.app_context():
+            assert not db.session.get(VMRecord, vm_id).destroyed
+        endpoints[100].delete.assert_not_called()
+        for path in ("/api/vms", "/admin/vms"):
+            assert client.get(path).json["vms"][0]["game_managed_expiry"] is True
+        with patch("app.routes.vm_listing.backend_for", side_effect=RuntimeError("offline")):
+            detail = client.get("/api/vms/100").json
+            listing = client.get("/list").json
+        assert detail["vm"]["game_managed_expiry"] is True, detail
+        assert listing["students"][0]["deployment_groups"][0]["game_managed_expiry"] is True
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+@pytest.mark.parametrize("status,late_minutes,destroyed", [
+    ("deploying", None, True),
+    ("active", 14, False),
+    ("active", 16, True),
+])
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_falls_back_if_game_abandoned_or_past_grace(
+        mock_api, app, status, late_minutes, destroyed):
+    vm_id, _ = _expired_vm(app, koth=True)
+    with app.app_context():
+        game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+        game.status = status
+        game.is_active = status == "active"
+        if late_minutes is not None:
+            game.ends_at = datetime.now() - timedelta(minutes=late_minutes)
+        db.session.commit()
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+    # An outage in the scorer recovery must not affect expiry.
+    with patch("apscheduler.schedulers.background.BackgroundScheduler.start",
+               side_effect=RuntimeError("cannot start scorer")):
+        _run_one_expiry_cycle(app)
 
     with app.app_context():
-        assert not db.session.get(VMRecord, vm_id).destroyed
-    endpoints[100].delete.assert_not_called()
-    for path in ("/api/vms", "/admin/vms"):
-        assert client.get(path).json["vms"][0]["game_managed_expiry"] is True
-    with patch("app.routes.vm_listing.backend_for", side_effect=RuntimeError("offline")):
-        detail = client.get("/api/vms/100").json
-        listing = client.get("/list").json
-    assert detail["vm"]["game_managed_expiry"] is True, detail
-    assert listing["students"][0]["deployment_groups"][0]["game_managed_expiry"] is True
+        assert db.session.get(VMRecord, vm_id).destroyed is destroyed
+
+
+@pytest.mark.parametrize("stopped_scheduler", [False, True])
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_restarts_dead_scorer_for_unlimited_game(mock_api, app, stopped_scheduler):
+    from app import koth_scorer
+    _, box_id = _expired_vm(app, koth=True)
+    with app.app_context():
+        box = db.session.get(KothBox, box_id)
+        box.ips = ["192.0.2.1"]
+        game = db.session.get(KothGame, box.game_id)
+        game_id = game.id
+        game.status = "active"
+        game.is_active = True
+        game.scan_interval_sec = 90
+        db.session.commit()
+    _proxmox_with_qemu_endpoints(mock_api, [100])
+    if stopped_scheduler:
+        koth_scorer.start_scheduler(app)
+        koth_scorer._scheduler.shutdown()
+    try:
+        _run_one_expiry_cycle(app)
+        scheduler = koth_scorer._scheduler
+        assert scheduler is not None, "expiry did not restore scoring"
+        scheduler.get_job("koth_tick").func()
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).scoring_iteration == 1
+    finally:
+        koth_scorer.stop_scheduler()
 
 
 @patch("app.proxmox_service.ProxmoxAPI")
