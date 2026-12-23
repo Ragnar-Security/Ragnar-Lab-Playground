@@ -409,8 +409,9 @@ def list_all_vms():
     elif status == 'destroyed':
         query = query.filter(VMRecord.destroyed == True)
 
+    from .vm_listing import serialize_vm_records
     vms = query.order_by(VMRecord.created_at.desc()).all()
-    return jsonify({'success': True, 'vms': [vm.to_dict() for vm in vms]})
+    return jsonify({'success': True, 'vms': serialize_vm_records(vms)})
 
 
 @admin_bp.route('/admin/bulk-destroy', methods=['POST'])

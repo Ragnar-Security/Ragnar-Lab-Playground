@@ -394,6 +394,15 @@ def test_bulk_destroy_skips_already_destroyed_record(mock_api, app, client):
     endpoints[100].delete.assert_not_called()
 
 
+@pytest.fixture(autouse=True)
+def _stop_test_scorer():
+    from app import koth_scorer
+
+    koth_scorer.stop_scheduler()
+    yield
+    koth_scorer.stop_scheduler()
+
+
 class _StopExpiryLoop(BaseException):
     pass
 
@@ -500,10 +509,292 @@ def test_expiry_backoff_skips_recent_failed_vm(mock_api, app):
         assert db.session.get(VMRecord, vm_id).deletion_retry_count == 2
 
 
+@pytest.mark.parametrize("status,duration,extend", [
+    ("active", 480, 0),
+    ("active", 120, 360),
+    ("active", None, 0),
+    ("deploying", 480, 0),
+])
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_preserves_arena_past_its_catalog_uptime(
+        mock_api, app, client, status, duration, extend):
+    vm_id, _ = _expired_vm(app, koth=True)
+    _login_admin(client)
+    started_at = datetime.now() - timedelta(minutes=250)
+    with app.app_context():
+        game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+        game_id = game.id
+        game.status = status
+        game.is_active = status == "active"
+        game.started_at = started_at if status == "active" else None
+        game.duration_minutes = duration
+        if status == "active" and duration is not None:
+            game.ends_at = started_at + timedelta(minutes=duration)
+        db.session.commit()
+
+    if extend:
+        assert client.patch(f"/koth/api/games/{game_id}", json={
+            "extend_minutes": extend,
+        }).status_code == 200
+
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+    from app.routes.koth_admin import _acquire_game_lock
+
+    lock = _acquire_game_lock(game_id) if status == "deploying" else None
+    try:
+        _run_one_expiry_cycle(app)
+        with app.app_context():
+            assert not db.session.get(VMRecord, vm_id).destroyed
+        endpoints[100].delete.assert_not_called()
+        for path in ("/api/vms", "/admin/vms"):
+            assert client.get(path).json["vms"][0]["game_managed_expiry"] is True
+        with patch("app.routes.vm_listing.backend_for", side_effect=RuntimeError("offline")):
+            detail = client.get("/api/vms/100").json
+            listing = client.get("/list").json
+        assert detail["vm"]["game_managed_expiry"] is True, detail
+        assert listing["students"][0]["deployment_groups"][0]["game_managed_expiry"] is True
+    finally:
+        if lock is not None:
+            lock.release()
+
+
+@pytest.mark.parametrize("status,late_minutes,destroyed", [
+    ("deploying", None, True),
+    ("active", 14, False),
+    ("active", 16, True),
+])
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_falls_back_if_game_abandoned_or_past_grace(
+        mock_api, app, status, late_minutes, destroyed):
+    vm_id, _ = _expired_vm(app, koth=True)
+    with app.app_context():
+        game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+        game.status = status
+        game.is_active = status == "active"
+        if late_minutes is not None:
+            game.ends_at = datetime.now() - timedelta(minutes=late_minutes)
+        db.session.commit()
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+    # An outage in the scorer recovery must not affect expiry.
+    with patch("apscheduler.schedulers.background.BackgroundScheduler.start",
+               side_effect=RuntimeError("cannot start scorer")):
+        _run_one_expiry_cycle(app)
+
+    with app.app_context():
+        assert db.session.get(VMRecord, vm_id).destroyed is destroyed
+
+
+@pytest.mark.parametrize("stopped_scheduler", [False, True])
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_restarts_dead_scorer_for_unlimited_game(mock_api, app, stopped_scheduler):
+    from app import koth_scorer
+    _, box_id = _expired_vm(app, koth=True)
+    with app.app_context():
+        box = db.session.get(KothBox, box_id)
+        box.ips = ["192.0.2.1"]
+        game = db.session.get(KothGame, box.game_id)
+        game_id = game.id
+        game.status = "active"
+        game.is_active = True
+        game.scan_interval_sec = 90
+        db.session.commit()
+    _proxmox_with_qemu_endpoints(mock_api, [100])
+    if stopped_scheduler:
+        koth_scorer.start_scheduler(app)
+        koth_scorer._scheduler.shutdown()
+    try:
+        _run_one_expiry_cycle(app)
+        scheduler = koth_scorer._scheduler
+        assert scheduler is not None, "expiry did not restore scoring"
+        scheduler.get_job("koth_tick").func()
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).scoring_iteration == 1
+    finally:
+        koth_scorer.stop_scheduler()
+
+
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_rechecks_arena_under_lifecycle_lock(mock_api, app):
+    vm_id, _ = _expired_vm(app, koth=True)
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+    real_lock = vm_tasks.vm_lifecycle_lock
+
+    @contextmanager
+    def activate_before_lock(vmid):
+        with app.app_context():
+            game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+            game.status = "active"
+            game.is_active = True
+            db.session.commit()
+        with real_lock(vmid):
+            yield
+
+    with patch.object(vm_tasks, "vm_lifecycle_lock", activate_before_lock):
+        _run_one_expiry_cycle(app)
+
+    endpoints[100].delete.assert_not_called()
+
+
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_removes_failed_deploy_leftover_during_active_game(mock_api, app):
+    vm_id, _ = _expired_vm(app, koth=True)
+    with app.app_context():
+        vm = db.session.get(VMRecord, vm_id)
+        vm.template_name = "failed-deploy-leftover/arena/box"
+        game = db.session.get(KothGame, vm.koth_game_id)
+        game.status = "active"
+        game.is_active = True
+        db.session.commit()
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+
+    _run_one_expiry_cycle(app)
+
+    with app.app_context():
+        assert db.session.get(VMRecord, vm_id).destroyed
+
+
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_expiry_keeps_processing_when_next_candidate_is_deleted(mock_api, app):
+    with app.app_context():
+        for vmid in (100, 101, 102):
+            db.session.add(VMRecord(
+                vmid=vmid, vm_name=f"vm-{vmid}", vm_type="qemu", node="pve",
+                template_name="homework/vm", student_name="student",
+                expires_at=datetime.now() - timedelta(minutes=1),
+            ))
+        db.session.commit()
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100, 101, 102])
+    for vmid, endpoint in endpoints.items():
+        endpoint.delete.return_value = f"delete-{vmid}"
+    _set_task_results(proxmox, {})
+
+    def retire_next(**_kwargs):
+        with app.app_context():
+            db.session.delete(VMRecord.query.filter_by(vmid=101).one())
+            db.session.commit()
+        return "delete-100"
+
+    endpoints[100].delete.side_effect = retire_next
+    _run_one_expiry_cycle(app)
+
+    with app.app_context():
+        assert VMRecord.query.count() == 0
+    endpoints[101].delete.assert_not_called()
+
+
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_failed_redeploy_vm_remains_eligible_for_expiry(mock_api, app, client):
+    from app.routes import koth_admin
+
+    old_id, _ = _admin_with_vm(app, koth=True)
+    _login_admin(client)
+    with app.app_context():
+        old = db.session.get(VMRecord, old_id)
+        game = db.session.get(KothGame, old.koth_game_id)
+        game_id = game.id
+        game.status = "active"
+        game.is_active = True
+        old.destroyed = True
+        db.session.commit()
+    new_name = f"koth-{game_id}-new"
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [101], names={101: new_name})
+    new_inventory = proxmox.cluster.resources.get.return_value
+    proxmox.cluster.resources.get.return_value = []
+    endpoints[101].delete.side_effect = RuntimeError("guest locked")
+    _set_task_results(proxmox, {})
+
+    def clone(**_kwargs):
+        proxmox.cluster.resources.get.return_value = new_inventory
+        vm = VMRecord(vmid=101, vm_name=new_name, vm_type="qemu", node="pve",
+                      template_name="arena/new", student_name=str(game_id),
+                      koth_game_id=game_id,
+                      expires_at=datetime.now() + timedelta(hours=4))
+        db.session.add(vm)
+        db.session.commit()
+        return [vm]
+
+    with patch.object(koth_admin, "_resolve_koth_group",
+                      return_value=({"templates": [{"name": "new"}]}, None)), \
+            patch.object(koth_admin, "deploy_bundle", side_effect=clone), \
+            patch.object(koth_admin, "_materialize_koth_boxes",
+                         side_effect=RuntimeError("cannot save box")):
+        response = client.post(f"/koth/api/games/{game_id}/redeploy")
+    assert response.status_code == 500
+    endpoints[101].delete.side_effect = None
+    endpoints[101].delete.return_value = "delete-101"
+
+    _run_one_expiry_cycle(app)
+
+    with app.app_context():
+        assert db.session.get(KothGame, game_id).status == "active"
+        assert VMRecord.query.filter_by(vmid=101).one().destroyed
+
+
+def test_auto_end_rechecks_deadline_after_a_racing_extension(app):
+    from app import koth_scorer
+    from app.routes import koth_admin
+
+    with app.app_context():
+        game = KothGame(name="Arena", deployment_group_name="arena",
+                        entry_vlan_tag=300, internal_vlan_tag=400, status="active",
+                        is_active=True, ends_at=datetime.now() - timedelta(seconds=1))
+        db.session.add(game)
+        db.session.commit()
+        game_id = game.id
+
+    acquire = koth_admin._acquire_game_lock
+
+    def extend_before_lock(game_id):
+        with app.app_context():
+            db.session.get(KothGame, game_id).ends_at = datetime.now() + timedelta(minutes=30)
+            db.session.commit()
+        return acquire(game_id)
+
+    with patch.object(koth_admin, "_acquire_game_lock", extend_before_lock), \
+            patch.object(koth_admin, "_destroy_game_vms") as teardown, app.app_context():
+        koth_scorer.run_tick(game_id)
+        assert db.session.get(KothGame, game_id).status == "active"
+    teardown.assert_not_called()
+
+
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_auto_end_destroys_arena_even_before_catalog_expiry(mock_api, app):
+    from app import koth_scorer
+
+    vm_id, _ = _admin_with_vm(app, koth=True)
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    endpoints[100].delete.return_value = "delete-100"
+    _set_task_results(proxmox, {})
+    with app.app_context():
+        vm = db.session.get(VMRecord, vm_id)
+        game = db.session.get(KothGame, vm.koth_game_id)
+        game.status = "active"
+        game.is_active = True
+        game.ends_at = datetime.now() - timedelta(seconds=1)
+        db.session.commit()
+
+        koth_scorer.run_tick(game.id)
+
+        assert game.status == "ended"
+        assert vm.destroyed
+
+
 @patch("app.proxmox_service.ProxmoxAPI")
 def test_expiry_marks_koth_record_destroyed_instead_of_deleting(mock_api, app):
     """Expiry preserves KothBox history after a confirmed successful delete."""
     vm_id, box_id = _expired_vm(app, koth=True)
+    with app.app_context():
+        game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+        game.status = "ended"
+        db.session.commit()
     proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {
