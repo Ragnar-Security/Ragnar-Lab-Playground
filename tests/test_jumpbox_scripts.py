@@ -922,7 +922,11 @@ def _ssh_filter_env(tmp_path: Path, staff: str = STAFF):
         '  "is-enabled jumpbox-ssh-filter.service")\n'
         '    if [ -f "$UNIT_STATE_DIR/ssh-filter-enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;\n'
         '  "enable jumpbox-ssh-filter.service") touch "$UNIT_STATE_DIR/ssh-filter-enabled" ;;\n'
-        '  "start jumpbox-ssh-filter.service") touch "$UNIT_STATE_DIR/ssh-filter-active" ;;\n'
+        '  "daemon-reload") [ "$NFT_ACTIVATION_FAIL" != daemon-reload ] || exit 1 ;;\n'
+        '  "start jumpbox-ssh-filter.service") touch "$UNIT_STATE_DIR/ssh-filter-active"; '
+        f'cp "$JUMPBOX_SYSROOT/{SSH_NFT}" "$UNIT_STATE_DIR/loaded-ssh-filter" ;;\n'
+        '  "reload jumpbox-ssh-filter.service") [ "$NFT_ACTIVATION_FAIL" != reload ] || exit 1; '
+        f'cp "$JUMPBOX_SYSROOT/{SSH_NFT}" "$UNIT_STATE_DIR/loaded-ssh-filter" ;;\n'
         'esac\nexit 0\n'))
     _tool(bin_dir, "ip", (
         'case "$*" in\n' + IP_ADDRESS_CASE +
@@ -987,6 +991,34 @@ def test_ssh_staff_only_repairs_a_disabled_or_stopped_unit_without_file_changes(
     assert _tree(sysroot) == converged
     repair = "enable" if state == "enabled" else "start"
     assert _mutations(_calls(tmp_path)) == [f"systemctl {repair} jumpbox-ssh-filter.service"]
+
+
+@pytest.mark.parametrize("failure", ["daemon-reload", "reload"])
+def test_ssh_staff_only_retries_an_atomic_update_after_activation_failure(tmp_path, failure):
+    env, sysroot = _ssh_filter_env(tmp_path)
+    args = ["--apply", "--no-try", "--ssh-staff-only"]
+    first = _run(CONFIGURE, args, env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    loaded = tmp_path / "loaded-ssh-filter"
+    original = loaded.read_bytes()
+    unit = sysroot / SSH_UNIT
+    unit.write_text(unit.read_text() + "# previous configuration\n")
+    on_disk = _tree(sysroot)
+    config = Path(env["SITE_ENV_FILE"])
+    config.write_text(config.read_text().replace(STAFF, "100.64.0.11"))
+    (tmp_path / "calls.log").unlink()
+
+    failed = _run(CONFIGURE, args, dict(env, NFT_ACTIVATION_FAIL=failure))
+    assert failed.returncode != 0
+    assert _tree(sysroot) == on_disk
+    assert loaded.read_bytes() == original
+
+    retried = _run(CONFIGURE, args, env)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert b"100.64.0.10" not in loaded.read_bytes()
+    assert loaded.read_bytes() == (sysroot / SSH_NFT).read_bytes()
+    assert not any(command.startswith(("systemctl restart", "systemctl stop", "systemctl start"))
+                   for command in _mutations(_calls(tmp_path)))
 
 
 def test_ssh_staff_only_refuses_a_ruleset_nft_rejects(tmp_path):

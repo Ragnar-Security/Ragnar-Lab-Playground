@@ -827,10 +827,10 @@ plan_nft_table() {
 # Never restart an active unit: ExecStop deletes the table. ExecReload swaps it atomically.
 nft_table_activate() {
     if changed "$1" || changed "$2"; then
-        run systemctl daemon-reload
+        run systemctl daemon-reload || return 1
     fi
     if [ "$(systemctl is-enabled "$3" 2>/dev/null)" != "enabled" ]; then
-        run systemctl enable "$3"
+        run systemctl enable "$3" || return 1
     fi
     if ! systemctl is-active --quiet "$3"; then
         run systemctl start "$3"
@@ -841,9 +841,21 @@ nft_table_activate() {
 
 # install_nft_table NFT_FILE UNIT_FILE UNIT_NAME STAGED_NFT STAGED_UNIT
 install_nft_table() {
-    changed "$1" && install_file "$1" 644 "$4"
-    changed "$2" && install_file "$2" 644 "$5"
-    nft_table_activate "$1" "$2" "$3"
+    if changed "$1"; then
+        save_previous "$1"
+        install_file "$1" 644 "$4"
+    fi
+    if changed "$2"; then
+        save_previous "$2"
+        install_file "$2" 644 "$5"
+    fi
+    if ! nft_table_activate "$1" "$2" "$3"; then
+        # A failed nft transaction leaves the loaded table alone. Restore
+        # only the files, so the next apply will retry the activation.
+        restore_previous "$1"
+        restore_previous "$2"
+        die "Could not activate $3; restored the previous files. Re-run after fixing the service."
+    fi
 }
 
 # --- lab egress (every run) ----------------------------------------------------
