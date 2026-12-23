@@ -21,6 +21,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   score from that team.
 - `submission_count_limit` on a KoTH flag must be 1, because each team can
   score a flag once. Flags saved with another value can still be edited.
+- Every machine of a lab needs its own name. A lab where two machines get the
+  same name, also through `proxmox.name`, is not deployed, and staff see it
+  among the catalog problems.
 
 ### Fixed
 
@@ -113,7 +116,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    header on. Without the first, all users share one address, and 100 failed
    sign-ins block everyone for up to 15 minutes.
 4. The corrected machine name check can refuse a staff lab whose
-   `proxmox.name` overlaps another lab's. Rename one of the machines.
+   `proxmox.name` overlaps another lab's. Rename one of the machines. A lab
+   with two machines of the same name is refused as well.
 5. Update the scripts on the operator host, including the one that runs the
    peer watchdog.
 

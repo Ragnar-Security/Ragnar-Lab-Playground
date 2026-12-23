@@ -21,6 +21,7 @@ from typing import List, Mapping, Optional, Sequence
 
 from . import lab_order
 from .lab_readiness import parse_ready
+from .utils import sanitize_name
 
 MACHINE_KEYS = ('address', 'start_after', 'ready')
 NOT_ACTIVATED = ('Lab networks are not activated on this site '
@@ -81,7 +82,8 @@ def _address_value(value):
 
 
 def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) -> List[str]:
-    """Every catalog rule for `address`, `dns`, `start_after` and `ready`.
+    """Every catalog rule for `address`, `dns`, `start_after` and `ready`, and
+    for every lab, with or without them, that each machine has its own name.
 
     `backend` is the group's resolved backend, or None when the backend check
     has already reported the group; `koth` is True wherever the group runs as
@@ -91,6 +93,16 @@ def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) ->
     prefix = f"deployment_group {group.get('display_name', '<unnamed>')!r}: "
     templates = [t for t in group.get('templates') or [] if isinstance(t, Mapping)]
     blocks = [(template, lab_order.machine_block(template)) for template in templates]
+    # Two machines with one VM name could not be told apart afterwards: by
+    # cleanup, a KOTH box's record, or the lab keys that name a machine.
+    from .backends.template_spec import machine_name
+    names = [sanitize_name(str(machine_name(template, backend or 'proxmox')))
+             for template in templates]
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        return [prefix + f'machine name {name} is used twice; every machine of a lab needs '
+                'its own name (case and characters other than letters, digits and hyphens '
+                'do not count)' for name in twice]
     try:
         hosts = fixed_hosts()
         hosts_error = None
@@ -114,12 +126,6 @@ def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) ->
                 f'backend, not {backend}']
 
     names = [str(block.get('name', '<unnamed>')) for _t, block in blocks]
-    # dns, start_after and the waves name machines, so every name must be one machine.
-    twice = sorted({name for name in names if names.count(name) > 1})
-    if twice:
-        errors.extend(f'machine name {name} is used twice; the machines of a lab with '
-                      'address, dns, start_after or ready need distinct names' for name in twice)
-        return [prefix + error for error in errors]
     dns = group.get('dns')
     addresses = {}
     for (_template, block), name in zip(blocks, names):

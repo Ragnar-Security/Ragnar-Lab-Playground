@@ -269,7 +269,7 @@ message naming that setting. It also refuses out-of-range or duplicate host
 numbers, a non-integer `address`, unknown DNS machine names or a DNS server
 without `address`. If a machine has `entry_point: true` and
 `internal_nic: false`, the whole group is refused when it uses `dns` or when
-that machine declares `address`. Machine names must be distinct, and
+that machine declares `address`. As in every lab, machine names must be distinct, and
 `start_after` must not name an unknown machine, the same machine twice, or
 itself, and cannot contain a cycle. Each named machine needs a valid `ready`
 check. Even when no machine waits on a `ready` declaration, it is subject
