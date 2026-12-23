@@ -510,16 +510,6 @@ a:hover { color: #ff2a45; }
     color: var(--text-secondary) !important;
 }
 
-.badge-running {
-    background: rgba(52, 211, 153, 0.18) !important;
-    color: var(--success) !important;
-}
-
-.badge-stopped {
-    background: rgba(239, 68, 68, 0.18) !important;
-    color: #f87171 !important;
-}
-
 /* ============================================
    Lab Cards (My Labs)
    ============================================ */
@@ -599,45 +589,6 @@ a:hover { color: #ff2a45; }
     border-color: var(--border-color);
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.85rem;
-}
-
-/* ============================================
-   Results Display
-   ============================================ */
-.result-section {
-    margin-top: 1.5rem;
-}
-
-.result-header {
-    font-weight: 600;
-    margin-bottom: 1rem;
-    padding-bottom: 0.5rem;
-    border-bottom: 1px solid var(--border-color);
-    color: var(--text-primary);
-}
-
-.result-item {
-    padding: 0.75rem;
-    margin-bottom: 0.5rem;
-    background-color: var(--bg-secondary);
-    border-left: 4px solid var(--accent-red);
-    border-radius: 6px;
-    color: var(--text-primary);
-}
-
-.result-item.success {
-    border-left-color: var(--success);
-    background-color: rgba(52, 211, 153, 0.08);
-}
-
-.result-item.error {
-    border-left-color: var(--danger);
-    background-color: rgba(239, 68, 68, 0.08);
-}
-
-.result-item.warning {
-    border-left-color: var(--warning);
-    background-color: rgba(251, 191, 36, 0.08);
 }
 
 /* ============================================
@@ -848,13 +799,6 @@ a:hover { color: #ff2a45; }
     color: var(--text-primary);
     font-family: 'JetBrains Mono', monospace;
     font-size: 0.75rem;
-}
-
-.yaml-diff__chip--lab {
-    font-family: 'DM Sans', sans-serif;
-    background: rgba(226, 24, 51, 0.1);
-    border-color: rgba(226, 24, 51, 0.3);
-    color: #ff6b7f;
 }
 
 .yaml-diff__chip--empty {
@@ -1097,15 +1041,6 @@ small {
 .loading {
     opacity: 0.6;
     pointer-events: none;
-}
-
-@keyframes fadeOut {
-    from { opacity: 1; }
-    to { opacity: 0; }
-}
-
-.auto-fade {
-    animation: fadeOut 5s ease-in 5s forwards;
 }
 
 /* Tab Content Animation */
