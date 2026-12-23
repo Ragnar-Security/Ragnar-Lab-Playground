@@ -16,7 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_
+from sqlalchemy import or_
 
 from . import coordination
 from .backends import enabled_backends, get_backend
@@ -156,21 +156,18 @@ def _reap_proxmox_orphans(proxmox, reports, current_time, grace, is_dry_run,
     # Include destroyed rows. A retained row is evidence that the guest is
     # known to the portal, not permission for this fallback path to second-
     # guess the normal lifecycle worker.
-    tracked_rows = db.session.query(VMRecord.vmid, VMRecord.node).all()
-    tracked_vmids = {int(vmid) for vmid, _node in tracked_rows}
-    tracked_node_vmids = {(node, int(vmid)) for vmid, node in tracked_rows}
+    tracked_vmids = {int(vmid) for (vmid,) in db.session.query(VMRecord.vmid).all()}
 
     # KOTH boxes normally point through VMRecord. Names are checked as a
     # second backstop for partially-created/manual rows whose record link is
     # still NULL; KOTH ownership must never be inferred from absence alone.
     koth_names = {name for (name,) in db.session.query(KothBox.name).all() if name}
     koth_vm_rows = (
-        db.session.query(VMRecord.vmid, VMRecord.node)
+        db.session.query(VMRecord.vmid)
         .join(KothBox, KothBox.vm_record_id == VMRecord.id)
         .all()
     )
-    koth_vmids = {int(vmid) for vmid, _node in koth_vm_rows}
-    koth_node_vmids = {(node, int(vmid)) for vmid, node in koth_vm_rows}
+    koth_vmids = {int(vmid) for (vmid,) in koth_vm_rows}
 
     for resource in resources:
         vmid, node, name, vm_type = _resource_identity(resource)
@@ -193,11 +190,10 @@ def _reap_proxmox_orphans(proxmox, reports, current_time, grace, is_dry_run,
                 "Orphan reaper kept VM %s (%s): active create reservation",
                 vmid, name)
             continue
-        if (vmid in tracked_vmids or (node, vmid) in tracked_node_vmids):
+        if vmid in tracked_vmids:
             logger.info("Orphan reaper kept VM %s (%s): VMRecord exists", vmid, name)
             continue
-        if (vmid in koth_vmids or (node, vmid) in koth_node_vmids
-                or name in koth_names):
+        if vmid in koth_vmids or name in koth_names:
             logger.info("Orphan reaper kept VM %s (%s): KOTH box references it",
                         vmid, name)
             continue
@@ -265,7 +261,7 @@ def _recheck_and_reap(proxmox, guest, resource, vmid, node, name, vm_type,
             "Orphan reaper kept VM %s (%s): create reservation appeared "
             "during sweep", vmid, name)
         return None
-    if _has_live_reference(vmid, node, name):
+    if _has_live_reference(vmid, name):
         logger.info("Orphan reaper kept VM %s (%s): reference appeared during sweep",
                     vmid, name)
         return None
@@ -390,13 +386,10 @@ def _past_grace(expires_at, now, grace_minutes):
 
 
 
-def _has_live_reference(vmid, node, name):
+def _has_live_reference(vmid, name):
     vm_record = (
         db.session.query(VMRecord.id)
-        .filter(or_(
-            VMRecord.vmid == vmid,
-            and_(VMRecord.node == node, VMRecord.vmid == vmid),
-        ))
+        .filter(VMRecord.vmid == vmid)
         .first()
     )
     if vm_record is not None:
@@ -404,11 +397,7 @@ def _has_live_reference(vmid, node, name):
     return (
         db.session.query(KothBox.id)
         .outerjoin(VMRecord, KothBox.vm_record_id == VMRecord.id)
-        .filter(or_(
-            KothBox.name == name,
-            VMRecord.vmid == vmid,
-            and_(VMRecord.node == node, VMRecord.vmid == vmid),
-        ))
+        .filter(or_(KothBox.name == name, VMRecord.vmid == vmid))
         .first()
         is not None
     )

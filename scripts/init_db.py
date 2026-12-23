@@ -133,7 +133,6 @@ def verify_schema():
             else:
                 print("⚠️  WARNING: vm_records table exists but missing created_by_user_id column")
                 print("   Run migration: docker exec proxmox-vm-automation python scripts/migrate_db.py")
-                print("   Or drop volume and recreate: docker compose down -v && docker compose up -d")
 
             if 'staff_managed' in columns:
                 print("✓ Schema verified: vm_records.staff_managed exists")

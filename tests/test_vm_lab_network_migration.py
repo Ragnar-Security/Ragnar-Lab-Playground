@@ -134,12 +134,9 @@ def test_upgrade_loops_run_the_lab_network_migration():
     assert loop.split()[-1] == 'migrate_add_vm_lab_network.py'
     assert '`migrate_add_vm_lab_network.py`' in production
     changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
-    # The newest section with content: [Unreleased] before a release, the
-    # release's own section once the version is cut.
-    newest = next(body for body in (section.split('\n', 1)[1]
-                                    for section in re.split(r'(?m)^## \[', changelog)[1:])
-                  if body.strip())
-    [loop] = _loops(newest)
+    # The release that introduced the migration.
+    release_notes = re.split(r'(?m)^## \[', changelog.split('\n## [2.2.0]', 1)[1])[0]
+    [loop] = _loops(release_notes)
     assert 'migrate_add_vm_lab_network.py' in loop.split()
     release = (ROOT / 'docs' / 'DEPLOY-FROM-RELEASE.md').read_text(encoding='utf-8')
     assert 'migrate_add_vm_lab_network.py' in release

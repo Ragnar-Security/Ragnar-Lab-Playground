@@ -685,7 +685,7 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
 from app import create_app
 from app.models import User
 # start_background_tasks=False: no KOTH boot recovery or second scorer beside
-# the live server. (scripts/init_db.py, cleanup_db.py, import_students.py and
+# the live server. (scripts/init_db.py, import_students.py and
 # migrate_add_vlan.py still run that recovery; avoid them during a game.)
 app = create_app(start_background_tasks=False)
 with app.app_context():

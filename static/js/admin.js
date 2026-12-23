@@ -91,16 +91,12 @@ document.getElementById('test-alerts-form').addEventListener('submit', function(
 
 // ---- Lab Assignments ----
 
-let assignmentStudents = [];
-let assignmentGroups = [];
-
 function loadAssignmentFormData() {
     // Load students
     fetch('/admin/students')
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                assignmentStudents = data.students;
                 const sel = document.getElementById('assign_students');
                 if (sel) {
                     sel.innerHTML = data.students
@@ -117,7 +113,6 @@ function loadAssignmentFormData() {
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                assignmentGroups = data.deployment_groups;
                 const options = data.deployment_groups
                     .map(g => `<option value="${escapeHtml(g.display_name)}">${escapeHtml(g.display_name)}</option>`)
                     .join('');
