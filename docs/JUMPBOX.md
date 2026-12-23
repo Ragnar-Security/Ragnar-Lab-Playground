@@ -923,8 +923,9 @@ device) to `JUMPBOX_SSH_STAFF_IPS`, then `--apply --ssh-staff-only` again (or
 file's sets, or `sudo nft -f /etc/nftables.d/jumpbox-ssh.nft`). Reload swaps
 the table in one transaction, and a bad file leaves the old table in place.
 **Never `systemctl restart` the unit**: stop deletes the table, so SSH is
-unfiltered until start loads it again. The script uses `reload-or-restart` on
-an active unit for the same reason.
+unfiltered until start loads it again. The script uses `reload` on an active
+unit, and a re-run enables or starts a disabled or stopped unit even if
+its files already match.
 
 **Roll back:**
 
@@ -981,7 +982,7 @@ VM, a VM on another VLAN does not, and the drop counter in
 `sudo nft list table inet jumpbox_vlan_isolation` rises.
 
 **Reload, never restart.** The script swaps a changed table with
-`reload-or-restart` on the active unit (ExecReload loads the new table in one
+`reload` on the active unit (ExecReload loads the new table in one
 transaction). **Never `systemctl restart` the unit**: stop deletes the table,
 so the VLANs are unisolated until start loads it again.
 

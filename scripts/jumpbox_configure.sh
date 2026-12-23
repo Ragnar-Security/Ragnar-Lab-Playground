@@ -701,14 +701,16 @@ plan_ssh_keys_only() {
 
 apply_ssh_keys_only() {
     changed "$SSHD_DROPIN" || return 0
-    local previous="$TMP/sshd.previous"
-    [ -f "$R$SSHD_DROPIN" ] && cp "$R$SSHD_DROPIN" "$previous"
+    save_previous "$SSHD_DROPIN"
     install_file "$SSHD_DROPIN" 644 "$TMP/sshd"
     if ! run sshd -t; then
-        if [ -f "$previous" ]; then cp "$previous" "$R$SSHD_DROPIN"; else rm -f "$R$SSHD_DROPIN"; fi
+        restore_previous "$SSHD_DROPIN"
         die "sshd -t rejected the configuration; restored the previous state"
     fi
-    run systemctl try-reload-or-restart ssh
+    if ! run systemctl try-reload-or-restart ssh; then
+        restore_previous "$SSHD_DROPIN"
+        die "Reloading ssh failed; restored the previous SSH configuration. Re-run after fixing the service."
+    fi
     if ! grep -qx 'passwordauthentication no' <<<"$(sshd -T 2>/dev/null || true)"; then
         printf 'WARNING: sshd -T still reports password authentication; another sshd_config line sorts first\n' >&2
     fi
@@ -802,26 +804,6 @@ plan_ssh_filter() {
     stage "$SSH_UNIT_FILE" 644 "$TMP/ssh-filter.service"
 }
 
-# Never restart an active unit: ExecStop deletes the table, leaving SSH open
-# until ExecStart reloads it. reload-or-restart runs ExecReload, an atomic swap.
-ssh_filter_activate() {
-    if changed "$SSH_NFT_FILE" || changed "$SSH_UNIT_FILE"; then
-        run systemctl daemon-reload
-        run systemctl enable "$SSH_UNIT_NAME"
-        if systemctl is-active --quiet "$SSH_UNIT_NAME"; then
-            run systemctl reload-or-restart "$SSH_UNIT_NAME"
-        else
-            run systemctl start "$SSH_UNIT_NAME"
-        fi
-    fi
-}
-
-apply_ssh_filter() {
-    changed "$SSH_NFT_FILE" && install_file "$SSH_NFT_FILE" 644 "$TMP/ssh-filter.nft"
-    changed "$SSH_UNIT_FILE" && install_file "$SSH_UNIT_FILE" 644 "$TMP/ssh-filter.service"
-    ssh_filter_activate
-}
-
 # --- nftables tables loaded by their own oneshot unit --------------------------
 
 # plan_nft_table LABEL NFT_FILE UNIT_FILE STAGED_NFT STAGED_UNIT
@@ -842,7 +824,7 @@ plan_nft_table() {
 }
 
 # nft_table_activate NFT_FILE UNIT_FILE UNIT_NAME
-# Same rule as the SSH filter: never restart an active unit, reload swaps atomically.
+# Never restart an active unit: ExecStop deletes the table. ExecReload swaps it atomically.
 nft_table_activate() {
     if changed "$1" || changed "$2"; then
         run systemctl daemon-reload
@@ -853,7 +835,7 @@ nft_table_activate() {
     if ! systemctl is-active --quiet "$3"; then
         run systemctl start "$3"
     elif changed "$1" || changed "$2"; then
-        run systemctl reload-or-restart "$3"
+        run systemctl reload "$3"
     fi
 }
 
@@ -932,20 +914,32 @@ install_rita() {
 apply_monitoring() {
     [ -x "$R/opt/zeek/bin/zeekctl" ] || run install_zeek
     command -v rita >/dev/null || run install_rita
-    local target redeploy=0
-    for target in "$ZEEK_ETC/node.cfg" "$ZEEK_ETC/networks.cfg"; do
-        if changed "$target"; then redeploy=1; fi
+    local config target
+    local -a previous=()
+    for config in node networks; do
+        target="$ZEEK_ETC/$config.cfg"
+        if changed "$target"; then
+            save_previous "$target"
+            install_file "$target" 644 "$TMP/zeek-$config"
+            previous+=("$target")
+        fi
     done
-    changed "$ZEEK_ETC/node.cfg" && install_file "$ZEEK_ETC/node.cfg" 644 "$TMP/zeek-node"
-    changed "$ZEEK_ETC/networks.cfg" && install_file "$ZEEK_ETC/networks.cfg" 644 "$TMP/zeek-networks"
+    # Zeek keeps logs forever by default; a week bounds the disk it uses.
+    target="$ZEEK_ETC/zeekctl.cfg"
+    if ! grep -qx 'LogExpireInterval = 7day' "$R$target"; then
+        save_previous "$target"
+        run sed -i -E 's/^#?[[:space:]]*LogExpireInterval[[:space:]]*=.*/LogExpireInterval = 7day/' "$R$target"
+        previous+=("$target")
+    fi
+    if ((${#previous[@]} > 0)) && ! run "$R/opt/zeek/bin/zeekctl" deploy; then
+        for target in "${previous[@]}"; do
+            restore_previous "$target"
+        done
+        die "Zeek deployment failed; restored the previous Zeek configuration. Re-run after fixing Zeek."
+    fi
     changed /etc/cron.d/zeekctl && install_file /etc/cron.d/zeekctl 644 "$TMP/zeek-cron"
     changed /etc/cron.d/rita-import && install_file /etc/cron.d/rita-import 644 "$TMP/rita-cron"
-    # Zeek keeps logs forever by default; a week bounds the disk it uses.
-    if ! grep -qx 'LogExpireInterval = 7day' "$R$ZEEK_ETC/zeekctl.cfg"; then
-        run sed -i -E 's/^#?[[:space:]]*LogExpireInterval[[:space:]]*=.*/LogExpireInterval = 7day/' "$R$ZEEK_ETC/zeekctl.cfg"
-        redeploy=1
-    fi
-    [ "$redeploy" -eq 0 ] || run "$R/opt/zeek/bin/zeekctl" deploy
+    return 0
 }
 
 # --- plan ----------------------------------------------------------------------
@@ -999,7 +993,7 @@ if [ "$APPLY" -ne 1 ]; then
     fi
     [ "$DO_TS" -eq 1 ] && apply_tailscale
     if [ "$DO_SSH" -eq 1 ] && changed "$SSHD_DROPIN"; then run systemctl try-reload-or-restart ssh; fi
-    [ "$DO_SSHF" -eq 1 ] && ssh_filter_activate
+    [ "$DO_SSHF" -eq 1 ] && nft_table_activate "$SSH_NFT_FILE" "$SSH_UNIT_FILE" "$SSH_UNIT_NAME"
     [ "$DO_ISO" -eq 1 ] && nft_table_activate "$VLAN_NFT_FILE" "$VLAN_UNIT_FILE" "$VLAN_UNIT_NAME"
     say ""
     say "Dry run only. Re-run with --apply to make these changes."
@@ -1113,7 +1107,8 @@ fi
 
 [ "$DO_TS" -eq 1 ] && apply_tailscale
 [ "$DO_SSH" -eq 1 ] && apply_ssh_keys_only
-[ "$DO_SSHF" -eq 1 ] && apply_ssh_filter
+[ "$DO_SSHF" -eq 1 ] && install_nft_table "$SSH_NFT_FILE" "$SSH_UNIT_FILE" "$SSH_UNIT_NAME" \
+    "$TMP/ssh-filter.nft" "$TMP/ssh-filter.service"
 [ "$DO_ISO" -eq 1 ] && install_nft_table "$VLAN_NFT_FILE" "$VLAN_UNIT_FILE" "$VLAN_UNIT_NAME" \
     "$TMP/vlan-isolation.nft" "$TMP/vlan-isolation.service"
 [ "$DO_MON" -eq 1 ] && apply_monitoring

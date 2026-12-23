@@ -803,6 +803,24 @@ def test_ssh_keys_only_disables_password_logins_once_the_admin_has_a_key(tmp_pat
     assert "systemctl try-reload-or-restart ssh" in calls
 
 
+def test_ssh_keys_only_retries_after_a_failed_reload(tmp_path):
+    env, sysroot = _ssh_env(tmp_path, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyKeyMaterial\n")
+    args = ["--apply", "--no-try", "--ssh-keys-only"]
+    _tool(tmp_path / "bin", "systemctl", LOG_CALL + (
+        'case "$*" in\n' + EGRESS_SYSTEMCTL_CASES + DNSMASQ_SYSTEMCTL_CASES +
+        '  "try-reload-or-restart ssh") [ -z "$SSH_RELOAD_FAIL" ] || exit 1; '
+        'touch "$UNIT_STATE_DIR/ssh-reloaded" ;;\n'
+        'esac\nexit 0\n'))
+
+    failed = _run(CONFIGURE, args, dict(env, SSH_RELOAD_FAIL="1"))
+    assert failed.returncode != 0
+    retried = _run(CONFIGURE, args, env)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert (tmp_path / "ssh-reloaded").exists()
+    assert "PasswordAuthentication no" in (
+        sysroot / "etc/ssh/sshd_config.d/10-jumpbox-keys-only.conf").read_text()
+
+
 # --- staff-only SSH filter ----------------------------------------------------
 
 STAFF = "100.64.0.10, fd7a:115c:a1e0::a 100.64.0.11,fd7a:115c:a1e0::b"
@@ -893,14 +911,18 @@ def _ssh_filter_env(tmp_path: Path, staff: str = STAFF):
     bin_dir = tmp_path / "bin"
     _tool(bin_dir, "nft", LOG_CALL)
     # No host sshd, no real unit state, no real routing table. Tests set SSHD_PORTS,
-    # SSHD_LISTEN, SSHD_RC, SOCKET_LISTEN, SOCKET_RC, UNIT_ACTIVE, ROUTE_DEV, ROUTE_FAIL.
+    # SSHD_LISTEN, SSHD_RC, SOCKET_LISTEN, SOCKET_RC, ROUTE_DEV, ROUTE_FAIL.
     _tool(bin_dir, "sshd", LOG_CALL + (
         'set -f\nfor p in $SSHD_PORTS; do echo "port $p"; done\n'
         'for a in $SSHD_LISTEN; do echo "listenaddress $a"; done\nexit ${SSHD_RC:-0}\n'))
     _tool(bin_dir, "systemctl", LOG_CALL + (
         'case "$*" in\n' + EGRESS_SYSTEMCTL_CASES + DNSMASQ_SYSTEMCTL_CASES +
         '  "show -p Listen ssh.socket") printf "%b" "$SOCKET_LISTEN"; exit ${SOCKET_RC:-0} ;;\n'
-        '  "is-active --quiet jumpbox-ssh-filter.service") [ -n "$UNIT_ACTIVE" ] || exit 1 ;;\n'
+        '  "is-active --quiet jumpbox-ssh-filter.service") [ -f "$UNIT_STATE_DIR/ssh-filter-active" ] || exit 1 ;;\n'
+        '  "is-enabled jumpbox-ssh-filter.service")\n'
+        '    if [ -f "$UNIT_STATE_DIR/ssh-filter-enabled" ]; then echo enabled; else echo disabled; exit 1; fi ;;\n'
+        '  "enable jumpbox-ssh-filter.service") touch "$UNIT_STATE_DIR/ssh-filter-enabled" ;;\n'
+        '  "start jumpbox-ssh-filter.service") touch "$UNIT_STATE_DIR/ssh-filter-active" ;;\n'
         'esac\nexit 0\n'))
     _tool(bin_dir, "ip", (
         'case "$*" in\n' + IP_ADDRESS_CASE +
@@ -909,7 +931,7 @@ def _ssh_filter_env(tmp_path: Path, staff: str = STAFF):
         '    for last; do :; done; echo "$last dev ${ROUTE_DEV:-ens18} src 192.0.2.5 uid 0" ;;\n'
         'esac\nexit 0\n'))
     env.update(SSHD_PORTS="22", SSHD_LISTEN="", SSHD_RC="", SOCKET_LISTEN="", SOCKET_RC="",
-               UNIT_ACTIVE="", ROUTE_DEV="ens18", ROUTE_FAIL="")
+               ROUTE_DEV="ens18", ROUTE_FAIL="")
     return env, sysroot
 
 
@@ -946,6 +968,25 @@ def test_ssh_staff_only_apply_installs_file_and_unit_enables_it_and_is_idempoten
     assert second.returncode == 0, second.stdout + second.stderr
     assert _tree(sysroot) == converged
     assert _mutations(_calls(tmp_path)) == []
+
+
+@pytest.mark.parametrize("state", ["enabled", "active"])
+def test_ssh_staff_only_repairs_a_disabled_or_stopped_unit_without_file_changes(tmp_path, state):
+    env, sysroot = _ssh_filter_env(tmp_path)
+    args = ["--apply", "--no-try", "--ssh-staff-only"]
+    first = _run(CONFIGURE, args, env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    converged = _tree(sysroot)
+    marker = tmp_path / f"ssh-filter-{state}"
+    marker.unlink()
+    (tmp_path / "calls.log").unlink()
+
+    repaired = _run(CONFIGURE, args, env)
+    assert repaired.returncode == 0, repaired.stdout + repaired.stderr
+    assert marker.exists()
+    assert _tree(sysroot) == converged
+    repair = "enable" if state == "enabled" else "start"
+    assert _mutations(_calls(tmp_path)) == [f"systemctl {repair} jumpbox-ssh-filter.service"]
 
 
 def test_ssh_staff_only_refuses_a_ruleset_nft_rejects(tmp_path):
@@ -1072,11 +1113,11 @@ def test_ssh_staff_only_fails_closed_when_the_ssh_ports_cannot_be_determined(tmp
 def test_ssh_staff_only_on_an_active_unit_reloads_and_never_restarts(tmp_path):
     # A restart runs ExecStop, which deletes the table and leaves SSH open until ExecStart.
     env, sysroot = _ssh_filter_env(tmp_path)
-    env["UNIT_ACTIVE"] = "1"
+    (tmp_path / "ssh-filter-active").touch()
     result = _run(CONFIGURE, ["--apply", "--no-try", "--ssh-staff-only"], env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(tmp_path).splitlines()
-    assert "systemctl reload-or-restart jumpbox-ssh-filter.service" in calls
+    assert "systemctl reload jumpbox-ssh-filter.service" in calls
     assert not any(c.startswith(("systemctl restart", "systemctl start")) and "jumpbox-ssh-filter" in c
                    for c in calls)
 
@@ -1691,7 +1732,7 @@ def test_isolate_vlans_on_an_active_unit_reloads_and_never_restarts(tmp_path):
     result = _run(CONFIGURE, ["--apply", "--no-try", "--isolate-vlans"], env)
     assert result.returncode == 0, result.stdout + result.stderr
     calls = _calls(tmp_path).splitlines()
-    assert f"systemctl reload-or-restart {VLAN_UNIT_NAME}" in calls
+    assert f"systemctl reload {VLAN_UNIT_NAME}" in calls
     assert not any(c.startswith(("systemctl restart", "systemctl start")) and "vlan-isolation" in c
                    for c in calls)
 
@@ -1706,6 +1747,27 @@ def test_monitoring_refuses_a_root_disk_too_small_for_zeek_and_rita(tmp_path):
     assert "JUMPBOX_MONITORING_MIN_GB" in result.stderr
     assert _tree(sysroot) == before
     assert _mutations(_calls(tmp_path)) == []
+
+
+def test_monitoring_retries_zeek_deploy_after_failure(tmp_path):
+    env, sysroot = _configure_env(tmp_path, "JUMPBOX_MONITORING_MIN_GB=0\n")
+    zeek = sysroot / "opt/zeek"
+    (zeek / "bin").mkdir(parents=True)
+    (zeek / "etc").mkdir()
+    (zeek / "etc/zeekctl.cfg").write_text("# LogExpireInterval = 0\n")
+    _tool(zeek / "bin", "zeekctl",
+          '[ "$1" = deploy ] && [ -z "$ZEEK_DEPLOY_FAIL" ] || exit 1\n'
+          'touch "$UNIT_STATE_DIR/zeek-deployed"\n')
+    _tool(tmp_path / "bin", "rita", "exit 0\n")
+    args = ["--apply", "--no-try", "--monitoring"]
+
+    failed = _run(CONFIGURE, args, dict(env, ZEEK_DEPLOY_FAIL="1"))
+    assert failed.returncode != 0
+    retried = _run(CONFIGURE, args, env)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert (tmp_path / "zeek-deployed").exists()
+    assert "interface=ens19" in (zeek / "etc/node.cfg").read_text()
+    assert (zeek / "etc/zeekctl.cfg").read_text() == "LogExpireInterval = 7day\n"
 
 
 # --- provision (runs on the Proxmox node) -----------------------------------
