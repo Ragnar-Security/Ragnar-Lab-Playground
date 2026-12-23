@@ -2,6 +2,16 @@
 
 // ---- Test Alerts ----
 
+const ALERT_STATUS_LABELS = { sent: '✅ Sent', skipped: '➖ Skipped', failed: '❌ Failed' };
+
+function alertResultLine(channel, result) {
+    let line = `<strong>${channel}:</strong> ${ALERT_STATUS_LABELS[result.status] || '❌ Unknown'}`;
+    if (result.error) {
+        line += `<br>&nbsp;&nbsp;&nbsp;&nbsp;<small class="${result.status === 'skipped' ? 'text-muted' : 'text-danger'}">${escapeHtml(result.error)}</small>`;
+    }
+    return line + '<br>';
+}
+
 // Test Alerts Form (Admin Only)
 document.getElementById('test-alerts-form').addEventListener('submit', function(e) {
     e.preventDefault();
@@ -26,60 +36,20 @@ document.getElementById('test-alerts-form').addEventListener('submit', function(
     })
     .then(response => response.json())
     .then(data => {
-        if (data.success || data.results) {
-            // Build detailed results message
-            let message = '<strong>Test Alert Results:</strong><br><br>';
+        if (data.results) {
+            const shown = [
+                ['File Logging', data.results.file],
+                ['Database Alert', data.results.database],
+            ];
+            if (testEmail) shown.push(['Email Alert', data.results.email]);
+            if (testWebhook) shown.push(['Webhook Alert', data.results.webhook]);
 
-            const results = data.results || {};
+            const message = '<strong>Test Alert Results:</strong><br><br>' +
+                shown.map(([channel, result]) => alertResultLine(channel, result)).join('') +
+                '<br><small class="text-muted">Check that each alert marked Sent arrived. The portal log has the details of a failure.</small>';
+            const allSent = shown.every(([, result]) => result.status === 'sent');
 
-            // File logging result
-            if (results.file) {
-                const fileIcon = results.file.logged ? '✅' : '❌';
-                message += `${fileIcon} <strong>File Logging:</strong> ${results.file.logged ? 'Success' : 'Failed'}`;
-                if (results.file.error) {
-                    message += `<br>&nbsp;&nbsp;&nbsp;&nbsp;<small class="text-danger">Error: ${escapeHtml(results.file.error)}</small>`;
-                }
-                message += '<br>';
-            }
-
-            // Database alert result
-            if (results.database) {
-                const dbIcon = results.database.created ? '✅' : '❌';
-                message += `${dbIcon} <strong>Database Alert:</strong> ${results.database.created ? 'Success' : 'Failed'}`;
-                if (results.database.error) {
-                    message += `<br>&nbsp;&nbsp;&nbsp;&nbsp;<small class="text-danger">Error: ${escapeHtml(results.database.error)}</small>`;
-                }
-                message += '<br>';
-            }
-
-            // Email result
-            if (testEmail && results.email) {
-                const emailIcon = results.email.sent ? '✅' : '❌';
-                message += `${emailIcon} <strong>Email Alert:</strong> ${results.email.sent ? 'Success' : 'Failed'}`;
-                if (results.email.error) {
-                    message += `<br>&nbsp;&nbsp;&nbsp;&nbsp;<small class="text-danger">Error: ${escapeHtml(results.email.error)}</small>`;
-                }
-                message += '<br>';
-            }
-
-            // Webhook result
-            if (testWebhook && results.webhook) {
-                const webhookIcon = results.webhook.sent ? '✅' : '❌';
-                message += `${webhookIcon} <strong>Webhook Alert:</strong> ${results.webhook.sent ? 'Success' : 'Failed'}`;
-                if (results.webhook.error) {
-                    message += `<br>&nbsp;&nbsp;&nbsp;&nbsp;<small class="text-danger">Error: ${escapeHtml(results.webhook.error)}</small>`;
-                }
-                message += '<br>';
-            }
-
-            message += '<br><small class="text-muted">Check your email inbox and Discord/Slack channel for test notifications.</small>';
-
-            const hasErrors = (results.file && !results.file.logged) ||
-                            (results.database && !results.database.created) ||
-                            (testEmail && results.email && !results.email.sent) ||
-                            (testWebhook && results.webhook && !results.webhook.sent);
-
-            showMessage('test-alerts-result', message, hasErrors ? 'warning' : 'success');
+            showMessage('test-alerts-result', message, allSent ? 'success' : 'warning');
         } else {
             showMessage('test-alerts-result', `<strong>Error:</strong> ${escapeHtml(data.error || 'Unknown error')}`, 'error');
         }

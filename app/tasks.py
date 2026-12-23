@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
@@ -578,22 +578,71 @@ def _enqueue_deletion_failure_alert(vm_record):
     )
 
 
+class AlertOutcome(NamedTuple):
+    """What became of one alert on one channel. `reason` is shown to
+    administrators, so it never quotes an exception's own text."""
+
+    status: str
+    reason: Optional[str] = None
+
+    @property
+    def failed(self):
+        return self.status == 'failed'
+
+
+ALERT_SENT = AlertOutcome('sent')
+
+
+def _alert_failure(error):
+    """`error` as its class and, when a server answered, the status code.
+
+    The text of a requests exception quotes the webhook URL, whose path is a
+    credential, and the server's reply."""
+    reason = type(error).__name__
+    http_status = getattr(getattr(error, 'response', None), 'status_code', None)
+    smtp_code = getattr(error, 'smtp_code', None)
+    if http_status is not None:
+        reason += f', HTTP {http_status}'
+    elif smtp_code is not None:
+        reason += f', SMTP {smtp_code}'
+    return AlertOutcome('failed', reason)
+
+
+def alert_webhook_type():
+    """'discord' or 'slack', the message format of ALERT_WEBHOOK_URL."""
+    return 'discord' if os.environ.get('ALERT_WEBHOOK_TYPE') == 'discord' else 'slack'
+
+
+def post_alert_webhook(payload):
+    """Send `payload` to the configured webhook and return the AlertOutcome."""
+    label = alert_webhook_type()
+    try:
+        response = requests.post(os.environ['ALERT_WEBHOOK_URL'], json=payload, timeout=10)
+        response.raise_for_status()
+    except Exception as error:
+        outcome = _alert_failure(error)
+        logger.error("The %s webhook alert failed: %s", label, outcome.reason)
+        return outcome
+    logger.info("Webhook alert sent successfully (%s)", label)
+    return ALERT_SENT
+
+
 def _log_alert_to_file(vm_record, message):
-    """Log alert to file. Returns whether the entry was written."""
+    """Log alert to file and return the AlertOutcome."""
     try:
         with open(ALERT_LOG_FILE, 'a') as f:
             timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             f.write(f"[{timestamp}] CRITICAL: {message}\n")
             f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
         logger.info(f"Alert logged to {ALERT_LOG_FILE}")
-        return True
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error logging alert to file: {str(e)}")
-        return False
+        return _alert_failure(e)
 
 
 def _create_database_alert(vm_record, message):
-    """Create alert in database"""
+    """Create alert in database and return the AlertOutcome."""
     try:
         alert = AdminAlert(
             alert_type='vm_deletion_failed',
@@ -606,14 +655,16 @@ def _create_database_alert(vm_record, message):
         db.session.add(alert)
         db.session.commit()
         logger.info(f"Alert created in database (ID: {alert.id})")
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error creating database alert: {str(e)}")
         db.session.rollback()
+        return _alert_failure(e)
 
 
 def _send_email_alert(vm_record, message):
-    """Send email alert if SMTP is configured. Returns False only when a
-    configured send failed, so the alert outbox retries it."""
+    """Send email alert if SMTP is configured and return the AlertOutcome,
+    'failed' only when a configured send failed, so the alert outbox retries it."""
     try:
         # Get email settings from environment
         smtp_server = os.environ.get('SMTP_SERVER')
@@ -627,12 +678,12 @@ def _send_email_alert(vm_record, message):
         if (not all([smtp_server, smtp_port, smtp_username, smtp_password, smtp_from])
                 or not admin_emails[0]):
             logger.info("Email notifications not configured - skipping email alert")
-            return True
+            return AlertOutcome('skipped', 'Email is not configured')
         if not (smtp_port.isascii() and smtp_port.isdigit()):
             # A retry cannot fix configuration; the file and database
             # channels still carry the alert.
             logger.error("SMTP_PORT is not a port number - skipping email alert")
-            return True
+            return AlertOutcome('skipped', 'SMTP_PORT is not a port number')
         
         # Create email
         msg = MIMEMultipart()
@@ -670,58 +721,47 @@ Please manually delete this VM from the Proxmox web interface or investigate why
             server.send_message(msg)
         
         logger.info(f"Email alert sent to {len(admin_emails)} recipient(s)")
-        return True
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error sending email alert: {str(e)}")
-        return False
+        return _alert_failure(e)
 
 
 def _send_webhook_alert(vm_record, message):
-    """Send webhook alert (Slack, Discord, etc.) if configured. Returns False
-    only when a configured send failed, so the alert outbox retries it."""
-    try:
-        webhook_url = os.environ.get('ALERT_WEBHOOK_URL')
-        webhook_type = os.environ.get('ALERT_WEBHOOK_TYPE', 'slack')  # 'slack' or 'discord'
-        
-        if not webhook_url:
-            logger.info("Webhook notifications not configured - skipping webhook alert")
-            return True
-        
-        # Format message for webhook type
-        if webhook_type == 'discord':
-            payload = {
-                "embeds": [{
-                    "title": "🚨 VM Deletion Failed",
-                    "description": message,
-                    "color": 15158332,  # Red
-                    "fields": [
-                        {"name": "VMID", "value": str(vm_record.vmid), "inline": True},
-                        {"name": "Name", "value": vm_record.vm_name, "inline": True},
-                        {"name": "Node", "value": vm_record.node, "inline": True},
-                        {"name": "Student", "value": vm_record.student_name, "inline": True},
-                        {"name": "Retries", "value": str(vm_record.deletion_retry_count), "inline": True}
-                    ]
-                }]
-            }
-        else:  # Slack format (default)
-            payload = {
-                "text": f"🚨 *VM Deletion Failed*\n{message}",
-                "attachments": [{
-                    "color": "danger",
-                    "fields": [
-                        {"title": "VMID", "value": str(vm_record.vmid), "short": True},
-                        {"title": "Name", "value": vm_record.vm_name, "short": True},
-                        {"title": "Node", "value": vm_record.node, "short": True},
-                        {"title": "Student", "value": vm_record.student_name, "short": True},
-                        {"title": "Retries", "value": str(vm_record.deletion_retry_count), "short": True}
-                    ]
-                }]
-            }
-        
-        response = requests.post(webhook_url, json=payload, timeout=10)
-        response.raise_for_status()
-        logger.info(f"Webhook alert sent successfully ({webhook_type})")
-        return True
-    except Exception as e:
-        logger.error(f"Error sending webhook alert: {str(e)}")
-        return False
+    """Send webhook alert (Slack, Discord, etc.) if configured and return the
+    AlertOutcome, 'failed' only when a configured send failed, so the alert
+    outbox retries it."""
+    if not os.environ.get('ALERT_WEBHOOK_URL'):
+        logger.info("Webhook notifications not configured - skipping webhook alert")
+        return AlertOutcome('skipped', 'ALERT_WEBHOOK_URL is not set')
+
+    if alert_webhook_type() == 'discord':
+        payload = {
+            "embeds": [{
+                "title": "🚨 VM Deletion Failed",
+                "description": message,
+                "color": 15158332,  # Red
+                "fields": [
+                    {"name": "VMID", "value": str(vm_record.vmid), "inline": True},
+                    {"name": "Name", "value": vm_record.vm_name, "inline": True},
+                    {"name": "Node", "value": vm_record.node, "inline": True},
+                    {"name": "Student", "value": vm_record.student_name, "inline": True},
+                    {"name": "Retries", "value": str(vm_record.deletion_retry_count), "inline": True}
+                ]
+            }]
+        }
+    else:  # Slack format (default)
+        payload = {
+            "text": f"🚨 *VM Deletion Failed*\n{message}",
+            "attachments": [{
+                "color": "danger",
+                "fields": [
+                    {"title": "VMID", "value": str(vm_record.vmid), "short": True},
+                    {"title": "Name", "value": vm_record.vm_name, "short": True},
+                    {"title": "Node", "value": vm_record.node, "short": True},
+                    {"title": "Student", "value": vm_record.student_name, "short": True},
+                    {"title": "Retries", "value": str(vm_record.deletion_retry_count), "short": True}
+                ]
+            }]
+        }
+    return post_alert_webhook(payload)
