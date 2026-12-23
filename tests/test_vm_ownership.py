@@ -185,3 +185,123 @@ def test_a_deploying_group_keeps_its_vlans_and_its_row(portal, change):
     # Free again once the lab is gone.
     assert admin.delete(url + '?confirm_destroy=1').status_code == 200
     assert vmid not in portal.fake.guests
+
+
+# --- deleting a group ----------------------------------------------------------
+
+@pytest.fixture
+def neighbours(portal):
+    """team-a and team-a-b, whose labs can both make group-team-a-b-entry."""
+    portal.set_catalog(catalog(
+        ordinary_lab('Lab One', [machine('b-entry', entry_point=True)]),
+        ordinary_lab('Lab Two', [machine('entry', entry_point=True)])))
+    with portal.app.app_context():
+        group = StudentGroup(name='team-a-b', display_name='Team A B',
+                             entry_vlan_tag=302, internal_vlan_tag=402)
+        db.session.add(group)
+        db.session.commit()
+        portal.ids['team-a-b'] = group.id
+    return portal
+
+
+def _delete_group(portal, name='team-a'):
+    return portal.client('admin').delete(
+        f'/admin/groups/{portal.ids[name]}?confirm_destroy=1')
+
+
+def _group_exists(portal, name='team-a'):
+    with portal.app.app_context():
+        return db.session.get(StudentGroup, portal.ids[name]) is not None
+
+
+# Catches a group's deletion destroying a neighbour's recorded VM by its name.
+def test_deleting_a_group_leaves_a_neighbours_recorded_vm(neighbours):
+    vmid = neighbours.add_record(
+        vmid=850, vm_name='group-team-a-b-entry', template_name='Lab Two/entry',
+        created_by='admin', student_name='team-a-b', owner_group='team-a-b')
+    before = neighbours.record(vmid)
+    response = _delete_group(neighbours)
+    assert response.status_code == 200, response.data
+    assert not _group_exists(neighbours)
+    assert vmid in neighbours.fake.guests
+    assert neighbours.record(vmid) == before
+
+
+# Catches an untracked guest that either group could have made being destroyed
+# with one of them.
+def test_deleting_a_group_refuses_a_guest_of_unclear_owner(neighbours):
+    own = neighbours.add_record(
+        vmid=851, vm_name='group-team-a-entry', template_name='Lab Two/entry',
+        created_by='member', student_name='team-a', owner_group='team-a')
+    neighbours.fake.add_guest(850, 'group-team-a-b-entry', node='node1')
+    response = _delete_group(neighbours)
+    assert response.status_code == 409, response.data
+    assert _group_exists(neighbours)
+    assert {850, own} <= set(neighbours.fake.guests)
+    assert neighbours.deletes() == []
+
+
+# Catches the evidence a pending survivor entry gives being ignored.
+def test_deleting_a_group_destroys_its_own_pending_survivor(neighbours):
+    neighbours.fake.add_guest(840, 'group-team-a-b-entry', node='node1')
+    _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'],
+                    vm_name='group-team-a-b-entry',
+                    template_name='failed-deploy-leftover/Lab One/b-entry',
+                    owner_group_id=neighbours.ids['team-a'])
+    response = _delete_group(neighbours)
+    assert response.status_code == 200, response.data
+    assert 840 not in neighbours.fake.guests
+
+
+# Catches a guest a create still reserves being swept with the group.
+def test_deleting_a_group_refuses_a_reserved_guest(portal):
+    with portal.app.app_context():
+        vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
+    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert vmid in portal.fake.guests and _group_exists(portal)
+
+
+# Catches the VMs being destroyed before the database refuses the group.
+def test_deleting_a_koth_team_group_is_refused_before_any_teardown(portal):
+    vmid = portal.ordinary_record()
+    with portal.app.app_context():
+        game = KothGame(name='Arena', deployment_group_name='Arena', status='ended',
+                        entry_vlan_tag=550, internal_vlan_tag=551)
+        db.session.add(game)
+        db.session.flush()
+        db.session.add(KothTeam(
+            game_id=game.id, student_group_id=portal.ids['team-a'], color='#ff0000',
+            submission_token=KothTeam.new_token(), display_name='Team A'))
+        db.session.commit()
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert vmid in portal.fake.guests and portal.deletes() == []
+    assert portal.record(vmid)['destroyed'] is False and _group_exists(portal)
+
+
+# Catches the retained destroyed records blocking the group's own deletion on
+# a database that enforces foreign keys: one built from the models, and one an
+# earlier release built without an ON DELETE action.
+@pytest.mark.parametrize('ondelete', ['SET NULL', None])
+def test_deleting_a_group_with_enforced_foreign_keys(portal, monkeypatch, ondelete):
+    def enforce(connection, _record):
+        connection.execute('PRAGMA foreign_keys=ON')
+
+    with portal.app.app_context():
+        [owner] = [constraint for constraint in VMRecord.__table__.foreign_key_constraints
+                   if constraint.referred_table.name == 'student_groups']
+        if ondelete is None:
+            VMRecord.__table__.drop(db.engine)
+            monkeypatch.setattr(owner, 'ondelete', None)
+            VMRecord.__table__.create(db.engine)
+        assert owner.ondelete == ondelete
+        event.listen(db.engine, 'connect', enforce)
+        db.engine.dispose()
+    vmid = portal.ordinary_record()
+    response = _delete_group(portal)
+    assert response.status_code == 200, response.data
+    assert not _group_exists(portal) and vmid not in portal.fake.guests
+    record = portal.record(vmid)
+    assert record['destroyed'] is True and record['owner_group_id'] is None

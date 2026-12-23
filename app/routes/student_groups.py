@@ -13,9 +13,12 @@ import yaml as pyyaml
 from flask import Blueprint, request, jsonify
 
 from ..auth import login_required, admin_required, get_authenticated_user
-from ..models import db, User, StudentGroup, StudentGroupMember, StudentWhitelist
+from ..models import (
+    db, KothGame, KothTeam, User, StudentGroup, StudentGroupMember, StudentWhitelist,
+)
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
+from ..proxmox_service import is_vmid_reserved
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
     _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
@@ -23,8 +26,8 @@ from ..vlan_allocator import (
 )
 from .. import network_protection, vm_provisioning
 from .vm_creation import (
-    _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
-    named_instances,
+    _acquire_deploy_lock, _expected_vm_names, _pending_claims, _survivor_view,
+    _vm_name_prefix, cleanup_vms, named_instances,
 )
 
 logger = logging.getLogger(__name__)
@@ -223,6 +226,60 @@ def delete_group(group_id):
         return _delete_group_locked(group_id)
 
 
+def _another_group_makes(vm_name, group_id, templates):
+    """True when a lab of another group could be the one named `vm_name`:
+    group and machine names both may hold hyphens. Without the catalog
+    (`templates` None) the prefix alone decides."""
+    for other_id, slug in db.session.query(StudentGroup.id, StudentGroup.name).filter(
+            StudentGroup.id != group_id):
+        if templates is None:
+            if vm_name.startswith(_vm_name_prefix(
+                    owning_identifier=slug, owner_group_id=other_id)):
+                return True
+        elif vm_name in _expected_vm_names(
+                templates, owning_identifier=slug, owner_group_id=other_id):
+            return True
+    return False
+
+
+def _split_stranded(candidates, group_id, templates, owns):
+    """(the group's own, unclear) among guests found only by their name.
+
+    A live record or pending survivor entry says whose a guest is; one that
+    is another owner's is in neither list. A guest nothing tracks is unclear
+    while a create reserves its VMID or another group could have made it.
+    """
+    from ..models import VMRecord
+    # Reservations before records: a create releases its reservation only
+    # after its record committed, so one of the two reads sees it.
+    reserved = {vm['vmid'] for vm in candidates if is_vmid_reserved(vm['vmid'])}
+    db.session.rollback()
+    records = {record.vmid: record for record in VMRecord.query.filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in candidates]),
+        VMRecord.destroyed == False)}  # noqa: E712
+    own, unclear = [], []
+    for vm in candidates:
+        try:
+            claims = [_survivor_view(entry)
+                      for entry in _pending_claims(vm['vmid'], vm['name'])]
+        except OSError:
+            logger.exception("delete_group: survivor files unreadable for VM %s",
+                             vm['vmid'])
+            unclear.append(vm)
+            continue
+        if vm['vmid'] in records:
+            claims.append(records[vm['vmid']])
+        if claims:
+            if all(owns(claim) for claim in claims):
+                own.append(vm)
+        elif vm['vmid'] in reserved or _another_group_makes(
+                vm['name'], group_id, templates):
+            unclear.append(vm)
+        else:
+            own.append(vm)
+    return own, unclear
+
+
 def _delete_group_locked(group_id):
     from ..models import VMRecord
     from datetime import datetime
@@ -230,15 +287,42 @@ def _delete_group_locked(group_id):
     group = db.session.get(StudentGroup, group_id)
     if not group:
         return jsonify({'error': 'group not found'}), 404
+    group_name = group.name
+
+    # The database refuses to delete a group a KOTH team points at, so say so
+    # before anything is destroyed.
+    games = (db.session.query(KothGame.id, KothGame.name)
+             .join(KothTeam, KothTeam.game_id == KothGame.id)
+             .filter(KothTeam.student_group_id == group_id)
+             .order_by(KothGame.id).all())
+    if games:
+        names = ', '.join(f'{name!r} (id {game_id})' for game_id, name in games)
+        return jsonify({
+            'error': (f'Group {group_name!r} is a team in KOTH game {names}; '
+                      'delete the game first. Nothing was changed.'),
+        }), 409
+
+    def owns(record):
+        return record.owner_group_id == group_id
 
     # Collect everything we'd need to destroy: live VMRecords AND any
     # Proxmox VMs matching this group's name prefix that have no live
     # record (orphans from a prior failed-deploy cleanup race or a SIGTERM'd
     # worker — gating on active_count alone would miss those and let us
     # delete the group row while leaving artifacts in Proxmox forever).
-    active = VMRecord.query.filter_by(owner_group_id=group.id, destroyed=False).all()
-    known = {(vm.vmid, vm.node) for vm in active}
-    expected_names = {vm.vm_name for vm in active}
+    #
+    # Plain values, not the objects: each rollback and commit below expires
+    # those, and one whose row another request retired would then raise.
+    active = [{
+        'vmid': vm.vmid, 'node': vm.node, 'vm_type': vm.vm_type,
+        'vm_name': vm.vm_name, 'template_name': vm.template_name,
+        'db_record_id': vm.id, 'backend': vm.backend,
+        'provider_id': vm.provider_id, 'deployment_id': vm.deployment_id,
+        'network_slot': vm.network_slot,
+    } for vm in VMRecord.query.filter_by(owner_group_id=group_id, destroyed=False)]
+    known = {(vm['vmid'], vm['node']) for vm in active}
+    expected_names = {vm['vm_name'] for vm in active}
+    configured_templates = None
     try:
         configured_templates = [
             template
@@ -248,8 +332,8 @@ def _delete_group_locked(group_id):
         ]
         expected_names.update(_expected_vm_names(
             configured_templates,
-            owning_identifier=group.name,
-            owner_group_id=group.id,
+            owning_identifier=group_name,
+            owner_group_id=group_id,
         ))
     except Exception:
         # A config outage must not turn a prefix into an ownership boundary.
@@ -257,20 +341,31 @@ def _delete_group_locked(group_id):
         # for an operator rather than risking another group's VMs.
         logger.exception(
             "delete_group: could not build exact VM-name inventory for %s",
-            group.name)
-    stranded = []
+            group_name)
+    candidates = []
     try:
         # Group labs on a cloud are all tracked by record; the prefix sweep
         # recovers Proxmox clones whose record never landed.
-        for vm in named_instances(get_backend(BACKEND_PROXMOX),
-                                  f"group-{group.name}-"):
-            if (vm.get('name') in expected_names
-                    and (vm['vmid'], vm['node']) not in known):
-                stranded.append(vm)
+        candidates = [
+            vm for vm in named_instances(get_backend(BACKEND_PROXMOX),
+                                         f"group-{group_name}-")
+            if vm.get('name') in expected_names
+            and (vm['vmid'], vm['node']) not in known]
     except Exception:
         logger.exception(
             "delete_group: name-prefix sweep failed for group %s "
-            "(continuing with VMRecord-known VMs only)", group.name)
+            "(continuing with VMRecord-known VMs only)", group_name)
+    stranded, unclear = [], []
+    if candidates:
+        stranded, unclear = _split_stranded(
+            candidates, group_id, configured_templates, owns)
+    if unclear:
+        names = ', '.join(f"{vm['name']} (VMID {vm['vmid']})" for vm in unclear)
+        return jsonify({
+            'error': (f'Cannot tell whether {names} belongs to this group or to '
+                      'another one. Nothing was changed. Wait for running deploys '
+                      'to finish, or remove the machine in Proxmox, then retry.'),
+        }), 409
 
     total_to_destroy = len(active) + len(stranded)
     confirm = request.args.get('confirm_destroy', '').lower() in ('1', 'true', 'yes')
@@ -287,13 +382,7 @@ def _delete_group_locked(group_id):
         # `vm_type` is required by cleanup_vms — the previous payload omitted
         # it, causing a per-VM KeyError that was silently swallowed and left
         # every VM as a Proxmox orphan while the DB was wiped.
-        cleanup_payload = [{
-            'vmid': vm.vmid, 'node': vm.node, 'vm_type': vm.vm_type,
-            'vm_name': vm.vm_name, 'template_name': vm.template_name,
-            'db_record_id': vm.id, 'backend': vm.backend,
-            'provider_id': vm.provider_id, 'deployment_id': vm.deployment_id,
-            'network_slot': vm.network_slot,
-        } for vm in active]
+        cleanup_payload = list(active)
         for vm in stranded:
             cleanup_payload.append({
                 'vmid': vm['vmid'], 'node': vm['node'],
@@ -302,20 +391,21 @@ def _delete_group_locked(group_id):
             })
 
         try:
-            destroyed = cleanup_vms(cleanup_payload)
+            destroyed = cleanup_vms(cleanup_payload, owns=owns)
         except Exception as e:
-            logger.exception("Failed to cascade-destroy VMs for group %s", group.name)
+            logger.exception("Failed to cascade-destroy VMs for group %s", group_name)
             return jsonify({'error': f'Destroy failed: {e}'}), 500
 
         # Only mark records destroyed for vmids their backend actually
         # destroyed. Anything it refused (e.g. lock conflict) stays as-is so
         # a retry can pick it up.
         retired = []
-        for vm in active:
-            if vm.vmid not in destroyed:
+        for item in active:
+            if item['vmid'] not in destroyed:
                 continue
-            db.session.refresh(vm)
-            if not vm.destroyed:
+            vm = db.session.get(VMRecord, item['db_record_id'],
+                                populate_existing=True)
+            if vm is not None and not vm.destroyed:
                 vm.destroyed = True
                 vm.destroyed_at = datetime.now()
                 retired.append(VMRef.from_record(vm))
@@ -334,7 +424,7 @@ def _delete_group_locked(group_id):
             logger.error(
                 "delete_group: %d VM(s) could not be destroyed for group %s: %s — "
                 "group row left in place for retry",
-                len(failed_vmids), group.name, failed_vmids)
+                len(failed_vmids), group_name, failed_vmids)
             return jsonify({
                 'error': (f"Cascade destroy partially failed: "
                           f"{len(failed_vmids)} VM(s) could not be destroyed "
@@ -343,7 +433,11 @@ def _delete_group_locked(group_id):
                 'failed_vmids': failed_vmids,
             }), 500
 
-    db.session.delete(group)
+    # What the foreign key does by itself where a migration created it, but
+    # not on a database first created by an earlier release's models.
+    VMRecord.query.filter_by(owner_group_id=group_id).update(
+        {'owner_group_id': None}, synchronize_session=False)
+    db.session.delete(db.session.get(StudentGroup, group_id))
     db.session.commit()
     return jsonify({
         'deleted': True,
