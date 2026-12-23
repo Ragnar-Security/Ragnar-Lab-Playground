@@ -148,11 +148,26 @@ if ((now - last < MIN_INTERVAL)); then
     die "Headscale was restarted at $(date -u -d "@$last" +%FT%TZ) and the devices are still missing; not restarting it again before $(date -u -d "@$((last + MIN_INTERVAL))" +%FT%TZ). Students cannot reach their labs. Check 'headscale nodes list-routes' and 'tailscale debug netmap' on the jumpbox."
 fi
 # A restart can interrupt a key creation while a roster operation holds the lock.
+lock_path="${HEADSCALE_DIR%/}/.rotate.lock"
 roster_lock="$(ssh "${SSH_OPTIONS[@]}" "$HEADSCALE_HOST" "cd '$HEADSCALE_DIR' &&
-    if test -e .rotate.lock || test -L .rotate.lock; then echo locked; else echo clear; fi")" \
-    || die "Could not check the Headscale roster lock; not restarting Headscale."
-[[ "$roster_lock" == clear ]] \
-    || die "Headscale roster lock is not clear; deferring the restart until a later watchdog run."
+    if test -e .rotate.lock || test -L .rotate.lock; then
+        echo locked
+        if test -f .rotate.lock/owner && ! test -L .rotate.lock/owner; then
+            sed -n 's/^by=//p' .rotate.lock/owner 2>/dev/null || true
+        fi
+    else
+        echo clear
+    fi")" || die "Could not check the Headscale roster lock; not restarting Headscale."
+case "$roster_lock" in
+    clear) ;;
+    locked|locked$'\n'*)
+        holder="${roster_lock#locked}"
+        holder="${holder#$'\n'}"
+        printf -v quoted_lock '%q' "$lock_path"
+        die "Headscale roster lock $HEADSCALE_HOST:$lock_path (held by ${holder:-an unknown run}); deferring the restart. Wait for it to finish. If that run died, confirm that no rotation or changeover is running, then remove the lock on $HEADSCALE_HOST: rm -r $quoted_lock"
+        ;;
+    *) die "Could not determine whether the Headscale roster lock is held; not restarting Headscale." ;;
+esac
 mkdir -p "$(dirname "$STATE_FILE")"
 printf '%s\n' "$now" > "$STATE_FILE"
 log "restarting Headscale once."

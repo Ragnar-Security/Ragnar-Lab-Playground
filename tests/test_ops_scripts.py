@@ -1384,13 +1384,19 @@ def test_watchdog_defers_restart_while_headscale_roster_is_locked(tmp_path):
     env, _, _ = _watchdog_rig(tmp_path, PEERS="after-restart")
     lock = Path(env["HEADSCALE_DIR"]) / ".rotate.lock"
     lock.mkdir()
+    owner = lock / "owner"
+    owner.write_text("token=fixture-token\nby=ops@workstation pid=123 term changeover\n")
 
     blocked = _watchdog(env)
     assert blocked.returncode != 0
     assert _restarts(env) == 0
     assert not Path(env["HEADSCALE_WATCHDOG_STATE"]).exists()
     assert lock.is_dir()
+    assert "ops@workstation pid=123 term changeover" in blocked.stderr
+    assert f"rm -r {lock}" in blocked.stderr
+    assert "fixture-token" not in blocked.stderr
 
+    owner.unlink()
     lock.rmdir()
     recovered = _watchdog(env)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
