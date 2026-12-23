@@ -353,3 +353,69 @@ def test_a_record_retired_meanwhile_does_not_abandon_the_rest(
     assert not {first, second, third} & set(portal.fake.guests)
     with portal.app.app_context():
         assert VMRecord.query.filter_by(destroyed=False).count() == 0
+
+
+# --- two extensions of one deployment --------------------------------------------
+
+@pytest.fixture
+def expiring_lab(portal):
+    portal.set_catalog(catalog(dict(ordinary_lab(), extend_time_minutes=120)))
+    vmid = portal.ordinary_record()
+    return vmid, portal.record(vmid)['expires_at']
+
+
+def _extend(portal):
+    return _post(portal.client('member'), '/extend', deployment_group='Ordinary Lab')
+
+
+def _extend_meanwhile(portal, answers):
+    """A whole second /extend, from inside the first. In a thread of its own:
+    a nested request on this one would share the first request's session."""
+    other = threading.Thread(target=lambda: answers.append(_extend(portal)))
+    other.start()
+    other.join(10)
+    assert not other.is_alive()
+
+
+# Catches a second request that starts while the first is still writing using
+# the same window again.
+def test_an_extension_during_an_extension_is_refused(portal, monkeypatch, expiring_lab):
+    from app import template_manager
+    vmid, expires_at = expiring_lab
+    real = template_manager.load_template_config
+    second, pending = [], [True]
+
+    def load_and_overlap():
+        # /extend reads the catalog between its eligibility check and its writes.
+        if pending:
+            pending.pop()
+            _extend_meanwhile(portal, second)
+        return real()
+    monkeypatch.setattr(template_manager, 'load_template_config', load_and_overlap)
+
+    _status, body = _extend(portal)
+    assert body['success'] is True, body
+    status, body = second[0]
+    assert status == 409 and body['success'] is False, body
+    assert portal.record(vmid)['expires_at'] == expires_at + timedelta(minutes=120)
+
+
+# Catches eligibility decided on rows read before another extension committed.
+def test_an_extension_decides_on_the_expiry_the_last_one_left(
+        portal, monkeypatch, expiring_lab):
+    vmid, expires_at = expiring_lab
+    real = vm_lifecycle._select_deployment
+    first, pending = [], [True]
+
+    def select_and_overlap(user, action):
+        selected = real(user, action)
+        if pending:
+            pending.pop()
+            _extend_meanwhile(portal, first)
+        return selected
+    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_and_overlap)
+
+    _status, body = _extend(portal)
+    assert body['success'] is False, body
+    assert first[0][1]['success'] is True, first
+    assert portal.record(vmid)['expires_at'] == expires_at + timedelta(minutes=120)
