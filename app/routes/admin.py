@@ -169,13 +169,10 @@ def create_reset_link(user_id):
     The admin hands the link to the student out of band. Issuing a link
     retires any earlier one for the same user.
 
-    CSRF: like every admin POST here, this relies on the session cookie's
-    SameSite=Lax, which a cross-site POST does not carry. It also refuses
-    anything but a JSON body. A cross-site HTML form cannot send one, and a
-    cross-site fetch() that tries needs a CORS preflight this app never
-    grants, so the endpoint stays closed even where an operator has set
-    SESSION_COOKIE_SAMESITE=None. A forged request could only mint a link it
-    cannot read anyway.
+    CSRF: beyond the app-wide check (app/csrf.py), this refuses anything but
+    a JSON body. A cross-site HTML form cannot send one, and a cross-site
+    fetch() that tries needs a CORS preflight this app never grants. A forged
+    request could only mint a link it cannot read anyway.
     """
     if not request.is_json:
         return jsonify({'success': False, 'error': 'Expected a JSON request body'}), 415

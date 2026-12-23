@@ -307,6 +307,19 @@ The proxy itself must see real client addresses. If Caddy's access log shows
 Docker's gateway as `remote_ip` for many people, for example for IPv6 visitors
 on a Docker network without IPv6, those people share one per-address limit.
 
+## Requests from other websites
+
+The portal refuses a `POST`, `PUT`, `PATCH` or `DELETE` that a browser sent on
+behalf of another website, with status 403. It reads the `Sec-Fetch-Site`
+header, or, when a browser does not send that, compares the host in `Origin`
+with the request's `Host`. Clients that send neither, such as curl and scripts,
+are not affected.
+
+A proxy in front of the portal must pass the original `Host` header on. The
+bundled Caddy does. With nginx, use `proxy_set_header Host $http_host;`. If the
+portal's own forms are refused, the log line `Refused a cross-site` shows the
+three headers it compared.
+
 ## Database Schema
 
 ### users Table

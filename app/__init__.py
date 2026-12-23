@@ -125,6 +125,9 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
         with app.app_context():
             check_stored_vlan_tags()
 
+    from . import csrf
+    csrf.init_app(app)
+
     # Register blueprints
     from .routes import api
     from .auth import auth
