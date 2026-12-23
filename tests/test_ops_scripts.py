@@ -261,6 +261,8 @@ def test_term_changeover_delivers_roster_readable_only_by_owner_and_app_group(tm
         f"  *\"cat '\"*) printf '%s' '{key_line}' ;;\n"
         "  *\"echo absent\"*) printf 'absent\\n' ;;\n"
         "  *sha256sum*) printf 'missing' ;;\n"
+        # No deployment in progress and no live student machine.
+        "  *'exec mysql'*) if grep -q vmid_reservations; then printf '0\\t0\\n'; fi ;;\n"
         "esac\n"
         "exit 0\n"
     )
