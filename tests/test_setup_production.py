@@ -197,6 +197,26 @@ def test_setup_advertises_the_configured_https_site(site, monkeypatch):
     assert ':5000' not in result.stdout
 
 
+def test_fresh_setup_does_not_advertise_the_example_domain(site, monkeypatch):
+    monkeypatch.delenv('SITE_DOMAIN', raising=False)
+    result = site(f'pve.example.test\nsvc@pve\nportal\n{SECRET}\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'https://lab.example.edu' not in result.stdout
+    assert 'Set SITE_DOMAIN in .env' in result.stdout
+
+
+def test_overwriting_env_keeps_the_site_domain(site, monkeypatch):
+    monkeypatch.delenv('SITE_DOMAIN', raising=False)
+    site.env.write_text(EXISTING + 'SITE_DOMAIN=workbench.example.test\n')
+
+    result = site(f'y\npve.other.test\nsvc@pve\nportal\n{SECRET}\n')
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert parse_env(site.env)['SITE_DOMAIN'] == 'workbench.example.test'
+    assert 'https://workbench.example.test' in result.stdout
+
+
 def test_overwriting_env_keeps_an_owner_only_copy_of_the_exact_previous_file(site):
     original = EXISTING.replace('\n', '\r\n').encode()
     site.env.write_bytes(original)

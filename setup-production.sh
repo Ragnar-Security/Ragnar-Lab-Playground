@@ -49,6 +49,7 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 MODE=new
+EXAMPLE_SITE_DOMAIN=lab.example.edu
 if [ -f .env ]; then
     echo "⚠️  .env file already exists."
     read -r -p "Do you want to overwrite it? (y/N): " REPLY
@@ -95,6 +96,7 @@ fi
 echo
 echo "Writing .env..."
 SETUP_MODE="$MODE" \
+SETUP_EXAMPLE_SITE_DOMAIN="$EXAMPLE_SITE_DOMAIN" \
 SETUP_PROXMOX_HOST="$PROXMOX_HOST" \
 SETUP_PROXMOX_USER="$PROXMOX_USER" \
 SETUP_PROXMOX_TOKEN_ID="$PROXMOX_TOKEN_ID" \
@@ -104,7 +106,6 @@ python3 - "$ENV_PARSER" <<'PY'
 import importlib.util
 import os
 import secrets
-import shutil
 import sys
 import tempfile
 
@@ -166,6 +167,12 @@ else:
         sys.exit(1)
     updates = {key: make() for key, make in GENERATED.items()}
     updates.update(answers)
+    if mode == 'overwrite':
+        with open('.env', 'rb') as live:
+            previous = live.read()
+        domain = preflight.parse_env(previous.decode('utf-8')).get('SITE_DOMAIN', '')
+        if domain and domain != os.environ['SETUP_EXAMPLE_SITE_DOMAIN']:
+            updates['SITE_DOMAIN'] = domain
 
 if not updates:
     print('✓ .env already holds every generated secret; nothing was changed')
@@ -206,8 +213,8 @@ try:
     if mode == 'overwrite':
         backup_fd, backup = tempfile.mkstemp(dir='.', prefix='.env.backup.')
         try:
-            with os.fdopen(backup_fd, 'wb') as saved, open('.env', 'rb') as live:
-                shutil.copyfileobj(live, saved)
+            with os.fdopen(backup_fd, 'wb') as saved:
+                saved.write(previous)
                 saved.flush()
                 os.fsync(saved.fileno())
         except BaseException:
@@ -308,7 +315,7 @@ with open('.env', encoding='utf-8') as handle:
 print(os.environ.get('SITE_DOMAIN', env.get('SITE_DOMAIN', '')))
 PY
 )"
-if [ -n "$site_domain" ]; then
+if [ -n "$site_domain" ] && [ "$site_domain" != "$EXAMPLE_SITE_DOMAIN" ]; then
     echo "5. Access at: https://$site_domain"
 else
     echo "5. Set SITE_DOMAIN in .env, then access the site over HTTPS"
