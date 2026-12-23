@@ -49,10 +49,13 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 MODE=new
+EXAMPLE_SITE_DOMAIN=lab.example.edu
 if [ -f .env ]; then
     echo "⚠️  .env file already exists."
     read -r -p "Do you want to overwrite it? (y/N): " REPLY
-    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        MODE=overwrite
+    else
         MODE=keep
         echo "Keeping existing .env file: none of its values is changed."
     fi
@@ -64,7 +67,7 @@ PROXMOX_TOKEN_ID=
 PROXMOX_TOKEN_SECRET=
 PROXMOX_PASSWORD=
 
-if [ "$MODE" = new ]; then
+if [ "$MODE" != keep ]; then
     echo
     echo "======================================"
     echo "Proxmox Configuration"
@@ -93,6 +96,7 @@ fi
 echo
 echo "Writing .env..."
 SETUP_MODE="$MODE" \
+SETUP_EXAMPLE_SITE_DOMAIN="$EXAMPLE_SITE_DOMAIN" \
 SETUP_PROXMOX_HOST="$PROXMOX_HOST" \
 SETUP_PROXMOX_USER="$PROXMOX_USER" \
 SETUP_PROXMOX_TOKEN_ID="$PROXMOX_TOKEN_ID" \
@@ -163,6 +167,12 @@ else:
         sys.exit(1)
     updates = {key: make() for key, make in GENERATED.items()}
     updates.update(answers)
+    if mode == 'overwrite':
+        with open('.env', 'rb') as live:
+            previous = live.read()
+        domain = preflight.parse_env(previous.decode('utf-8')).get('SITE_DOMAIN', '')
+        if domain and domain != os.environ['SETUP_EXAMPLE_SITE_DOMAIN']:
+            updates['SITE_DOMAIN'] = domain
 
 if not updates:
     print('✓ .env already holds every generated secret; nothing was changed')
@@ -200,6 +210,17 @@ try:
         handle.write(result)
         handle.flush()
         os.fsync(handle.fileno())
+    if mode == 'overwrite':
+        backup_fd, backup = tempfile.mkstemp(dir='.', prefix='.env.backup.')
+        try:
+            with os.fdopen(backup_fd, 'wb') as saved:
+                saved.write(previous)
+                saved.flush()
+                os.fsync(saved.fileno())
+        except BaseException:
+            os.unlink(backup)
+            raise
+        print(f'✓ Previous .env saved to {backup} (mode 600)')
     os.replace(temporary, '.env')
 except BaseException:
     os.unlink(temporary)
@@ -281,12 +302,29 @@ echo "1. Review and configure templates.yaml"
 echo "2. Check .env: python3 scripts/preflight_env.py .env"
 echo "3. Deploy with: docker compose -f docker-compose.prod.yml up -d --build"
 echo "4. Check logs: docker compose -f docker-compose.prod.yml logs -f"
-echo "5. Access at: http://$(hostname -I | awk '{print $1}'):5000"
+site_domain="$(python3 - "$ENV_PARSER" <<'PY'
+import importlib.util
+import os
+import sys
+
+spec = importlib.util.spec_from_file_location('preflight_env', sys.argv[1])
+preflight = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(preflight)
+with open('.env', encoding='utf-8') as handle:
+    env = preflight.parse_env(handle.read())
+print(os.environ.get('SITE_DOMAIN', env.get('SITE_DOMAIN', '')))
+PY
+)"
+if [ -n "$site_domain" ] && [ "$site_domain" != "$EXAMPLE_SITE_DOMAIN" ]; then
+    echo "5. Access at: https://$site_domain"
+else
+    echo "5. Set SITE_DOMAIN in .env, then access the site over HTTPS"
+fi
 echo
 echo "⚠️  IMPORTANT SECURITY REMINDERS:"
 echo "- Change admin password immediately after first login"
 echo "- Review firewall rules"
-echo "- Consider setting up HTTPS with a reverse proxy"
+echo "- Point SITE_DOMAIN at this server so Caddy can provision HTTPS"
 echo "- Set up automated backups (scripts/backup-database.sh)"
 echo
 echo "For detailed documentation, see PRODUCTION_DEPLOYMENT.md"

@@ -16,8 +16,9 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.models import StudentWhitelist, User, db
-from scripts import import_students, init_db
+from app import create_app
+from app.models import KothGame, StudentWhitelist, User, db
+from scripts import import_students, init_db, migrate_add_vlan
 
 ROOT = Path(__file__).resolve().parent.parent
 KEY = 'hskey-0123456789abcdef0123456789abcdef'
@@ -37,8 +38,68 @@ def _identities(text):
     return [value for pair in STUDENTS for value in pair if value in text]
 
 
+@pytest.mark.parametrize('tool', [import_students, migrate_add_vlan, init_db],
+                         ids=['import', 'vlan-migration', 'initialize-db'])
+def test_roster_maintenance_leaves_an_in_progress_koth_deployment_alone(
+        app, tmp_path, monkeypatch, tool):
+    with app.app_context():
+        db.session.add(KothGame(name='test', deployment_group_name='arena',
+                                entry_vlan_tag=550, internal_vlan_tag=600, status='deploying'))
+        db.session.commit()
+
+    def open_portal(**kwargs):
+        return create_app(testing=True, test_config={
+            'SQLALCHEMY_DATABASE_URI': app.config['SQLALCHEMY_DATABASE_URI'],
+            'TESTING': False,
+        }, **kwargs)
+
+    monkeypatch.setattr(tool, 'create_app', open_portal)
+    if tool is import_students:
+        import_students.import_students_from_csv(str(_roster(tmp_path / 'roster.csv')))
+    elif tool is init_db:
+        monkeypatch.setenv('SEED_ADMIN_ACCOUNT', 'false')
+        monkeypatch.delenv('SEED_TEST_STUDENT', raising=False)
+        monkeypatch.setattr(init_db, 'import_student_whitelist', lambda: None)
+        init_db.init_database()
+    else:
+        # The DDL is MySQL-specific; exercise the real factory against a live game in SQLite.
+        monkeypatch.setattr(tool, 'migrate_vm_records_table', lambda: None)
+        monkeypatch.setattr(tool, 'migrate_whitelist_table', lambda: None)
+        monkeypatch.setattr(tool, 'migrate_users_table', lambda: None)
+        migrate_add_vlan.migrate_database()
+
+    with app.app_context():
+        assert KothGame.query.one().status == 'deploying'
+
+
+def test_import_students_keeps_canvas_metadata_with_a_utf8_bom(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
+    roster = tmp_path / 'canvas.csv'
+    roster.write_text('Student,ID,SIS User ID,SIS Login ID,Section\n'
+                      'Alice Example,765,100000001,alice,section-a\n', encoding='utf-8-sig')
+
+    import_students.import_students_from_csv(str(roster))
+
+    with app.app_context():
+        student = StudentWhitelist.query.filter_by(login_id='alice').one()
+        assert (student.full_name, student.student_id, student.section) == (
+            'Alice Example', '765', 'section-a')
+
+
+def test_import_students_reads_a_utf8_bom_roster_from_stdin(app, monkeypatch):
+    from io import StringIO
+
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
+    monkeypatch.setattr(sys, 'stdin', StringIO('\ufeff"SIS User ID",SIS Login ID\n100000001,alice\n'))
+
+    import_students.import_students_from_csv('-')
+
+    with app.app_context():
+        assert StudentWhitelist.query.filter_by(login_id='alice').one().sis_user_id == '100000001'
+
+
 def test_import_students_prints_counts_only_by_default(app, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
 
     import_students.import_students_from_csv(str(_roster(tmp_path / 'roster.csv')))
 
@@ -48,7 +109,7 @@ def test_import_students_prints_counts_only_by_default(app, tmp_path, monkeypatc
 
 
 def test_import_students_lists_students_with_verbose(app, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
 
     import_students.import_students_from_csv(str(_roster(tmp_path / 'roster.csv')), verbose=True)
 
@@ -57,7 +118,7 @@ def test_import_students_lists_students_with_verbose(app, tmp_path, monkeypatch,
 
 def test_roster_reimport_warns_about_disabled_accounts_without_enabling_them(
         app, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     with app.app_context():
         user = User(login_id='alice', disabled=True)
         user.set_password('placeholder')
@@ -96,7 +157,7 @@ def _assert_credential_free(caught):
 
 
 def test_import_students_commit_error_carries_no_key(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     monkeypatch.setattr(Session, 'commit', _key_bearing_error)
 
     with pytest.raises(RuntimeError) as caught:
@@ -108,7 +169,7 @@ def test_import_students_commit_error_carries_no_key(app, tmp_path, monkeypatch)
 
 
 def test_import_students_autoflush_error_carries_no_key(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     # The second row's lookup flushes the first row: that is where a
     # duplicate key would surface, before any commit.
     monkeypatch.setattr(Session, 'flush', _key_bearing_error)
@@ -120,7 +181,7 @@ def test_import_students_autoflush_error_carries_no_key(app, tmp_path, monkeypat
 
 
 def test_import_students_reads_a_roster_from_stdin(app, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     roster = _roster(tmp_path / 'roster.csv')
     with roster.open(encoding='utf-8') as handle:
         monkeypatch.setattr(sys, 'stdin', handle)
@@ -221,7 +282,7 @@ def _assert_nothing_chained_holds_the_key(error):
 
 
 def test_import_students_rollback_failure_carries_no_key(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     monkeypatch.setattr(Session, 'commit', _key_bearing_error)
     monkeypatch.setattr(Session, 'rollback', _key_bearing_rollback_failure)
 

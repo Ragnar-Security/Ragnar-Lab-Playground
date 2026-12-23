@@ -25,7 +25,7 @@ from sqlalchemy import text
 
 def migrate_database():
     """Run the migration to add dual VLAN fields"""
-    app = create_app()
+    app = create_app(start_background_tasks=False)
 
     with app.app_context():
         print("Starting database migration: Add dual VLAN fields")
