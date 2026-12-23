@@ -571,3 +571,37 @@ def test_an_extension_decides_on_the_expiry_the_last_one_left(
     assert body['success'] is False, body
     assert first[0][1]['success'] is True, first
     assert portal.record(vmid)['expires_at'] == expires_at + timedelta(minutes=120)
+
+
+# Catches a member moved between the lock and the decision extending the new
+# group's lab under the old group's lock.
+def test_an_extension_never_moves_to_another_deployment(
+        portal, monkeypatch, expiring_lab):
+    vmid, expires_at = expiring_lab
+    theirs = portal.add_record(
+        vmid=802, vm_name='group-team-b-entry', template_name='Ordinary Lab/entry',
+        created_by='outsider', student_name='team-b', owner_group='team-b')
+    their_expiry = portal.record(theirs)['expires_at']
+    # Someone else in team-a deployed it, so only the membership selects it.
+    with portal.app.app_context():
+        VMRecord.query.filter_by(vmid=vmid).one().created_by_user_id = portal.ids['admin']
+        db.session.commit()
+    real = vm_lifecycle._select_deployment
+    pending = [True]
+
+    def select_then_move(user, action):
+        selected = real(user, action)
+        if pending:
+            pending.pop()
+            members = StudentGroupMember.__table__
+            with db.engine.begin() as conn:
+                conn.execute(members.update()
+                             .where(members.c.user_id == portal.ids['member'])
+                             .values(group_id=portal.ids['team-b']))
+        return selected
+    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_then_move)
+
+    status, body = _extend(portal)
+    assert status == 409 and body['success'] is False, body
+    assert portal.record(vmid)['expires_at'] == expires_at
+    assert portal.record(theirs)['expires_at'] == their_expiry

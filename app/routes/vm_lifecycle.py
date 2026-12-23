@@ -170,9 +170,8 @@ def extend_vm():
         # One extension of a deployment at a time, from the eligibility check
         # to its last write; otherwise two requests could both use the same
         # window. Never waited for, and taken before any VMID lock.
-        lock = _acquire_deploy_lock(
-            f"extend/{vm_records[0].owner_group_id}/"
-            f"{vm_records[0].student_name}/{deployment_group_name}")
+        deployment = _deployment_key(vm_records)
+        lock = _acquire_deploy_lock(f"extend/{deployment}")
         if lock is None:
             return jsonify({
                 'success': False,
@@ -182,7 +181,7 @@ def extend_vm():
             # The selection above only named the lock. End its transaction,
             # so eligibility is decided on rows read under the lock.
             db.session.rollback()
-            return _extend_deployment(user)
+            return _extend_deployment(user, deployment)
         finally:
             lock.release()
     except Exception as e:
@@ -190,14 +189,27 @@ def extend_vm():
         return jsonify({'success': False, 'error': str(e)})
 
 
-def _extend_deployment(user):
-    """/extend, once the request holds the deployment's extension lock."""
+def _deployment_key(vm_records):
+    """Which deployment _select_deployment chose."""
+    record = vm_records[0]
+    return record.owner_group_id, record.student_name, record_group_name(record)
+
+
+def _extend_deployment(user, deployment):
+    """/extend, once the request holds `deployment`'s extension lock."""
     user_id = user.id
 
     vm_records, deployment_group_name, error = _select_deployment(
         user, 'extend')
     if error:
         return error
+    if _deployment_key(vm_records) != deployment:
+        # A member moved to another group meanwhile: the same request now
+        # names that group's lab, whose lock this one does not hold.
+        return jsonify({
+            'success': False,
+            'error': 'Your deployments changed; reload the page and try again.',
+        }), 409
 
     # Check if any VM has less than 60 minutes remaining
     can_extend = False
