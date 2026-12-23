@@ -282,16 +282,13 @@ def stream():
                 if not frames:
                     yield ": ping\n\n"
                     continue
+                if game_id is None:
+                    continue
                 for frame in frames:
                     event, payload = _decode_event(frame)
                     event_game_id = (payload['game']['id'] if event == 'scan'
                                      else payload.get('game_id'))
-                    if game_id is None:
-                        audience = revalidate(None)
-                        if audience is None:
-                            return
-                        game_id, admin, team_id = audience
-                    if game_id is None or game_id != event_game_id:
+                    if game_id != event_game_id:
                         continue
                     if event == 'game_ended':
                         yield frame

@@ -362,6 +362,32 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         elapsed = self._revoke_and_measure(deactivate)
         self.assertLess(elapsed, self.BOUND + self.SLACK)
 
+    def test_waiting_stream_only_joins_a_new_game_at_its_revalidation_phase(self):
+        from types import SimpleNamespace
+        from app.routes import koth_player
+
+        self.game.is_active = False
+        db.session.commit()
+        game_id = self.game.id
+        self._login(self.student)
+        bus = EventBus()
+        clock = SimpleNamespace(monotonic=lambda: 0)
+        with patch.object(koth_scorer, 'event_bus', bus), \
+                patch.object(koth_player, 'time', clock), \
+                patch.object(koth_player.random, 'uniform', return_value=30), \
+                patch.object(koth_player, 'STREAM_KEEPALIVE_SEC', 0):
+            stream = self._open_stream(bus)
+            try:
+                db.session.get(KothGame, game_id).is_active = True
+                db.session.commit()
+                koth_scorer.run_tick(game_id)
+                self.assertEqual(next(stream.response), b': ping\n\n')
+                clock.monotonic = lambda: 30
+                koth_scorer.run_tick(game_id)
+                self.assertTrue(next(stream.response).startswith(b'event: scan'))
+            finally:
+                stream.close()
+
     def test_stream_opened_between_games_follows_the_next_game_and_ends_with_it(self):
         from app.routes import koth_player
         self.game.status = 'ended'

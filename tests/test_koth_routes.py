@@ -1200,6 +1200,30 @@ def test_koth_refuses_jumpbox_drift_at_lock_acquisition(app, admin_client, actio
         assert db.session.get(KothGame, game_id).status == status
 
 
+def test_visibility_patch_succeeds_while_redeploy_holds_game_lock(app, admin_client):
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        db.session.commit()
+
+    def clone(**_kwargs):
+        with app.app_context():
+            response = admin_client.patch(f'/koth/api/games/{game_id}', json={
+                'show_scoreboard': False, 'show_network_map': False,
+            })
+            assert response.status_code == 200, response.data
+        return []
+
+    with patch('app.routes.koth_admin.load_template_config', return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=StaticInventoryBackend([])), \
+            patch('app.routes.koth_admin.deploy_bundle', side_effect=clone):
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+    assert response.status_code == 200, response.data
+    assert response.json['game']['show_scoreboard'] is False
+    assert response.json['game']['show_network_map'] is False
+
+
 # Catches a new game taking an entry VLAN the jumpbox still drops (an ended
 # game's or deleted group's internal VLAN before the next verified apply).
 def test_koth_game_cannot_take_a_protected_entry_vlan(app, admin_client):

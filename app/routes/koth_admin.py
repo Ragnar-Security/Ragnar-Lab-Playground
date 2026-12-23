@@ -491,21 +491,26 @@ def create_game():
 @login_required
 @admin_required
 def update_settings(game_id):
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({'error': 'settings must be a JSON object'}), 400
+    if data and data.keys() <= {'show_scoreboard', 'show_network_map'}:
+        db.session.rollback()
+        return _update_settings(game_id, data)
     lock = _acquire_game_lock(game_id)
     if lock is None:
         return jsonify({'error': 'another operation in progress for this game'}), 409
     try:
         db.session.rollback()
-        return _update_settings(game_id)
+        return _update_settings(game_id, data)
     finally:
         lock.release()
 
 
-def _update_settings(game_id):
+def _update_settings(game_id, data):
     game = db.session.get(KothGame, game_id)
     if game is None:
         return jsonify({'error': 'not found'}), 404
-    data = request.get_json(silent=True) or {}
     EDITABLE_BOOLS = ['pause_other_deployments', 'show_scoreboard', 'show_network_map',
                       'exp_scoring_enabled']
     # Per-field server-side bounds. The JS UI mirrors these (e.g. min=1

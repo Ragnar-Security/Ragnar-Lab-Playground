@@ -397,8 +397,14 @@
     // Kick off the live countdown if there's an end time. startCountdown
     // bails cleanly if the #koth-time-left node isn't in the DOM.
     if (g.ends_at) startCountdown(g.ends_at);
-    const patch = (body) => api(`/koth/api/games/${g.id}`,
-      { method: 'PATCH', body: JSON.stringify(body) }).then(loadCurrentGame);
+    const patch = async (body) => {
+      try {
+        await api(`/koth/api/games/${g.id}`, { method: 'PATCH', body: JSON.stringify(body) });
+      } catch (e) {
+        alert(e.message);
+      }
+      await loadCurrentGame();
+    };
     document.getElementById('t-pause').onchange = e => patch({ pause_other_deployments: e.target.checked });
     document.getElementById('t-score').onchange = e => patch({ show_scoreboard: e.target.checked });
     document.getElementById('t-map').onchange = e => patch({ show_network_map: e.target.checked });
