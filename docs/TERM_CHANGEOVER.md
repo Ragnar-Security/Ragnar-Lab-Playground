@@ -150,6 +150,8 @@ It reports these counts:
 - Live student machines, with their catalog deployment names but no student
   identifiers. This includes group and King of the Hill machines, even if
   an administrator launched them; it excludes an administrator's own machines.
+- Deployments in progress: games marked `deploying` and unexpired VM
+  reservations. A deployment may be represented by both.
 - Old pre-auth keys to expire once the portal holds the new roster.
 
 A real term change needs new keys, and stage 1 issues them only under
@@ -179,9 +181,10 @@ Keep access to deployment actions blocked at your ingress during the
 changeover and let any in-progress deployments finish before applying.
 Keep the portal application running: the script checks it can read the new
 roster before purging. The roster lock does not stop new deployment requests.
-If a live machine blocks the final check, the database was not purged, but
-earlier stages may already have changed Headscale or delivered the roster.
-Destroy the remaining machine through the portal, restore the maintenance
+If a live machine or deployment in progress blocks the final check, the
+database was not purged, but earlier stages may already have changed
+Headscale or delivered the roster. Let pending deployments finish and
+destroy the remaining machines through the portal. Restore the maintenance
 restriction if you lifted it, and re-run `--apply`.
 
 ```bash
@@ -441,9 +444,11 @@ which still work.
 
 A different set of students means the database still represents another
 roster. Only then does the script purge and reseed. If it plans a purge,
-`--apply` checks for live student machines before stage 1 and refuses to
-change anything if it finds any. It repeats the check after the backup,
-immediately before the purge.
+`--apply` checks for live student machines and deployments in progress
+before stage 1 and refuses to change anything if it finds either. It
+repeats the check after the backup, immediately before the purge. If a
+deployment is still in progress, wait for it to finish, check for live
+machines again, and re-run.
 
 The script prints the delete count and seed count.
 
