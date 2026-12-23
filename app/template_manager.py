@@ -9,7 +9,7 @@ import logging
 from collections.abc import Mapping
 from typing import FrozenSet, List
 from .backends import enabled_backends
-from .backends.base import BACKEND_AWS, BACKEND_GCP
+from .backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX
 from .config import TEMPLATES_FILE
 from .utils import sanitize_name
 
@@ -255,9 +255,18 @@ def is_ambiguous(group, ambiguous) -> bool:
 
 
 def _machine_names(group):
-    """The sanitized machine names a group-mode deploy of `group` creates."""
-    return {sanitize_name(str(template.get('name', 'vm')))
-            for template in group.get('templates') or []}
+    """The sanitized machine names a group-mode deploy of `group` creates. On
+    Proxmox, a name in a machine's nested proxmox: block overrides its own."""
+    # Lazy: template_spec imports TemplateConfigError from this module.
+    from .backends.template_spec import resolve_group_backend
+    from .lab_order import machine_block
+    machines = group.get('templates') or []
+    try:
+        if resolve_group_backend(group) == BACKEND_PROXMOX:
+            machines = [machine_block(machine) for machine in machines]
+    except TemplateConfigError:
+        pass  # Reported by the backend check, and the group cannot deploy.
+    return {sanitize_name(str(machine.get('name', 'vm'))) for machine in machines}
 
 
 def admin_only_errors(config, deployment_group) -> List[str]:
