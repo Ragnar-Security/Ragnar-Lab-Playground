@@ -259,21 +259,6 @@ class StudentWhitelist(db.Model):
     headscale_key = db.Column(db.String(255), nullable=True)  # Headscale/Tailscale auth key
     added_at = db.Column(db.DateTime, default=datetime.now, nullable=False)
 
-    def to_dict(self):
-        """Convert model to dictionary for JSON serialization"""
-        return {
-            'id': self.id,
-            'login_id': self.login_id,
-            'sis_user_id': self.sis_user_id,
-            'full_name': self.full_name,
-            'student_id': self.student_id,
-            'section': self.section,
-            'entry_vlan_tag': self.entry_vlan_tag,
-            'internal_vlan_tag': self.internal_vlan_tag,
-            'headscale_key': self.headscale_key,
-            'added_at': self.added_at.isoformat()
-        }
-    
     def __repr__(self):
         """String representation of the whitelisted student"""
         return f"<StudentWhitelist {self.login_id}: {self.full_name}>"
@@ -396,21 +381,6 @@ class AdminAlert(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     acknowledged = db.Column(db.Boolean, default=False, index=True)
     acknowledged_at = db.Column(db.DateTime)
-    
-    def to_dict(self):
-        """Convert model to dictionary for JSON serialization"""
-        return {
-            'id': self.id,
-            'alert_type': self.alert_type,
-            'severity': self.severity,
-            'message': self.message,
-            'vmid': self.vmid,
-            'vm_name': self.vm_name,
-            'details': self.details,
-            'created_at': self.created_at.isoformat(),
-            'acknowledged': self.acknowledged,
-            'acknowledged_at': self.acknowledged_at.isoformat() if self.acknowledged_at else None
-        }
     
     def __repr__(self):
         """String representation of the admin alert"""

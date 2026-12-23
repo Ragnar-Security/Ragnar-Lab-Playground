@@ -423,26 +423,6 @@ class TestAdminAlertModel:
             assert saved_alert.alert_type == 'vm_deletion_failed'
             assert saved_alert.severity == 'critical'
             assert saved_alert.acknowledged is False
-    
-    def test_alert_to_dict(self, app):
-        """Test alert serialization to dictionary"""
-        with app.app_context():
-            alert = AdminAlert(
-                alert_type='vm_deletion_failed',
-                severity='warning',
-                message='Test alert',
-                vmid=100,
-                vm_name='test-vm',
-                details='{"key": "value"}'
-            )
-            db.session.add(alert)
-            db.session.commit()
-            
-            alert_dict = alert.to_dict()
-            assert alert_dict['alert_type'] == 'vm_deletion_failed'
-            assert alert_dict['severity'] == 'warning'
-            assert alert_dict['vmid'] == 100
-            assert alert_dict['acknowledged'] is False
 
 
 class TestVMRecordRetryField:
