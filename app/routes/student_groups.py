@@ -7,6 +7,7 @@ All routes under /admin/groups require an admin session.
 import re
 import logging
 import hashlib
+from contextlib import contextmanager
 
 import yaml as pyyaml
 from flask import Blueprint, request, jsonify
@@ -21,13 +22,47 @@ from ..vlan_allocator import (
     VlanLayoutStale, VlanPoolExhausted,
 )
 from .. import network_protection, vm_provisioning
-from .vm_creation import cleanup_vms, named_instances, _expected_vm_names
+from .vm_creation import (
+    _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
+    named_instances,
+)
 
 logger = logging.getLogger(__name__)
 
 student_groups_bp = Blueprint('student_groups', __name__)
 
 SLUG_RE = re.compile(r'^[a-z0-9-]+$')
+
+DEPLOY_RUNNING = 'A deploy for group {name!r} is in progress; try again when it finishes'
+
+
+@contextmanager
+def _deploys_excluded(groups):
+    """Keep /create off `groups` ({name: id}) while the block runs.
+
+    Yields None with every group's deploy lock held, or the name of a group
+    that is deploying now with none held. /create reads its group's VLAN pair
+    under the same lock and uses it until its records commit, so a pair that
+    changes, or a group that goes, under this lock is never one in use. The
+    locks are never waited for, so holding them while waiting for the
+    admission lock or a VMID lock cannot deadlock.
+    """
+    held = []
+    busy = None
+    try:
+        for name, group_id in groups.items():
+            lock = _acquire_deploy_lock(_vm_name_prefix(
+                owning_identifier=name, owner_group_id=group_id))
+            if lock is None:
+                busy = name
+                while held:
+                    held.pop().release()
+                break
+            held.append(lock)
+        yield busy
+    finally:
+        for lock in held:
+            lock.release()
 
 
 def _group_response(group):
@@ -122,11 +157,18 @@ def get_group(group_id):
 @admin_required
 def update_group(group_id):
     data = request.get_json(silent=True) or {}
-    try:
-        with group_vlans_locked():
-            return _update_group_locked(group_id, data)
-    except VlanLayoutStale as e:
-        return jsonify({'error': str(e)}), 409
+    group = db.session.get(StudentGroup, group_id)
+    if not group:
+        return jsonify({'error': 'group not found'}), 404
+    changes_pair = 'entry_vlan_tag' in data or 'internal_vlan_tag' in data
+    with _deploys_excluded({group.name: group.id} if changes_pair else {}) as busy:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        try:
+            with group_vlans_locked():
+                return _update_group_locked(group_id, data)
+        except VlanLayoutStale as e:
+            return jsonify({'error': str(e)}), 409
 
 
 def _update_group_locked(group_id, data):
@@ -170,6 +212,18 @@ def _update_group_locked(group_id, data):
 @login_required
 @admin_required
 def delete_group(group_id):
+    group = db.session.get(StudentGroup, group_id)
+    if not group:
+        return jsonify({'error': 'group not found'}), 404
+    with _deploys_excluded({group.name: group.id}) as busy:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        # Decide on rows read under the lock.
+        db.session.rollback()
+        return _delete_group_locked(group_id)
+
+
+def _delete_group_locked(group_id):
     from ..models import VMRecord
     from datetime import datetime
 
@@ -396,6 +450,19 @@ def _plan_members(name, members, current_ids, warnings):
     return desired
 
 
+def _renumbered_groups(groups_from_yaml):
+    """{name: id} of the existing groups whose VLAN pair the file changes."""
+    current = {group.name: group for group in StudentGroup.query}
+    renumbered = {}
+    for entry in groups_from_yaml:
+        group = current.get((entry.get('name') or '').strip())
+        pair = (entry.get('entry_vlan_tag'), entry.get('internal_vlan_tag'))
+        if (group is not None and pair != (None, None)
+                and pair != (group.entry_vlan_tag, group.internal_vlan_tag)):
+            renumbered[group.name] = group.id
+    return renumbered
+
+
 def _build_plan(groups_from_yaml):
     """
     Build a diff plan between desired-state (YAML) and current-state (DB).
@@ -559,14 +626,20 @@ def apply_yaml():
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
 
-    try:
-        with group_vlans_locked():
-            return _apply_plan_locked(groups)
-    except VlanLayoutStale as e:
-        return jsonify({'error': str(e)}), 409
+    renumbered = _renumbered_groups(groups)
+    with _deploys_excluded(renumbered) as busy:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        try:
+            with group_vlans_locked():
+                return _apply_plan_locked(groups, renumbered)
+        except VlanLayoutStale as e:
+            return jsonify({'error': str(e)}), 409
 
 
-def _apply_plan_locked(groups):
+def _apply_plan_locked(groups, renumbered):
+    """Apply the import. `renumbered` names the groups whose deploys the
+    caller excluded, the only ones whose VLAN pair may change."""
     plan, errors, warnings = _build_plan(groups)
     if errors:
         return jsonify({'errors': errors, 'warnings': warnings}), 400
@@ -596,6 +669,11 @@ def _apply_plan_locked(groups):
         g.description = entry['description']
         if (g.entry_vlan_tag != entry['entry_vlan_tag']
                 or g.internal_vlan_tag != entry['internal_vlan_tag']):
+            if g.name not in renumbered:
+                db.session.rollback()
+                return jsonify({
+                    'error': f"group {entry['name']!r}: its VLANs changed meanwhile; re-run preview",
+                }), 409
             if _active_vm_count(g.id) > 0:
                 db.session.rollback()
                 return jsonify({

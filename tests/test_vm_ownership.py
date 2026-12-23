@@ -144,3 +144,44 @@ def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
 def test_a_failed_deploys_sweep_uses_the_name_the_clone_gets(portal):
     portal.fake.add_guest(822, 'group-team-a-web', node='node1')
     assert _sweep(portal, [RENAMED]) == ({822}, [822])
+
+
+# --- a group changing while its machines are created ---------------------------
+
+def _apply_groups(client, group):
+    raw = yaml.safe_dump({'groups': [group]}).encode()
+    return client.post('/admin/groups/yaml/apply', data={
+        'file': (io.BytesIO(raw), 'groups.yaml'),
+        'plan_token': hashlib.sha256(raw).hexdigest(),
+    }, content_type='multipart/form-data')
+
+
+# Catches a group renumbered or deleted under a clone that already carries its
+# VLANs and has no record to show for it.
+@pytest.mark.parametrize('change', ['put', 'import', 'delete'])
+def test_a_deploying_group_keeps_its_vlans_and_its_row(portal, change):
+    admin = portal.client('admin')
+    url = f"/admin/groups/{portal.ids['team-a']}"
+    with _deploy_held(portal, 'before_clone', 'member', 'Ordinary Lab') as deploy:
+        if change == 'put':
+            response = admin.put(url, json={'entry_vlan_tag': 355,
+                                            'internal_vlan_tag': 455})
+        elif change == 'import':
+            response = _apply_groups(admin, {
+                'name': 'team-a', 'display_name': 'Team A', 'members': ['member'],
+                'entry_vlan_tag': 355, 'internal_vlan_tag': 455})
+        else:
+            response = admin.delete(url + '?confirm_destroy=1')
+        assert response.status_code == 409, response.data
+        # Only the VLAN pair is in use; the rest of the group stays editable.
+        assert admin.put(url, json={'display_name': 'Renamed'}).status_code == 200
+    assert deploy['answer'][1]['success'] is True, deploy
+    with portal.app.app_context():
+        group = db.session.get(StudentGroup, portal.ids['team-a'])
+        assert (group.entry_vlan_tag, group.internal_vlan_tag) == (300, 400)
+        vmid = VMRecord.query.filter_by(owner_group_id=group.id).one().vmid
+    assert 'tag=300' in portal.fake.guests[vmid]['config']['net0']
+
+    # Free again once the lab is gone.
+    assert admin.delete(url + '?confirm_destroy=1').status_code == 200
+    assert vmid not in portal.fake.guests
