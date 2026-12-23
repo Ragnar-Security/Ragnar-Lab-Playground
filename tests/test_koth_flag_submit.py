@@ -88,6 +88,46 @@ class FlagSubmitTestCase(unittest.TestCase):
     # -----------------------------------------------------------------
     # Happy path
     # -----------------------------------------------------------------
+    def test_unicode_flag_can_be_submitted(self):
+        self._seed_active_game(flag_value='épreuve-旗')
+        self._login(self.student)
+        response = self.client.post('/koth/api/flags/submit', json={'value': 'épreuve-旗'})
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.json['accepted'])
+
+    def test_malformed_flag_submission_is_rejected(self):
+        self._seed_active_game()
+        self._login(self.student)
+        for body in ('[1]', '"good-uuid"', '{"value":42}', '{"value":"\\ud800"}', '{'):
+            with self.subTest(body=body):
+                response = self.client.post('/koth/api/flags/submit', data=body,
+                                            content_type='application/json')
+                self.assertEqual(response.status_code, 400, response.data)
+
+    def test_flag_writes_reject_unsupported_limits(self):
+        game, _, flag = self._seed_active_game()
+        self._login(self.admin)
+        endpoint = f'/koth/api/games/{game.id}/flags'
+        create = {'name': 'Extra flag', 'value': 'another-value'}
+        for limit in (2, 0, 1.5, True, None, 'invalid'):
+            with self.subTest(limit=limit):
+                response = self.client.post(endpoint, json={
+                    **create, 'submission_count_limit': limit,
+                })
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn('submission_count_limit', response.json['error'])
+                response = self.client.patch(f'{endpoint}/{flag.id}', json={
+                    'submission_count_limit': limit,
+                })
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertIn('submission_count_limit', response.json['error'])
+        response = self.client.post(f'{endpoint}/upload', json={
+            'yaml': '- name: Extra flag\n  value: another-value\n  submission_count_limit: 2',
+        })
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertEqual(KothFlag.query.count(), 1)
+        self.assertEqual(flag.submission_count_limit, 1)
+
     def test_correct_value_accepted_and_credits_team(self):
         game, team, flag = self._seed_active_game(flag_value='good-uuid',
                                                   points=10)

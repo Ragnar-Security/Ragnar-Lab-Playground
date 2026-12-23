@@ -102,18 +102,21 @@ def submit_flag():
     if team is None:
         return jsonify({'error': 'you are not on a participating team'}), 403
 
-    data = request.get_json(silent=True) or {}
-    value = (data.get('value') or '').strip()
+    data = request.get_json(silent=True)
+    value = data.get('value') if isinstance(data, dict) else None
+    value = value.strip() if isinstance(value, str) else ''
     if not value:
-        return jsonify({'error': 'value is required'}), 400
+        return jsonify({'error': 'value must be a non-empty string'}), 400
+    try:
+        value_bytes = value.encode('utf-8')
+    except UnicodeEncodeError:
+        return jsonify({'error': 'value must be valid Unicode'}), 400
 
-    # Constant-time compare against every flag in this game so we don't
-    # leak which value was closest. Fine at the small scale we care about
-    # (handful of flags per game).
+    # Compare bytes so non-ASCII flag values get the same comparison as ASCII.
     candidates = KothFlag.query.filter_by(game_id=game.id).all()
     matched = None
     for f in candidates:
-        if hmac.compare_digest(f.value, value):
+        if hmac.compare_digest(f.value.encode('utf-8'), value_bytes):
             matched = f
             break
 

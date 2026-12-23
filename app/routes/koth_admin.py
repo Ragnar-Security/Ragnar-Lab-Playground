@@ -688,6 +688,18 @@ def current_game():
     })
 
 
+_SUBMISSION_LIMIT_ERROR = (
+    'submission_count_limit must be 1: each flag can be scored once per team'
+)
+
+
+def _supported_submission_limit(data):
+    # The field is retained for compatibility, not configurable.
+    value = data.get('submission_count_limit', 1)
+    return (type(value) is int and value == 1
+            or isinstance(value, str) and value.strip() == '1')
+
+
 @koth_bp.route('/koth/api/games/<int:game_id>/flags', methods=['POST'])
 @login_required
 @admin_required
@@ -712,12 +724,10 @@ def add_flag(game_id):
     import math as _math
     if not _math.isfinite(points) or points < 0:
         return jsonify({'error': 'points must be a finite number >= 0'}), 400
-    flag = KothFlag(
-        game_id=game.id, name=name, value=value,
-        points=points,
-        box_id=data.get('box_id'),
-        submission_count_limit=int(data.get('submission_count_limit', 1)),
-    )
+    if not _supported_submission_limit(data):
+        return jsonify({'error': _SUBMISSION_LIMIT_ERROR}), 400
+    flag = KothFlag(game_id=game.id, name=name, value=value,
+                    points=points, box_id=data.get('box_id'))
     db.session.add(flag); db.session.commit()
     return jsonify({'flag': {'id': flag.id, 'name': flag.name,
                              'points': flag.points, 'box_id': flag.box_id}}), 201
@@ -739,7 +749,7 @@ def upload_flags(game_id):
         value: "<UUID>"          # required, the string players submit
         points: 10               # optional, default 0
         box_name: "final-dc"     # optional; resolved to box_id by name lookup. Omit for global.
-        submission_count_limit: 1   # optional, default 1
+        submission_count_limit: 1   # optional compatibility field; only 1 is supported
 
     Atomic: any per-row validation failure aborts the whole upload (zero rows
     inserted). Rejected on ended games — same rule as single-flag add.
@@ -809,12 +819,8 @@ def upload_flags(game_id):
             return jsonify({'error': f'row {i}: points must be a finite number'}), 400
         if points < 0:
             return jsonify({'error': f'row {i}: points must be >= 0'}), 400
-        try:
-            limit = int(row.get('submission_count_limit', 1))
-        except (TypeError, ValueError):
-            return jsonify({'error': f'row {i}: submission_count_limit must be an int'}), 400
-        if limit <= 0:
-            return jsonify({'error': f'row {i}: submission_count_limit must be > 0'}), 400
+        if not _supported_submission_limit(row):
+            return jsonify({'error': f'row {i}: {_SUBMISSION_LIMIT_ERROR}'}), 400
         box_name = row.get('box_name')
         box_id = None
         if box_name:
@@ -827,7 +833,7 @@ def upload_flags(game_id):
             box_id = box_id_by_name[box_name]
         parsed.append({
             'name': name, 'value': value, 'points': points,
-            'box_id': box_id, 'submission_count_limit': limit,
+            'box_id': box_id,
         })
 
     # All validated — insert in one transaction.
@@ -938,13 +944,9 @@ def update_flag(game_id, flag_id):
                 return jsonify({'error': f'box_name {bn!r} not in this game'}), 400
             flag.box_id = box.id
     if 'submission_count_limit' in data:
-        try:
-            lim = int(data['submission_count_limit'])
-        except (TypeError, ValueError):
-            return jsonify({'error': 'submission_count_limit must be an int'}), 400
-        if lim <= 0:
-            return jsonify({'error': 'submission_count_limit must be > 0'}), 400
-        flag.submission_count_limit = lim
+        if not _supported_submission_limit(data):
+            return jsonify({'error': _SUBMISSION_LIMIT_ERROR}), 400
+        flag.submission_count_limit = 1
 
     db.session.commit()
     return jsonify({'flag': {
