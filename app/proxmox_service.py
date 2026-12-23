@@ -662,71 +662,6 @@ def wait_for_proxmox_task(proxmox: ProxmoxAPI, node: str, upid: str,
     raise TimeoutError(f"Task {upid} did not complete within {timeout}s")
 
 
-def get_vm_by_name(proxmox, student_name):
-    """
-    Find a VM by student name across all nodes
-    
-    Args:
-        proxmox (ProxmoxAPI): Proxmox API connection
-        student_name (str): Student name to search for
-        
-    Returns:
-        dict: VM info with keys (type, vmid, node, name) or None if not found
-    """
-    try:
-        for node in proxmox.nodes.get():
-            node_name = node['node']
-            
-            # Check LXC containers
-            for container in proxmox.nodes(node_name).lxc.get():
-                if student_name in container['name'].lower():
-                    return {
-                        'type': 'lxc',
-                        'vmid': container['vmid'],
-                        'node': node_name,
-                        'name': container['name']
-                    }
-            
-            # Check QEMU VMs
-            for qemu in proxmox.nodes(node_name).qemu.get():
-                if student_name in qemu['name'].lower():
-                    return {
-                        'type': 'qemu',
-                        'vmid': qemu['vmid'],
-                        'node': node_name,
-                        'name': qemu['name']
-                    }
-    except Exception as e:
-        logger.error("Error searching for VM: %s", describe_error(e))
-    
-    return None
-
-
-def get_vm_details(proxmox, vmid, node):
-    """
-    Get detailed status information about a VM
-    
-    Args:
-        proxmox (ProxmoxAPI): Proxmox API connection
-        vmid (int): VM ID
-        node (str): Node name
-        
-    Returns:
-        dict: VM status information or None if not found
-    """
-    try:
-        # Try QEMU first
-        vm = proxmox.nodes(node).qemu(vmid).status.current.get()
-        return vm
-    except:
-        try:
-            # Fall back to LXC
-            vm = proxmox.nodes(node).lxc(vmid).status.current.get()
-            return vm
-        except:
-            return None
-
-
 class VMIDRangeExhausted(RuntimeError):
     """VMID_RANGE has no room left for the requested contiguous block."""
 
@@ -835,20 +770,6 @@ def get_next_available_vmid(
         engine, coordination.VMID_ALLOCATOR, allocate)
     coordination.remember_lease_engine(table, reservation_id, engine)
     return base_vmid
-
-
-def get_available_node(proxmox: ProxmoxAPI) -> Optional[str]:
-    """
-    Get the first available Proxmox node
-
-    Args:
-        proxmox: Proxmox API connection
-
-    Returns:
-        str: Node name or None if no nodes available
-    """
-    nodes = proxmox.nodes.get()
-    return nodes[0]['node'] if nodes else None
 
 
 def get_node_resources(proxmox: ProxmoxAPI, node_name: str) -> Dict[str, Any]:

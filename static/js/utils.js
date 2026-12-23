@@ -35,17 +35,6 @@ function showLoading(elementId) {
     </div>`;
 }
 
-// Format a date string in Eastern Time (EST/EDT)
-function formatDateEST(dateStr) {
-    if (!dateStr) return 'N/A';
-    return new Date(dateStr).toLocaleString('en-US', {
-        timeZone: 'America/New_York',
-        year: 'numeric', month: 'numeric', day: 'numeric',
-        hour: '2-digit', minute: '2-digit', second: '2-digit',
-        timeZoneName: 'short'
-    });
-}
-
 // Countdown timer management
 window.countdownTimers = [];
 

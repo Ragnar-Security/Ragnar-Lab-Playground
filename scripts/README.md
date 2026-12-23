@@ -14,11 +14,6 @@ Utility scripts for database management, deployment, and system administration.
   python scripts/migrate_db.py
   ```
 
-- **cleanup_db.py** - Clean up old database entries
-  ```bash
-  python scripts/cleanup_db.py
-  ```
-
 - **import_students.py** - Import students from CSV file
   ```bash
   python scripts/import_students.py data/students.csv
@@ -29,16 +24,6 @@ Utility scripts for database management, deployment, and system administration.
 - **backup-database.sh** - Backup the MySQL database
   ```bash
   bash scripts/backup-database.sh
-  ```
-
-- **deploy_auth.sh** - Deploy authentication system updates
-  ```bash
-  bash scripts/deploy_auth.sh
-  ```
-
-- **fix_database.sh** - Fix common database issues
-  ```bash
-  bash scripts/fix_database.sh
   ```
 
 - **rotate_headscale_keys.sh** - Rotate students' Headscale pre-auth keys
