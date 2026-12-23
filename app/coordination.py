@@ -1,7 +1,7 @@
 """Coordination state that every gunicorn worker shares.
 
 Node-memory admission, VMID allocation, VM lifecycle locks and the
-password-reset limiter used to keep their state in process memory, which
+attempt limiters used to keep their state in process memory, which
 was correct only with exactly one worker. Their state now lives in the
 application database. Each check-and-reserve runs in one transaction that
 first locks a named `coordination_state` row: SELECT ... FOR UPDATE on
@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 NODE_ADMISSION = 'node_admission'
 VMID_ALLOCATOR = 'vmid_allocator'
+# Serializes every attempt limiter: sign-in and registration as well as reset.
 PASSWORD_RESET_LIMITER = 'password_reset_limiter'
 LOCK_ROWS = (NODE_ADMISSION, VMID_ALLOCATOR, PASSWORD_RESET_LIMITER)
 

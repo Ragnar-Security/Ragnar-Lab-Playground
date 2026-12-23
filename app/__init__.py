@@ -22,6 +22,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from .config import (
     PROXMOX_VERIFY_SSL,
     config,
+    is_production,
     session_cookie_settings,
     trusted_proxy_hops,
     validate_config,
@@ -104,9 +105,15 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
 
     proxy_hops = trusted_proxy_hops()
     if proxy_hops:
-        # request.remote_addr then names the real client, which the password
-        # reset rate limit keys on.
+        # request.remote_addr then names the real client, which the attempt
+        # limits on sign-in, registration and password reset key on.
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=proxy_hops)
+    elif is_production() and not testing:
+        app.logger.warning(
+            "TRUSTED_PROXY_HOPS=0: behind a reverse proxy every client then "
+            "shares the proxy's address, and one person's failed sign-ins can "
+            "block everyone. Set it to the number of proxies in front of the "
+            "portal, or ignore this if clients connect to it directly.")
 
     # Initialize database
     db.init_app(app)

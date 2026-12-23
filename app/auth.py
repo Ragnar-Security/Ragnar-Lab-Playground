@@ -16,6 +16,7 @@ Security:
     - Passwords are hashed using werkzeug.security (PBKDF2)
     - Session cookies are signed with SECRET_KEY
     - Login IDs must match Canvas whitelist
+    - Failed sign-ins and registrations are limited (AttemptLimiter)
     - Session lifetime is PERMANENT_SESSION_LIFETIME (default 2 hours)
 
 Example Usage:
@@ -159,22 +160,26 @@ class _SharedSlidingWindow:
                 .where(self._live(self.clock() - self.window))).scalar()
 
     def blocked(self, key):
-        table = self._table
         with db.engine.connect() as conn:
-            failures = conn.execute(
-                select(func.count()).select_from(table)
-                .where(self._live(self.clock() - self.window),
-                       table.c.key_hash == self._hash(key))).scalar()
+            return self.blocked_on(conn, key)
+
+    def blocked_on(self, conn, key):
+        table = self._table
+        failures = conn.execute(
+            select(func.count()).select_from(table)
+            .where(self._live(self.clock() - self.window),
+                   table.c.key_hash == self._hash(key))).scalar()
         return failures >= self.limit
 
     def record(self, key):
-        key_hash = self._hash(key)
         coordination.run_locked(
             db.engine, coordination.PASSWORD_RESET_LIMITER,
-            lambda conn: self._record(conn, key_hash))
+            lambda conn: self.record_on(conn, key))
 
-    def _record(self, conn, key_hash):
+    def record_on(self, conn, key):
+        """Record on `conn`, whose transaction holds the limiter's row."""
         table = self._table
+        key_hash = self._hash(key)
         now = self.clock()
         in_scope = table.c.scope == self.scope
         conn.execute(delete(table).where(
@@ -264,6 +269,85 @@ def _password_reset_limiter():
             clock=coordination.lease_clock, shared=True)
     return limiter
 
+
+class AttemptLimiter:
+    """Caps failed attempts at one form, `flow`, in the shared database.
+
+    A whole class signs in from one campus address, and a limit on the login
+    alone would let anyone lock a classmate out. So the tight limit is on one
+    login from one address. The looser per-address limit stops a sweep over
+    many logins, and the per-login limit stops guessing one login from many
+    addresses.
+
+    The address is request.remote_addr, so behind a proxy the limits need
+    TRUSTED_PROXY_HOPS (docs/AUTHENTICATION.md, "Attempt limits").
+    """
+
+    WINDOW_SECONDS = 15 * 60
+    PER_LOGIN_AND_ADDRESS = 10
+    PER_ADDRESS = 100
+    PER_LOGIN = 50
+
+    def __init__(self, flow, clock):
+        def window(key, limit):
+            return _SharedSlidingWindow(f'{flow}_{key}', limit, self.WINDOW_SECONDS, clock)
+        self._by_pair = window('pair', self.PER_LOGIN_AND_ADDRESS)
+        self._by_address = window('addr', self.PER_ADDRESS)
+        self._by_login = window('id', self.PER_LOGIN)
+
+    @staticmethod
+    def _pair(address, login_id):
+        return f'{address} {login_id}'
+
+    def blocked(self, address, login_id):
+        with db.engine.connect() as conn:
+            return (self._by_pair.blocked_on(conn, self._pair(address, login_id))
+                    or self._by_address.blocked_on(conn, address)
+                    or self._by_login.blocked_on(conn, login_id))
+
+    def record_failure(self, address, login_id):
+        pair = self._pair(address, login_id)
+        # Return the connection the caller looked the account up on. Requests
+        # that each hold one while waiting for a second can exhaust the pool.
+        db.session.rollback()
+
+        def record(conn):
+            self._by_address.record_on(conn, address)
+            # Simultaneous requests can all pass blocked() before the first
+            # failure is recorded. Those beyond the pair limit do not count
+            # against the login, or one burst would lock its owner out.
+            if not self._by_pair.blocked_on(conn, pair):
+                self._by_pair.record_on(conn, pair)
+                self._by_login.record_on(conn, login_id)
+
+        coordination.run_locked(db.engine, coordination.PASSWORD_RESET_LIMITER, record)
+
+
+def _attempt_limiter(flow):
+    """The limiter for `flow`: 'login' or 'register'. Scopes are stored in 16
+    characters, and must differ from the reset limiter's."""
+    limiters = current_app.extensions.setdefault('attempt_limiters', {})
+    if flow not in limiters:
+        limiters[flow] = AttemptLimiter(flow, clock=coordination.lease_clock)
+    return limiters[flow]
+
+
+def _find_by_login(model, login_id):
+    """The `model` row whose login ID is `login_id`, ignoring only case.
+
+    MySQL's default collation also ignores accents and zero-width characters.
+    The attempt limits count each such spelling as another login, so accepting
+    them would give a guesser a fresh allowance per spelling."""
+    row = model.query.filter_by(login_id=login_id).first()
+    return row if row is not None and row.login_id.lower() == login_id else None
+
+
+# One message for an unknown login, a wrong or missing SIS ID and an existing
+# account, for the same reason as _RESET_IDENTITY_FAILED below.
+_REGISTRATION_REFUSED = (
+    'We could not create an account with that login ID and SIS User ID. Check both, '
+    'and try signing in: you may already have an account. If neither helps, ask an '
+    'administrator.')
 
 # One message for an unknown login, a missing account, a missing SIS ID on
 # file and a wrong SIS ID: distinct messages would let anyone probe which
@@ -397,8 +481,8 @@ def register():
             error (str): Error message if failed
     
     Status Codes:
-        200: Registration successful
-        400: Invalid input or login ID not whitelisted
+        200: Registration succeeded, or failed with ``success: false``
+        429: Too many failed attempts for this login ID or client address
     
     Example:
         POST /auth/register
@@ -436,32 +520,23 @@ def register():
         if problem:
             return jsonify({'success': False, 'error': problem})
 
-        # Check if login ID is in the whitelist
-        whitelisted = StudentWhitelist.query.filter_by(login_id=login_id).first()
-
-        if not whitelisted:
+        limiter = _attempt_limiter('register')
+        client_address = request.remote_addr or 'unknown'
+        if limiter.blocked(client_address, login_id):
             return jsonify({
                 'success': False,
-                'error': 'Login ID not found. Please use your Canvas login ID.'
-            })
+                'error': 'Too many registration attempts. Try again later or ask an administrator.',
+            }), 429
 
-        # Verify SIS User ID matches the whitelist entry. A row without one
+        # The SIS User ID must match the whitelist entry. A row without one
         # fails closed, as in the reset path: there is nothing to prove.
-        if not _sis_matches(whitelisted.sis_user_id, sis_user_id):
-            return jsonify({
-                'success': False,
-                'error': 'SIS User ID does not match our records for this Login ID.'
-            })
-        
-        # Check if user already exists
+        whitelisted = _find_by_login(StudentWhitelist, login_id)
         existing_user = User.query.filter_by(login_id=login_id).first()
-        
-        if existing_user:
-            return jsonify({
-                'success': False,
-                'error': 'An account with this login ID already exists. Please login instead.'
-            })
-        
+        stored_sis = whitelisted.sis_user_id if whitelisted else None
+        if not _sis_matches(stored_sis, sis_user_id) or existing_user is not None:
+            limiter.record_failure(client_address, login_id)
+            return jsonify({'success': False, 'error': _REGISTRATION_REFUSED})
+
         # Create new user with pre-assigned VLANs and headscale key from whitelist
         user = User(
             login_id=login_id,
@@ -524,8 +599,9 @@ def login():
             error (str): Error message if failed
     
     Status Codes:
-        200: Login successful
-        400: Invalid credentials
+        200: Login succeeded, or failed with ``success: false``
+        403: The account is disabled
+        429: Too many failed attempts for this login ID or client address
     
     Example:
         POST /auth/login
@@ -555,10 +631,19 @@ def login():
         if not login_id or not password:
             return jsonify({'success': False, 'error': 'Login ID and password are required'})
         
-        # Find user
-        user = User.query.filter_by(login_id=login_id).first()
-        
+        # Before the password check, which is deliberately slow.
+        limiter = _attempt_limiter('login')
+        client_address = request.remote_addr or 'unknown'
+        if limiter.blocked(client_address, login_id):
+            return jsonify({
+                'success': False,
+                'error': 'Too many failed sign-in attempts. Try again later or ask an administrator.',
+            }), 429
+
+        user = _find_by_login(User, login_id)
+
         if not user or not user.check_password(password):
+            limiter.record_failure(client_address, login_id)
             return jsonify({
                 'success': False,
                 'error': 'Invalid login ID or password'
@@ -639,8 +724,8 @@ def reset_password():
                 'error': 'Too many password reset attempts. Try again later or ask an administrator.',
             }), 429
 
-        whitelisted = StudentWhitelist.query.filter_by(login_id=login_id).first()
-        user = User.query.filter_by(login_id=login_id).first()
+        whitelisted = _find_by_login(StudentWhitelist, login_id)
+        user = _find_by_login(User, login_id)
         stored_sis = whitelisted.sis_user_id if whitelisted else None
         if not _sis_matches(stored_sis, sis_user_id) or user is None:
             limiter.record_failure(client_address, login_id)
