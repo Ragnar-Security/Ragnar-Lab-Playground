@@ -579,7 +579,8 @@ def _enqueue_deletion_failure_alert(vm_record):
 
 
 class AlertOutcome(NamedTuple):
-    """What became of one alert on one channel. `reason` is shown to
+    """What became of one alert on one channel: 'sent', 'partial' (some email
+    recipients were refused), 'skipped' or 'failed'. `reason` is shown to
     administrators, so it never quotes an exception's own text."""
 
     status: str
@@ -664,7 +665,9 @@ def _create_database_alert(vm_record, message):
 
 def _send_email_alert(vm_record, message):
     """Send email alert if SMTP is configured and return the AlertOutcome,
-    'failed' only when a configured send failed, so the alert outbox retries it."""
+    'failed' only when a configured send reached nobody, so the alert outbox
+    retries it. A retry after a partial send would repeat the alert to the
+    recipients who have it."""
     try:
         # Get email settings from environment
         smtp_server = os.environ.get('SMTP_SERVER')
@@ -718,7 +721,11 @@ Please manually delete this VM from the Proxmox web interface or investigate why
         with smtplib.SMTP(smtp_server, int(smtp_port), timeout=10) as server:
             server.starttls()
             server.login(smtp_username, smtp_password)
-            server.send_message(msg)
+            refused = sorted(server.send_message(msg))
+        if refused:
+            reason = f"The mail server refused {', '.join(refused)}"
+            logger.error("Email alert sent only in part: %s", reason)
+            return AlertOutcome('partial', reason)
         
         logger.info(f"Email alert sent to {len(admin_emails)} recipient(s)")
         return ALERT_SENT

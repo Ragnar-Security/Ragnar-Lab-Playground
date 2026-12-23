@@ -2,7 +2,7 @@
 
 // ---- Test Alerts ----
 
-const ALERT_STATUS_LABELS = { sent: '✅ Sent', skipped: '➖ Skipped', failed: '❌ Failed' };
+const ALERT_STATUS_LABELS = { sent: '✅ Sent', partial: '⚠️ Partly sent', skipped: '➖ Skipped', failed: '❌ Failed' };
 
 function alertResultLine(channel, result) {
     let line = `<strong>${channel}:</strong> ${ALERT_STATUS_LABELS[result.status] || '❌ Unknown'}`;

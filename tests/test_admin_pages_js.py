@@ -195,4 +195,6 @@ def test_alerts_page_tells_skipped_from_sent_and_failed():
 
 def test_alerts_page_is_green_only_when_every_channel_was_sent():
     assert 'alert-success' in _alerts_page()
+    partial = _alerts_page(email={'status': 'partial', 'error': 'refused gone@example.edu'})
+    assert 'Partly sent' in partial and 'alert-success' not in partial
     assert 'alert-success' not in _alerts_page(webhook={'status': 'skipped'})

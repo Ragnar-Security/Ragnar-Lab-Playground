@@ -39,7 +39,7 @@ def test_alerts():
 
     Returns:
         JSON: {
-            success: bool,   # no channel failed
+            success: bool,   # no channel failed, wholly or in part
             results: {
                 email: { status: str, sent: bool, error: str },
                 webhook: { status: str, sent: bool, error: str },
@@ -47,8 +47,9 @@ def test_alerts():
                 file: { status: str, logged: bool, error: str }
             }
         }
-        status is 'sent', 'skipped' (not requested or not configured) or
-        'failed'; error, the reason, is absent when the alert was sent.
+        status is 'sent', 'partial' (some email recipients were refused),
+        'skipped' (not requested or not configured) or 'failed'; error, the
+        reason, is absent when the alert was sent.
     """
     message = "TEST ALERT - Manual test from admin interface"
     # Not persisted: it only fills in the alert's VM details.
@@ -86,7 +87,7 @@ def test_alerts():
             results[channel]['error'] = outcome.reason
 
     return jsonify({
-        'success': not any(outcome.failed for outcome in outcomes.values()),
+        'success': all(outcome.status in ('sent', 'skipped') for outcome in outcomes.values()),
         'results': results,
         'message': 'Test alerts completed. Check results for details.'
     })

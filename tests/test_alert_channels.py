@@ -22,6 +22,13 @@ SMTP_ENV = {
 }
 
 
+VM = {
+    'vmid': 100, 'vm_name': 'box', 'vm_type': 'lxc', 'node': 'pve', 'student_name': 'alice',
+    'template_name': 'lab/box', 'deletion_retry_count': 5,
+    'created_at': '2026-01-01T10:00:00', 'expires_at': '2026-01-01T12:00:00',
+}
+
+
 def _webhook_answers(status):
     response = requests.Response()
     response.status_code = status
@@ -85,6 +92,31 @@ def test_delivered_channels_are_reported_as_sent(admin, monkeypatch):
         response = _test_alerts(admin)
 
     assert set(_statuses(response).values()) == {'sent'}
+
+
+# A retry would repeat the alert to the recipients who already have it.
+def test_refused_recipients_are_named_and_the_alert_is_not_retried(app, admin, monkeypatch):
+    from app.alert_outbox import dispatch_pending_alerts, enqueue_alert
+    monkeypatch.setenv('ADMIN_ALERT_EMAILS', 'admin@example.edu,gone@example.edu')
+    for name, value in SMTP_ENV.items():
+        if name != 'ADMIN_ALERT_EMAILS':
+            monkeypatch.setenv(name, value)
+
+    with patch('app.tasks.smtplib.SMTP') as smtp:
+        send = smtp.return_value.__enter__.return_value.send_message
+        send.return_value = {'gone@example.edu': (550, b'no such user')}
+        response = _test_alerts(admin)
+        with app.app_context():
+            row = enqueue_alert(alert_type='test', severity='critical', message='m', vm=VM,
+                                channels=('email',))
+            db.session.commit()
+            assert dispatch_pending_alerts() == 1
+            assert row.status == 'sent'
+
+    email = response.get_json()['results']['email']
+    assert (email['status'], email['sent']) == ('partial', False)
+    assert 'gone@example.edu' in email['error'] and 'admin@' not in email['error']
+    assert response.get_json()['success'] is False
 
 
 def test_channels_not_asked_for_are_not_tried(admin, monkeypatch):

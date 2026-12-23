@@ -81,12 +81,15 @@ The interface shows 4 alert types:
 The results will show the status of each alert type:
 
 - ✅ **Sent** - The alert was handed to the channel
+- ⚠️ **Partly sent** - The mail server refused some recipients, who are named
 - ➖ **Skipped** - The channel is not configured, so nothing was sent
 - ❌ **Failed** - The channel is configured but the send failed
 
 A failure shows the kind of error and the server's status code. The portal log
 has the rest, except for the webhook: its URL is a credential, so neither the
-page nor the log quotes the URL or the server's reply.
+page nor the log quotes the URL or the server's reply. Logging at `DEBUG` is the
+exception: the HTTP library then logs every request path, webhook URL included.
+The shipped configuration logs at `INFO`.
 
 Example:
 ```
@@ -215,8 +218,8 @@ The test alerts feature uses the following API endpoint:
 }
 ```
 
-`status` is `sent`, `skipped` or `failed`. `success` is `false` when any channel
-failed.
+`status` is `sent`, `partial`, `skipped` or `failed`. `success` is `false` when
+any channel is `partial` or `failed`.
 
 ## How real alerts are delivered
 
