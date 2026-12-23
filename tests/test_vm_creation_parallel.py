@@ -306,6 +306,9 @@ class TestParallelVMCreation(unittest.TestCase):
             }
             for offset in range(3)
         ]
+        qemu = mock_prox.nodes().qemu
+        qemu.return_value.config.get.side_effect = lambda: {
+            'name': f'student-testuser-vm{qemu.call_args.args[0] - 399}'}
 
         # Configure 3 VMs
         mock_config.return_value = {

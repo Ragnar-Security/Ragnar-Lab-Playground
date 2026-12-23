@@ -68,7 +68,9 @@ class ProxmoxBoundary:
             vm_type = row.get("type", "qemu")
             guest = MagicMock(name=f"{vm_type}-{vmid}")
             description = descriptions.get(vmid, f"Expires: {(NOW - timedelta(hours=2)).isoformat()}")
-            guest.config.get.return_value = {"description": description}
+            guest.config.get.return_value = {
+                "description": description,
+                "hostname" if vm_type == "lxc" else "name": row.get("name")}
             guest.status.stop.post.return_value = f"UPID:stop:{vmid}"
             guest.delete.return_value = f"UPID:delete:{vmid}"
             if (vmid, "config") in operation_errors:
@@ -263,12 +265,18 @@ def test_identity_is_rechecked_before_the_stop_and_before_the_delete(
     sweep_rows = [dict(row) for row in listing.return_value]
     later_rows = [] if replacement is None else [{**sweep_rows[0], **replacement}]
     guest = boundary.guests[700]
+
+    def replaced():
+        if replacement is not None:
+            guest.config.get.return_value = {"name": later_rows[0]["name"]}
+        return later_rows
+
     if when == "before stop":
         reads = iter([sweep_rows])
-        listing.side_effect = lambda **_: next(reads, later_rows)
+        listing.side_effect = lambda **_: next(reads, None) or replaced()
     else:
         def stop():
-            listing.return_value = later_rows
+            listing.return_value = replaced()
             return "UPID:stop:700"
         guest.status.stop.post.side_effect = stop
     with app.app_context():

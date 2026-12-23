@@ -32,6 +32,9 @@ def _strict_destroy(proxmox, vm_record, inventory=None):
     whether the guest is gone, which is what expiry retires on.
     """
     from app.proxmox_service import reset_cluster_vm_index
+    guest = getattr(proxmox.nodes(), vm_record.vm_type)()
+    guest.config.get.return_value = {
+        'hostname' if vm_record.vm_type == 'lxc' else 'name': vm_record.vm_name}
     if inventory is None:
         proxmox.cluster.resources.get.return_value = _listed(vm_record)
     else:
@@ -531,6 +534,7 @@ def _cluster_with_guest(mock_api, *, vmid=100, name="student-student-vm"):
     endpoint = MagicMock(name=f"qemu-{vmid}")
     endpoint.status.stop.post.return_value = f"stop-{vmid}"
     endpoint.delete.return_value = f"delete-{vmid}"
+    endpoint.config.get.return_value = {"name": name}
     proxmox.nodes.return_value.qemu.side_effect = lambda requested: endpoint
     proxmox.cluster.resources.get.return_value = [
         {"vmid": vmid, "name": name, "node": "pve", "type": "qemu",

@@ -289,6 +289,58 @@ def test_inspect_refuses_a_foreign_guest_even_while_the_listing_lags(
     assert case.api.mutations(case.ref.vmid) == []
 
 
+# Catches a guest at a reused VMID being taken for the one it replaced while
+# the inventory still lists the previous guest's name. A guest still being
+# created has a config without a name.
+@pytest.mark.parametrize('config_name', ['student-other-vm', None],
+                         ids=['replacement', 'being-created'])
+def test_a_replacement_listed_under_the_old_name_is_never_mutated(
+        proxmox_case, config_name):
+    case = proxmox_case
+    config = case.api.guests[case.ref.vmid]['config']
+    del config['name']
+    if config_name is not None:
+        config['name'] = config_name
+    before = dict(config)
+    assert case.backend.inspect(case.ref) == GUEST_MISMATCH
+    for policy in DestroyPolicy:
+        with pytest.raises(DestroyRefused):
+            case.backend.destroy(case.ref, policy)
+    assert case.api.mutations(case.ref.vmid) == []
+    assert case.api.guests[case.ref.vmid]['config'] == before
+
+
+# Catches an extension writing its expiry onto the guest that replaced its
+# own, which the orphan reaper would then destroy by that date.
+@pytest.mark.parametrize('listed_name', ['student-other-vm', 'student-test-vm'],
+                         ids=['listed', 'listing-lags'])
+def test_set_expiry_never_writes_to_a_replacement(proxmox_case, listed_name):
+    case = proxmox_case
+    _replace_guest(case, 'student-other-vm')
+    case.api.guests[case.ref.vmid]['name'] = listed_name
+    with pytest.raises(BackendError):
+        case.backend.set_expiry(case.ref, case.expires_at + timedelta(hours=1))
+    assert case.api.mutations(case.ref.vmid) == []
+
+
+# Catches a config read that merely failed counting as an unusable config,
+# which lets the listed name alone decide.
+@pytest.mark.parametrize('policy', list(DestroyPolicy))
+def test_destroy_refuses_when_the_config_read_fails(
+        proxmox_case, monkeypatch, policy):
+    case = proxmox_case
+    answer = case.api.handle
+
+    def timeout_on_config(method, parts, kwargs):
+        if method == 'GET' and parts[-1:] == ('config',):
+            raise ConnectionError('read timed out')
+        return answer(method, parts, kwargs)
+    monkeypatch.setattr(case.api, 'handle', timeout_on_config)
+    with pytest.raises(BackendError):
+        case.backend.destroy(case.ref, policy)
+    assert case.api.mutations(case.ref.vmid) == []
+
+
 def _after_the_stop(case, monkeypatch, change):
     """Run `change` once the stop has been handled, before anything else."""
     answer = case.api.handle

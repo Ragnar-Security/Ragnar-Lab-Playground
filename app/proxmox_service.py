@@ -504,26 +504,23 @@ VM_GUEST_MISMATCH = 'mismatch'
 VM_GUEST_UNKNOWN = 'unknown'
 
 
-def _configured_guest_name(proxmox: ProxmoxAPI, vmid: int, *, node: str,
-                           vm_type: str) -> Optional[str]:
-    """The guest's name from its own config on `node`, or None if unreadable.
+def _configured_guest_name(
+        proxmox: ProxmoxAPI, vmid: int, *, node: str, vm_type: str
+) -> Tuple[Optional[str], Optional[Exception]]:
+    """(name, None) from the guest's own config on `node`, the name None when
+    the config has none; (None, error) when the config cannot be read.
 
     The config file is written by the clone itself, so it is authoritative
     the moment the clone returns; `/cluster/resources` takes its `name` from
     pvestatd's ~10 s status broadcast instead.
     """
-    if vm_type not in ('qemu', 'lxc'):
-        return None
     try:
         config = getattr(proxmox.nodes(node), vm_type)(vmid).config.get()
+        return config.get('hostname' if vm_type == 'lxc' else 'name'), None
     except Exception as error:
         logger.warning("Cannot read config of VM %s on %s to verify its "
                        "identity: %s", vmid, node, describe_error(error))
-        return None
-    if not isinstance(config, dict):
-        return None
-    name = config.get('hostname' if vm_type == 'lxc' else 'name')
-    return name if isinstance(name, str) else None
+        return None, error
 
 
 def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
@@ -536,9 +533,14 @@ def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
     For about 10 s after a clone, `/cluster/resources` reports the guest's
     `name` as empty, or as the previous guest's name at a reused VMID: node
     and type come from the cluster's VM list and are current, the name comes
-    from the periodic status broadcast. When only the name disagrees, the
-    guest's own config on the expected node decides. A config naming another
-    guest, or one that cannot be read, still refuses.
+    from the periodic status broadcast. The guest's own config on the
+    expected node therefore decides, whatever name is listed. A config that
+    names another guest, or none, refuses.
+
+    A guest whose config Proxmox reports as unusable has no name to read, and
+    matches by its listed one: creating a guest writes its config first, so
+    the guest that replaced another always has a config that answers. A read
+    that merely failed (timeout, refused login) says nothing: ``unknown``.
     """
     try:
         index = get_cluster_vm_index(
@@ -556,15 +558,20 @@ def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
     if entry is None:
         return VM_GUEST_ABSENT
     if entry.get('node') == node and entry.get('type') == vm_type:
-        if entry.get('name') == vm_name:
-            return VM_GUEST_MATCH
-        configured = _configured_guest_name(
+        # Imported lazily: app.routes imports this module.
+        from .routes.utils import _looks_unreadable
+        listed = entry.get('name')
+        configured, error = _configured_guest_name(
             proxmox, int(vmid), node=node, vm_type=vm_type)
-        if configured == vm_name:
-            logger.info(
-                "VM %s: inventory still lists name %r; its config names %s",
-                vmid, entry.get('name'), vm_name)
+        if error is None and configured == vm_name:
+            if listed != vm_name:
+                logger.info(
+                    "VM %s: inventory still lists name %r; its config names %s",
+                    vmid, listed, vm_name)
             return VM_GUEST_MATCH
+        if error is not None and listed == vm_name:
+            return (VM_GUEST_MATCH if _looks_unreadable(error)
+                    else VM_GUEST_UNKNOWN)
         logger.warning(
             "Refusing to mutate VMID %s: expected %s/%s/%s, found %s/%s/%s "
             "(config name %r)",

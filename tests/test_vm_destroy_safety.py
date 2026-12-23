@@ -31,6 +31,8 @@ def _proxmox_with_qemu_endpoints(mock_api, vmids, *, names=None):
     names = names or {}
     for vmid, endpoint in endpoints.items():
         endpoint.status.stop.post.return_value = f"stop-{vmid}"
+        endpoint.config.get.return_value = {
+            "name": names.get(vmid, f"vm-{vmid}")}
     proxmox.nodes.return_value.qemu.side_effect = lambda vmid: endpoints[vmid]
     proxmox.cluster.resources.get.return_value = [
         {"vmid": vmid, "name": names.get(vmid, f"vm-{vmid}"),
@@ -125,7 +127,6 @@ def test_destroy_keeps_record_when_async_delete_task_fails(
     _login_student(client)
     _, endpoints = _proxmox_with_qemu_endpoints(
         mock_api, [100], names={100: "student-student-vm-100"})
-    endpoints[100].config.get.return_value = {}
     endpoints[100].delete.return_value = "delete-100"
 
     def wait_result(_proxmox, _node, upid, **_kwargs):
@@ -153,7 +154,6 @@ def test_destroy_keeps_live_vmid_10404_after_submit_failure(
     _login_student(client)
     _, endpoints = _proxmox_with_qemu_endpoints(
         mock_api, [10404], names={10404: "student-student-vm-10404"})
-    endpoints[10404].config.get.return_value = {}
     endpoints[10404].delete.side_effect = ResourceException(
         500, "Internal Server Error", "VM 10404 is running - destroy failed"
     )
@@ -286,7 +286,6 @@ def test_destroy_marks_koth_record_destroyed_instead_of_deleting(
     vm_id, box_id = _admin_with_vm(app, koth=True)
     _login_admin(client)
     proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
-    endpoints[100].config.get.return_value = {}
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {
         "stop-100": {"status": "stopped", "exitstatus": "OK"},
@@ -525,7 +524,8 @@ def test_expiry_marks_koth_record_destroyed_instead_of_deleting(mock_api, app):
 @patch("app.proxmox_service.wait_for_proxmox_task")
 def test_cleanup_keeps_cluster_listed_vm_after_ambiguous_missing_errors(
         mock_wait, mock_api):
-    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(
+        mock_api, [100], names={100: "student-vm"})
     ambiguous = ResourceException(
         500, "Internal Server Error",
         "configuration file nodes/pve/qemu-server/100.conf does not exist")
@@ -727,7 +727,6 @@ def test_destroy_refreshes_transaction_and_commits_while_lock_is_held(
     _login_student(client)
     proxmox, endpoints = _proxmox_with_qemu_endpoints(
         mock_api, [100], names={100: "student-student-vm-100"})
-    endpoints[100].config.get.return_value = {}
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {
         "stop-100": {"status": "stopped", "exitstatus": "OK"},

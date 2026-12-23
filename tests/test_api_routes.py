@@ -509,6 +509,12 @@ class TestAPIRoutes(unittest.TestCase):
         with patch('app.template_manager.load_template_config',
                    return_value=config), \
              patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
+            cluster = proxmox_api.return_value
+            cluster.cluster.resources.get.return_value = [
+                {'vmid': 110, 'name': 'student-testuser-vm', 'node': 'pve1',
+                 'type': 'qemu', 'status': 'running'}]
+            (cluster.nodes.return_value.qemu.return_value
+             .config.get.return_value) = {'name': 'student-testuser-vm'}
             response = self.client.post('/extend', data={
                 'deployment_group': 'homework1',
                 'student_name': 'testuser',

@@ -114,6 +114,13 @@ class TestAdminDashboard(unittest.TestCase):
         return vms
 
     def _set_inventory(self, proxmox, vms):
+        # Each guest's own config names it, as its inventory row does.
+        names = {vm.vmid: vm.vm_name for vm in vms}
+        for vm_type, key in (('qemu', 'name'), ('lxc', 'hostname')):
+            endpoint = getattr(proxmox.nodes.return_value, vm_type)
+            endpoint.return_value.config.get.side_effect = (
+                lambda endpoint=endpoint, key=key:
+                {key: names[endpoint.call_args.args[0]]})
         proxmox.cluster.resources.get.return_value = [
             {
                 'vmid': vm.vmid,
