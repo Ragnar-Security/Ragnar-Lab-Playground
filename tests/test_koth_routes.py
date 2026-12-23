@@ -1120,6 +1120,47 @@ def test_redeploy_requires_confirmed_empty_arena(app, admin_client, blocked_by):
     clone.assert_called_once()
 
 
+# Catches the activation and a visibility change each waiting for a lock the
+# other holds: the activation has written the game's row but not committed.
+def test_visibility_patch_and_activation_do_not_wait_for_each_other(app, admin_client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+    from sqlalchemy import event
+
+    game_id = _commit_game(app, 'Proxmox KOTH')
+    activating = current_thread()
+    patch_is_writing = Event()
+
+    def watch(_conn, _cursor, statement, *_args):
+        if (statement.startswith('UPDATE koth_games')
+                and current_thread() is not activating):
+            patch_is_writing.set()
+
+    with app.app_context():
+        record_verified_protection([450])
+        event.listen(db.engine, 'before_cursor_execute', watch)
+    with ThreadPoolExecutor(1) as pool:
+        answers = []
+
+        def change_visibility(_game):
+            answers.append(pool.submit(
+                admin_client.patch, f'/koth/api/games/{game_id}',
+                json={'show_scoreboard': False}))
+            assert patch_is_writing.wait(timeout=5)
+
+        with patch('app.routes.koth_admin.load_template_config',
+                   return_value=proxmox_koth_catalog()), \
+                patch('app.routes.koth_admin.deploy_bundle', return_value=[]), \
+                patch('app.routes.koth_admin._start_scheduler',
+                      side_effect=change_visibility):
+            response = admin_client.post(f'/koth/api/games/{game_id}/deploy')
+        assert response.status_code == 200, response.data
+        assert answers[0].result(timeout=10).status_code == 200
+    with app.app_context():
+        game = db.session.get(KothGame, game_id)
+        assert (game.status, game.show_scoreboard) == ('active', False)
+
+
 def test_deploy_with_failed_scheduler_does_not_activate_game(app, admin_client):
     game_id = _commit_game(app, 'Proxmox KOTH')
     with app.app_context():

@@ -27,15 +27,18 @@ STREAM_REVALIDATE_SEC = KOTH_STREAM_REVALIDATE_SEC
 STREAM_KEEPALIVE_SEC = 15
 
 # The supported single worker shares one visibility lookup across all
-# streams. A settings commit invalidates it before another frame can be
-# selected, including frames buffered before the change.
+# streams. A settings request drops it before it answers, so every frame
+# selected after the answer, buffered ones included, follows the new settings.
 _stream_policy_lock = threading.Lock()
 _STREAM_POLICY = 'koth_stream_policy'
 
 
 def commit_visibility_settings():
+    # Commit before taking the lock: a commit can wait for a row that another
+    # request holds while it waits for this lock. A stream that read the old
+    # settings stores them under the lock, so the drop comes after it.
+    db.session.commit()
     with _stream_policy_lock:
-        db.session.commit()
         current_app.extensions.pop(_STREAM_POLICY, None)
 
 
