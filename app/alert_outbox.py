@@ -192,7 +192,7 @@ def _vm_view(payload):
 
 def _send_file(row, payload):
     from . import tasks  # tasks imports this module at load time
-    return tasks._log_alert_to_file(_vm_view(payload), payload['message'])
+    return not tasks._log_alert_to_file(_vm_view(payload), payload['message']).failed
 
 
 def _send_database(row, payload):
@@ -210,12 +210,12 @@ def _send_database(row, payload):
 
 def _send_email(row, payload):
     from . import tasks
-    return tasks._send_email_alert(_vm_view(payload), payload['message'])
+    return not tasks._send_email_alert(_vm_view(payload), payload['message']).failed
 
 
 def _send_webhook(row, payload):
     from . import tasks
-    return tasks._send_webhook_alert(_vm_view(payload), payload['message'])
+    return not tasks._send_webhook_alert(_vm_view(payload), payload['message']).failed
 
 
 _SENDERS = {

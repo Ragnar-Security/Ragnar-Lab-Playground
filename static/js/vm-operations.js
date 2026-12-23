@@ -367,9 +367,11 @@ function loadVMList() {
                                 </span>
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                ${isExpired
-                                    ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
-                                    : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
+                                ${group.game_managed_expiry
+                                    ? '<span class="badge bg-secondary fs-6">Until the game ends</span>'
+                                    : isExpired
+                                        ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
+                                        : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
                                 }
                                 ${group.read_only
                                     // Staff manage this lab: the server refuses Extend and Destroy from this user.

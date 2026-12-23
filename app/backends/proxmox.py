@@ -586,6 +586,10 @@ class ProxmoxBackend:
 
     @_operation
     def set_expiry(self, ref: VMRef, expires_at: datetime) -> None:
+        # A replacement at the same VMID must not get this guest's expiry:
+        # the orphan reaper would destroy it by that date.
+        if not self._still_ours(ref):
+            raise BackendError(f'VM {ref.vmid} no longer exists')
         # The orphan reaper parses exactly this line; naive local time.
         try:
             self._endpoint(ref).config.put(

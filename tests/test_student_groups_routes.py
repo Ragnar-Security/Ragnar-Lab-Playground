@@ -169,7 +169,7 @@ class DetailUpdateDeleteTestCase(GroupsRoutesBaseTestCase):
         ]
         swept = []
 
-        def cleanup(payload):
+        def cleanup(payload, **_checks):
             swept.extend(payload)
             return {item['vmid'] for item in payload}
 
@@ -201,7 +201,7 @@ class DetailUpdateDeleteTestCase(GroupsRoutesBaseTestCase):
             r = self.client.delete(f"/admin/groups/{g['id']}")
             self.assertEqual(r.status_code, 409)
 
-            def fake_cleanup(items):
+            def fake_cleanup(items, **_checks):
                 destroyed = set()
                 for item in items:
                     vm = VMRecord.query.filter_by(id=item['db_record_id']).first()

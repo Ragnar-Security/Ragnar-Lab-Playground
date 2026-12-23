@@ -14,6 +14,7 @@ from ..models import db, User, VMRecord, StudentGroupMember
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
 from .utils import record_group_name, user_can_modify_vm, user_can_view_vm
+from .vm_creation import _acquire_deploy_lock
 from sqlalchemy import or_
 
 logger = logging.getLogger(__name__)
@@ -160,100 +161,138 @@ def extend_vm():
         JSON: { success: bool, new_expiration: str, extended_count: int }
     """
     user = get_authenticated_user()
-    user_id = user.id
 
     try:
-        # Scope the deployment before checking its extension window.
         vm_records, deployment_group_name, error = _select_deployment(
             user, 'extend')
         if error:
             return error
-
-        # Check if any VM has less than 60 minutes remaining
-        can_extend = False
-        for vm_record in vm_records:
-            time_remaining = vm_record.expires_at - datetime.now()
-            minutes_remaining = int(time_remaining.total_seconds() / 60)
-            if minutes_remaining < 60:
-                can_extend = True
-                break
-
-        if not can_extend:
+        # One extension of a deployment at a time, from the eligibility check
+        # to its last write; otherwise two requests could both use the same
+        # window. Never waited for, and taken before any VMID lock.
+        deployment = _deployment_key(vm_records)
+        lock = _acquire_deploy_lock(f"extend/{deployment}")
+        if lock is None:
             return jsonify({
                 'success': False,
-                'error': f'Deployment group cannot be extended. All VMs must have less than 60 minutes remaining.'
-            })
-
-        # The extension length comes from the catalog group the selected
-        # records were deployed from.
-        extend_minutes = 1440  # Default fallback
-
-        from ..template_manager import load_template_config, get_deployment_group_by_name
-        config = load_template_config()
-        deployment_group = get_deployment_group_by_name(
-            config, record_group_name(vm_records[0]))
-
-        if deployment_group:
-            extend_minutes = deployment_group.get('extend_time_minutes', 1440)
-
-        # Extend each VM under its lifecycle lock, re-reading the row first.
-        # The expiry worker decides and destroys under the same lock, so an
-        # extension either commits before its expiry re-check (and the VM
-        # survives) or waits until the destroy finished (and finds no row),
-        # never in between.
-        extended_count = 0
-        new_expiration = None
-
-        # Capture identities first: each rollback below expires the loaded
-        # objects, and touching one whose row was retired would raise.
-        targets = [(vm.id, vm.vmid) for vm in vm_records]
-        for record_id, vmid in targets:
-            with vm_lifecycle_lock(vmid):
-                # End MySQL's REPEATABLE READ snapshot under the lock.
-                db.session.rollback()
-                vm_record = db.session.get(VMRecord, record_id)
-                if (vm_record is None or vm_record.destroyed
-                        or vm_record.vmid != vmid):
-                    continue
-                refusal = _locked_refusal(user_id, vm_record, 'extend')
-                if refusal is not None:
-                    db.session.rollback()
-                    return refusal
-
-                new_expiration = vm_record.expires_at + timedelta(minutes=extend_minutes)
-                vm_record.expires_at = new_expiration
-                ref = VMRef.from_record(vm_record)
-                # The database's naive-local expires_at is canonical: the
-                # expiry daemon decides from it, so it commits first and the
-                # provider's copy (the reaper's evidence) follows.
-                db.session.commit()
-
-                try:
-                    backend_for(ref).set_expiry(ref, new_expiration)
-                    extended_count += 1
-                except Exception as e:
-                    # set_expiry raises BackendError by contract, so a failed
-                    # write never looks successful; anything else here is a
-                    # provider that could not even be reached. Either way the
-                    # extension stands and only provider updates that landed
-                    # are counted.
-                    logger.warning(f"Warning: Could not update the expiry of VM {vmid} on {ref.backend}: {e}")
-
-        if new_expiration is None:
-            return jsonify({
-                'success': False,
-                'error': f'No live VMs left to extend in deployment group "{deployment_group_name}"',
-            })
-
-        return jsonify({
-            'success': True,
-            'output': f"Deployment group \"{deployment_group_name}\" extended by {extend_minutes} minutes. New expiration: {new_expiration.isoformat()}",
-            'extended_count': extended_count,
-            'new_expiration': new_expiration.isoformat()
-        })
+                'error': 'This deployment is already being extended.',
+            }), 409
+        try:
+            # The selection above only named the lock. End its transaction,
+            # so eligibility is decided on rows read under the lock.
+            db.session.rollback()
+            return _extend_deployment(user, deployment)
+        finally:
+            lock.release()
     except Exception as e:
         db.session.rollback()
         return jsonify({'success': False, 'error': str(e)})
+
+
+def _deployment_key(vm_records):
+    """Which deployment _select_deployment chose."""
+    record = vm_records[0]
+    return record.owner_group_id, record.student_name, record_group_name(record)
+
+
+def _extend_deployment(user, deployment):
+    """/extend, once the request holds `deployment`'s extension lock."""
+    user_id = user.id
+
+    vm_records, deployment_group_name, error = _select_deployment(
+        user, 'extend')
+    if error:
+        return error
+    if _deployment_key(vm_records) != deployment:
+        # A member moved to another group meanwhile: the same request now
+        # names that group's lab, whose lock this one does not hold.
+        return jsonify({
+            'success': False,
+            'error': 'Your deployments changed; reload the page and try again.',
+        }), 409
+
+    # Check if any VM has less than 60 minutes remaining
+    can_extend = False
+    for vm_record in vm_records:
+        time_remaining = vm_record.expires_at - datetime.now()
+        minutes_remaining = int(time_remaining.total_seconds() / 60)
+        if minutes_remaining < 60:
+            can_extend = True
+            break
+
+    if not can_extend:
+        return jsonify({
+            'success': False,
+            'error': 'Deployment group cannot be extended yet. At least one VM must have less than 60 minutes remaining.'
+        })
+
+    # The extension length comes from the catalog group the selected
+    # records were deployed from.
+    extend_minutes = 1440  # Default fallback
+
+    from ..template_manager import load_template_config, get_deployment_group_by_name
+    config = load_template_config()
+    deployment_group = get_deployment_group_by_name(
+        config, record_group_name(vm_records[0]))
+
+    if deployment_group:
+        extend_minutes = deployment_group.get('extend_time_minutes', 1440)
+
+    # Extend each VM under its lifecycle lock, re-reading the row first.
+    # The expiry worker decides and destroys under the same lock, so an
+    # extension either commits before its expiry re-check (and the VM
+    # survives) or waits until the destroy finished (and finds no row),
+    # never in between.
+    extended_count = 0
+    new_expiration = None
+
+    # Capture identities first: each rollback below expires the loaded
+    # objects, and touching one whose row was retired would raise.
+    targets = [(vm.id, vm.vmid) for vm in vm_records]
+    for record_id, vmid in targets:
+        with vm_lifecycle_lock(vmid):
+            # End MySQL's REPEATABLE READ snapshot under the lock.
+            db.session.rollback()
+            vm_record = db.session.get(VMRecord, record_id)
+            if (vm_record is None or vm_record.destroyed
+                    or vm_record.vmid != vmid):
+                continue
+            refusal = _locked_refusal(user_id, vm_record, 'extend')
+            if refusal is not None:
+                db.session.rollback()
+                return refusal
+
+            new_expiration = vm_record.expires_at + timedelta(minutes=extend_minutes)
+            vm_record.expires_at = new_expiration
+            ref = VMRef.from_record(vm_record)
+            # The database's naive-local expires_at is canonical: the
+            # expiry daemon decides from it, so it commits first and the
+            # provider's copy (the reaper's evidence) follows.
+            db.session.commit()
+
+            try:
+                backend_for(ref).set_expiry(ref, new_expiration)
+                extended_count += 1
+            except Exception as e:
+                # set_expiry raises BackendError by contract, so a failed
+                # write never looks successful; anything else here is a
+                # provider that could not even be reached. Either way the
+                # extension stands and only provider updates that landed
+                # are counted.
+                logger.warning(f"Warning: Could not update the expiry of VM {vmid} on {ref.backend}: {e}")
+
+    if new_expiration is None:
+        return jsonify({
+            'success': False,
+            'error': f'No live VMs left to extend in deployment group "{deployment_group_name}"',
+        })
+
+    return jsonify({
+        'success': True,
+        'output': f"Deployment group \"{deployment_group_name}\" extended by {extend_minutes} minutes. New expiration: {new_expiration.isoformat()}",
+        'extended_count': extended_count,
+        'new_expiration': new_expiration.isoformat()
+    })
 
 
 @vm_lifecycle_bp.route('/destroy', methods=['POST'])
@@ -288,13 +327,12 @@ def destroy_vm():
         destroyed_vms = []
         failed_vms = []
 
-        # Destroy each VM in the deployment group.
-        for candidate in vm_records:
-            record_id = candidate.id
-            vmid = candidate.vmid
-            expected_identity = (
-                candidate.vm_name, candidate.node, candidate.vm_type)
-
+        # Capture identities first: each rollback and commit below expires
+        # the loaded objects, and touching one whose row was retired
+        # meanwhile would raise and abandon the rest of the group.
+        targets = [(vm.id, vm.vmid, (vm.vm_name, vm.node, vm.vm_type))
+                   for vm in vm_records]
+        for record_id, vmid, expected_identity in targets:
             with vm_lifecycle_lock(vmid):
                 # End MySQL's REPEATABLE READ snapshot under the lock so this
                 # lookup sees any concurrent retirement or replacement.

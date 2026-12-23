@@ -68,6 +68,10 @@ answer before writing and replaces the file in one step, so an interrupted run
 changes nothing. On a host that already has `.env`, answering No to "overwrite"
 keeps every value in it: only a generated secret that is absent or empty is
 filled in, because the database volume and live sessions depend on the others.
+If you choose to overwrite it, the wizard reports the path of the mode-0600
+backup of the original file and keeps an existing `SITE_DOMAIN` other than the
+example. Keep that backup private. Overwriting `.env` does not change the
+passwords in an existing database volume.
 The connection test reads the values from the written file.
 
 **Critical settings to configure:**
@@ -685,8 +689,7 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
 from app import create_app
 from app.models import User
 # start_background_tasks=False: no KOTH boot recovery or second scorer beside
-# the live server. (scripts/init_db.py, import_students.py and
-# migrate_add_vlan.py still run that recovery; avoid them during a game.)
+# the live server.
 app = create_app(start_background_tasks=False)
 with app.app_context():
     admin = User.query.filter_by(is_admin=True, disabled=False).first()

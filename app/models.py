@@ -87,7 +87,10 @@ class VMRecord(db.Model):
     is_entry_point = db.Column(db.Boolean, default=False)  # Whether this VM is the entry point in its deployment group
 
     # Group ownership (populated for group-mode deployments; NULL for individual-mode)
-    owner_group_id = db.Column(db.Integer, db.ForeignKey('student_groups.id'),
+    # SET NULL as scripts/migrate_add_student_groups.py creates it: the
+    # destroyed records of a deleted group stay, without an owner.
+    owner_group_id = db.Column(db.Integer,
+                               db.ForeignKey('student_groups.id', ondelete='SET NULL'),
                                nullable=True, index=True)
 
     # KOTH game ownership (populated for VMs that belong to a KOTH game deployment)

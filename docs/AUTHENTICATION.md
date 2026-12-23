@@ -137,6 +137,10 @@ Response:
 - Password must be at least 8 characters
 - Login ID must be unique (no duplicate accounts)
 
+An unknown login ID, a wrong SIS User ID and an existing account all get the
+same message, so the form does not reveal who is on the roster or who has
+registered. Too many failed attempts get status 429 ("Attempt limits" below).
+
 ### Login
 
 **POST** `/auth/login`
@@ -163,6 +167,9 @@ Response:
   }
 }
 ```
+
+A wrong login ID or password returns `"success": false` with status 200, a
+disabled account 403, and too many failed attempts 429.
 
 ### Logout
 
@@ -272,6 +279,64 @@ session['is_admin'] = user.is_admin
 ```
 Authorize through `get_authenticated_user()` / `@login_required`, never through `session['user_id']` alone.
 
+## Attempt limits
+
+Sign-in and registration each limit failed attempts over the last 15 minutes.
+Neither form uses up the other's allowance or that of the password reset.
+
+| Failed attempts counted for | Limit | Why |
+|-----------------------------|-------|-----|
+| One login ID from one address | 10 | Stops guessing one account |
+| One address, any login ID | 100 | Stops a sweep over many accounts; loose because a whole class can share one campus address |
+| One login ID, any address | 50 | Stops guessing one account from many addresses; one address adds at most 10, so it cannot lock a classmate out elsewhere |
+
+Past a limit the form answers 429, even to the right password, until enough
+failures are older than 15 minutes. The counts are in the
+`password_reset_failures` table, so every gunicorn worker shares them and a
+restart does not clear them.
+
+An attempt counts from the moment it arrives and is given back when it succeeds.
+So attempts still being checked use the limits too, and one cut off by a crash
+stays counted for 15 minutes. While the counts cannot be written, both forms
+answer 503 and check nothing.
+
+**Locking someone out on purpose.** Someone who controls five or more addresses
+can fill the 50 for one login ID. That person then cannot sign in from anywhere
+for up to 15 minutes. Refused attempts do not extend this, but new failures once
+it ends can renew it. Sessions that are already signed in keep working, and a
+reset link does not lift the limit. To help the student at once, clear the
+sign-in counts in MySQL. Doing so also forgets real guessing, so check the access
+log for the addresses to block if it happens again:
+
+```sql
+DELETE FROM password_reset_failures WHERE scope LIKE 'login%';
+```
+
+**Behind a reverse proxy, set `TRUSTED_PROXY_HOPS`** to the number of proxies in
+front of the portal. With `0`, the default, the portal ignores
+`X-Forwarded-For`, sees the proxy as the only client, and 100 failed sign-ins
+from anyone block everyone. `docker-compose.prod.yml` sets `1` for the bundled
+Caddy, which replaces any `X-Forwarded-For` a client sends. In production the
+portal logs a warning at startup while the value is `0`. Do not set it higher
+than the real number of proxies: clients could then choose their own address.
+
+The proxy itself must see real client addresses. If Caddy's access log shows
+Docker's gateway as `remote_ip` for many people, for example for IPv6 visitors
+on a Docker network without IPv6, those people share one per-address limit.
+
+## Requests from other websites
+
+The portal refuses a `POST`, `PUT`, `PATCH` or `DELETE` that a browser sent on
+behalf of another website, with status 403. It reads the `Sec-Fetch-Site`
+header, or, when a browser does not send that, compares the host in `Origin`
+with the request's `Host`. Clients that send neither, such as curl and scripts,
+are not affected.
+
+A proxy in front of the portal must pass the original `Host` header on. The
+bundled Caddy does. With nginx, use `proxy_set_header Host $http_host;`. If the
+portal's own forms are refused, the log line `Refused a cross-site` shows the
+three headers it compared.
+
 ## Database Schema
 
 ### users Table
@@ -338,11 +403,13 @@ services:
 
 ## Troubleshooting
 
-### "Login ID not found" Error
+### "We could not create an account with that login ID and SIS User ID"
 
-**Cause**: Student's Canvas login ID hasn't been imported to the whitelist.
+**Cause**: The login ID is not in the whitelist, the SIS User ID does not match
+its whitelist row (or the row has none), or the student has already registered.
 
-**Solution**: 
+**Solution**: Look for the student in the Students tab. If the account exists,
+the student signs in or gets a reset link. Otherwise:
 1. Export latest Canvas gradebook as CSV
 2. Run import script: `docker compose exec vm-automation python scripts/import_students.py /path/to/csv` (the container name and Compose file are your deployment's; the CSV must be readable inside the container)
 

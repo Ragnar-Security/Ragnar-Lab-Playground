@@ -117,6 +117,16 @@ def backend_block(template: Mapping, backend: str) -> Mapping:
     return resolved
 
 
+def machine_name(template: Mapping, backend: str) -> Any:
+    """The name `backend` creates this machine under: a nested `proxmox:`
+    block may rename it, a cloud block never does. A malformed block is the
+    backend check's error; the top-level name stands in for it here."""
+    nested = template.get(BACKEND_PROXMOX) if backend == BACKEND_PROXMOX else None
+    if isinstance(nested, Mapping) and 'name' in nested:
+        return nested['name']
+    return template.get('name', 'vm')
+
+
 def validate_group_backends(group: Mapping, enabled: Sequence[str]) -> List[str]:
     prefix = f"deployment_group {_group_name(group)!r}: "
     errors = []

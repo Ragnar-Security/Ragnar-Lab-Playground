@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Dict, List, Optional
+from typing import Dict, List, NamedTuple, Optional
 from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
@@ -26,7 +26,7 @@ from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
 from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
-from .models import db, NodeMemoryReservation, VMRecord, AdminAlert
+from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
 from . import coordination, vm_provisioning
 
 logger = logging.getLogger(__name__)
@@ -248,6 +248,34 @@ def initialize_vm_monitoring(app):
         logger.error(f"Error initializing VM monitoring: {str(e)}")
 
 
+_KOTH_EXPIRY_GRACE = timedelta(minutes=15)
+
+
+def koth_deadline_protects(game, now=None):
+    """Whether the end time of an active game still keeps the expiry pass off
+    its machines at `now`."""
+    return game.ends_at is None or (now or datetime.now()) < game.ends_at + _KOTH_EXPIRY_GRACE
+
+
+def game_controls_vm_lifetime(record, game):
+    """Keep live arenas exempt while deployment or timed teardown can run."""
+    if record.destroyed or game is None or game.status not in ('active', 'deploying'):
+        return False
+    from .routes.vm_creation import FAILED_DEPLOY_MARKER
+    if (record.template_name or '').startswith(f'{FAILED_DEPLOY_MARKER}/'):
+        return False
+    if game.status == 'deploying':
+        from .routes.koth_admin import game_lock_held
+        return game_lock_held(game.id)
+    return koth_deadline_protects(game)
+
+
+def _resume_koth_scorer():
+    from flask import current_app
+    from .koth_scorer import start_scheduler
+    start_scheduler(current_app._get_current_object())
+
+
 def check_and_destroy_expired_vms(app):
     """
     Background task that checks and destroys expired VMs created by this app
@@ -303,7 +331,7 @@ def check_and_destroy_expired_vms(app):
                             retry_info = f" (retry {vm_record.deletion_retry_count}/{VM_DELETION_MAX_RETRIES})" if vm_record.deletion_retry_count > 0 else ""
                             if _deletion_retry_due(vm_record, current_time):
                                 logger.info(f"[Worker {worker_id}] VM {vm_record.vmid} ({vm_record.vm_name}) has EXPIRED{retry_info}")
-                                expired_vms.append(vm_record)
+                                expired_vms.append((vm_record.id, vm_record.vmid))
                             else:
                                 logger.info(f"[Worker {worker_id}] VM {vm_record.vmid} deletion retry is in backoff{retry_info}")
                         else:
@@ -311,15 +339,14 @@ def check_and_destroy_expired_vms(app):
                     except Exception as e:
                         logger.info(f"[Worker {worker_id}] Error checking VM {vm_record.vmid}: {str(e)}")
                 
-                for candidate in expired_vms:
-                    vmid = candidate.vmid
-                    record_id = candidate.id
+                # Later rows can disappear while an earlier VM is destroyed.
+                for record_id, vmid in expired_vms:
                     with vm_lifecycle_lock(vmid):
                         # End MySQL's REPEATABLE READ snapshot while holding
                         # the VMID lock, then load the current row.
                         db.session.rollback()
                         vm_record = db.session.get(VMRecord, record_id)
-                        if vm_record is None or vm_record.destroyed:
+                        if vm_record is None or vm_record.destroyed or vm_record.vmid != vmid:
                             continue
                         # The batch was selected before this lock was held,
                         # so an extension may have committed since. The
@@ -330,6 +357,10 @@ def check_and_destroy_expired_vms(app):
                                 f"[Worker {worker_id}] VM {vmid} was extended "
                                 f"to {vm_record.expires_at}; not destroying")
                             continue
+                        if vm_record.koth_game_id is not None:
+                            game = db.session.get(KothGame, vm_record.koth_game_id)
+                            if game_controls_vm_lifetime(vm_record, game):
+                                continue
 
                         ref = VMRef.from_record(vm_record)
                         deleted = _destroy_expired(ref)
@@ -391,6 +422,7 @@ def check_and_destroy_expired_vms(app):
                 # Last: a shared cloud router is a cost, not a safety concern,
                 # so stopping one never delays any phase above.
                 _stop_idle_cloud_routers()
+                _run_durable_step(_resume_koth_scorer)
         
         except Exception as e:
             logger.error(f"Error in expiration checker: {str(e)}")
@@ -578,22 +610,72 @@ def _enqueue_deletion_failure_alert(vm_record):
     )
 
 
+class AlertOutcome(NamedTuple):
+    """What became of one alert on one channel: 'sent', 'partial' (some email
+    recipients were refused), 'skipped' or 'failed'. `reason` is shown to
+    administrators, so it never quotes an exception's own text."""
+
+    status: str
+    reason: Optional[str] = None
+
+    @property
+    def failed(self):
+        return self.status == 'failed'
+
+
+ALERT_SENT = AlertOutcome('sent')
+
+
+def _alert_failure(error):
+    """`error` as its class and, when a server answered, the status code.
+
+    The text of a requests exception quotes the webhook URL, whose path is a
+    credential, and the server's reply."""
+    reason = type(error).__name__
+    http_status = getattr(getattr(error, 'response', None), 'status_code', None)
+    smtp_code = getattr(error, 'smtp_code', None)
+    if http_status is not None:
+        reason += f', HTTP {http_status}'
+    elif smtp_code is not None:
+        reason += f', SMTP {smtp_code}'
+    return AlertOutcome('failed', reason)
+
+
+def alert_webhook_type():
+    """'discord' or 'slack', the message format of ALERT_WEBHOOK_URL."""
+    return 'discord' if os.environ.get('ALERT_WEBHOOK_TYPE') == 'discord' else 'slack'
+
+
+def post_alert_webhook(payload):
+    """Send `payload` to the configured webhook and return the AlertOutcome."""
+    label = alert_webhook_type()
+    try:
+        response = requests.post(os.environ['ALERT_WEBHOOK_URL'], json=payload, timeout=10)
+        response.raise_for_status()
+    except Exception as error:
+        outcome = _alert_failure(error)
+        logger.error("The %s webhook alert failed: %s", label, outcome.reason)
+        return outcome
+    logger.info("Webhook alert sent successfully (%s)", label)
+    return ALERT_SENT
+
+
 def _log_alert_to_file(vm_record, message):
-    """Log alert to file. Returns whether the entry was written."""
+    """Log alert to file and return the AlertOutcome."""
     try:
         with open(ALERT_LOG_FILE, 'a') as f:
             timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             f.write(f"[{timestamp}] CRITICAL: {message}\n")
             f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
         logger.info(f"Alert logged to {ALERT_LOG_FILE}")
-        return True
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error logging alert to file: {str(e)}")
-        return False
+        return _alert_failure(e)
 
 
 def _create_database_alert(vm_record, message):
-    """Create alert in database"""
+    """Create alert in database and return the AlertOutcome."""
     try:
         alert = AdminAlert(
             alert_type='vm_deletion_failed',
@@ -606,14 +688,18 @@ def _create_database_alert(vm_record, message):
         db.session.add(alert)
         db.session.commit()
         logger.info(f"Alert created in database (ID: {alert.id})")
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error creating database alert: {str(e)}")
         db.session.rollback()
+        return _alert_failure(e)
 
 
 def _send_email_alert(vm_record, message):
-    """Send email alert if SMTP is configured. Returns False only when a
-    configured send failed, so the alert outbox retries it."""
+    """Send email alert if SMTP is configured and return the AlertOutcome,
+    'failed' only when a configured send reached nobody, so the alert outbox
+    retries it. A retry after a partial send would repeat the alert to the
+    recipients who have it."""
     try:
         # Get email settings from environment
         smtp_server = os.environ.get('SMTP_SERVER')
@@ -627,12 +713,12 @@ def _send_email_alert(vm_record, message):
         if (not all([smtp_server, smtp_port, smtp_username, smtp_password, smtp_from])
                 or not admin_emails[0]):
             logger.info("Email notifications not configured - skipping email alert")
-            return True
+            return AlertOutcome('skipped', 'Email is not configured')
         if not (smtp_port.isascii() and smtp_port.isdigit()):
             # A retry cannot fix configuration; the file and database
             # channels still carry the alert.
             logger.error("SMTP_PORT is not a port number - skipping email alert")
-            return True
+            return AlertOutcome('skipped', 'SMTP_PORT is not a port number')
         
         # Create email
         msg = MIMEMultipart()
@@ -667,61 +753,54 @@ Please manually delete this VM from the Proxmox web interface or investigate why
         with smtplib.SMTP(smtp_server, int(smtp_port), timeout=10) as server:
             server.starttls()
             server.login(smtp_username, smtp_password)
-            server.send_message(msg)
+            refused = sorted(server.send_message(msg))
+        if refused:
+            reason = f"The mail server refused {', '.join(refused)}"
+            logger.error("Email alert sent only in part: %s", reason)
+            return AlertOutcome('partial', reason)
         
         logger.info(f"Email alert sent to {len(admin_emails)} recipient(s)")
-        return True
+        return ALERT_SENT
     except Exception as e:
         logger.error(f"Error sending email alert: {str(e)}")
-        return False
+        return _alert_failure(e)
 
 
 def _send_webhook_alert(vm_record, message):
-    """Send webhook alert (Slack, Discord, etc.) if configured. Returns False
-    only when a configured send failed, so the alert outbox retries it."""
-    try:
-        webhook_url = os.environ.get('ALERT_WEBHOOK_URL')
-        webhook_type = os.environ.get('ALERT_WEBHOOK_TYPE', 'slack')  # 'slack' or 'discord'
-        
-        if not webhook_url:
-            logger.info("Webhook notifications not configured - skipping webhook alert")
-            return True
-        
-        # Format message for webhook type
-        if webhook_type == 'discord':
-            payload = {
-                "embeds": [{
-                    "title": "🚨 VM Deletion Failed",
-                    "description": message,
-                    "color": 15158332,  # Red
-                    "fields": [
-                        {"name": "VMID", "value": str(vm_record.vmid), "inline": True},
-                        {"name": "Name", "value": vm_record.vm_name, "inline": True},
-                        {"name": "Node", "value": vm_record.node, "inline": True},
-                        {"name": "Student", "value": vm_record.student_name, "inline": True},
-                        {"name": "Retries", "value": str(vm_record.deletion_retry_count), "inline": True}
-                    ]
-                }]
-            }
-        else:  # Slack format (default)
-            payload = {
-                "text": f"🚨 *VM Deletion Failed*\n{message}",
-                "attachments": [{
-                    "color": "danger",
-                    "fields": [
-                        {"title": "VMID", "value": str(vm_record.vmid), "short": True},
-                        {"title": "Name", "value": vm_record.vm_name, "short": True},
-                        {"title": "Node", "value": vm_record.node, "short": True},
-                        {"title": "Student", "value": vm_record.student_name, "short": True},
-                        {"title": "Retries", "value": str(vm_record.deletion_retry_count), "short": True}
-                    ]
-                }]
-            }
-        
-        response = requests.post(webhook_url, json=payload, timeout=10)
-        response.raise_for_status()
-        logger.info(f"Webhook alert sent successfully ({webhook_type})")
-        return True
-    except Exception as e:
-        logger.error(f"Error sending webhook alert: {str(e)}")
-        return False
+    """Send webhook alert (Slack, Discord, etc.) if configured and return the
+    AlertOutcome, 'failed' only when a configured send failed, so the alert
+    outbox retries it."""
+    if not os.environ.get('ALERT_WEBHOOK_URL'):
+        logger.info("Webhook notifications not configured - skipping webhook alert")
+        return AlertOutcome('skipped', 'ALERT_WEBHOOK_URL is not set')
+
+    if alert_webhook_type() == 'discord':
+        payload = {
+            "embeds": [{
+                "title": "🚨 VM Deletion Failed",
+                "description": message,
+                "color": 15158332,  # Red
+                "fields": [
+                    {"name": "VMID", "value": str(vm_record.vmid), "inline": True},
+                    {"name": "Name", "value": vm_record.vm_name, "inline": True},
+                    {"name": "Node", "value": vm_record.node, "inline": True},
+                    {"name": "Student", "value": vm_record.student_name, "inline": True},
+                    {"name": "Retries", "value": str(vm_record.deletion_retry_count), "inline": True}
+                ]
+            }]
+        }
+    else:  # Slack format (default)
+        payload = {
+            "text": f"🚨 *VM Deletion Failed*\n{message}",
+            "attachments": [{
+                "color": "danger",
+                "fields": [
+                    {"title": "VMID", "value": str(vm_record.vmid), "short": True},
+                    {"title": "Name", "value": vm_record.vm_name, "short": True},
+                    {"title": "Node", "value": vm_record.node, "short": True},
+                    {"title": "Student", "value": vm_record.student_name, "short": True},
+                    {"title": "Retries", "value": str(vm_record.deletion_retry_count), "short": True}
+                ]
+            }]
+        }
+    return post_alert_webhook(payload)

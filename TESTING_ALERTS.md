@@ -80,30 +80,27 @@ The interface shows 4 alert types:
 ### Step 5: Review Results
 The results will show the status of each alert type:
 
-- ✅ **Success** - Alert was sent successfully
-- ❌ **Failed** - Alert failed to send (error message will be shown)
+- ✅ **Sent** - The alert was handed to the channel
+- ⚠️ **Partly sent** - The mail server refused some recipients, who are named
+- ➖ **Skipped** - The channel is not configured, so nothing was sent
+- ❌ **Failed** - The channel is configured but the send failed
 
-Example success message:
+A failure shows the kind of error and the server's status code. The portal log
+has the rest, except for the webhook: its URL is a credential, so neither the
+page nor the log quotes the URL or the server's reply. Logging at `DEBUG` is the
+exception: the HTTP library then logs every request path, webhook URL included.
+The shipped configuration logs at `INFO`.
+
+Example:
 ```
 Test Alert Results:
 
-✅ File Logging: Success
-✅ Database Alert: Success
-✅ Email Alert: Success
-✅ Webhook Alert: Success
-
-Check your email inbox and Discord/Slack channel for test notifications.
-```
-
-Example with errors:
-```
-Test Alert Results:
-
-✅ File Logging: Success
-✅ Database Alert: Success
-❌ Email Alert: Failed
-    Error: SMTP authentication failed: username and password not accepted
-✅ Webhook Alert: Success
+File Logging: ✅ Sent
+Database Alert: ✅ Sent
+Email Alert: ❌ Failed
+    SMTPAuthenticationError, SMTP 535
+Webhook Alert: ➖ Skipped
+    ALERT_WEBHOOK_URL is not set
 ```
 
 ## Verifying Test Alerts
@@ -153,46 +150,46 @@ Test Alert Results:
 
 ### Email Alerts Not Sending
 
-**Error: "SMTP configuration not complete"**
+**Skipped: "Email is not configured"**
 - Ensure all SMTP environment variables are set in `.env`
 - Required: `SMTP_SERVER`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, `ADMIN_ALERT_EMAILS`
 
-**Error: "SMTP authentication failed"**
+**Error: "SMTPAuthenticationError"**
 - Verify your SMTP credentials are correct
 - For Gmail, use an App Password instead of your regular password
 - Check that your email provider allows SMTP access
 
-**Error: "Connection refused" or "Timeout"**
+**Error: "ConnectionRefusedError" or "TimeoutError"**
 - Check that `SMTP_PORT` is correct (usually 587 for TLS, 465 for SSL)
 - Ensure your firewall allows outbound connections to the SMTP server
 - Verify the `SMTP_SERVER` hostname is correct
 
 ### Webhook Alerts Not Sending
 
-**Error: "Webhook URL not configured"**
+**Skipped: "ALERT_WEBHOOK_URL is not set"**
 - Set `ALERT_WEBHOOK_URL` in your `.env` file
 - For Discord: Get webhook URL from Server Settings → Integrations → Webhooks
 - For Slack: Get webhook URL from Slack App settings
 
-**Error: "HTTP 404" or "Invalid webhook"**
+**Error: "HTTPError, HTTP 404"**
 - Verify the webhook URL is correct and hasn't been deleted
 - Discord webhooks look like: `https://discord.com/api/webhooks/ID/TOKEN`
 - Slack webhooks look like: `https://hooks.slack.com/services/...`
 
-**Error: "HTTP 401" or "Unauthorized"**
+**Error: "HTTPError, HTTP 401"**
 - The webhook token may have expired or been revoked
 - Create a new webhook in Discord/Slack
 
 ### File Logging Not Working
 
-**Error: "Permission denied"**
+**Error: "PermissionError" or "FileNotFoundError"**
 - Ensure `/app/data/` directory exists and is writable
 - Check Docker volume permissions
 - Verify the app is running as the correct user
 
 ### Database Alerts Not Working
 
-**Error: "Table 'admin_alerts' doesn't exist"**
+**The log says "Table 'admin_alerts' doesn't exist"**
 - Run `python scripts/init_db.py` (it creates missing tables) and the migrations in `docs/PRODUCTION_DEPLOYMENT.md` inside the app container
 
 ## API Endpoint
@@ -212,14 +209,17 @@ The test alerts feature uses the following API endpoint:
 {
   "success": true,
   "results": {
-    "file": { "logged": true },
-    "database": { "created": true },
-    "email": { "sent": true },
-    "webhook": { "sent": true }
+    "file": { "status": "sent", "logged": true },
+    "database": { "status": "sent", "created": true },
+    "email": { "status": "sent", "sent": true },
+    "webhook": { "status": "skipped", "sent": false, "error": "ALERT_WEBHOOK_URL is not set" }
   },
   "message": "Test alerts completed. Check results for details."
 }
 ```
+
+`status` is `sent`, `partial`, `skipped` or `failed`. `success` is `false` when
+any channel is `partial` or `failed`.
 
 ## How real alerts are delivered
 

@@ -17,7 +17,7 @@ import logging
 from .. import tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import BACKEND_PROXMOX, VMRef
-from ..models import db, VMRecord
+from ..models import db, KothGame, VMRecord
 from ..auth import login_required, get_authenticated_user
 from ..template_manager import load_template_config, get_template_for_vm
 from .utils import (
@@ -121,6 +121,22 @@ def _power_state(backend, record):
     return read(VMRef.from_record(record)) if read is not None else (None, None)
 
 
+def game_managed_vm_ids(records):
+    """Find live arena VMs that follow the game rather than catalog expiry."""
+    game_ids = {r.koth_game_id for r in records if r.koth_game_id is not None}
+    if not game_ids:
+        return set()
+    games = {g.id: g for g in KothGame.query.filter(KothGame.id.in_(game_ids))}
+    return {r.id for r in records
+            if tasks.game_controls_vm_lifetime(r, games.get(r.koth_game_id))}
+
+
+def serialize_vm_records(records):
+    managed_ids = game_managed_vm_ids(records)
+    return [dict(r.to_dict(), game_managed_expiry=True) if r.id in managed_ids
+            else r.to_dict() for r in records]
+
+
 @vm_listing_bp.route('/list', methods=['GET'])
 @login_required
 def list_vms():
@@ -142,6 +158,7 @@ def list_vms():
         user = get_authenticated_user()
 
         vm_records = visible_vm_query(user, active=True).all()
+        managed_ids = game_managed_vm_ids(vm_records)
 
         # Group VMs by student, then by deployment group
         students = {}
@@ -230,7 +247,7 @@ def list_vms():
             # what its Extend and Destroy buttons send, so one card must
             # never mix two deployments.
             deployment_scope = 'individual' if record.owner_group_id is None else 'group'
-            card_key = (group_name, deployment_scope, record.owner_group_id)
+            card_key = (group_name, deployment_scope, record.owner_group_id, record.koth_game_id)
             if card_key not in students[student_key]['deployment_groups']:
                 remaining_secs = int((record.expires_at - datetime.now()).total_seconds()) if record.expires_at else 0
                 students[student_key]['deployment_groups'][card_key] = {
@@ -244,6 +261,8 @@ def list_vms():
                     'vms': []
                 }
             card = students[student_key]['deployment_groups'][card_key]
+            if record.id in managed_ids:
+                card['game_managed_expiry'] = True
             # One record this user may not change makes the whole card
             # read-only: Extend and Destroy act on every record it shows.
             if record.staff_managed and not user_can_modify_vm(user, record):
@@ -352,7 +371,7 @@ def api_vms_list():
         return jsonify({
             'success': True,
             'count': len(vms),
-            'vms': [vm.to_dict() for vm in vms]
+            'vms': serialize_vm_records(vms)
         })
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
@@ -427,6 +446,10 @@ def api_vm_detail(vmid):
             'expires_at': db_vm.expires_at.isoformat() if db_vm.expires_at else None,
             'created_at': db_vm.created_at.isoformat() if db_vm.created_at else None,
         }
+        if db_vm.koth_game_id is not None and tasks.game_controls_vm_lifetime(
+                db_vm, db.session.get(KothGame, db_vm.koth_game_id)):
+            vm_info['game_managed_expiry'] = True
+            vm_info['database_info']['game_managed_expiry'] = True
         if db_vm.expires_at:
             time_remaining = db_vm.expires_at - datetime.now()
             vm_info['time_remaining_seconds'] = int(time_remaining.total_seconds())

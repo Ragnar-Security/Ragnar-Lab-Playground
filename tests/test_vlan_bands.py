@@ -215,7 +215,7 @@ def test_a_custom_layout_drives_the_seed(app, tmp_path, custom):
 
 def test_a_custom_layout_drives_the_importer(app, tmp_path, monkeypatch, custom):
     from scripts import import_students
-    monkeypatch.setattr(import_students, "create_app", lambda: app)
+    monkeypatch.setattr(import_students, "create_app", lambda **_: app)
     with app.app_context():
         db.session.add(StudentWhitelist(login_id="old", entry_vlan_tag=1000, internal_vlan_tag=1050))
         db.session.commit()

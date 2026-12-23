@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='css/koth.css') }}">
 <script src="https://unpkg.com/cytoscape@3.28.1/dist/cytoscape.min.js"></script>
 
-<div id="koth-root" class="koth-root" data-is-admin="{{ 1 if current_user_is_admin else 0 }}">
+<div id="koth-root" class="koth-root">
   <div class="koth-scanline" aria-hidden="true"></div>
 
   <header class="koth-header">
@@ -59,7 +59,7 @@
     <section id="koth-map" class="koth-card">
       <div class="koth-card-header">
         <span class="koth-bracket-l">[</span>
-        <span class="koth-card-title">NETWORK MAP</span>
+        <span id="koth-map-title" class="koth-card-title">NETWORK MAP</span>
         <span class="koth-bracket-r">]</span>
       </div>
       <div id="cy" class="koth-cy"></div>

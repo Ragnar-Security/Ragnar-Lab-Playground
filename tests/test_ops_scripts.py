@@ -261,6 +261,8 @@ def test_term_changeover_delivers_roster_readable_only_by_owner_and_app_group(tm
         f"  *\"cat '\"*) printf '%s' '{key_line}' ;;\n"
         "  *\"echo absent\"*) printf 'absent\\n' ;;\n"
         "  *sha256sum*) printf 'missing' ;;\n"
+        # No deployment in progress and no live student machine.
+        "  *'exec mysql'*) if grep -q vmid_reservations; then printf '0\\t0\\n'; fi ;;\n"
         "esac\n"
         "exit 0\n"
     )
@@ -1380,6 +1382,29 @@ def test_watchdog_restarts_headscale_once_and_recovers_the_peers(tmp_path):
     assert policy.read_text() == original
 
 
+def test_watchdog_defers_restart_while_headscale_roster_is_locked(tmp_path):
+    env, _, _ = _watchdog_rig(tmp_path, PEERS="after-restart")
+    lock = Path(env["HEADSCALE_DIR"]) / ".rotate.lock"
+    lock.mkdir()
+    owner = lock / "owner"
+    owner.write_text("token=fixture-token\nby=ops@workstation pid=123 term changeover\n")
+
+    blocked = _watchdog(env)
+    assert blocked.returncode != 0
+    assert _restarts(env) == 0
+    assert not Path(env["HEADSCALE_WATCHDOG_STATE"]).exists()
+    assert lock.is_dir()
+    assert "ops@workstation pid=123 term changeover" in blocked.stderr
+    assert f"rm -r {lock}" in blocked.stderr
+    assert "fixture-token" not in blocked.stderr
+
+    owner.unlink()
+    lock.rmdir()
+    recovered = _watchdog(env)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert _restarts(env) == 1
+
+
 def test_watchdog_fails_after_one_restart_for_a_staff_address_without_a_node(tmp_path):
     env, _, _ = _watchdog_rig(tmp_path, JUMPBOX_TAILNET_STAFF_IPS="100.64.0.9")
     result = _watchdog(env)
@@ -1457,7 +1482,7 @@ def test_watchdog_skips_a_portal_without_the_proxmox_backend(tmp_path):
 # ---- scripts/term_changeover.sh, fourth stage -------------------------------
 
 TERM_SSH_STUB = """#!/usr/bin/env python3
-import os, subprocess, sys
+import json, os, sqlite3, subprocess, sys
 args = sys.argv[1:]
 while args and args[0] == "-o":
     args = args[2:]
@@ -1504,6 +1529,40 @@ elif "SELECT login_id, sis_user_id" in sql:
     out("student1\\t1001\\tfake-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
 elif "SELECT (SELECT COUNT(*)" in sql:
     out("0\\t0\\t1\\t0\\t0\\t0\\t0\\n")
+elif "FROM vm_records" in sql or "vmid_reservations" in sql:
+    after_backup = "DB BACKUP" in open(os.environ["EVENT_LOG"]).read()
+    phase = "late" if after_backup else "early"
+    if "FROM vm_records AS vm" in sql and os.environ.get("VM_QUERY_FAIL") == phase:
+        sys.exit("MySQL connection closed")
+    conn = sqlite3.connect(":memory:")
+    conn.create_function("SUBSTRING_INDEX", 3, lambda value, delim, count: value.split(delim, count)[0])
+    conn.executescript('''
+        CREATE TABLE users (id INT, is_admin BOOL);
+        INSERT INTO users VALUES (1, 1), (2, 0);
+        CREATE TABLE vm_records (id INT, template_name TEXT, vm_name TEXT, student_name TEXT,
+                                 created_by_user_id INT, owner_group_id INT, koth_game_id INT,
+                                 destroyed BOOL);
+        CREATE TABLE koth_games (status TEXT);
+        CREATE TABLE vmid_reservations (reservation_id TEXT, expires_at REAL);
+        CREATE TABLE node_memory_reservations (reservation_id TEXT, expires_at REAL);
+    ''')
+    conn.create_function("NOW", 1, lambda precision: 1000.5)
+    conn.create_function("UNIX_TIMESTAMP", 1, lambda now: now)
+    conn.execute("INSERT INTO koth_games VALUES ('draft')")
+    conn.execute("INSERT INTO vmid_reservations VALUES ('expired-vmid', 1000.4)")
+    conn.execute("INSERT INTO node_memory_reservations VALUES ('expired-node', 1000.5)")
+    if os.environ.get("IN_PROGRESS_PHASE") == phase:
+        for kind in os.environ["IN_PROGRESS_KIND"].split(","):
+            if kind == "game":
+                conn.execute("INSERT INTO koth_games VALUES ('deploying')")
+            else:
+                conn.execute(f"INSERT INTO {kind}_reservations VALUES ('live-reservation', 1000.6)")
+    rows = json.loads(os.environ.get("VM_ROWS", "[]"))
+    if os.environ.get("VM_AFTER_BACKUP") and after_backup:
+        rows.append([9, "Late lab/router", "student-private-login-router", "private-name", 2, None, None, 0])
+    conn.executemany("INSERT INTO vm_records VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    for row in conn.execute(sql):
+        out("\\t".join(map(str, row)) + "\\n")
 """
 POLICY_STAGE_STUB = f"""#!/usr/bin/env bash
 printf 'STAGE INPUTS base=%s file=%s\\n' "${{HEADSCALE_BASE_POLICY-unset}}" \\
@@ -1633,6 +1692,114 @@ def test_term_changeover_dry_run_ends_with_the_policy_dry_run(tmp_path):
                       "[3/4] Production database", "[4/4] Headscale policy"]
     assert POLICY_FILE_CURRENT in result.stdout.splitlines()
     assert "No changes were made" in result.stdout
+
+
+@pytest.mark.parametrize("creator, group, game", [
+    (2, None, None), (1, 5, None), (1, None, 7),
+], ids=["student", "group", "koth"])
+def test_term_changeover_refuses_before_any_change_with_live_roster_machines(
+        tmp_path, creator, group, game):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_ROWS"] = json.dumps([
+        [4, "Example lab/router", "student-private-login-router", "private-name", creator, group, game, 0],
+        [5, "Example lab/client", "student-private-login-client", "private-name", creator, group, game, 0],
+        [6, "Expired lab/router", "student-private-login-old", "private-name", 2, None, None, 1],
+        [7, "Staff lab/router", "student-admin-router", "admin-name", 1, None, None, 0],
+    ])
+    dry = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert dry.returncode == 0, dry.stderr
+    assert "live student machines: 2" in dry.stdout
+    assert dry.stdout.count("Example lab") == 1
+    assert "Expired lab" not in dry.stdout and "Staff lab" not in dry.stdout
+    assert "private-login" not in dry.stdout + dry.stderr
+    assert "private-name" not in dry.stdout + dry.stderr
+
+    result = _changeover(repo, env, roster)
+    assert result.returncode != 0
+    assert "[1/4]" not in result.stdout
+    assert "private-login" not in result.stdout + result.stderr
+    assert not (repo / "data" / ".changeover").exists()
+    assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(_events(env))
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [[7, "Staff lab/router", "student-admin-router", "admin-name", 1, None, None, 0]],
+], ids=["none", "admin"])
+def test_term_changeover_purges_when_no_live_roster_machines_remain(tmp_path, rows):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_ROWS"] = json.dumps(rows)
+    result = _changeover(repo, env, roster)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PURGE" in _events(env)
+
+
+def test_term_changeover_rechecks_for_live_roster_machines_after_backup(tmp_path):
+    repo, env, _, roster = _term_rig(tmp_path)
+    env["VM_AFTER_BACKUP"] = "1"
+    dry = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert dry.returncode == 0, dry.stderr
+
+    result = _changeover(repo, env, roster)
+    assert result.returncode != 0
+    assert "Late lab" in result.stdout + result.stderr
+    events = _events(env)
+    assert "DB BACKUP" in events
+    assert "PURGE" not in events and "PORTAL RESTART" not in events
+    assert "live student machines: 0" in dry.stdout
+
+
+@pytest.mark.parametrize("phase", ["early", "late"])
+@pytest.mark.parametrize("kind", ["game", "vmid", "node_memory", "vmid,node_memory"])
+def test_term_changeover_refuses_in_progress_deployments(tmp_path, phase, kind):
+    repo, env, _, roster = _term_rig(tmp_path)
+    result = _changeover(repo, dict(env, IN_PROGRESS_PHASE=phase, IN_PROGRESS_KIND=kind), roster)
+    assert result.returncode != 0
+    assert "deployments in progress: 1" in result.stdout, result.stdout + result.stderr
+    assert "wait" in result.stderr.lower()
+    assert "re-run" in result.stderr.lower()
+    events = _events(env)
+    assert ("DB BACKUP" in events) == (phase == "late")
+    assert "PURGE" not in events and "PORTAL RESTART" not in events
+
+
+@pytest.mark.parametrize("phase, message", [
+    ("early", "Nothing was changed."),
+    ("late", "Nothing was purged; earlier stages may already have run."),
+])
+def test_term_changeover_reports_state_if_live_machine_query_fails(tmp_path, phase, message):
+    repo, env, _, roster = _term_rig(tmp_path)
+    result = _changeover(repo, dict(env, VM_QUERY_FAIL=phase), roster)
+    assert result.returncode != 0
+    assert "MySQL connection closed" in result.stderr
+    assert message in result.stderr
+    events = _events(env)
+    assert ("DB BACKUP" in events) == (phase == "late")
+    assert "PURGE" not in events and "PORTAL RESTART" not in events
+
+
+def test_term_changeover_dry_run_reports_deployments_in_progress(tmp_path):
+    repo, env, _, roster = _term_rig(tmp_path)
+    result = subprocess.run(["bash", str(repo / "scripts" / "term_changeover.sh"), str(roster)],
+                            env=dict(env, IN_PROGRESS_PHASE="early", IN_PROGRESS_KIND="game"),
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert "deployments in progress: 1" in result.stdout
+    assert "Wait for any deployments in progress" in result.stdout
+    assert "DB BACKUP" not in _events(env)
+
+
+def test_term_changeover_can_resume_without_purging_a_completed_roster(tmp_path):
+    repo, env, _, roster = _term_rig(tmp_path)
+    (Path(env["TERM_STATE"]) / "seeded").touch()
+    env["VM_ROWS"] = json.dumps([
+        [4, "New lab/router", "student-private-login-router", "private-name", 2, None, None, 0],
+    ])
+    result = _changeover(repo, env, roster)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PURGE" not in _events(env)
 
 
 # Catches the orchestrator no longer recognising the policy stage's
@@ -1900,6 +2067,10 @@ elif reads_sql:
         out(f"student1\\t1001\\t{key}\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
     elif "SELECT (SELECT COUNT(*)" in sql:
         out("0\\t0\\t1\\t0\\t0\\t0\\t0\\n")
+    elif "vmid_reservations" in sql:
+        out("0\\t0\\n")
+        if flag("late-machine"):
+            out("1\\tLate lab\\n")
 else:
     sys.exit(subprocess.run(["bash", "-c", command]).returncode)
 """
@@ -1919,6 +2090,8 @@ elif "mysqldump" in args:
     print("-- dump of the outgoing database")
     if not os.path.exists(os.path.join(state, "dump-truncated")):
         print("-- Dump completed on 2026-12-13 10:00:00")
+    if os.path.exists(os.path.join(state, "appear-at-backup")):
+        os.rename(os.path.join(state, "appear-at-backup"), os.path.join(state, "late-machine"))
 applied = os.path.exists(os.path.join(state, "hs-applied"))
 names = ["keep-user", "student1" if applied else "olduser"]
 extra = os.path.join(state, "extra-users")
@@ -1983,6 +2156,25 @@ def _undo(line: str, live: Path, host: str = "") -> subprocess.CompletedProcess:
 OUTGOING = {"keys": "olduser,olduser@example.edu,old-key\n", "local": "outgoing local roster\n",
             "portal": "outgoing portal roster\n",
             "index": json.dumps({hashlib.sha256(b"old-key").hexdigest(): [2, 202, "1:0"]})}
+
+
+def test_term_changeover_recovers_after_a_machine_blocks_the_final_check(tmp_path):
+    state = tmp_path / "state"
+
+    def setup(**_):
+        (state / "appear-at-backup").touch()
+
+    blocked, live, _ = _run_with_local_hosts(tmp_path, "present", setup=setup)
+    assert blocked.returncode != 0
+    assert "Late lab" in blocked.stdout
+    assert (state / "hs-applied").exists() and not (state / "purged").exists()
+    assert "new-key" in live["portal"].read_text()
+
+    (state / "late-machine").unlink()
+    recovered = blocked.rerun("--apply")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert (state / "seeded").exists()
+    assert (tmp_path / "events.log").read_text().count(" --apply\n") == 1
 
 
 def _changeover_with_local_hosts(tmp_path: Path, prior: str):

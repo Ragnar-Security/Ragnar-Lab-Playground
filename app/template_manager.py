@@ -9,7 +9,7 @@ import logging
 from collections.abc import Mapping
 from typing import FrozenSet, List
 from .backends import enabled_backends
-from .backends.base import BACKEND_AWS, BACKEND_GCP
+from .backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX
 from .config import TEMPLATES_FILE
 from .utils import sanitize_name
 
@@ -17,7 +17,19 @@ logger = logging.getLogger(__name__)
 
 
 class TemplateConfigError(Exception):
-    """Raised when the operator-supplied template catalog cannot be used."""
+    """Raised when the operator-supplied template catalog cannot be used.
+
+    Routes return its text to students, so a message must never quote the
+    catalog's path or contents. Log those instead (_catalog_unusable)."""
+
+
+def _catalog_unusable(detail):
+    """Log `detail` for operators and return the error to raise. Scripts show
+    the log line too: without logging configured, Python prints it on stderr."""
+    logger.error("Template catalog %s %s", TEMPLATES_FILE, detail)
+    return TemplateConfigError(
+        'The lab catalog could not be loaded. Ask an administrator to check '
+        'the portal log.')
 
 
 def load_template_config():
@@ -30,18 +42,13 @@ def load_template_config():
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
             config = yaml.safe_load(catalog)
         if config is None:
-            raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} is empty"
-            )
+            raise _catalog_unusable("is empty")
         if not isinstance(config, dict):
-            raise TemplateConfigError(
-                f"Template catalog {TEMPLATES_FILE} must contain a YAML mapping"
-            )
+            raise _catalog_unusable("must contain a YAML mapping")
         return config
-    except (OSError, yaml.YAMLError) as exc:
-        message = f"Unable to load template catalog {TEMPLATES_FILE}: {exc}"
-        logger.error(message)
-        raise TemplateConfigError(message) from exc
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        # ValueError: bytes that are not UTF-8, or an impossible date.
+        raise _catalog_unusable(f"could not be loaded: {exc}") from exc
 
 
 def get_enabled_deployment_groups(config):
@@ -248,9 +255,18 @@ def is_ambiguous(group, ambiguous) -> bool:
 
 
 def _machine_names(group):
-    """The sanitized machine names a group-mode deploy of `group` creates."""
-    return {sanitize_name(str(template.get('name', 'vm')))
-            for template in group.get('templates') or []}
+    """The sanitized machine names a group-mode deploy of `group` creates. On
+    Proxmox, a name in a machine's nested proxmox: block overrides its own."""
+    # Lazy: template_spec imports TemplateConfigError from this module.
+    from .backends.template_spec import resolve_group_backend
+    from .lab_order import machine_block
+    machines = group.get('templates') or []
+    try:
+        if resolve_group_backend(group) == BACKEND_PROXMOX:
+            machines = [machine_block(machine) for machine in machines]
+    except TemplateConfigError:
+        pass  # Reported by the backend check, and the group cannot deploy.
+    return {sanitize_name(str(machine.get('name', 'vm'))) for machine in machines}
 
 
 def admin_only_errors(config, deployment_group) -> List[str]:

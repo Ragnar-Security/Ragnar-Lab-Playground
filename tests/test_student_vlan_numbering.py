@@ -74,7 +74,7 @@ def _seed_whitelist(app, count):
 
 
 def test_import_students_persists_the_last_pair(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     _seed_whitelist(app, 99)  # 100/200 .. 198/298
     import_students.import_students_from_csv(_roster(tmp_path / 'one.csv', 1, start=500))
     with app.app_context():
@@ -84,7 +84,7 @@ def test_import_students_persists_the_last_pair(app, tmp_path, monkeypatch):
 
 
 def test_import_students_refuses_an_overflow_atomically(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(import_students, 'create_app', lambda: app)
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     _seed_whitelist(app, 99)
     with pytest.raises(SystemExit):
         import_students.import_students_from_csv(_roster(tmp_path / 'two.csv', 2, start=600))

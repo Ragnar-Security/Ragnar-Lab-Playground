@@ -178,6 +178,47 @@ def test_lab_key_refusals(group, ctx, fragment, monkeypatch):
     assert all(error.startswith("deployment_group 'Lab': ") for error in errors), errors
 
 
+# Catches two machines of one lab getting one VM name: their guests, records
+# and KOTH boxes could not be told apart. A cloud never uses proxmox.name.
+@pytest.mark.parametrize('machines,ctx,refused', [
+    ([m('web'), m('web')], PX, 'web'),
+    ([m('Web 1'), m('web1')], PX, 'web1'),
+    ([m('a', proxmox={'name': 'web'}), m('b', proxmox={'name': 'web'})], PX, 'web'),
+    ([m('a', proxmox={'name': 'web'}), m('web')], KOTH, 'web'),
+    ([m('a'), m('a')], AWS, 'a'),
+    ([m('a', proxmox={'name': 'web'}), m('web')], AWS, None),
+    ([m('a', proxmox={'name': 'b'}), m('b', proxmox={'name': 'a'})], PX, None),
+])
+def test_machines_of_one_lab_need_their_own_names(machines, ctx, refused):
+    errors = lab_network.lab_catalog_errors(lab(*machines), **ctx)
+    if refused is None:
+        assert errors == []
+    else:
+        [error] = errors
+        assert error.startswith(f"deployment_group 'Lab': machine name {refused} is used twice")
+
+
+# Catches the rule missing where a lab is listed, deployed or made an arena.
+def test_a_repeated_machine_name_is_listed_and_never_deployed(portal):
+    twins = [machine('one', entry_point=True), machine('two')]
+    for twin in twins:
+        twin['proxmox'] = {'name': 'web'}
+    portal.set_catalog(catalog(
+        lab(*twins, name='Twin Lab'),
+        {'display_name': 'Arena', 'enabled': True, 'koth_mode': True, 'templates': twins}))
+    game = _koth_game(portal, name='g', status='draft')
+    admin = portal.client('admin')
+    errors = admin.get('/templates').get_json()['config_errors']
+    assert [name for name in ('Twin Lab', 'Arena') if any(
+        name in error and 'web is used twice' in error for error in errors)] == [
+            'Twin Lab', 'Arena'], errors
+    _status, body = _post(portal.client('member'), '/create', deployment_group='Twin Lab')
+    assert body['success'] is False and 'used twice' in body['error'], body
+    response = admin.post(f'/koth/api/games/{game}/deploy')
+    assert response.status_code == 400 and 'used twice' in response.get_json()['error']
+    assert portal.clones() == [] and portal.deletes() == []
+
+
 # Catches a reserved lab MAC reaching the cluster through static_mac, which
 # would take another machine's fixed address or lab DNS setting.
 def test_static_mac_in_a_lab_family_refused_only_when_enabled(monkeypatch):

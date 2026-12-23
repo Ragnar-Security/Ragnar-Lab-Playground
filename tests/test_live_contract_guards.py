@@ -146,7 +146,8 @@ class FakeProxmox(_Path):
         self.guests[int(vmid)] = {
             'vmid': int(vmid), 'name': name, 'node': node, 'type': vm_type,
             'status': status, 'template': template, 'ips': list(ips),
-            'config': {'name': name, 'memory': '1024', 'cores': 1,
+            'config': {'hostname' if vm_type == 'lxc' else 'name': name,
+                       'memory': '1024', 'cores': 1,
                        'template': template, 'description': description},
         }
 

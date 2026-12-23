@@ -315,7 +315,7 @@ These values normally live in `.env`:
 | `SECRET_KEY` | Flask session signing key. Production refuses to start when it is missing, empty, a value published in the repo's examples or docs, or shorter than 32 characters |
 | `SELF_SERVICE_PASSWORD_RESET` | Student self-service password reset (roster SIS ID check, rate limited); defaults to `false`, which returns 404 and tells students to ask an administrator for a reset link. `true` lets anyone who knows a student's login and SIS ID reset that password; enable only if that risk is acceptable. Admin-issued reset links (see "Password recovery") work either way |
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | Lifetime of an admin-issued password reset link, in minutes; defaults to `60`. Values below `1` fall back to the default |
-| `TRUSTED_PROXY_HOPS` | Number of reverse proxies whose `X-Forwarded-For` is trusted; `1` behind the bundled Caddy (set by `docker-compose.prod.yml`), `0` (default) when exposed directly |
+| `TRUSTED_PROXY_HOPS` | Number of reverse proxies whose `X-Forwarded-For` is trusted; `1` behind the bundled Caddy (set by `docker-compose.prod.yml`), `0` (default) when exposed directly. Behind a proxy, `0` makes all clients share one sign-in attempt limit |
 | `SESSION_COOKIE_SECURE` | Secure flag on the session cookie; defaults to on in production, off otherwise. `docker-compose.prod.yml` deliberately does not pass it (forced on in production behind Caddy) |
 | `SESSION_COOKIE_HTTPONLY` | HttpOnly flag; defaults to `true`. Not passed by `docker-compose.prod.yml`; forced on in production |
 | `SESSION_COOKIE_SAMESITE` | `Lax` (default), `Strict` or `None`; an invalid value fails at startup |
@@ -429,7 +429,7 @@ The CSV is either a full Canvas gradebook export (`Student`, `ID`, `SIS User ID`
 
 1. Admin imports student CSV into the whitelist table.
 2. Student navigates to `/register` and enters their Canvas login ID, their nine-digit SIS User ID, and a password (the API also accepts an optional email).
-3. The system verifies the login ID exists in the whitelist and that the SIS User ID matches the whitelist row before allowing registration; a row without a SIS User ID cannot register.
+3. The system verifies the login ID exists in the whitelist and that the SIS User ID matches the whitelist row before allowing registration; a row without a SIS User ID cannot register. Every refusal carries the same message, and repeated failures are limited (`docs/AUTHENTICATION.md`, "Attempt limits").
 4. On first login the student sees all enabled, unrestricted labs.
 
 ### Account lifecycle
@@ -601,6 +601,8 @@ Each Proxmox node must have a local copy of every template it will clone from. T
 The script performs a vzdump on the source node, transfers the backup via SCP, restores it on the target with the next available VMID (or, with `target_vmid`, at that VMID, which must be 8500-8999 and free on every node), and converts it to a template. Update `templates.yaml` with the new VMID after syncing.
 
 Prerequisites: SSH key-based access to both nodes, vzdump/qmrestore installed, sufficient disk space in `/var/lib/vz/dump`.
+
+The source node copies the backup to the target itself, so root on the source node also needs key-based SSH access to root on the target node; keys on your own machine are not enough.
 
 ## Testing
 

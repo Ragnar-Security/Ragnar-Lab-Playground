@@ -7,27 +7,87 @@ All routes under /admin/groups require an admin session.
 import re
 import logging
 import hashlib
+from contextlib import contextmanager
 
 import yaml as pyyaml
 from flask import Blueprint, request, jsonify
 
 from ..auth import login_required, admin_required, get_authenticated_user
-from ..models import db, User, StudentGroup, StudentGroupMember, StudentWhitelist
+from ..models import (
+    db, KothGame, KothTeam, User, StudentGroup, StudentGroupMember, StudentWhitelist,
+)
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
+from ..proxmox_service import is_vmid_reserved
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
     _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
     VlanLayoutStale, VlanPoolExhausted,
 )
 from .. import network_protection, vm_provisioning
-from .vm_creation import cleanup_vms, named_instances, _expected_vm_names
+from .vm_creation import (
+    _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
+    named_instances,
+)
+from ..untracked_survivors import pending_survivors
 
 logger = logging.getLogger(__name__)
 
 student_groups_bp = Blueprint('student_groups', __name__)
 
 SLUG_RE = re.compile(r'^[a-z0-9-]+$')
+
+DEPLOY_RUNNING = 'A deploy for group {name!r} is in progress; try again when it finishes'
+
+
+@contextmanager
+def _all_locked(keys):
+    """Yield None with the lock of every key held for the block, or the key
+    another request holds with none held. The locks are never waited for, so
+    holding them while waiting for the admission lock or a VMID lock cannot
+    deadlock."""
+    held = []
+    busy = None
+    try:
+        for key in keys:
+            lock = _acquire_deploy_lock(key)
+            if lock is None:
+                busy = key
+                while held:
+                    held.pop().release()
+                break
+            held.append(lock)
+        yield busy
+    finally:
+        for lock in held:
+            lock.release()
+
+
+@contextmanager
+def _deploys_excluded(groups):
+    """Keep /create off `groups` ({name: id}) while the block runs.
+
+    Yields None, or the name of a group that is deploying now. /create reads
+    its group's VLAN pair under the same lock and uses it until its records
+    commit, so a pair that changes, or a group that goes, under this lock is
+    never one in use.
+    """
+    names = {_vm_name_prefix(owning_identifier=name, owner_group_id=group_id): name
+             for name, group_id in groups.items()}
+    with _all_locked(names) as busy:
+        yield names.get(busy)
+
+
+@contextmanager
+def group_rows_held(group_ids):
+    """Exclude deleting a group and making it a KOTH team from each other.
+
+    Yields False when another request is doing either to one of the groups.
+    Apart from the deploy lock, so a running deploy does not stop a game from
+    being created.
+    """
+    with _all_locked({f'group-row/{group_id}' for group_id in group_ids}) as busy:
+        yield busy is None
 
 
 def _group_response(group):
@@ -122,11 +182,24 @@ def get_group(group_id):
 @admin_required
 def update_group(group_id):
     data = request.get_json(silent=True) or {}
-    try:
-        with group_vlans_locked():
-            return _update_group_locked(group_id, data)
-    except VlanLayoutStale as e:
-        return jsonify({'error': str(e)}), 409
+    group = db.session.get(StudentGroup, group_id)
+    if not group:
+        return jsonify({'error': 'group not found'}), 404
+    changes_pair = 'entry_vlan_tag' in data or 'internal_vlan_tag' in data
+    with _deploys_excluded({group.name: group.id} if changes_pair else {}) as busy:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        if changes_pair:
+            refusal = _survivor_refusal(group_id)
+            if refusal is not None:
+                return refusal
+            # An entry imported since the file was read is a record now.
+            db.session.rollback()
+        try:
+            with group_vlans_locked():
+                return _update_group_locked(group_id, data)
+        except VlanLayoutStale as e:
+            return jsonify({'error': str(e)}), 409
 
 
 def _update_group_locked(group_id, data):
@@ -170,21 +243,151 @@ def _update_group_locked(group_id, data):
 @login_required
 @admin_required
 def delete_group(group_id):
+    group = db.session.get(StudentGroup, group_id)
+    if not group:
+        return jsonify({'error': 'group not found'}), 404
+    with _deploys_excluded({group.name: group.id}) as busy, \
+            group_rows_held([group_id]) as held:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        if not held:
+            return jsonify({'error': 'This group is already being deleted or is being '
+                                     'added to a KOTH game; try again shortly'}), 409
+        refusal = _survivor_refusal(group_id)
+        if refusal is not None:
+            return refusal
+        # Decide on rows read under the lock, and after the survivor file: an
+        # entry imported since then is one of the records.
+        db.session.rollback()
+        return _delete_group_locked(group_id)
+
+
+def _still_being_cleaned_up(machines=''):
+    return jsonify({
+        'error': ('A failed deploy of this group is still being cleaned up'
+                  f'{machines}. The group was not changed; try again in a few minutes.'),
+    }), 409
+
+
+def _survivors_unreadable(group_id):
+    logger.exception("survivor files unreadable for group %s", group_id)
+    return jsonify({
+        'error': ('The failed-deploy survivor files cannot be read, so the owner of '
+                  "this group's machines cannot be checked. The group was not changed. The "
+                  'portal log names the file; make it readable, then retry.'),
+    }), 503
+
+
+def _survivor_refusal(group_id):
+    """The error response while a machine of this group waits in the survivor
+    files, on any backend; None otherwise. Such a machine may still use the
+    group's networks, though no record, and perhaps no listing, shows it."""
+    try:
+        machines = [f"{entry['vm_name']} (VMID {entry['vmid']})"
+                    for entry in pending_survivors()
+                    if entry.get('owner_group_id') == group_id]
+    except OSError:
+        return _survivors_unreadable(group_id)
+    return _still_being_cleaned_up(': ' + ', '.join(machines)) if machines else None
+
+
+def _split_stranded(candidates, group_id, expected_names):
+    """(the group's own, unclear) among guests whose name starts like the
+    group's.
+
+    A live record or a pending survivor entry for the VMID says whose a guest
+    is; one that is another owner's is in neither list. An entry that only
+    shares the name proves nothing, but entries that disagree, or one that
+    names no group (a corrupt line), make the guest unclear.
+    A guest without such proof is unclear while a create reserves its
+    VMID or when its name starts like another group's too: group and machine
+    names both may hold hyphens, and a lab since dropped from the catalog may
+    have made it. Otherwise it is the group's if the catalog has its name, and
+    is left alone if not. Raises OSError when the survivor files cannot be
+    read.
+    """
+    from ..models import VMRecord
+    # A create releases its reservation, and recovery drops a survivor entry,
+    # only after the record committed; with the records read last, one of the
+    # reads sees the guest's owner.
+    reserved = {vm['vmid'] for vm in candidates if is_vmid_reserved(vm['vmid'])}
+    pending = pending_survivors()
+    db.session.rollback()
+    recorded = dict(db.session.query(VMRecord.vmid, VMRecord.owner_group_id).filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in candidates]),
+        VMRecord.destroyed == False))  # noqa: E712
+    other_prefixes = tuple(
+        _vm_name_prefix(owning_identifier=slug, owner_group_id=other_id)
+        for other_id, slug in db.session.query(StudentGroup.id, StudentGroup.name)
+        .filter(StudentGroup.id != group_id))
+    own, unclear = [], []
+    for vm in candidates:
+        proven = {entry.get('owner_group_id') for entry in pending
+                  if entry.get('vmid') == vm['vmid']}
+        if vm['vmid'] in recorded:
+            proven.add(recorded[vm['vmid']])
+        claimed = proven | {entry.get('owner_group_id') for entry in pending
+                            if entry.get('vm_name') == vm['name']}
+        if len(claimed) > 1 or None in claimed:
+            unclear.append(vm)
+        elif proven:
+            if proven == {group_id}:
+                own.append(vm)
+        elif (vm['vmid'] in reserved or vm['name'].startswith(other_prefixes)
+              or claimed - {group_id}):
+            unclear.append(vm)
+        elif vm['name'] in expected_names:
+            own.append(vm)
+    return own, unclear
+
+
+def _koth_games_of(group_id):
+    """The KOTH games this group is a team in, named for an error; '' if none."""
+    games = (db.session.query(KothGame.id, KothGame.name)
+             .join(KothTeam, KothTeam.game_id == KothGame.id)
+             .filter(KothTeam.student_group_id == group_id)
+             .order_by(KothGame.id).all())
+    return ', '.join(f'{name!r} (id {game_id})' for game_id, name in games)
+
+
+def _delete_group_locked(group_id):
     from ..models import VMRecord
     from datetime import datetime
 
     group = db.session.get(StudentGroup, group_id)
     if not group:
         return jsonify({'error': 'group not found'}), 404
+    group_name = group.name
+
+    # The database refuses to delete a group a KOTH team points at, so say so
+    # before anything is destroyed.
+    games = _koth_games_of(group_id)
+    if games:
+        return jsonify({
+            'error': (f'Group {group_name!r} is a team in KOTH game {games}; '
+                      'delete the game first. Nothing was changed.'),
+        }), 409
+
+    def owns(record):
+        return record.owner_group_id == group_id
 
     # Collect everything we'd need to destroy: live VMRecords AND any
     # Proxmox VMs matching this group's name prefix that have no live
     # record (orphans from a prior failed-deploy cleanup race or a SIGTERM'd
     # worker — gating on active_count alone would miss those and let us
     # delete the group row while leaving artifacts in Proxmox forever).
-    active = VMRecord.query.filter_by(owner_group_id=group.id, destroyed=False).all()
-    known = {(vm.vmid, vm.node) for vm in active}
-    expected_names = {vm.vm_name for vm in active}
+    #
+    # Plain values, not the objects: each rollback and commit below expires
+    # those, and one whose row another request retired would then raise.
+    active = [{
+        'vmid': vm.vmid, 'node': vm.node, 'vm_type': vm.vm_type,
+        'vm_name': vm.vm_name, 'template_name': vm.template_name,
+        'db_record_id': vm.id, 'backend': vm.backend,
+        'provider_id': vm.provider_id, 'deployment_id': vm.deployment_id,
+        'network_slot': vm.network_slot,
+    } for vm in VMRecord.query.filter_by(owner_group_id=group_id, destroyed=False)]
+    known = {(vm['vmid'], vm['node']) for vm in active}
+    expected_names = {vm['vm_name'] for vm in active}
     try:
         configured_templates = [
             template
@@ -194,8 +397,8 @@ def delete_group(group_id):
         ]
         expected_names.update(_expected_vm_names(
             configured_templates,
-            owning_identifier=group.name,
-            owner_group_id=group.id,
+            owning_identifier=group_name,
+            owner_group_id=group_id,
         ))
     except Exception:
         # A config outage must not turn a prefix into an ownership boundary.
@@ -203,20 +406,35 @@ def delete_group(group_id):
         # for an operator rather than risking another group's VMs.
         logger.exception(
             "delete_group: could not build exact VM-name inventory for %s",
-            group.name)
-    stranded = []
+            group_name)
+    candidates = []
     try:
         # Group labs on a cloud are all tracked by record; the prefix sweep
         # recovers Proxmox clones whose record never landed.
-        for vm in named_instances(get_backend(BACKEND_PROXMOX),
-                                  f"group-{group.name}-"):
-            if (vm.get('name') in expected_names
-                    and (vm['vmid'], vm['node']) not in known):
-                stranded.append(vm)
+        candidates = [
+            vm for vm in named_instances(get_backend(BACKEND_PROXMOX),
+                                         f"group-{group_name}-")
+            if (vm['vmid'], vm['node']) not in known]
     except Exception:
         logger.exception(
             "delete_group: name-prefix sweep failed for group %s "
-            "(continuing with VMRecord-known VMs only)", group.name)
+            "(continuing with VMRecord-known VMs only)", group_name)
+    stranded, unclear = [], []
+    if candidates:
+        try:
+            stranded, unclear = _split_stranded(candidates, group_id, expected_names)
+        except OSError:
+            return _survivors_unreadable(group_id)
+    if unclear:
+        names = ', '.join(f"{vm['name']} (VMID {vm['vmid']} on {vm['node']})"
+                          for vm in unclear)
+        return jsonify({
+            'error': (f'Cannot tell which group owns {names}. Nothing was changed. '
+                      'If a deploy is running or has just failed, retry in a few '
+                      'minutes. Otherwise compare the VLAN tags of its network '
+                      "devices in Proxmox with each group's VLANs to find the owner, "
+                      'remove the machine in Proxmox once nobody needs it, then retry.'),
+        }), 409
 
     total_to_destroy = len(active) + len(stranded)
     confirm = request.args.get('confirm_destroy', '').lower() in ('1', 'true', 'yes')
@@ -233,13 +451,7 @@ def delete_group(group_id):
         # `vm_type` is required by cleanup_vms — the previous payload omitted
         # it, causing a per-VM KeyError that was silently swallowed and left
         # every VM as a Proxmox orphan while the DB was wiped.
-        cleanup_payload = [{
-            'vmid': vm.vmid, 'node': vm.node, 'vm_type': vm.vm_type,
-            'vm_name': vm.vm_name, 'template_name': vm.template_name,
-            'db_record_id': vm.id, 'backend': vm.backend,
-            'provider_id': vm.provider_id, 'deployment_id': vm.deployment_id,
-            'network_slot': vm.network_slot,
-        } for vm in active]
+        cleanup_payload = list(active)
         for vm in stranded:
             cleanup_payload.append({
                 'vmid': vm['vmid'], 'node': vm['node'],
@@ -248,20 +460,21 @@ def delete_group(group_id):
             })
 
         try:
-            destroyed = cleanup_vms(cleanup_payload)
+            destroyed = cleanup_vms(cleanup_payload, owns=owns)
         except Exception as e:
-            logger.exception("Failed to cascade-destroy VMs for group %s", group.name)
+            logger.exception("Failed to cascade-destroy VMs for group %s", group_name)
             return jsonify({'error': f'Destroy failed: {e}'}), 500
 
         # Only mark records destroyed for vmids their backend actually
         # destroyed. Anything it refused (e.g. lock conflict) stays as-is so
         # a retry can pick it up.
         retired = []
-        for vm in active:
-            if vm.vmid not in destroyed:
+        for item in active:
+            if item['vmid'] not in destroyed:
                 continue
-            db.session.refresh(vm)
-            if not vm.destroyed:
+            vm = db.session.get(VMRecord, item['db_record_id'],
+                                populate_existing=True)
+            if vm is not None and not vm.destroyed:
                 vm.destroyed = True
                 vm.destroyed_at = datetime.now()
                 retired.append(VMRef.from_record(vm))
@@ -280,7 +493,7 @@ def delete_group(group_id):
             logger.error(
                 "delete_group: %d VM(s) could not be destroyed for group %s: %s — "
                 "group row left in place for retry",
-                len(failed_vmids), group.name, failed_vmids)
+                len(failed_vmids), group_name, failed_vmids)
             return jsonify({
                 'error': (f"Cascade destroy partially failed: "
                           f"{len(failed_vmids)} VM(s) could not be destroyed "
@@ -289,6 +502,30 @@ def delete_group(group_id):
                 'failed_vmids': failed_vmids,
             }), 500
 
+    # The teardown may have taken minutes, so check again.
+    refusal = _survivor_refusal(group_id)
+    if refusal is not None:
+        return refusal
+    # Lock the row first: on MySQL a team insert holds it until its commit, so
+    # the check after it sees that team.
+    db.session.rollback()
+    group = db.session.get(StudentGroup, group_id, with_for_update=True)
+    games = _koth_games_of(group_id)
+    if games:
+        db.session.rollback()
+        return jsonify({
+            'error': (f'Group {group_name!r} became a team in KOTH game {games} '
+                      'meanwhile, so the group was kept; its machines are already '
+                      'destroyed. Delete the game first, then retry.'),
+        }), 409
+    if _active_vm_count(group_id):
+        # A survivor imported since the first check is a live record now.
+        db.session.rollback()
+        return _still_being_cleaned_up()
+    # What the foreign key does by itself where a migration created it, but
+    # not on a database first created by an earlier release's models.
+    VMRecord.query.filter_by(owner_group_id=group_id).update(
+        {'owner_group_id': None}, synchronize_session=False)
     db.session.delete(group)
     db.session.commit()
     return jsonify({
@@ -394,6 +631,19 @@ def _plan_members(name, members, current_ids, warnings):
             continue
         warnings.append(f'group {name!r}: login {login!r} {warning}')
     return desired
+
+
+def _renumbered_groups(groups_from_yaml):
+    """{name: id} of the existing groups whose VLAN pair the file changes."""
+    current = {group.name: group for group in StudentGroup.query}
+    renumbered = {}
+    for entry in groups_from_yaml:
+        group = current.get((entry.get('name') or '').strip())
+        pair = (entry.get('entry_vlan_tag'), entry.get('internal_vlan_tag'))
+        if (group is not None and pair != (None, None)
+                and pair != (group.entry_vlan_tag, group.internal_vlan_tag)):
+            renumbered[group.name] = group.id
+    return renumbered
 
 
 def _build_plan(groups_from_yaml):
@@ -559,14 +809,26 @@ def apply_yaml():
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
 
-    try:
-        with group_vlans_locked():
-            return _apply_plan_locked(groups)
-    except VlanLayoutStale as e:
-        return jsonify({'error': str(e)}), 409
+    renumbered = _renumbered_groups(groups)
+    with _deploys_excluded(renumbered) as busy:
+        if busy:
+            return jsonify({'error': DEPLOY_RUNNING.format(name=busy)}), 409
+        for group_id in renumbered.values():
+            refusal = _survivor_refusal(group_id)
+            if refusal is not None:
+                return refusal
+        # An entry imported since the file was read is a record now.
+        db.session.rollback()
+        try:
+            with group_vlans_locked():
+                return _apply_plan_locked(groups, renumbered)
+        except VlanLayoutStale as e:
+            return jsonify({'error': str(e)}), 409
 
 
-def _apply_plan_locked(groups):
+def _apply_plan_locked(groups, renumbered):
+    """Apply the import. `renumbered` names the groups whose deploys the
+    caller excluded, the only ones whose VLAN pair may change."""
     plan, errors, warnings = _build_plan(groups)
     if errors:
         return jsonify({'errors': errors, 'warnings': warnings}), 400
@@ -596,6 +858,11 @@ def _apply_plan_locked(groups):
         g.description = entry['description']
         if (g.entry_vlan_tag != entry['entry_vlan_tag']
                 or g.internal_vlan_tag != entry['internal_vlan_tag']):
+            if g.name not in renumbered:
+                db.session.rollback()
+                return jsonify({
+                    'error': f"group {entry['name']!r}: its VLANs changed meanwhile; re-run preview",
+                }), 409
             if _active_vm_count(g.id) > 0:
                 db.session.rollback()
                 return jsonify({

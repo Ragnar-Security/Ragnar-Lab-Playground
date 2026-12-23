@@ -106,10 +106,12 @@
         qs('group-edit-form').addEventListener('submit', async (ev) => {
             ev.preventDefault();
             const data = Object.fromEntries(new FormData(ev.target));
-            if (data.entry_vlan_tag === '') delete data.entry_vlan_tag;
-            else data.entry_vlan_tag = Number(data.entry_vlan_tag);
-            if (data.internal_vlan_tag === '') delete data.internal_vlan_tag;
-            else data.internal_vlan_tag = Number(data.internal_vlan_tag);
+            // Absent while the group has machines: the form omits its disabled
+            // inputs, and the server refuses a save that names either VLAN.
+            for (const key of ['entry_vlan_tag', 'internal_vlan_tag']) {
+                if (data[key]) data[key] = Number(data[key]);
+                else delete data[key];
+            }
             const res = await fetchJSON(`/admin/groups/${id}`, {
                 method: 'PUT', body: JSON.stringify(data),
             });
@@ -121,8 +123,9 @@
 
     async function deleteGroup(id) {
         let r = await fetchJSON(`/admin/groups/${id}`, { method: 'DELETE' });
-        if (r.status === 409) {
-            const count = r.body.active_vm_count || 0;
+        // Without a count, the refusal is one that confirming cannot lift.
+        if (r.status === 409 && r.body.active_vm_count !== undefined) {
+            const count = r.body.active_vm_count;
             if (!confirm(`Group has ${count} active VM(s). Destroy them and delete the group?`)) return;
             r = await fetchJSON(`/admin/groups/${id}?confirm_destroy=1`, { method: 'DELETE' });
         }

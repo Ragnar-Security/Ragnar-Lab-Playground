@@ -57,7 +57,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self._login(self.student)
         r = self.client.get('/koth/api/state')
         body = r.get_json()
-        self.assertEqual(body['scores'], {})
+        self.assertEqual(body['scores'], {str(self.team.id): 0})
         self.assertTrue(body['hidden']['scoreboard'])
 
     def test_state_redacts_map_when_hidden(self):
@@ -68,6 +68,126 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         body = r.get_json()
         self.assertEqual(body['boxes'], [])
         self.assertTrue(body['hidden']['network_map'])
+
+    def _arena(self):
+        from datetime import datetime, timedelta
+        from app.models import KothBox, KothFlag, KothTeam, StudentGroupMember, VMRecord
+
+        other_group = StudentGroup(name='blue-team', display_name='Blue')
+        admin = User(login_id='staff', is_admin=True, password_hash='x')
+        spectator = User(login_id='spectator', password_hash='x')
+        db.session.add_all([other_group, admin, spectator])
+        db.session.flush()
+        other = KothTeam(game_id=self.game.id, student_group_id=other_group.id,
+                         color='blue', submission_token='blue-token', display_name='Blue')
+        db.session.add_all([other, StudentGroupMember(
+            group_id=other_group.id, user_id=self.outsider.id)])
+        box_ids = []
+        for vmid, name, ip in [(401, 'own-box', '10.0.0.41'),
+                               (402, 'other-box', '10.0.0.42')]:
+            vm = VMRecord(vmid=vmid, vm_name=name, vm_type='qemu', node='pve',
+                          template_name=f'arena/{name}', student_name='arena',
+                          koth_game_id=self.game.id, ip_address=ip,
+                          expires_at=datetime.now() + timedelta(hours=1))
+            db.session.add(vm)
+            db.session.flush()
+            box = KothBox(game_id=self.game.id, vm_record_id=vm.id, name=name,
+                          ips=[ip], claim_file_path='/claim')
+            db.session.add(box)
+            db.session.flush()
+            box_ids.append(box.id)
+        db.session.add_all([
+            KothFlag(game_id=self.game.id, name='Own bonus', value='own-flag', points=7),
+            KothFlag(game_id=self.game.id, name='Other bonus', value='other-flag', points=29),
+        ])
+        db.session.commit()
+        return admin, spectator, other.id, box_ids
+
+    def _client_for(self, user):
+        client = self.app.test_client()
+        with client.session_transaction() as s:
+            s['user_id'] = user.id
+            s['session_version'] = user.session_version
+        return client
+
+    def test_hidden_arena_data_is_scoped_in_state_events_and_vm_views(self):
+        admin, spectator, other_id, box_ids = self._arena()
+        self.game.show_network_map = False
+        self.game.show_scoreboard = False
+        db.session.commit()
+        game_id, team_id = self.game.id, self.team.id
+        red, blue, staff, visitor = map(
+            self._client_for, (self.student, self.outsider, admin, spectator))
+
+        with patch.object(koth_scorer, 'event_bus', EventBus()), \
+                patch.object(koth_scorer, '_read_claim_files', return_value={
+                    box_ids[0]: 'tok-3.2', box_ids[1]: 'blue-token',
+                }):
+            streams = [self._open_stream(koth_scorer.event_bus, client)
+                       for client in (red, visitor, staff)]
+            try:
+                for client, value in ((red, 'own-flag'), (blue, 'other-flag')):
+                    bonus = client.post('/koth/api/flags/submit', json={'value': value})
+                    self.assertTrue(bonus.json['accepted'])
+                koth_scorer.run_tick(game_id)
+                views = []
+                for stream in streams:
+                    frames = []
+                    for frame in stream.response:
+                        frames.append(frame)
+                        if frame.startswith(b'event: scan'):
+                            break
+                    views.append(b''.join(frames))
+            finally:
+                for stream in streams:
+                    stream.close()
+
+        red_frames, visitor_frames, staff_frames = views
+        self.assertIn(b'own-box', red_frames)
+        self.assertIn(b'Own bonus', red_frames)
+        self.assertNotIn(b'other-box', red_frames)
+        self.assertNotIn(b'Other bonus', red_frames)
+        self.assertNotIn(b'event: claim', visitor_frames)
+        self.assertNotIn(b'event: flag', visitor_frames)
+        self.assertNotIn(b'10.0.0.42', visitor_frames)
+        self.assertIn(b'other-box', staff_frames)
+        self.assertIn(b'Other bonus', staff_frames)
+        self.assertIn(b'10.0.0.42', staff_frames)
+
+        state = red.get('/koth/api/state').json
+        self.assertEqual(set(state['scores']), {str(team_id)})
+        self.assertEqual([box['name'] for box in state['boxes']], ['own-box'])
+        self.assertEqual(visitor.get('/koth/api/state').json['scores'], {})
+        self.assertEqual(visitor.get('/koth/api/state').json['boxes'], [])
+        self.assertEqual(set(staff.get('/koth/api/state').json['scores']),
+                         {str(team_id), str(other_id)})
+
+        with patch('app.routes.vm_listing.backend_for', side_effect=RuntimeError('offline')):
+            self.assertEqual(red.get('/api/vms/401').status_code, 200)
+            self.assertEqual(red.get('/api/vms/402').status_code, 403)
+            self.assertEqual(visitor.get('/api/vms/402').status_code, 403)
+            self.assertEqual(staff.get('/api/vms/402').status_code, 200)
+            self.assertEqual(red.get('/api/vms').json['vms'], [])
+            self.assertEqual(red.get('/list').json['students'], [])
+
+    def test_hiding_arena_redacts_already_queued_scan_frames(self):
+        admin, spectator, _, _ = self._arena()
+        staff, visitor = map(self._client_for, (admin, spectator))
+        game_id = self.game.id
+        with patch.object(koth_scorer, 'event_bus', EventBus()), \
+                patch.object(koth_scorer, '_read_claim_files', return_value={}):
+            stream = self._open_stream(koth_scorer.event_bus, visitor)
+            try:
+                koth_scorer.run_tick(game_id)
+                self.assertIn(b'other-box', next(stream.response))
+                koth_scorer.run_tick(game_id)
+                response = staff.patch(f'/koth/api/games/{game_id}', json={
+                    'show_network_map': False, 'show_scoreboard': False,
+                })
+                self.assertEqual(response.status_code, 200, response.data)
+                self.assertNotIn(b'other-box', next(stream.response))
+            finally:
+                stream.close()
 
     def test_my_team_returns_token_for_member(self):
         self._login(self.student)
@@ -110,10 +230,11 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             response = self.client.get('/koth/api/stream', buffered=False)
             self.assertEqual(next(response.response), b'retry: 5000\n\n')
             checks = self._count_session_checks()
-            for i in range(5):
-                bus.publish('scan', {'i': i}, coalesce_key='scan')
+            game_id = self.game.id
+            for i in range(1, 6):
+                koth_scorer.run_tick(game_id)
                 frame = next(response.response)
-                self.assertIn(f'"i": {i}'.encode(), frame)
+                self.assertIn(f'"scoring_iteration": {i}'.encode(), frame)
             response.close()
         self.assertLessEqual(len(checks), 1, checks)
 
@@ -240,6 +361,32 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             db.session.commit()
         elapsed = self._revoke_and_measure(deactivate)
         self.assertLess(elapsed, self.BOUND + self.SLACK)
+
+    def test_waiting_stream_only_joins_a_new_game_at_its_revalidation_phase(self):
+        from types import SimpleNamespace
+        from app.routes import koth_player
+
+        self.game.is_active = False
+        db.session.commit()
+        game_id = self.game.id
+        self._login(self.student)
+        bus = EventBus()
+        clock = SimpleNamespace(monotonic=lambda: 0)
+        with patch.object(koth_scorer, 'event_bus', bus), \
+                patch.object(koth_player, 'time', clock), \
+                patch.object(koth_player.random, 'uniform', return_value=30), \
+                patch.object(koth_player, 'STREAM_KEEPALIVE_SEC', 0):
+            stream = self._open_stream(bus)
+            try:
+                db.session.get(KothGame, game_id).is_active = True
+                db.session.commit()
+                koth_scorer.run_tick(game_id)
+                self.assertEqual(next(stream.response), b': ping\n\n')
+                clock.monotonic = lambda: 30
+                koth_scorer.run_tick(game_id)
+                self.assertTrue(next(stream.response).startswith(b'event: scan'))
+            finally:
+                stream.close()
 
     def test_stream_opened_between_games_follows_the_next_game_and_ends_with_it(self):
         from app.routes import koth_player

@@ -914,11 +914,65 @@ fetch_portal_accounts_b64() {
 # Also writes the rows a key update needs to $TMP_DIR/key-updates.
 read_db_summary() {
     local summary
-    summary="$({ fetch_headscale_keys_b64; fetch_portal_whitelist_b64; fetch_portal_accounts_b64; } \
-        | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/key-updates")" \
+    summary="$({
+        if [[ "${1:-}" == identities-only ]]; then
+            printf '\n'
+        else
+            fetch_headscale_keys_b64 || exit 1
+        fi
+        fetch_portal_whitelist_b64 && fetch_portal_accounts_b64
+    } | "$PYTHON" -c "$DB_SUMMARY_PY" "$ROSTER" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/key-updates")" \
         || die "Could not compare the portal whitelist with the roster."
     IFS=$'\t' read -r WHITELIST_CURRENT WHITELIST_DELETE WHITELIST_SEED WHITELIST_EXACT \
         IDENTITIES_SAME KEYS_STALE <<< "$summary"
+}
+
+# Group and KoTH machines can have an administrator as their creator, but
+# the purge removes their ownership too. Use the catalog deployment name
+# stored before the slash in template_name; VM hostnames embed logins.
+report_student_deployment_activity() {
+    local outcome="$1" activity
+    # Read leases and VM records in one snapshot so a create finishing
+    # between two queries cannot disappear from both. Count shared lease
+    # IDs once, using the same fractional epoch seconds as the leases.
+    activity="$(portal_mysql "
+        SELECT 0 AS kind,
+            (SELECT COUNT(*) FROM koth_games WHERE status='deploying') +
+            (SELECT COUNT(*) FROM (
+                SELECT reservation_id FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP(NOW(6))
+                UNION
+                SELECT reservation_id FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP(NOW(6))
+            ) AS reservations)
+        UNION ALL
+        SELECT 1, COALESCE(NULLIF(SUBSTRING_INDEX(vm.template_name, '/', 1), ''), '(unnamed deployment)')
+        FROM vm_records AS vm LEFT JOIN users AS creator ON creator.id=vm.created_by_user_id
+        WHERE vm.destroyed IS NOT TRUE
+          AND (creator.is_admin=0 OR vm.owner_group_id IS NOT NULL OR vm.koth_game_id IS NOT NULL)
+        ORDER BY kind;")" \
+        || die "Could not check for live student machines or deployments in progress. $outcome"
+    local -a rows
+    mapfile -t rows <<< "$activity"
+    IN_PROGRESS="${rows[0]#*$'\t'}"
+    [[ "${rows[0]}" == $'0\t'* && "$IN_PROGRESS" =~ ^[0-9]+$ ]] \
+        || die "The deployment activity check did not return a count. $outcome"
+    LIVE_STUDENT_COUNT=$((${#rows[@]} - 1))
+    printf '  live student machines: %s\n' "$LIVE_STUDENT_COUNT"
+    if ((LIVE_STUDENT_COUNT > 0)); then
+        printf '%s\n' "${rows[@]:1}" | LC_ALL=C sort -u | sed $'s/^1\t/    deployment: /'
+    fi
+    printf '  deployments in progress: %s\n' "$IN_PROGRESS"
+}
+
+require_no_student_deployment_activity() {
+    local outcome="$1" action=""
+    report_student_deployment_activity "$outcome"
+    if ((IN_PROGRESS > 0)); then
+        action="Wait for deployments in progress to finish. "
+    fi
+    if ((LIVE_STUDENT_COUNT > 0)); then
+        action+="Destroy the live student machines through the portal. "
+    fi
+    [[ -z "$action" ]] || die "Refusing to purge. ${action}Re-run when clear (docs/TERM_CHANGEOVER.md). $outcome"
 }
 
 file_hash_local() {
@@ -1125,6 +1179,7 @@ purge_and_seed_database() {
     before_vms="$(portal_mysql "SELECT vm_records.id FROM vm_records JOIN users ON users.id=vm_records.created_by_user_id WHERE users.is_admin=1 AND vm_records.destroyed=0 ORDER BY vm_records.id;")"
     check_container_reads_roster
     backup_portal_database
+    require_no_student_deployment_activity "Nothing was purged; earlier stages may already have run."
     portal_mysql_file "$PURGE_SQL"
 
     counts="$(portal_mysql "SELECT (SELECT COUNT(*) FROM student_whitelist),(SELECT COUNT(*) FROM users WHERE is_admin=0),(SELECT COUNT(*) FROM users WHERE is_admin=1),(SELECT COUNT(*) FROM student_groups),(SELECT COUNT(*) FROM student_group_members),(SELECT COUNT(*) FROM student_lab_assignments),(SELECT COUNT(*) FROM koth_games);")"
@@ -1232,6 +1287,13 @@ if ((APPLY == 1)); then
 fi
 require_remote_access
 if ((APPLY == 1)); then
+    # Only an identity change calls for a purge. This check precedes even
+    # staging-directory creation and must not depend on stage 1's keys.
+    read_db_summary identities-only
+    if ((IDENTITIES_SAME == 0)); then
+        printf '[preflight] Live student machines and deployments in progress\n'
+        require_no_student_deployment_activity "Nothing was changed."
+    fi
     printf '[preflight] Paths the stages write\n'
     prepare_apply_paths
     printf '  ready: data/ and the backup directories exist and are writable.\n'
@@ -1331,6 +1393,9 @@ fi
 
 read_db_summary
 printf '\n[3/4] Production database\n'
+if ((APPLY == 0)); then
+    report_student_deployment_activity "Nothing was changed."
+fi
 if ((PENDING_KEYS == 0 && IDENTITIES_SAME == 0)); then
     printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"
     printf '  whitelist rows to seed: %s\n' "$WHITELIST_SEED"
@@ -1400,7 +1465,9 @@ if [[ "$policy_output" == *$'\n  jumpbox protection: '* ]] \
 fi
 
 printf '\n'
-if ((APPLY == 0 && PENDING_KEYS == 1)); then
+if ((APPLY == 0 && IDENTITIES_SAME == 0 && (LIVE_STUDENT_COUNT > 0 || IN_PROGRESS > 0))); then
+    printf 'No changes were made. Wait for any deployments in progress and destroy any live student machines before running --apply.\n'
+elif ((APPLY == 0 && PENDING_KEYS == 1)); then
     printf "Changes pending; run --apply. No changes were made; stages 2-4 wait for stage 1's new keys.\n"
 elif ((APPLY == 0)); then
     if ! headscale_changes_pending && ((POLICY_CURRENT == 1 && RETIRE_NOW == 0)) \

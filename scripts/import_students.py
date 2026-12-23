@@ -14,6 +14,7 @@ import csv
 import sys
 import os
 from contextlib import nullcontext
+from itertools import chain
 
 # Add parent directory to path so we can import app
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,8 +30,9 @@ def _open_roster(csv_path):
     """The roster file, or standard input for '-' (so a container can read a
     roster that is never copied onto its filesystem)."""
     if csv_path == '-':
-        return nullcontext(sys.stdin)
-    return open(csv_path, 'r', encoding='utf-8')
+        first_line = sys.stdin.readline().removeprefix('\ufeff')
+        return nullcontext(chain((first_line,), sys.stdin))
+    return open(csv_path, 'r', encoding='utf-8-sig', newline='')
 
 
 def import_students_from_csv(csv_path, verbose=False):
@@ -41,7 +43,7 @@ def import_students_from_csv(csv_path, verbose=False):
         csv_path (str): Path to the CSV file, or '-' for standard input
         verbose (bool): Print each student's login and SIS user ID
     """
-    app = create_app()
+    app = create_app(start_background_tasks=False)
 
     with app.app_context():
         # Ensure the table exists

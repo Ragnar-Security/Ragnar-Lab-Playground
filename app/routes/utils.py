@@ -12,7 +12,7 @@ from typing import Optional
 
 from sqlalchemy import and_, or_
 
-from ..models import db, User, StudentGroupMember, VMRecord
+from ..models import db, KothBox, KothGame, KothTeam, User, StudentGroupMember, VMRecord
 from ..proxmox_service import is_proxmox_not_found
 
 logger = logging.getLogger(__name__)
@@ -411,17 +411,22 @@ def user_can_view_vm(user, vm):
         return False
     if getattr(user, 'is_admin', False):
         return True
+    if vm.koth_game_id is not None:
+        # The generic detail and status routes must honor the arena's map
+        # settings as well as team membership.
+        team = (KothTeam.query
+                .join(StudentGroupMember, StudentGroupMember.group_id == KothTeam.student_group_id)
+                .filter(KothTeam.game_id == vm.koth_game_id,
+                        StudentGroupMember.user_id == user.id).first())
+        if team is None:
+            return False
+        game = db.session.get(KothGame, vm.koth_game_id)
+        return game is not None and (game.show_network_map or
+            db.session.query(KothBox.id).filter_by(
+                game_id=game.id, vm_record_id=vm.id, owner_team_id=team.id).first() is not None)
     if vm.owner_group_id is not None:
         return db.session.query(StudentGroupMember.id).filter_by(
             group_id=vm.owner_group_id, user_id=user.id,
-        ).first() is not None
-    if vm.koth_game_id is not None:
-        from ..models import KothTeam
-        membership = StudentGroupMember.query.filter_by(user_id=user.id).first()
-        if not membership:
-            return False
-        return KothTeam.query.filter_by(
-            game_id=vm.koth_game_id, student_group_id=membership.group_id
         ).first() is not None
     return vm.created_by_user_id == user.id
 

@@ -176,7 +176,12 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     can still remove guests. Re-entering a held VMID raises RuntimeError.
     That does not make a second worker safe. This state still lives in one
     process, so `workers` stays 1 (rule 1): APScheduler (rule 6); the SSE
-    event bus fan-out; the orphan reaper's sweep schedule; the
+    event bus fan-out; the deploy locks and the VM names being deployed
+    (`_acquire_deploy_lock`, `_claim_vm_names`; `/create`, `/extend`, group
+    changes and KOTH game creation try them and answer 409, never wait, so
+    holding one while waiting for a VMID lock or a `coordination_state` row
+    cannot deadlock);
+    the orphan reaper's sweep schedule; the
     `note_vm_state` sighting counters that reconcile and `/list` use to
     confirm a guest missing; and alert outbox delivery, which reads pending
     rows without claiming them, so every worker's expiry loop would send
@@ -228,10 +233,8 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     operator runbook.
 15. **One-shot tools run beside the live server.** `create_app()` runs KOTH
     boot recovery (a `deploying` game reverts to `draft`, an active game's
-    scorer starts) unless called with `start_background_tasks=False`, which
-    `scripts/export_network_slots.py` does. `init_db.py`, `import_students.py`
-    and `migrate_add_vlan.py` still run the recovery; a new one-shot tool must
-    pass `start_background_tasks=False`.
+    scorer starts) unless called with `start_background_tasks=False`.
+    One-shot tools must pass `start_background_tasks=False`.
 
 ### Changing the roster between semesters
 

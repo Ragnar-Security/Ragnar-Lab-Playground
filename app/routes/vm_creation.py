@@ -24,6 +24,7 @@ from ..models import db, VMRecord
 from ..proxmox_service import (
     get_proxmox_connection,
     get_next_available_vmid,
+    is_vmid_reserved,
     release_vmid_reservation,
     renew_vmid_reservation,
     wait_for_proxmox_task,
@@ -39,7 +40,7 @@ from ..backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, LabNic, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
-    backend_block, resolve_group_backend, validate_group_backends,
+    backend_block, machine_name, resolve_group_backend, validate_group_backends,
 )
 from ..utils import sanitize_name
 from ..lab_access import LabAccess
@@ -188,7 +189,10 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
         'cores': config['cores'],
         'storage': config['storage_device'],
         'ostype': 'debian',
-        'ostemplate': config['ostemplate']
+        'ostemplate': config['ostemplate'],
+        # Set by the create itself, so a container that outlives a create
+        # nobody waited for still carries the date the orphan reaper needs.
+        'description': f"Expires: {expiration_time.isoformat()}",
     }
 
     # Configure networks with VLAN tags
@@ -198,11 +202,12 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
     if entry_vlan_tag:
         params['net1'] = f'name=eth1,bridge={bridge},tag={internal_vlan_tag},ip=dhcp'
 
-
-    proxmox.nodes(node).lxc.create(**params)
-    proxmox.nodes(node).lxc(vmid).config.put(
-        description=f"Expires: {expiration_time.isoformat()}"
-    )
+    # Proxmox lists the container, locked and without a hostname, before this
+    # returns, so cleanup after a timeout finds it and refuses to call it gone.
+    task_upid = proxmox.nodes(node).lxc.create(**params)
+    task_result = wait_for_proxmox_task(proxmox, node, task_upid, timeout=300)
+    if not task_result['success']:
+        raise Exception(f"Container create failed: {task_result.get('error', 'Unknown')}")
 
 
 def _lab_nic_macs(config, lab_nic, entry_vlan_tag):
@@ -514,23 +519,15 @@ def _vm_name_prefix(*, owning_identifier, owner_group_id=None, koth_game_id=None
     return f"student-{sanitize_name(owning_identifier)}-"
 
 def _expected_vm_names(templates, *, owning_identifier,
-                       owner_group_id=None, koth_game_id=None):
+                       owner_group_id=None, koth_game_id=None,
+                       backend_name=BACKEND_PROXMOX):
     """Return only the exact VM names one deployment can create."""
+    names = [machine_name(template, backend_name) for template in templates]
     if koth_game_id is not None:
-        return {
-            build_koth_vm_name(koth_game_id, template.get('name', 'vm'))
-            for template in templates
-        }
+        return {build_koth_vm_name(koth_game_id, name) for name in names}
     if owner_group_id is not None:
-        return {
-            build_group_vm_name(
-                owning_identifier, template.get('name', 'vm'))
-            for template in templates
-        }
-    return {
-        build_vm_name(owning_identifier, template.get('name', 'vm'))
-        for template in templates
-    }
+        return {build_group_vm_name(owning_identifier, name) for name in names}
+    return {build_vm_name(owning_identifier, name) for name in names}
 
 
 def named_instances(backend, prefix):
@@ -556,10 +553,15 @@ def named_instances(backend, prefix):
     ]
 
 
-def _may_sweep(vm, owns):
+def _may_sweep(vm, owns, deployment_id):
     """True when a guest found only by its name may join a failed deploy's
-    cleanup: no live record or pending survivor entry says it is another
-    deployment's. Anything that cannot be checked is left out."""
+    cleanup: no create in progress, live record or pending survivor entry
+    says it is another deployment's. Anything that cannot be checked is left
+    out."""
+    # The reservation before the record: a create releases it only after its
+    # record committed, so one of the two reads sees that create.
+    if is_vmid_reserved(vm['vmid'], besides=deployment_id):
+        return False
     if has_app_context():
         try:
             record = VMRecord.query.filter_by(
@@ -580,11 +582,11 @@ def _may_sweep(vm, owns):
 
 
 def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
-                           owner_group_id, koth_game_id, owns):
+                           owner_group_id, koth_game_id, owns, deployment_id):
     """Add Proxmox guests with this deployment's exact names to `payload`.
 
-    A name is not proof: a guest another deployment's record or pending
-    survivor entry claims is left out, whatever it is called.
+    A name is not proof: a guest another deployment's create, record or
+    pending survivor entry claims is left out, whatever it is called.
     """
     expected_names = _expected_vm_names(
         templates,
@@ -596,7 +598,7 @@ def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
     for vm in named_instances(get_backend(BACKEND_PROXMOX), prefix):
         if (vm.get('name') in expected_names
                 and (vm['vmid'], vm['node']) not in known):
-            if not _may_sweep(vm, owns):
+            if not _may_sweep(vm, owns, deployment_id):
                 logger.error(
                     "Sweep: %s (VM %s) carries this deployment's name but "
                     "belongs to another; leaving it untouched",
@@ -614,7 +616,8 @@ def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
                 ),
                 {},
             )
-            config = extract_template_config(matching_template)
+            config = extract_template_config(
+                backend_block(matching_template, BACKEND_PROXMOX))
             payload.append({
                 'vmid': vm['vmid'],
                 'node': vm['node'],
@@ -689,7 +692,7 @@ def _cleanup_with_sweep(created_vms, *, templates, owning_identifier,
                 payload, prefix=prefix, templates=templates,
                 owning_identifier=owning_identifier,
                 owner_group_id=owner_group_id, koth_game_id=koth_game_id,
-                owns=owns)
+                owns=owns, deployment_id=deployment_id)
         else:
             _sweep_cloud_by_deployment(payload, created_vms, backend_name)
     except Exception:
@@ -751,6 +754,27 @@ def _acquire_deploy_lock(prefix):
     return lock if lock.acquire(blocking=False) else None
 
 
+# VM names a /create is deploying now. The deploy lock covers one owner, but
+# owner and machine names both may hold hyphens, so two owners can build the
+# same VM name. Claimed all or none and never waited for, under the deploy
+# lock. KOTH names start with the game's id and cannot collide.
+_vm_names_in_flight: "set[str]" = set()
+
+
+def _claim_vm_names(names):
+    """Claim every name, or return False and claim none."""
+    with _deploy_locks_mutex:
+        if _vm_names_in_flight & names:
+            return False
+        _vm_names_in_flight.update(names)
+    return True
+
+
+def _release_vm_names(names):
+    with _deploy_locks_mutex:
+        _vm_names_in_flight.difference_update(names)
+
+
 def _record_of_lab(template_name, deployment_group_name):
     """True when a record's template_name names a machine of this lab.
 
@@ -796,8 +820,9 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     - ('conflict', list[vm]) — a guest with one of this deploy's names
       belongs to another deployment: a live record or a pending survivor
       entry of another owner, another lab, another backend, or a
-      staff-managed lab where this one is not (or the reverse), or a record
-      whose provider identity differs. The caller refuses and changes nothing.
+      staff-managed lab where this one is not (or the reverse), a record
+      whose provider identity differs, or a create that still reserves the
+      VMID. The caller refuses and changes nothing.
     - ('already_deployed', list[vm]) — every expected VM name is present and
       each is tracked by a live record of this lab. Caller should no-op and
       report success; double-clicking deploy is a free retry.
@@ -818,6 +843,7 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         owning_identifier=owning_identifier,
         owner_group_id=owner_group_id,
         koth_game_id=koth_game_id,
+        backend_name=backend_name,
     )
 
     prefix = _vm_name_prefix(owning_identifier=owning_identifier,
@@ -839,6 +865,10 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         owning_identifier=owning_identifier, owner_group_id=owner_group_id,
         koth_game_id=koth_game_id, backend_name=backend_name,
         staff_managed=staff_managed)
+    # Before the records: a create releases its reservation only after its
+    # record committed. The allocator never hands out a VMID a guest already
+    # uses, so cleanup under the lifecycle lock need only re-read the record.
+    reserved = {vm['vmid'] for vm in existing if is_vmid_reserved(vm['vmid'])}
     live = {
         record.vmid: record
         for record in VMRecord.query.filter(
@@ -872,7 +902,9 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         claims = [entry for entry in pending
                   if entry.get('vmid') == vm['vmid']
                   or entry.get('vm_name') == vm.get('name')]
-        if not claims:
+        if not claims and vm['vmid'] in reserved:
+            conflicts.append(vm)
+        elif not claims:
             untracked.append(vm['vmid'])
         elif all(owns(_survivor_view(entry)) for entry in claims):
             leftovers.append(vm['vmid'])
@@ -2046,6 +2078,7 @@ def create_vm():
                           f"already in progress. Please wait for it to complete.")
             }), 409
 
+        vm_names = set()
         try:
             # End the transaction the checks above read in. On MySQL its
             # REPEATABLE READ snapshot may predate a deploy or a membership
@@ -2066,6 +2099,18 @@ def create_vm():
                 refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
                 if refusal:
                     return jsonify({'success': False, 'error': refusal}), 409
+
+            names = _expected_vm_names(
+                templates, owning_identifier=owning_identifier,
+                owner_group_id=owner_group_id, backend_name=backend_name)
+            if not _claim_vm_names(names):
+                return jsonify({
+                    'success': False,
+                    'error': ("Another lab with the same machine names is being "
+                              "deployed; nothing was changed. Try again when it "
+                              "finishes."),
+                }), 409
+            vm_names = names
 
             if backend_name == BACKEND_PROXMOX:
                 # An unreachable cluster fails a Proxmox deploy here, as it
@@ -2212,6 +2257,7 @@ def create_vm():
                 'output': f'Created {len(result_vms)} VM(s) successfully',
             })
         finally:
+            _release_vm_names(vm_names)
             deploy_lock.release()
 
     except Exception as e:

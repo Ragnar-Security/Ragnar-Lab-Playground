@@ -19,6 +19,7 @@ from app.template_manager import (
     get_template_for_vm,
     TemplateConfigError,
 )
+from app.models import User, db
 from app.template_manager import validate_template_config
 
 # The module, not `from app import config`: that name is the config-class mapping.
@@ -119,16 +120,50 @@ class TestTemplateManager(unittest.TestCase):
         """A missing operator catalog must stop startup-facing consumers clearly."""
         os.remove('templates.yaml')
 
-        with self.assertRaisesRegex(TemplateConfigError, 'templates.yaml'):
-            load_template_config()
+        self._assert_refused('templates.yaml', 'No such file')
 
     def test_load_template_config_empty_file(self):
         """An empty operator catalog must not pass the startup check."""
         with open('templates.yaml', 'w'):
             pass
 
-        with self.assertRaisesRegex(TemplateConfigError, 'empty'):
+        self._assert_refused('templates.yaml', 'empty')
+
+    def test_load_template_config_not_a_mapping(self):
+        with open('templates.yaml', 'w') as catalog:
+            catalog.write('- just-a-list')
+
+        self._assert_refused('templates.yaml', 'mapping')
+
+    def test_load_template_config_invalid_yaml(self):
+        with open('templates.yaml', 'w') as catalog:
+            catalog.write('deployment_groups: *secret-lab-name')
+
+        self._assert_refused('templates.yaml', 'secret-lab-name')
+
+    def test_load_template_config_not_utf8(self):
+        with open('templates.yaml', 'wb') as catalog:
+            catalog.write(b'deployment_groups: caf\xe9')
+
+        self._assert_refused('templates.yaml', "can't decode byte")
+
+    def test_load_template_config_impossible_date(self):
+        with open('templates.yaml', 'w') as catalog:
+            catalog.write('deployment_groups: 2026-13-45')
+
+        self._assert_refused('templates.yaml', 'month')
+
+    def _assert_refused(self, *detail):
+        """The log tells operators what is wrong and where. The error's own
+        text reaches students, so it carries neither."""
+        with self.assertLogs('app.template_manager', 'ERROR') as logged, \
+                self.assertRaises(TemplateConfigError) as raised:
             load_template_config()
+
+        for text in detail:
+            self.assertIn(text, logged.output[0])
+            self.assertNotIn(text, str(raised.exception))
+        self.assertTrue(str(raised.exception))
     
     def test_get_enabled_deployment_groups(self):
         """Test filtering enabled deployment groups"""
@@ -374,6 +409,26 @@ def test_validate_template_config_reads_enabled_backends_at_call_time(monkeypatc
     monkeypatch.setattr(config, 'ENABLED_BACKENDS', ('proxmox',))
     errors, _warnings = validate_template_config({'deployment_groups': [group]})
     assert any('not enabled' in e for e in errors)
+
+
+# Catches a student's browser being sent the catalog's path and an excerpt.
+def test_a_broken_catalog_is_not_described_to_students(app, tmp_path, monkeypatch):
+    catalog = tmp_path / 'templates.yaml'
+    catalog.write_text('deployment_groups: *secret-lab-name', encoding='utf-8')
+    monkeypatch.setattr(template_manager, 'TEMPLATES_FILE', str(catalog))
+    with app.app_context():
+        user = User(login_id='student', full_name='Student')
+        user.set_password('pw')
+        db.session.add(user)
+        db.session.commit()
+    client = app.test_client()
+    client.post('/auth/login', json={'login_id': 'student', 'password': 'pw'})
+
+    body = client.get('/list').get_json()
+
+    assert body['success'] is False and body['error']
+    assert 'secret-lab-name' not in body['error']
+    assert str(tmp_path) not in body['error']
 
 
 if __name__ == '__main__':

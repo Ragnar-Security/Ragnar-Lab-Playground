@@ -492,7 +492,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         # koth_admin's get_backend.
         # cleanup_vms now returns the set of vmids actually destroyed;
         # simulate a successful cleanup by echoing back every attempted vmid.
-        def fake_cleanup(payload):
+        def fake_cleanup(payload, **_kwargs):
             return {item['vmid'] for item in payload}
 
         with patch('app.routes.koth_admin.get_backend',
@@ -687,7 +687,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         # cleanup_vms now returns the set of vmids actually destroyed;
         # echo every attempted vmid back to simulate a successful cleanup.
         with patch('app.routes.koth_admin.cleanup_vms',
-                   side_effect=lambda payload: {item['vmid'] for item in payload}), \
+                   side_effect=lambda payload, **_: {item['vmid'] for item in payload}), \
              patch('app.routes.koth_admin.get_backend',
                    return_value=StaticInventoryBackend([])):
             r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
@@ -879,6 +879,40 @@ class KothDeployTestCase(unittest.TestCase):
             s['user_id'] = u.id
             s['session_version'] = u.session_version
 
+    def test_deploy_links_box_for_nested_proxmox_name(self):
+        from datetime import datetime, timedelta
+        from app.models import VMRecord
+
+        self._login(self.admin)
+        game = KothGame(name='arena', deployment_group_name='Proxmox KOTH',
+                        entry_vlan_tag=550, internal_vlan_tag=551, status='draft')
+        db.session.add(game)
+        db.session.commit()
+        record_verified_protection([551])
+        catalog = proxmox_koth_catalog()
+        template = catalog['deployment_groups'][0]['templates'][0]
+        template['proxmox'] = {'name': 'guest-name'}
+        template['koth_services'] = [{'name': 'HTTPS', 'port': 443}]
+
+        def clone(**_kwargs):
+            record = VMRecord(vmid=9010, vm_name=f'koth-{game.id}-guest-name',
+                              vm_type='qemu', node='pve', student_name=str(game.id),
+                              template_name='Proxmox KOTH/guest-name', koth_game_id=game.id,
+                              expires_at=datetime.now() + timedelta(hours=1))
+            db.session.add(record)
+            db.session.commit()
+            return [record]
+
+        with patch('app.routes.koth_admin.load_template_config', return_value=catalog), \
+                patch('app.routes.koth_admin.deploy_bundle', side_effect=clone), \
+                patch('app.routes.koth_admin._start_scheduler'):
+            response = self.client.post(f'/koth/api/games/{game.id}/deploy')
+        self.assertEqual(response.status_code, 200, response.data)
+        box, = response.json['boxes']
+        self.assertEqual(box['name'], 'box1')
+        self.assertEqual(box['vm_record_id'], VMRecord.query.filter_by(vmid=9010).one().id)
+        self.assertEqual(box['services'], [{'name': 'HTTPS', 'port': 443, 'status': 'closed'}])
+
     def test_deploy_clones_each_template(self):
         from unittest.mock import patch
         from app.models import KothBox, VMRecord
@@ -927,7 +961,8 @@ class KothDeployTestCase(unittest.TestCase):
                 recs.append(rec)
             return recs
         with patch('app.routes.koth_admin.load_template_config', return_value=fake_cfg), \
-             patch('app.routes.koth_admin.deploy_bundle', side_effect=fake_deploy_bundle):
+             patch('app.routes.koth_admin.deploy_bundle', side_effect=fake_deploy_bundle), \
+             patch('app.routes.koth_admin._start_scheduler'):
             r = self.client.post(f'/koth/api/games/{g.id}/deploy')
         self.assertEqual(r.status_code, 200, r.data)
         db.session.refresh(g)
@@ -1026,6 +1061,266 @@ def test_koth_cloud_group_redeploy_is_refused_before_teardown(app, admin_client)
         assert db.session.get(KothGame, game_id).status == 'active'
 
 
+@pytest.mark.parametrize('blocked_by', ['vm', 'inventory', 'post_inventory', 'late_vm'])
+def test_redeploy_requires_confirmed_empty_arena(app, admin_client, blocked_by):
+    from datetime import datetime, timedelta
+    from app.models import VMRecord
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        for vmid in (9501, 9502):
+            db.session.add(VMRecord(
+                vmid=vmid, vm_name=f'koth-{game_id}-box{vmid}', vm_type='qemu',
+                node='pve', template_name='Proxmox KOTH/box', student_name=str(game_id),
+                koth_game_id=game_id, expires_at=datetime.now() + timedelta(hours=1),
+            ))
+        db.session.commit()
+    old_guests = [{'vmid': vmid, 'node': 'pve', 'vm_type': 'qemu',
+                   'name': f'koth-{game_id}-box{vmid}'} for vmid in (9501, 9502)]
+    retry = False
+    reads = 0
+
+    def inventory():
+        nonlocal reads
+        reads += 1
+        if not retry and (blocked_by == 'inventory' or
+                          (blocked_by == 'post_inventory' and reads == 2)):
+            raise RuntimeError('inventory offline')
+        if retry:
+            rows = []
+        elif reads == 1:
+            rows = old_guests
+        else:
+            rows = [old_guests[-1]]
+        return StaticInventoryBackend(rows).list_managed()
+
+    def cleanup(infos, **_kwargs):
+        return {vm['vmid'] for vm in infos
+                if vm['vmid'] != 9502 or retry or blocked_by != 'vm'}
+
+    with patch('app.routes.koth_admin.load_template_config',
+               return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend') as backend, \
+            patch('app.routes.koth_admin.cleanup_vms', side_effect=cleanup), \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]) as clone:
+        backend.return_value.list_managed.side_effect = inventory
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+        assert response.status_code == 409, response.data
+        assert ('inventory' if 'inventory' in blocked_by else '9502') in response.json['error']
+        clone.assert_not_called()
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).status == 'active'
+            if blocked_by == 'vm':
+                assert not VMRecord.query.filter_by(vmid=9502).one().destroyed
+        retry = True
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+    assert response.status_code == 200, response.data
+    clone.assert_called_once()
+
+
+# Catches a redeploy cloning beside a guest an earlier failed redeploy left,
+# which only the survivor file knows: by its game, its name, or its VMID while
+# Proxmox lists it under another name.
+@pytest.mark.parametrize('entry', [
+    {'vmid': 9502, 'vm_name': 'renamed', 'koth_game_id': 'this'},
+    {'vmid': 9502, 'vm_name': 'koth-{game}-box'},
+    {'vmid': 9501, 'vm_name': 'renamed'},
+    None,
+], ids=['game', 'name', 'vmid', 'unreadable'])
+def test_redeploy_waits_for_a_pending_survivor(app, admin_client, entry):
+    import json
+    import os
+    from datetime import datetime, timedelta
+    from app.models import VMRecord
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        db.session.add(VMRecord(
+            vmid=9501, vm_name=f'koth-{game_id}-box', vm_type='qemu', node='pve',
+            template_name='arena/box', student_name=str(game_id), koth_game_id=game_id,
+            expires_at=datetime.now() + timedelta(hours=1)))
+        db.session.commit()
+    path = os.environ['UNTRACKED_SURVIVORS_FILE']
+    if entry is None:
+        os.makedirs(path)
+    else:
+        entry = dict(entry, vm_name=entry['vm_name'].format(game=game_id))
+        if 'koth_game_id' in entry:
+            entry['koth_game_id'] = game_id
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps({
+                'node': 'pve', 'vm_type': 'qemu', 'backend': 'proxmox', **entry}) + '\n')
+    backend = StaticInventoryBackend([{'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
+                                       'name': f'koth-{game_id}-box'}])
+
+    def cleanup(infos, **_kwargs):
+        backend.inventory.clear()
+        return {info['vmid'] for info in infos}
+
+    with patch('app.routes.koth_admin.load_template_config',
+               return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=backend), \
+            patch('app.routes.koth_admin.cleanup_vms', side_effect=cleanup) as teardown, \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]) as clone:
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+        assert response.status_code == 409, response.data
+        assert not teardown.called and not clone.called
+        with app.app_context():
+            assert db.session.get(KothGame, game_id).status == 'active'
+        # The game can still be ended.
+        response = admin_client.post(f'/koth/api/games/{game_id}/end')
+        assert response.status_code == 200, response.data
+        assert teardown.called
+
+
+# Catches the activation and a visibility change each waiting for a lock the
+# other holds: the activation has written the game's row but not committed.
+def test_visibility_patch_and_activation_do_not_wait_for_each_other(app, admin_client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+    from sqlalchemy import event
+
+    game_id = _commit_game(app, 'Proxmox KOTH')
+    activating = current_thread()
+    patch_is_writing = Event()
+
+    def watch(_conn, _cursor, statement, *_args):
+        if (statement.startswith('UPDATE koth_games')
+                and current_thread() is not activating):
+            patch_is_writing.set()
+
+    with app.app_context():
+        record_verified_protection([450])
+        event.listen(db.engine, 'before_cursor_execute', watch)
+    with ThreadPoolExecutor(1) as pool:
+        answers = []
+
+        def change_visibility(_game):
+            answers.append(pool.submit(
+                admin_client.patch, f'/koth/api/games/{game_id}',
+                json={'show_scoreboard': False}))
+            assert patch_is_writing.wait(timeout=5)
+
+        with patch('app.routes.koth_admin.load_template_config',
+                   return_value=proxmox_koth_catalog()), \
+                patch('app.routes.koth_admin.deploy_bundle', return_value=[]), \
+                patch('app.routes.koth_admin._start_scheduler',
+                      side_effect=change_visibility):
+            response = admin_client.post(f'/koth/api/games/{game_id}/deploy')
+        assert response.status_code == 200, response.data
+        assert answers[0].result(timeout=10).status_code == 200
+    with app.app_context():
+        game = db.session.get(KothGame, game_id)
+        assert (game.status, game.show_scoreboard) == ('active', False)
+
+
+def test_deploy_with_failed_scheduler_does_not_activate_game(app, admin_client):
+    game_id = _commit_game(app, 'Proxmox KOTH')
+    with app.app_context():
+        record_verified_protection([450])
+
+    with patch('app.routes.koth_admin.load_template_config', return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=StaticInventoryBackend([])), \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]), \
+            patch('apscheduler.schedulers.background.BackgroundScheduler.start',
+                  side_effect=RuntimeError('scorer failed to start')):
+        response = admin_client.post(f'/koth/api/games/{game_id}/deploy')
+
+    assert response.status_code == 500
+    with app.app_context():
+        game = db.session.get(KothGame, game_id)
+        assert game.status == 'draft'
+        assert not game.is_active
+
+
+def test_redeploy_accepts_inventory_absence_without_cleanup_success(app, admin_client):
+    from datetime import datetime, timedelta
+    from app.models import VMRecord
+
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        game = db.session.get(KothGame, game_id)
+        game.is_active = True
+        record_verified_protection([450])
+        db.session.add(VMRecord(
+            vmid=9501, vm_name=f'koth-{game_id}-box', vm_type='qemu', node='pve',
+            template_name='failed-deploy-leftover/arena/box', student_name='arena',
+            koth_game_id=game_id, expires_at=datetime.now() - timedelta(minutes=1),
+        ))
+        db.session.commit()
+    backend = StaticInventoryBackend([{'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
+                                       'name': f'koth-{game_id}-box'}])
+
+    def cleanup(_infos, **_kwargs):
+        backend.inventory.clear()
+        return set()
+
+    with patch('app.routes.koth_admin.load_template_config', return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=backend), \
+            patch('app.routes.koth_admin.cleanup_vms', side_effect=cleanup), \
+            patch('app.routes.koth_admin.deploy_bundle', return_value=[]):
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+    assert response.status_code == 200, response.data
+    with app.app_context():
+        assert VMRecord.query.filter_by(vmid=9501).one().destroyed
+
+
+def test_inactive_game_settings_and_end_leave_running_scorer_unchanged(app, admin_client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app import koth_scorer
+
+    previous_id = _commit_game(app, 'Previous', status='ended')
+    current_id = _commit_game(app, 'Current', status='active')
+    with app.app_context():
+        current = db.session.get(KothGame, current_id)
+        current.is_active = True
+        current.scan_interval_sec = 31
+        db.session.commit()
+    gate = Barrier(2)
+
+    def update_previous():
+        gate.wait(timeout=3)
+        return admin_client.patch(f'/koth/api/games/{previous_id}',
+                                  json={'scan_interval_sec': 2})
+
+    def end_previous():
+        gate.wait(timeout=3)
+        return admin_client.post(f'/koth/api/games/{previous_id}/end')
+
+    def interval():
+        scheduler = koth_scorer._scheduler
+        assert scheduler is not None, 'the current game lost its scorer'
+        return scheduler.get_job('koth_tick').trigger.interval.total_seconds()
+
+    try:
+        koth_scorer.start_scheduler(app)
+        with patch('app.routes.koth_admin.get_backend', return_value=StaticInventoryBackend([])):
+            assert admin_client.patch(f'/koth/api/games/{previous_id}', json={
+                'scan_interval_sec': 2,
+            }).status_code == 200
+            assert interval() == 31
+            assert admin_client.post(f'/koth/api/games/{previous_id}/end').status_code == 200
+            assert interval() == 31
+
+            with ThreadPoolExecutor(2) as pool:
+                update = pool.submit(update_previous)
+                end = pool.submit(end_previous)
+                assert update.result(timeout=5).status_code in (200, 409)
+                assert end.result(timeout=5).status_code in (200, 409)
+        assert interval() == 31
+        response = admin_client.patch(f'/koth/api/games/{current_id}',
+                                      json={'scan_interval_sec': 23})
+        assert response.status_code == 200, response.data
+        assert interval() == 23
+    finally:
+        koth_scorer.stop_scheduler()
+
+
 # Catches KOTH deploy/redeploy leaving the backend to deploy_bundle's default.
 @pytest.mark.parametrize('action,status', [('deploy', 'draft'), ('redeploy', 'active')])
 def test_koth_deploys_name_proxmox_explicitly(app, admin_client, action, status):
@@ -1090,6 +1385,30 @@ def test_koth_refuses_jumpbox_drift_at_lock_acquisition(app, admin_client, actio
     assert not deploy.called and not destroy.called
     with app.app_context():
         assert db.session.get(KothGame, game_id).status == status
+
+
+def test_visibility_patch_succeeds_while_redeploy_holds_game_lock(app, admin_client):
+    game_id = _commit_game(app, 'Proxmox KOTH', status='active')
+    with app.app_context():
+        db.session.get(KothGame, game_id).is_active = True
+        record_verified_protection([450])
+        db.session.commit()
+
+    def clone(**_kwargs):
+        with app.app_context():
+            response = admin_client.patch(f'/koth/api/games/{game_id}', json={
+                'show_scoreboard': False, 'show_network_map': False,
+            })
+            assert response.status_code == 200, response.data
+        return []
+
+    with patch('app.routes.koth_admin.load_template_config', return_value=proxmox_koth_catalog()), \
+            patch('app.routes.koth_admin.get_backend', return_value=StaticInventoryBackend([])), \
+            patch('app.routes.koth_admin.deploy_bundle', side_effect=clone):
+        response = admin_client.post(f'/koth/api/games/{game_id}/redeploy')
+    assert response.status_code == 200, response.data
+    assert response.json['game']['show_scoreboard'] is False
+    assert response.json['game']['show_network_map'] is False
 
 
 # Catches a new game taking an entry VLAN the jumpbox still drops (an ended

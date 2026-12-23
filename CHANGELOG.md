@@ -12,6 +12,87 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Changed
+
+- "Test Alerts" shows whether each channel was sent, partly sent, skipped or
+  failed. In the API response, `success` is now `false` when any channel
+  failed.
+- Hiding the KoTH map or scoreboard no longer hides a team's own boxes and
+  score from that team.
+- `submission_count_limit` on a KoTH flag must be 1, because each team can
+  score a flag once. Flags saved with another value can still be edited.
+- Every machine of a lab needs its own name. A lab where two machines get the
+  same name, also through `proxmox.name`, is not deployed, and staff see it
+  among the catalog problems.
+
+### Fixed
+
+- Deploying a lab no longer destroys another owner's machine that is still
+  being created under the same name.
+- Deleting a group no longer destroys another group's machine. The delete is
+  refused, before anything is destroyed, when a machine's owner is unclear
+  or a KoTH game uses the group. The message names the machine and what to do.
+- A group cannot be deleted, and its VLANs cannot be changed, while one of its
+  failed deploys is still being cleaned up. The leftover machine may still use
+  those VLANs.
+- A group's VLANs cannot be changed, and the group cannot be deleted, while
+  one of its labs is deploying.
+- Destroy and Extend no longer act on a different Proxmox guest that reused
+  a machine's VMID.
+- Two simultaneous Extend requests extend a lab once. The refusal message now
+  states the actual rule: one machine must have under 60 minutes left.
+- KoTH machines stay up until the game ends, not until the lab's
+  `uptime_minutes` run out. If a game's scorer stops, it is restarted. If a
+  timed game still does not end by itself, its machines are removed 15 minutes
+  after its end time, or when `uptime_minutes` run out if that is later.
+- KoTH redeploy waits until every old machine is confirmed gone. If one is
+  not, it creates nothing, names the machine and can be retried.
+- KoTH redeploy also waits, and destroys nothing, while an earlier failed
+  deploy of the game is still being cleaned up.
+- A KoTH game whose time ran out about 15 minutes ago or more cannot be
+  extended, because its machines may already be gone. Before, the extension
+  was accepted and the game could lose machines.
+- Ending or editing an old KoTH game no longer affects the running game's
+  scoring.
+- KoTH flags with non-ASCII characters can be submitted, and a malformed
+  submission gets a 400.
+- Containers are started only after Proxmox has finished creating them.
+- A lab machine renamed with a nested `proxmox.name` is checked, cleaned up
+  and linked to its KoTH box under that name.
+- A group with running machines can be renamed.
+- The term changeover refuses to purge the database while student machines
+  exist or deployments are running. Before, it deleted the records and left
+  the machines on networks that new students were then given.
+- `jumpbox_configure.sh` turns the SSH filter and the other protections back
+  on if they were stopped, and retries a step that failed in an earlier run.
+  Before, it could print "Done" with the filter off.
+- The Headscale peer watchdog does not restart Headscale during a roster
+  change.
+- `import_students.py`, `migrate_add_vlan.py` and `init_db.py` no longer
+  disturb a running KoTH game, and the import accepts a CSV with a byte
+  order mark.
+- `setup-production.sh` keeps a copy of `.env` before overwriting it, keeps
+  its `SITE_DOMAIN` and shows the HTTPS address.
+- `sync_template.sh` uses its own directory for each run. A leftover backup
+  no longer blocks an automated copy, reusing a backup on the target node
+  completes, and backups it did not create are kept.
+
+### Security
+
+- Failed sign-ins and registrations are limited per login and address, per
+  address and per login. See "Attempt limits" in `docs/AUTHENTICATION.md`.
+- Registration gives the same message for an unknown login, a wrong SIS User
+  ID and an existing account.
+- The portal refuses state-changing requests that another website makes a
+  browser send.
+- A failed webhook alert no longer writes the webhook URL to the log.
+- Hidden KoTH maps and scores no longer show through live events or the
+  machine pages.
+- A broken lab catalog no longer shows its path or parser error to students.
+  The portal log has the detail.
+- A password reset also ends a session that was being opened with the old
+  password at that moment.
+
 ### Removed
 
 - Unused operator scripts. Use these instead:
@@ -26,6 +107,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   - `cleanup_db.py`, which deleted every VM record without destroying
     the machines: destroy VMs from the portal.
   - `app.py`: start the portal with `run.py` or `run_prod.py`.
+
+### Upgrade notes
+
+1. There is no migration.
+2. If you use a webhook for alerts and a send has ever failed, the old portal
+   log may contain its URL. Replace the webhook.
+3. If you run your own proxy instead of the bundled Caddy, set
+   `TRUSTED_PROXY_HOPS` to the number of proxies and pass the original `Host`
+   header on. Without the first, all users share one address, and 100 failed
+   sign-ins block everyone for up to 15 minutes.
+4. The corrected machine name check can refuse a staff lab whose
+   `proxmox.name` overlaps another lab's. Rename one of the machines. A lab
+   with two machines of the same name is refused as well.
+5. Update the scripts on the operator host, including the one that runs the
+   peer watchdog.
 
 ## [2.2.0] - 2026-12-21
 

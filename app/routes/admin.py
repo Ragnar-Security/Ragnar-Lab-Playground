@@ -10,7 +10,6 @@ from datetime import datetime, timedelta
 import time
 import os
 import logging
-import requests
 
 logger = logging.getLogger(__name__)
 
@@ -40,96 +39,58 @@ def test_alerts():
 
     Returns:
         JSON: {
-            success: bool,
+            success: bool,   # no channel failed, wholly or in part
             results: {
-                email: { sent: bool, error: str },
-                webhook: { sent: bool, error: str },
-                database: { created: bool, error: str },
-                file: { logged: bool, error: str }
+                email: { status: str, sent: bool, error: str },
+                webhook: { status: str, sent: bool, error: str },
+                database: { status: str, created: bool, error: str },
+                file: { status: str, logged: bool, error: str }
             }
         }
+        status is 'sent', 'partial' (some email recipients were refused),
+        'skipped' (not requested or not configured) or 'failed'; error, the
+        reason, is absent when the alert was sent.
     """
-    try:
-        # Get test options from request
-        test_email = request.form.get('test_email', 'true').lower() == 'true'
-        test_webhook = request.form.get('test_webhook', 'true').lower() == 'true'
+    message = "TEST ALERT - Manual test from admin interface"
+    # Not persisted: it only fills in the alert's VM details.
+    mock_vm_record = VMRecord(
+        vmid=999999,
+        vm_name=f"test-alert-vm-{int(time.time())}",
+        vm_type='lxc',
+        node='test-node',
+        template_name='test-template',
+        student_name='test-admin',
+        memory=2048,
+        cores=2,
+        storage=20,
+        created_at=datetime.now(),
+        expires_at=datetime.now(),
+        deletion_retry_count=5
+    )
 
-        # Create mock VM record for testing
-        mock_vm_name = f"test-alert-vm-{int(time.time())}"
-        mock_vmid = 999999
+    def requested(option):
+        return request.form.get(option, 'true').lower() == 'true'
 
-        # Create a mock VMRecord object (not persisted to database)
-        mock_vm_record = VMRecord(
-            vmid=mock_vmid,
-            vm_name=mock_vm_name,
-            vm_type='lxc',
-            node='test-node',
-            template_name='test-template',
-            student_name='test-admin',
-            memory=2048,
-            cores=2,
-            storage=20,
-            created_at=datetime.now(),
-            expires_at=datetime.now(),
-            deletion_retry_count=5
-        )
+    not_requested = tasks.AlertOutcome('skipped', 'Not requested')
+    outcomes = {
+        ('file', 'logged'): tasks._log_alert_to_file(mock_vm_record, message),
+        ('database', 'created'): tasks._create_database_alert(mock_vm_record, message),
+        ('email', 'sent'): (tasks._send_email_alert(mock_vm_record, message)
+                            if requested('test_email') else not_requested),
+        ('webhook', 'sent'): (tasks._send_webhook_alert(mock_vm_record, message)
+                              if requested('test_webhook') else not_requested),
+    }
+    results = {}
+    for (channel, done), outcome in outcomes.items():
+        results[channel] = {'status': outcome.status, done: outcome == tasks.ALERT_SENT}
+        if outcome.reason:
+            results[channel]['error'] = outcome.reason
 
-        # Collect results
-        results = {}
-
-        # Test file logging (always enabled)
-        try:
-            tasks._log_alert_to_file(mock_vm_record, "TEST ALERT - Manual test from admin interface")
-            results['file'] = {'logged': True}
-        except Exception as e:
-            results['file'] = {'logged': False, 'error': str(e)}
-
-        # Test database alert (always enabled)
-        try:
-            with current_app.app_context():
-                tasks._create_database_alert(mock_vm_record, "TEST ALERT - Manual test from admin interface")
-                db.session.commit()
-            results['database'] = {'created': True}
-        except Exception as e:
-            results['database'] = {'created': False, 'error': str(e)}
-
-        # Test email alerts (if requested and configured)
-        if test_email:
-            try:
-                tasks._send_email_alert(mock_vm_record, "TEST ALERT - Manual test from admin interface")
-                results['email'] = {'sent': True}
-            except Exception as e:
-                results['email'] = {'sent': False, 'error': str(e)}
-        else:
-            results['email'] = {'sent': False, 'error': 'Email test not requested'}
-
-        # Test webhook alerts (if requested and configured)
-        if test_webhook:
-            try:
-                tasks._send_webhook_alert(mock_vm_record, "TEST ALERT - Manual test from admin interface")
-                results['webhook'] = {'sent': True}
-            except Exception as e:
-                results['webhook'] = {'sent': False, 'error': str(e)}
-        else:
-            results['webhook'] = {'sent': False, 'error': 'Webhook test not requested'}
-
-        # Determine overall success
-        any_success = (results.get('file', {}).get('logged', False) or
-                      results.get('database', {}).get('created', False) or
-                      results.get('email', {}).get('sent', False) or
-                      results.get('webhook', {}).get('sent', False))
-
-        return jsonify({
-            'success': any_success,
-            'results': results,
-            'message': 'Test alerts completed. Check results for details.'
-        })
-
-    except Exception as e:
-        return jsonify({
-            'success': False,
-            'error': f'Error testing alerts: {str(e)}'
-        }), 500
+    return jsonify({
+        'success': all(outcome.status in ('sent', 'skipped') for outcome in outcomes.values()),
+        'results': results,
+        'message': 'Test alerts completed. Check results for details.'
+    })
 
 
 @admin_bp.route('/admin/students', methods=['GET'])
@@ -209,13 +170,10 @@ def create_reset_link(user_id):
     The admin hands the link to the student out of band. Issuing a link
     retires any earlier one for the same user.
 
-    CSRF: like every admin POST here, this relies on the session cookie's
-    SameSite=Lax, which a cross-site POST does not carry. It also refuses
-    anything but a JSON body. A cross-site HTML form cannot send one, and a
-    cross-site fetch() that tries needs a CORS preflight this app never
-    grants, so the endpoint stays closed even where an operator has set
-    SESSION_COOKIE_SAMESITE=None. A forged request could only mint a link it
-    cannot read anyway.
+    CSRF: beyond the app-wide check (app/csrf.py), this refuses anything but
+    a JSON body. A cross-site HTML form cannot send one, and a cross-site
+    fetch() that tries needs a CORS preflight this app never grants. A forged
+    request could only mint a link it cannot read anyway.
     """
     if not request.is_json:
         return jsonify({'success': False, 'error': 'Expected a JSON request body'}), 415
@@ -409,8 +367,9 @@ def list_all_vms():
     elif status == 'destroyed':
         query = query.filter(VMRecord.destroyed == True)
 
+    from .vm_listing import serialize_vm_records
     vms = query.order_by(VMRecord.created_at.desc()).all()
-    return jsonify({'success': True, 'vms': [vm.to_dict() for vm in vms]})
+    return jsonify({'success': True, 'vms': serialize_vm_records(vms)})
 
 
 @admin_bp.route('/admin/bulk-destroy', methods=['POST'])
@@ -520,10 +479,7 @@ def _send_config_issue_webhook(vm_record, error_msg):
                 current_app.logger.info(f"Config issue alert for VM {vmid} already sent {int(time_since_alert.total_seconds()/60)} minutes ago - skipping")
                 return
 
-        webhook_url = os.environ.get('ALERT_WEBHOOK_URL')
-        webhook_type = os.environ.get('ALERT_WEBHOOK_TYPE', 'slack')
-
-        if not webhook_url:
+        if not os.environ.get('ALERT_WEBHOOK_URL'):
             current_app.logger.info("Webhook notifications not configured - skipping config issue alert")
             return
 
@@ -531,7 +487,7 @@ def _send_config_issue_webhook(vm_record, error_msg):
                         f"has configuration file corruption. Manual intervention required.")
 
         # Format message for webhook type
-        if webhook_type == 'discord':
+        if tasks.alert_webhook_type() == 'discord':
             payload = {
                 "embeds": [{
                     "title": "⚠️ VM Config File Corruption Detected",
@@ -564,9 +520,10 @@ def _send_config_issue_webhook(vm_record, error_msg):
                 }]
             }
 
-        response = requests.post(webhook_url, json=payload, timeout=10)
-        response.raise_for_status()
-        current_app.logger.info(f"Config issue webhook alert sent successfully for VM {vm_record.vmid} ({webhook_type})")
+        if tasks.post_alert_webhook(payload).failed:
+            current_app.logger.error("The config issue alert for VM %s was not sent", vmid)
+            return
+        current_app.logger.info("Config issue alert sent for VM %s", vmid)
 
         # Record that we sent the alert
         _config_issue_alerts_sent[vmid] = current_time
@@ -578,4 +535,4 @@ def _send_config_issue_webhook(vm_record, error_msg):
             del _config_issue_alerts_sent[vid]
 
     except Exception as e:
-        current_app.logger.error(f"Error sending config issue webhook alert: {str(e)}")
+        current_app.logger.error("Error preparing the config issue alert: %s", e)
