@@ -44,6 +44,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   not, it creates nothing, names the machine and can be retried.
 - KoTH redeploy also waits, and destroys nothing, while an earlier failed
   deploy of the game is still being cleaned up.
+- A KoTH game whose time ran out about 15 minutes ago or more cannot be
+  extended, because its machines may already be gone. Before, the extension
+  was accepted and the game could lose machines.
 - Ending or editing an old KoTH game no longer affects the running game's
   scoring.
 - KoTH flags with non-ASCII characters can be submitted, and a malformed

@@ -511,7 +511,7 @@ def test_expiry_backoff_skips_recent_failed_vm(mock_api, app):
 
 @pytest.mark.parametrize("status,duration,extend", [
     ("active", 480, 0),
-    ("active", 120, 360),
+    ("active", 240, 360),  # Ten minutes over, inside the grace.
     ("active", None, 0),
     ("deploying", 480, 0),
 ])
@@ -558,6 +558,44 @@ def test_expiry_preserves_arena_past_its_catalog_uptime(
     finally:
         if lock is not None:
             lock.release()
+
+
+# Catches an extension accepted while the expiry pass, which decided on the
+# old end time, is destroying the game's machines.
+@patch("app.proxmox_service.ProxmoxAPI")
+def test_a_game_cannot_be_extended_once_its_machines_may_be_expiring(
+        mock_api, app, client):
+    vm_id, _ = _expired_vm(app, koth=True)
+    _login_admin(client)
+    with app.app_context():
+        game = db.session.get(KothGame, db.session.get(VMRecord, vm_id).koth_game_id)
+        game_id = game.id
+        game.status, game.is_active = "active", True
+        game.started_at = datetime.now() - timedelta(minutes=80)
+        game.duration_minutes = 60
+        game.ends_at = ended = game.started_at + timedelta(minutes=60)
+        db.session.commit()
+    proxmox, endpoints = _proxmox_with_qemu_endpoints(mock_api, [100])
+    _set_task_results(proxmox, {})
+    answers = []
+
+    def edit_during_delete():
+        answers.extend(
+            client.patch(f"/koth/api/games/{game_id}", json=change).status_code
+            for change in ({"extend_minutes": 60}, {"duration_minutes": None}))
+        return "delete-100"
+    endpoints[100].delete.side_effect = edit_during_delete
+    with patch("app.tasks._resume_koth_scorer"):
+        _run_one_expiry_cycle(app)
+
+    assert answers == [409, 409]
+    with app.app_context():
+        game = db.session.get(KothGame, game_id)
+        assert (game.duration_minutes, game.ends_at) == (60, ended)
+        assert db.session.get(VMRecord, vm_id).destroyed
+    # Other settings of the game stay editable.
+    assert client.patch(f"/koth/api/games/{game_id}",
+                        json={"claim_cooldown_sec": 5}).status_code == 200
 
 
 @pytest.mark.parametrize("status,late_minutes,destroyed", [

@@ -251,6 +251,12 @@ def initialize_vm_monitoring(app):
 _KOTH_EXPIRY_GRACE = timedelta(minutes=15)
 
 
+def koth_deadline_protects(game, now=None):
+    """Whether the end time of an active game still keeps the expiry pass off
+    its machines at `now`."""
+    return game.ends_at is None or (now or datetime.now()) < game.ends_at + _KOTH_EXPIRY_GRACE
+
+
 def game_controls_vm_lifetime(record, game):
     """Keep live arenas exempt while deployment or timed teardown can run."""
     if record.destroyed or game is None or game.status not in ('active', 'deploying'):
@@ -261,7 +267,7 @@ def game_controls_vm_lifetime(record, game):
     if game.status == 'deploying':
         from .routes.koth_admin import game_lock_held
         return game_lock_held(game.id)
-    return game.ends_at is None or datetime.now() < game.ends_at + _KOTH_EXPIRY_GRACE
+    return koth_deadline_protects(game)
 
 
 def _resume_koth_scorer():

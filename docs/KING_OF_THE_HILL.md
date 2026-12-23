@@ -100,7 +100,7 @@ in the **CREATE NEW GAME** form:
 | **Deployment group** | Auto-populated from `koth_mode: true` groups in `templates.yaml`. |
 | **Entry VLAN** | Integer 2–4094, different from the internal VLAN. Validated against all User/StudentGroup/active-KothGame VLANs, and refused while it is a protected VLAN (see "Network reachability"). |
 | **Internal VLAN** | Same range and validation. To deploy, it must be recorded as protected. |
-| **Duration** | Optional minutes, blank = unlimited. Editable later (`duration_minutes`, `extend_minutes`). |
+| **Duration** | Optional minutes, blank = unlimited. Editable later (`duration_minutes`, `extend_minutes`), until about 15 minutes after the game's end time. |
 | **Participating teams** | Checkboxes over your existing `StudentGroup`s. Each gets an auto-assigned color from the palette (24 names, which is also the cap on teams per game). |
 
 Submitting creates a **draft** game. Each team's submission token is

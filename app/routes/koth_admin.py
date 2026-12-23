@@ -18,7 +18,7 @@ from ..models import (
     KothFlagSubmission, KothClaimEvent, VMRecord,
 )
 from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
-from .. import network_protection, untracked_survivors
+from .. import network_protection, tasks, untracked_survivors
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
     admin_only_group_names, load_template_config, get_deployment_group_by_name,
@@ -555,6 +555,17 @@ def _update_settings(game_id, data):
     game = db.session.get(KothGame, game_id)
     if game is None:
         return jsonify({'error': 'not found'}), 404
+    # The expiry pass may already be destroying the machines of a game past
+    # its grace; more time would not bring them back. Refused a minute early,
+    # so a new deadline has committed before that pass could act on the old one.
+    if (data.keys() & {'duration_minutes', 'extend_minutes'} and game.status == 'active'
+            and not tasks.koth_deadline_protects(
+                game, datetime.now() + timedelta(minutes=1))):
+        return jsonify({
+            'error': ('The time of this game ran out and its machines may already be '
+                      'gone, so it cannot be extended. End the game, then create and '
+                      'deploy a new one.'),
+        }), 409
     EDITABLE_BOOLS = ['pause_other_deployments', 'show_scoreboard', 'show_network_map',
                       'exp_scoring_enabled']
     # Per-field server-side bounds. The JS UI mirrors these (e.g. min=1
