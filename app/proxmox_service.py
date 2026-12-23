@@ -162,8 +162,10 @@ def _purge_expired_vmid_reservations(conn, now: float) -> None:
                  .where(_VMID_RESERVATIONS.c.expires_at <= now))
 
 
-def is_vmid_reserved(vmid: int) -> bool:
+def is_vmid_reserved(vmid: int, *, besides: Optional[str] = None) -> bool:
     """Return whether an unexpired create in any worker owns ``vmid``.
+
+    ``besides`` is the caller's own reservation, which does not count.
 
     Fails closed: if the ledger cannot be read, the orphan reaper must keep
     the guest.
@@ -173,12 +175,14 @@ def is_vmid_reserved(vmid: int) -> bool:
     except (TypeError, ValueError):
         return False
     now = coordination.lease_clock()
+    query = select(_VMID_RESERVATIONS.c.vmid).where(
+        _VMID_RESERVATIONS.c.vmid == normalized_vmid,
+        _VMID_RESERVATIONS.c.expires_at > now)
+    if besides is not None:
+        query = query.where(_VMID_RESERVATIONS.c.reservation_id != besides)
     try:
         with coordination.current_engine().connect() as conn:
-            row = conn.execute(
-                select(_VMID_RESERVATIONS.c.vmid)
-                .where(_VMID_RESERVATIONS.c.vmid == normalized_vmid,
-                       _VMID_RESERVATIONS.c.expires_at > now)).first()
+            row = conn.execute(query).first()
     except SQLAlchemyError:
         logger.warning("Could not read VMID reservations; treating VM %s as "
                        "reserved", normalized_vmid, exc_info=True)

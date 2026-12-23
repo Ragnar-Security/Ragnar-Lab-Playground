@@ -57,6 +57,66 @@ def _deploy_held(portal, hook, login, lab):
         worker.join(10)
 
 
+# --- one VM name, two owners ---------------------------------------------------
+
+# Catches a deploy destroying another owner's clone that carries the same name
+# and has no record yet, or cloning a second guest of that name beside it.
+@pytest.mark.parametrize('stage', ['before_clone', 'on_start'])
+def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
+    portal.set_catalog(catalog(
+        solo_lab('Web Lab', [machine('web-box', entry_point=True)]),
+        solo_lab('Box Lab', [machine('box', entry_point=True)])))
+    with portal.app.app_context():
+        neighbour = User(login_id='loner-web', entry_vlan_tag=105,
+                         internal_vlan_tag=205, session_version=1)
+        neighbour.set_password('Correct-Horse-9')
+        db.session.add(neighbour)
+        db.session.commit()
+        portal.ids['loner-web'] = neighbour.id
+
+    with _deploy_held(portal, stage, 'loner', 'Web Lab') as first:
+        status, body = _post(portal.client('loner-web'), '/create',
+                             deployment_group='Box Lab')
+        assert status == 409 and body['success'] is False, body
+        assert portal.deletes() == [] and len(portal.clones()) == 1
+    assert first['answer'][1]['success'] is True, first
+    assert [guest['name'] for guest in portal.fake.guests.values()].count(
+        'student-loner-web-box') == 1
+
+    # The name is free again once the first lab is gone.
+    status, body = _post(portal.client('loner'), '/destroy', deployment_group='Web Lab')
+    assert body['success'] is True, body
+    status, body = _post(portal.client('loner-web'), '/create', deployment_group='Box Lab')
+    assert body['success'] is True, body
+
+
+# Catches the pre-flight or a failed deploy's sweep taking a guest whose VMID
+# another create still reserves.
+def test_a_reserved_guest_is_nobody_elses_straggler(portal):
+    with portal.app.app_context():
+        vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
+    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
+    member = portal.client('member')
+    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
+    assert status == 409 and body['success'] is False, body
+    assert _sweep(portal, [machine('entry', entry_point=True)]) == (set(), [])
+    assert vmid in portal.fake.guests and portal.clones() == []
+
+    with portal.app.app_context():
+        release_vmid_reservation('c' * 32)
+    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
+    assert body['success'] is True, body
+    assert vmid not in portal.fake.guests
+
+
+# Catches a failed deploy leaving its own reserved clone behind.
+def test_a_failed_deploy_still_sweeps_the_guest_it_reserved_itself(portal):
+    with portal.app.app_context():
+        vmid = get_next_available_vmid(portal.fake, reservation_id='a' * 32)
+    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
+    assert _sweep(portal, [machine('entry', entry_point=True)]) == ({vmid}, [vmid])
+
+
 # --- a nested proxmox name -----------------------------------------------------
 
 RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
