@@ -18,7 +18,7 @@ This module imports nothing from the app, so any module may import it.
 import enum
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, List, Mapping, Optional, Protocol
+from typing import Any, Callable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
 BACKEND_PROXMOX = 'proxmox'
 BACKEND_AWS = 'aws'
@@ -89,6 +89,29 @@ class VMRef:
             deployment_id=getattr(record, 'deployment_id', None),
             network_slot=getattr(record, 'network_slot', None),
         )
+
+
+@dataclass(frozen=True)
+class MachineNeed:
+    """What one machine of a deployment asks of admission."""
+    memory_mb: int
+    cores: int
+    # Proxmox: the nodes that hold the machine's image. Empty means any node.
+    locations: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TierLimits:
+    """A deploy_order entry's thresholds. They only tighten the backend's own
+    limits; None leaves those as they are."""
+    # Proxmox: no node ends above this share of its memory, counting the
+    # memory promised to machines that have not touched it yet.
+    max_memory_percent: Optional[float] = None
+    # Every machine and reservation of the portal on the backend.
+    max_vms: Optional[int] = None
+
+
+NO_LIMITS = TierLimits()
 
 
 @dataclass(frozen=True)
