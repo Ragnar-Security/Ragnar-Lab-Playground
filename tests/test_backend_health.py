@@ -287,7 +287,7 @@ def test_gcp_outage_or_refusal(monkeypatch, error, unreachable):
     with pytest.raises(BackendError) as raised:
         GCPBackend(session=Session()).probe()
     assert isinstance(raised.value, BackendUnreachable) is unreachable
-    assert timeouts == [(PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS)]
+    assert timeouts == [PROBE_TIMEOUT_SECONDS]
 
 
 @pytest.mark.parametrize('name, unreachable', [('TransportError', True), ('RefreshError', False)])
