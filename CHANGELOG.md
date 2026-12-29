@@ -44,6 +44,16 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
+- Google Cloud: when Google refuses a request, for example because a lab's image
+  was deleted, the portal log now names Google's reason code and the setting
+  it is about. Before, it only showed the HTTP status.
+- `jumpbox_configure.sh` can join a jumpbox to Headscale 0.29 again. Headscale
+  refused the tag request that the script sent together with a tagged key. A
+  jumpbox that is already connected was not affected.
+- `docs/CLOUD_BACKENDS.md`: the command that joins a cloud router to Headscale
+  0.29 works again and keeps the key off the command line. Google Cloud has
+  steps to block lab DNS and to give the portal's service account only the
+  permissions it uses.
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
@@ -60,6 +70,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   `FIXED_NODE` and other empty settings had their comment on the same line, and
   Compose used it as the value.
 - A new site whose roster file is present at the first start can start.
+
+### Security
+
+- Google Cloud: the runbook's firewall rule let lab machines reach every port
+  of the router's own address, with only the router's own filter in the way.
+  It now admits only traffic for the tailnet.
 
 ### Upgrade notes
 
@@ -95,6 +111,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 6. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
    that starts with `#`. A `.env` copied from an earlier `.env.example` has
    comments there: empty the value, or move the comment to its own line.
+7. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
+   rule and check that the router has no service account
+   (`docs/CLOUD_BACKENDS.md`, "Google Cloud one-time setup", steps 2 and 3).
+8. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
+   one. A connected jumpbox needs no run.
 
 #### Rollback
 

@@ -72,10 +72,11 @@ Rules the code keeps, and you must keep too:
   TCP and HTTPS attempt timed out. Recursive resolution of arbitrary names is
   a DNS-tunnel channel out of the lab (for example `iodine`), and a privilege
   escalation lab hands students root. **Before students run labs on AWS**,
-  close it with AWS one-time setup step 7. GCP is untested for the same gap:
-  its VMs resolve through the metadata server (`169.254.169.254`), which
-  firewall rules do not filter either, so check and close it before students
-  run labs on GCP.
+  close it with AWS one-time setup step 7. GCP has the same gap (measured: a
+  lab VM without any route out resolved public names through the metadata
+  server, `169.254.169.254`, which firewall rules do not filter). **Before
+  students run labs on GCP**, close it with Google Cloud one-time setup
+  step 6.
 - **Caps and expiry bound the bill.** `AWS_MAX_VMS` / `GCP_MAX_VMS` are
   required when the backend is enabled; admission counts live records plus
   unexpired reservations in one locked transaction and refuses past the cap.
@@ -453,6 +454,23 @@ Create these once in `<gcp-project>`. Name your own resources without the
      --network <gcp-network> --region <gcp-region> --range 172.21.255.240/28
    ```
 
+   A new network has a default route to the internet for every machine. Lab
+   VMs cannot use it without an external address, but only the router needs
+   it, so replace it with one that applies to the router alone:
+
+   ```bash
+   gcloud compute routes list --project <gcp-project> \
+     --filter='network="https://www.googleapis.com/compute/v1/projects/<gcp-project>/global/networks/<gcp-network>" AND destRange="0.0.0.0/0"' \
+     --format='table(name,network.basename(),destRange,tags.list())'
+   gcloud compute routes create <site-id>-router-internet --project <gcp-project> \
+     --network <gcp-network> --destination-range 0.0.0.0/0 \
+     --next-hop-gateway default-internet-gateway --tags <site-id>-router
+   gcloud compute routes delete <listed-default-route> --project <gcp-project>
+   ```
+
+   Delete only a route the list shows for `<gcp-network>` with an empty
+   `TAGS` column.
+
 2. **Router instance**: an `e2-micro` with `canIpForward`, an ephemeral
    external IP (the default), the network tag `<site-id>-router`, and this
    site's labels:
@@ -462,11 +480,26 @@ Create these once in `<gcp-project>`. Name your own resources without the
      --zone <gcp-zone> --machine-type e2-micro --subnet <site-id>-router \
      --can-ip-forward --tags <site-id>-router \
      --labels lab-playground-site=<site-id>,lab-playground-kind=router \
-     --image-family <linux-image-family> --image-project <linux-image-project>
+     --image-family <linux-image-family> --image-project <linux-image-project> \
+     --no-service-account --no-scopes
+   ```
+
+   These two options do not change a router you already have. Without them
+   Compute attaches its default service account, whose token anyone with a
+   shell on the router can read. Check an existing router, and if it names an
+   account, remove it while the router is stopped:
+
+   ```bash
+   gcloud compute instances describe <gcp-router-name> --project <gcp-project> \
+     --zone <gcp-zone> --format='value(serviceAccounts[].email)'
+   gcloud compute instances set-service-account <gcp-router-name> --project <gcp-project> \
+     --zone <gcp-zone> --no-service-account --no-scopes
    ```
 
    Enable forwarding inside it (`net.ipv4.ip_forward=1`) and join Headscale
-   (next section). The portal starts and stops it; never delete it.
+   ([Router Tailscale flags](#router-tailscale-flags)). The portal starts
+   and stops it; never delete it, and never stop it by hand while a lab runs:
+   the portal starts it again only for the next deployment.
 
 3. **Firewall rules.** A custom-mode VPC denies all ingress by default.
    Add three operator rules; the portal adds one rule per live deployment
@@ -477,16 +510,22 @@ Create these once in `<gcp-project>`. Name your own resources without the
    gcloud compute firewall-rules create <site-id>-router-ssh --project <gcp-project> \
      --network <gcp-network> --direction INGRESS --allow tcp:22 \
      --source-ranges <staff-cidr> --target-tags <site-id>-router
-   # Lab replies and reverse shells reach the router to be forwarded
+   # Lab replies and reverse shells reach the router to be forwarded to the
+   # tailnet, never the router's own address in the network
    gcloud compute firewall-rules create <site-id>-router-from-labs --project <gcp-project> \
      --network <gcp-network> --direction INGRESS --allow all \
-     --source-ranges 172.21.0.0/16 --target-tags <site-id>-router
+     --source-ranges 172.21.0.0/16 --destination-ranges 100.64.0.0/10 \
+     --target-tags <site-id>-router
    # The static tailnet rule: students' (policy-narrowed) traffic reaches lab VMs.
    # Every lab VM carries the network tag lp-<site-id>-lab.
    gcloud compute firewall-rules create <site-id>-lab-tailnet --project <gcp-project> \
      --network <gcp-network> --direction INGRESS --allow all \
      --source-ranges 100.64.0.0/10 --target-tags lp-<site-id>-lab
    ```
+
+   For a rule created without `--destination-ranges`, narrow it with
+   `gcloud compute firewall-rules update <site-id>-router-from-labs --project
+   <gcp-project> --destination-ranges 100.64.0.0/10`.
 
 4. **Return route** for the tailnet range through the router, for lab VMs
    only:
@@ -501,18 +540,84 @@ Create these once in `<gcp-project>`. Name your own resources without the
    **No Cloud NAT.** Lab VMs have no external IP, so without NAT they have
    no internet route.
 
-5. **Portal service account.** Grant it, on the project,
-   `roles/compute.instanceAdmin.v1`, `roles/compute.networkAdmin` and
-   `roles/compute.securityAdmin`, or one custom role with the same
-   instance, subnetwork, firewall and operation permissions.
-   `networkAdmin` alone is not enough: it can read firewall rules but not
-   create or delete them, and the portal creates and deletes one per
-   deployment. The portal attaches no service account to lab VMs, so
-   `roles/iam.serviceAccountUser` is not needed; grant it only on one
-   dedicated VM service account, and only if you change that. If your images
-   live in another project, grant `roles/compute.imageUser` there. **Never
-   grant Owner or Editor**: they reach every resource in the project,
-   including the operator's base network and the router.
+5. **Portal service account.** Give it only what the portal calls, in five
+   custom roles, each bound on the project:
+
+   | Role | Permissions | IAM condition |
+   |---|---|---|
+   | inventory | `compute.instances.get`, `.list`; `compute.subnetworks.get`, `.list`; `compute.firewalls.get`, `.list`; `compute.zoneOperations.get`, `compute.regionOperations.get`, `compute.globalOperations.get`; `compute.images.useReadOnly` | none |
+   | lab resources | `compute.instances.create`, `.delete`, `.setLabels`, `.setTags`; `compute.disks.create`; `compute.firewalls.create`, `.delete` | below |
+   | slot subnetworks | `compute.subnetworks.create`, `.delete`, `.use` | none: the name condition below was refused for subnetworks (measured) |
+   | network change | `compute.networks.updatePolicy` | `resource.name.endsWith("/networks/<gcp-network>")` |
+   | router power | `compute.instances.start`, `.stop` | `resource.name.endsWith("/instances/<gcp-router-name>")` |
+
+   Every deployment creates a firewall rule, which needs the network change
+   role on the lab network. Google's documentation does not list networks
+   among the resources a name condition supports, but the condition works
+   (measured: the insert was refused while the condition named another
+   network, and accepted once it named this one). If a deployment is refused
+   with HTTP 403 for `compute.networks.updatePolicy`, wait a few minutes for
+   the grant to apply; if that does not help, bind this one role without a
+   condition, in a project that holds nothing but the labs.
+
+   The condition of the lab resources role keeps the portal away from every
+   machine and rule it did not create, the router included:
+
+   ```
+   (resource.type == "compute.googleapis.com/Instance" && resource.name.extract("/instances/{n}").startsWith("lp-<site-id>-")) ||
+   (resource.type == "compute.googleapis.com/Disk" && resource.name.extract("/disks/{n}").startsWith("lp-<site-id>-")) ||
+   (resource.type == "compute.googleapis.com/Firewall" && resource.name.extract("/firewalls/{n}").startsWith("lp-<site-id>-d-"))
+   ```
+
+   The predefined `roles/compute.instanceAdmin.v1`,
+   `roles/compute.networkAdmin` and `roles/compute.securityAdmin` together
+   also work, but let the portal delete the router and the operator's rules.
+   The portal attaches no service account to lab VMs, so
+   `roles/iam.serviceAccountUser` is not needed, and the metadata server
+   issues them no access token. Everything else on it stays readable from a
+   lab machine: the project's ID and number, the instance's name,
+   description and labels, and all custom metadata of the project. **Never
+   put a secret, a key or a private name into project metadata.**
+
+   If your images live in another project, grant `roles/compute.imageUser`
+   there. **Never grant Owner or Editor.**
+
+   Newer organizations forbid service account keys by default
+   (`constraints/iam.disableServiceAccountKeyCreation`). A portal outside
+   Google Cloud then needs an exception for this project from an
+   organization policy administrator, or workload identity federation.
+
+6. **Close lab DNS before students use GCP.** An empty private zone for the
+   DNS root answers every public name on the lab network with NXDOMAIN, for
+   every record type and over UDP and TCP. Cloud DNS asks a network's private
+   zones before Compute's internal names, so do not rely on any `*.internal`
+   name on this network either; the metadata server stays reachable at
+   `169.254.169.254`. The zone covers the router too, so first point the
+   router at public resolvers, exactly as in AWS one-time setup step 7, and
+   join it with `--accept-dns=false`, so that the VPN does not replace them.
+   Then:
+
+   ```bash
+   gcloud services enable dns.googleapis.com --project <gcp-project>
+   gcloud dns managed-zones create <site-id>-lab-dns-block --project <gcp-project> \
+     --dns-name . --visibility private --networks <gcp-network> \
+     --description "Answers NXDOMAIN for every public name on the lab network"
+   ```
+
+   It takes about a minute to apply. Verify from a lab machine, against the
+   metadata server directly and with a public name that exists and was not
+   looked up there before:
+
+   ```bash
+   dig @169.254.169.254 <public-name> | grep status        # NXDOMAIN
+   dig +tcp @169.254.169.254 <public-name> | grep status   # NXDOMAIN
+   ```
+
+   Only `NXDOMAIN` proves the block: a timeout or `SERVFAIL` is a broken
+   resolver, and a failed `getent` can be either. Then `sudo reboot` the
+   router and check there that `getent hosts <headscale-host>` answers and
+   `tailscale status` shows the router online. A lab that needs a public name
+   needs its own, more specific private zone.
 
 ## Using another VPN (AWS Client VPN, site-to-site)
 
@@ -662,22 +767,35 @@ Each cloud router joins the same Headscale as the jumpbox, with
 `tag:jumpbox`, and advertises its whole cloud base; the per-student policy
 narrows what each student may use:
 
-```bash
-# AWS router (AWS_LAB_CIDR)
-sudo tailscale up --login-server=<headscale-url> --advertise-routes=172.20.0.0/16 \
-  --advertise-tags=tag:jumpbox --snat-subnet-routes=false --stateful-filtering=false
-# GCP router (GCP_LAB_CIDR)
-sudo tailscale up --login-server=<headscale-url> --advertise-routes=172.21.0.0/16 \
-  --advertise-tags=tag:jumpbox --snat-subnet-routes=false --stateful-filtering=false
-```
-
 Join with a short-lived, single-use pre-auth key **created with
-`--tags tag:jumpbox`**, for a user that `tagOwners` lets own `tag:jumpbox`:
+`--tags tag:jumpbox`**, for a user that `tagOwners` lets own `tag:jumpbox`.
+Pipe it from Headscale into a root-only file on the router, so that it is
+never printed, kept in shell history or put on a command line:
 
 ```bash
-# On the Headscale host
-headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox
+# On the operator workstation
+ssh <headscale-host> "cd <headscale-dir> && docker compose exec -T headscale \
+    headscale preauthkeys create --user <infrastructure-user-id> --expiration 1h --tags tag:jumpbox" \
+  | ssh <router> "sudo sh -c 'umask 077; cat > /run/lab-router-authkey'"
 ```
+
+Then join on the router, and delete the file whether or not it worked:
+
+```bash
+# AWS router: the routes are AWS_LAB_CIDR; GCP router: GCP_LAB_CIDR
+sudo tailscale up --login-server=<headscale-url> \
+  --auth-key=file:/run/lab-router-authkey --advertise-routes=<cloud-cidr> \
+  --snat-subnet-routes=false --stateful-filtering=false --accept-dns=false
+sudo rm -f /run/lab-router-authkey
+```
+
+If the join failed, the key is still valid until it expires: end it with
+`headscale preauthkeys expire --id <key-id>` (`headscale preauthkeys list`
+shows the ID).
+
+The tag comes from the key. Do not add `--advertise-tags`: Headscale 0.29
+refuses to register a node that sends it with a tagged key (`requested tags
+[tag:jumpbox] are invalid or not permitted`).
 
 Verify that the router's node ID has `tag:jumpbox` in `tags` in
 `headscale nodes list -o json` on Headscale 0.29. The tagged router is not
@@ -696,10 +814,12 @@ the base policy.
 **Router host input filter (required before students use the cloud).** A
 student may reach every `tag:jumpbox` node's own tailnet address while the
 base policy grants `tag:jumpbox:*`, and a student with root on a lab machine
-reaches the router from the lab subnet: the router security group must
+reaches the router from the lab subnet: on AWS the router security group must
 admit all traffic from the lab CIDR, because the router forwards lab replies
 and reverse shells, and a security group cannot tell traffic forwarded
-through the router from traffic to it. So the router itself drops new
+through the router from traffic to it. On GCP the firewall rule's destination
+range already keeps labs away from the router's address in the network, but
+not from its tailnet address. So the router itself drops new
 connections addressed to it from the tailnet and from the labs, and leaves
 forwarding alone. Replace `<lab-cidr>` with `AWS_LAB_CIDR` or
 `GCP_LAB_CIDR`:
@@ -809,7 +929,8 @@ on AWS add the Windows license to the hourly rate.
 
 The router stops after `<BACKEND>_ROUTER_IDLE_MINUTES` (default 30) with no
 live record and no unexpired admission on that backend, so between sessions
-only the router disks bill.
+only the router disks bill, plus about $0.20/month for the private DNS zone that
+closes lab DNS on GCP.
 
 ## Configure and validate the portal
 

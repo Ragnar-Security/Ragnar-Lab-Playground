@@ -67,7 +67,7 @@ reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
 
 [[skip]]
 tier = "unit"
-test = "tests/live/test_gcp_contract.py::test_aggregated_list_name_filter_is_exact_and_literal"
+test = "tests/live/test_gcp_contract.py::test_aggregated_list_name_filter_matches_only_the_exact_name"
 reason = "live GCP contract run is opt-in: set LIVE_GCP=1"
 
 [[skip]]

@@ -562,9 +562,22 @@ and first removes key files an interrupted run left behind (only regular
 files named as the script names them). It joins with:
 
 ```
---login-server=$HEADSCALE_URL --advertise-routes=<one /24 per VLAN in VLAN_BANDS> --advertise-tags=tag:jumpbox
+--login-server=$HEADSCALE_URL --advertise-routes=<one /24 per VLAN in VLAN_BANDS>
 --snat-subnet-routes=false --stateful-filtering=false
 ```
+
+The tag comes from the key. Headscale 0.29 refuses to register a node that
+also requests it with `--advertise-tags` (`requested tags [tag:jumpbox] are
+invalid or not permitted`).
+
+**Joining again a jumpbox that joined with `--advertise-tags`** (the script
+did so up to 2.2.1): log it out first (`sudo tailscale logout`), then run the
+script with a new tagged key, as in "Tagging a jumpbox that joined untagged"
+below. The saved tag request is then replaced. If `tailscale up` still answers
+that it needs all non-default flags mentioned, run it by hand with `--reset`
+and the complete settings above plus `--auth-key=file:<path>` and, if you set
+one, `--hostname`: `--reset` returns every option you leave out to its
+default.
 
 With `--snat-subnet-routes=false`, lab VMs see each student's tailnet address
 rather than the jumpbox's address. Return traffic to `100.64.0.0/10` must

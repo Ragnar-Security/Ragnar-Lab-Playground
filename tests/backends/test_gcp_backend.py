@@ -31,7 +31,7 @@ from app.proxmox_service import vm_lifecycle_lock
 from app.routes.vm_creation import named_instances
 from tests.admission import admit_one
 from tests.backends.fake_gce import (
-    CREATION_TIMESTAMP, GCP_TEST_CONFIG, FakeGCESession, gcp_test_spec,
+    CREATION_TIMESTAMP, GCP_TEST_CONFIG, FakeGCESession, FakeResponse, gcp_test_spec,
 )
 
 PROJECT = 'example-project'
@@ -281,12 +281,19 @@ def test_confirm_absent_trusts_only_a_fresh_404(backend, gce, spec):
     assert backend.confirm_absent(ref, BackendError('delete failed')) is True
 
 
-def test_malformed_provider_id_is_unknown_not_absent(backend, gce, spec):
+def test_malformed_provider_id_is_unknown_not_absent(backend, gce, spec, monkeypatch):
     # Catches a garbled provider id 404ing and retiring a live record.
+    # Compute expands `*` in a name filter, so such a name must not reach it.
     ref = _launch(backend, spec)
-    broken = replace(ref, provider_id='Not/A-Name')
-    assert backend.inspect(broken) == GUEST_UNKNOWN
-    assert backend.confirm_absent(broken) is False
+    requests_sent = []
+    request = gce.request
+    monkeypatch.setattr(gce, 'request', lambda method, url, **kwargs: (
+        requests_sent.append(url), request(method, url, **kwargs))[1])
+    for name in ('Not/A-Name', f'{NAME[:-1]}*'):
+        broken = replace(ref, provider_id=name)
+        assert backend.inspect(broken) == GUEST_UNKNOWN
+        assert backend.confirm_absent(broken) is False
+    assert requests_sent == []
 
 
 # Destroy
@@ -704,6 +711,79 @@ def test_operation_error_and_timeout_never_report_success(backend, gce, spec, mo
     assert (ZONE, 'lp-test-site-102') not in gce.instances
     with pytest.raises(BackendError):
         backend.destroy(ref, DestroyPolicy.STRICT)
+
+
+def _refuse_insert(gce, monkeypatch, response):
+    request = gce.request
+
+    def refusing(method, url, **kwargs):
+        if method == 'POST' and url.endswith(f'/{INSERT_PATH}'):
+            return response
+        return request(method, url, **kwargs)
+
+    monkeypatch.setattr(gce, 'request', refusing)
+
+
+def _refusal(status, reason, message):
+    return FakeResponse(status, {'error': {'code': status, 'message': message, 'errors': [
+        {'reason': reason, 'message': message}]}})
+
+
+@pytest.mark.parametrize('response, logged', [
+    (_refusal(400, 'invalid', "Invalid value for field 'resource.disks[0].initializeParams."
+              "sourceImage': 'projects/p/global/images/gone'.\nstudent-jdoe example-secret"),
+     'HTTP 400, invalid sourceImage'),
+    # A deleted image can also be a 404: never read as an expected absence.
+    (_refusal(404, 'notFound', "The resource 'student-jdoe'\nexample-secret was not found"),
+     'HTTP 404, notFound'),
+    (_refusal(403, 'example-secret\nstudent-jdoe', "Invalid value for field 'student-jdoe'"),
+     'HTTP 403, other'),
+    (FakeResponse(502, invalid_json=True), 'HTTP 502, no reason given'),
+    (FakeResponse(500, ['example-secret']), 'HTTP 500, no reason given'),
+])
+def test_a_refused_launch_logs_one_line_without_provider_text(
+        backend, spec, gce, monkeypatch, caplog, response, logged):
+    # Catches an operator left without the reason, and a log line that is
+    # split by, or repeats, text Compute quotes from the request.
+    _refuse_insert(gce, monkeypatch, response)
+    with caplog.at_level('WARNING', logger=gcp_module.__name__):
+        with pytest.raises(BackendError):
+            backend.create(spec, ZONE, heartbeat=lambda: None)
+    [line] = [r.getMessage() for r in caplog.records if r.name == gcp_module.__name__]
+    assert line == f'Compute refused POST {INSERT_PATH}: {logged}'
+
+
+def test_an_expected_absence_is_not_logged_as_a_refusal(backend, gce, spec, caplog):
+    # Catches a warning for every first deployment, whose slot and firewall
+    # lookups answer 404 before they are created.
+    gce.subnetworks.clear()
+    with caplog.at_level('WARNING', logger=gcp_module.__name__):
+        backend.ensure_slot(SLOT)
+        backend.create(spec, ZONE, heartbeat=lambda: None)
+        backend.cleanup_deployment('0' * 32)
+    assert [r for r in caplog.records if r.name == gcp_module.__name__] == []
+
+
+def test_a_dropped_operation_wait_fails_the_call_after_one_wait(
+        backend, gce, spec, monkeypatch):
+    # Catches a lost connection read as success, or waited on again.
+    waits = []
+    request = gce.request
+
+    def dropping(method, url, **kwargs):
+        if url.endswith('/wait'):
+            waits.append(url)
+            if len(waits) == 1:
+                gce.stall_operations = False  # a second wait would succeed
+                raise requests.ConnectionError('connection dropped')
+        return request(method, url, **kwargs)
+
+    ref = _launch(backend, spec)
+    gce.stall_operations = True
+    monkeypatch.setattr(gce, 'request', dropping)
+    with pytest.raises(BackendError, match='waiting on operation'):
+        backend.destroy(ref, DestroyPolicy.STRICT)
+    assert len(waits) == 1
 
 
 def test_operation_wait_failure_raises(backend, gce, spec):

@@ -206,16 +206,17 @@ def test_deployment_firewall_is_accepted_unchanged(gcp_run, compute, gcp_live_co
     assert 'sourceRanges' not in firewall and 'destinationRanges' not in firewall, firewall
 
 
-def test_aggregated_list_name_filter_is_exact_and_literal(gcp_run, gcp_backend, compute,
-                                                          gcp_live_config):
+def test_aggregated_list_name_filter_matches_only_the_exact_name(gcp_run, gcp_backend, compute,
+                                                                 gcp_live_config):
     # Discovery proves absence from this filter, so a prefix or pattern match
     # would read a namesake as this instance, and a parse quirk as "absent".
+    # Compute does expand `*`; the backend refuses such a name before listing.
     ref = gcp_run.launch_one()
     name = ref.provider_id
 
     assert [(zone, i['name']) for zone, i in compute.instances(f'(name = "{name}")')] == [
         (ref.location, name)]
-    for near in (name[:-1], f'{name}0', f'{name[:-1]}.*', f'{name[:-2]}*'):
+    for near in (name[:-1], f'{name}0'):
         found = [i['name'] for _, i in compute.instances(f'(name = "{near}")')]
         assert name not in found, (near, found)
     # A hyphenated label key parses unquoted, as list_managed writes it.

@@ -33,6 +33,7 @@ google.auth is imported only when a backend builds its own session.
 """
 
 import importlib
+import logging
 import re
 import sys
 import threading
@@ -59,6 +60,8 @@ from app.backends.cloud_common import (
 )
 from app.backends.network_slots import SLOT_MAX, cloud_slot_cidr
 
+logger = logging.getLogger(__name__)
+
 API_ROOT = 'https://compute.googleapis.com/compute/v1/projects/'
 COMPUTE_SCOPE = 'https://www.googleapis.com/auth/compute'
 KIND_INSTANCE = 'instance'
@@ -75,6 +78,17 @@ _REQUEST_NAMESPACE = uuid.UUID('98db2938-13e7-466b-9ee7-1aeb5bc01359')
 # means some zone may hold an instance the list did not show.
 _COMPLETE_WARNINGS = ('NO_RESULTS_ON_PAGE',)
 _SET_LABELS_ATTEMPTS = 3
+# What a refusal's log line may name: Compute's reason codes and the request
+# fields an operator can correct. Never its message, which quotes request
+# values: an instance's description carries a student's name.
+_LOGGED_REASONS = frozenset({
+    'accessNotConfigured', 'alreadyExists', 'authError', 'backendError', 'badRequest',
+    'conditionNotMet', 'conflict', 'duplicate', 'forbidden', 'internalError', 'invalid',
+    'limitExceeded', 'notFound', 'quotaExceeded', 'rateLimitExceeded', 'required',
+    'resourceInUseByAnotherResource', 'resourceNotFound', 'resourceNotReady',
+    'userRateLimitExceeded'})
+_LOGGED_FIELDS = frozenset({'diskSizeGb', 'machineType', 'network', 'sourceImage', 'subnetwork'})
+_REFUSED_FIELD = re.compile(r"field '(?:[\w\[\]]+\.)*(\w+)'")
 _HTTP_TIMEOUT_SECONDS = 60
 # Compute's server-side /wait returns within about two minutes; a longer read
 # timeout lets it, and the operation deadline still bounds the whole wait.
@@ -242,6 +256,25 @@ def _operation_errors(operation: Mapping) -> Optional[str]:
     return '; '.join(details) or repr(error)
 
 
+def _refusal_reason(response) -> str:
+    """Why Compute refused a request, in allowlisted words only."""
+    try:
+        entries = response.json()['error']['errors']
+    except (ValueError, KeyError, TypeError):
+        entries = None
+    found = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        reason = entry.get('reason')
+        words = reason if isinstance(reason, str) and reason in _LOGGED_REASONS else 'other'
+        field = _REFUSED_FIELD.search(str(entry.get('message')))
+        if field and field.group(1) in _LOGGED_FIELDS:
+            words += f' {field.group(1)}'
+        found.append(words)
+    return ', '.join(found) or 'no reason given'
+
+
 def _default_session() -> requests.Session:
     # Lazy: importing this module must neither import google.auth nor
     # discover credentials; only a backend without an injected session does.
@@ -283,10 +316,13 @@ class GCPBackend:
     # REST
 
     def _send(self, method: str, path: Iterable[str], *, params: Optional[dict] = None,
-              body: Optional[dict] = None, timeout: float = _HTTP_TIMEOUT_SECONDS) -> dict:
+              body: Optional[dict] = None, timeout: float = _HTTP_TIMEOUT_SECONDS,
+              expected: Optional[int] = None) -> dict:
         """One Compute call, returning its JSON object. Raises
         requests.HTTPError for an error status and another
-        requests.RequestException for any other provider failure."""
+        requests.RequestException for any other provider failure. An error
+        status is logged, unless it is the `expected` one, which the caller
+        handles as an answer."""
         project = _config().GCP_PROJECT
         if not project:
             raise BackendError('GCP_PROJECT is not configured')
@@ -303,6 +339,10 @@ class GCPBackend:
             if _is_auth_error(error):
                 raise _ProviderFailure(f'{method} {url}: credentials: {error}') from error
             raise
+        if response.status_code >= 400 and response.status_code != expected:
+            logger.warning('Compute refused %s %s: HTTP %s, %s', method, '/'.join(
+                str(segment) for segment in path), response.status_code,
+                _refusal_reason(response))
         response.raise_for_status()
         try:
             data = response.json()
@@ -358,7 +398,7 @@ class GCPBackend:
         """Start one mutation and wait for it. Returns None when Compute
         refuses it with HTTP `tolerate`; any other failure raises."""
         try:
-            operation = self._send(method, path, params=params, body=body)
+            operation = self._send(method, path, params=params, body=body, expected=tolerate)
         except requests.RequestException as error:
             if tolerate is not None and _http_status(error) == tolerate:
                 return None
@@ -370,7 +410,7 @@ class GCPBackend:
         None on 404, which for such a path is authoritative; any other
         failure raises BackendError."""
         try:
-            return self._send('GET', path)
+            return self._send('GET', path, expected=404)
         except requests.RequestException as error:
             if _http_status(error) == 404:
                 return None
