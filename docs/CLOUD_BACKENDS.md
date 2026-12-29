@@ -519,7 +519,8 @@ VPN_MODE=external
 VPN_NAME="the lab VPN"                     # what students are told to connect to
 VPN_INSTRUCTIONS_URL=https://<your-vpn-guide>   # and/or a short VPN_INSTRUCTIONS text
 AWS_CLIENT_CIDRS=<observed-source-cidr>    # what lab VMs see; table below. At most 8
-AWS_ROUTER_INSTANCE_ID=                    # empty: the VPN does the routing
+# empty: the VPN does the routing
+AWS_ROUTER_INSTANCE_ID=
 ```
 
 **What the university must provide:**
