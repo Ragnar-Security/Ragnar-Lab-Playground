@@ -182,7 +182,7 @@ backends, through the registry, against a real account and check:
   security group delete refused with `DependencyViolation` while attached,
   and surfaced to the caller; `stop_router` while the router is `pending`;
 - **GCP:** the deployment firewall accepted unchanged; the aggregated-list
-  name filter is exact and literal and the hyphenated label key parses;
+  name filter matches only the exact name and the hyphenated label key parses;
   which warning codes Compute sends (`NO_RESULTS_ON_PAGE` must be the only
   one) and how an unreachable zone shows up; `/wait` returning an unfinished
   operation and blocking less than the backend's read cap; a read timeout
