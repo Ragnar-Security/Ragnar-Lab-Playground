@@ -31,6 +31,7 @@ from app.routes import vm_creation
 from tests.backends.fake_backend import FakeBackend
 from tests.backends.proxmox_case import forget_proxmox_caches
 from tests.test_bundle_admission import Cluster
+from tests.test_proxmox_outage import PAGE_SECONDS, outage  # noqa: F401
 
 config = importlib.import_module('app.config')
 TEMPLATE = 9000
@@ -802,6 +803,49 @@ def test_the_cards_show_the_lost_lab_and_its_replacement(world, stranded):
     lost, new = sorted(cards(stranded), key=lambda card: 'replaced' not in card)
     assert (lost['replaced'], lost['unreachable'], lost['vm_count']) == (True, 'Proxmox', 1)
     assert 'unreachable' not in new and new['vm_count'] == 1
+
+
+# The other tests here fail a probe at once. This one goes through the real
+# client, whose timeouts are what a student waits for.
+@pytest.mark.parametrize('server', ['absent', 'silent', 'silent after login'])
+def test_a_proxmox_that_never_answers_keeps_nobody_waiting(world, outage, server):  # noqa: F811
+    world.lab()
+    world.order('proxmox', 'aws')
+    world.proxmox = ProxmoxBackend()
+    client = world.user('s')
+    with world.app.app_context():
+        db.session.add(VMRecord(
+            vmid=700, vm_name='student-s-lab0', vm_type='qemu', node='n1', memory=2048,
+            template_name='Lab/lab0', student_name='s', deployment_id='old',
+            created_by_user_id=User.query.filter_by(login_id='s').one().id,
+            expires_at=datetime.now() + timedelta(hours=1)))
+        db.session.commit()
+    if server == 'silent after login':
+        outage.log_in()
+    outage.accepts = server != 'absent'
+
+    def within_a_page(request):
+        before = outage.waited
+        answer = request()
+        assert outage.waited - before <= PAGE_SECONDS
+        assert 'pve.example.test' not in str(answer)
+        return answer
+
+    [lost] = within_a_page(lambda: cards(client))
+    assert lost['unreachable']
+    status, offer = within_a_page(lambda: deploy(client))
+    assert status == 409 and offer['replacement_available'] is True
+    assert within_a_page(lambda: confirm(client, offer))[1]['success']
+    assert world.records() == [('s', 'proxmox', None, True), ('s', 'aws', 2, False)]
+    lost, new = sorted(within_a_page(lambda: cards(client)),
+                       key=lambda card: 'replaced' not in card)
+    assert lost['unreachable'] == 'Proxmox' and 'unreachable' not in new
+
+    # Somebody without a lab: the known outage costs no further wait.
+    waited = outage.waited
+    assert deploy(world.user('t'))[1]['success']
+    assert world.places()[-1] == 'aws' and outage.waited == waited
+    assert world.alerts() == ['backend_down']
 
 
 # Catches the replaced machine, still there until the next expiry pass, being

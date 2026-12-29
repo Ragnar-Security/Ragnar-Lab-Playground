@@ -44,16 +44,6 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
-- Google Cloud: when Google refuses a request, for example because a lab's image
-  was deleted, the portal log now names Google's reason code and the setting
-  it is about. Before, it only showed the HTTP status.
-- `jumpbox_configure.sh` can join a jumpbox to Headscale 0.29 again. Headscale
-  refused the tag request that the script sent together with a tagged key. A
-  jumpbox that is already connected was not affected.
-- `docs/CLOUD_BACKENDS.md`: the command that joins a cloud router to Headscale
-  0.29 works again and keeps the key off the command line. Google Cloud has
-  steps to block lab DNS and to give the portal's service account only the
-  permissions it uses.
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
@@ -70,6 +60,16 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   `FIXED_NODE` and other empty settings had their comment on the same line, and
   Compose used it as the value.
 - A new site whose roster file is present at the first start can start.
+- Google Cloud: when Google refuses a request, for example because a lab's image
+  was deleted, the portal log now names Google's reason code and the setting
+  it is about. Before, it only showed the HTTP status.
+- `jumpbox_configure.sh` can join a jumpbox to Headscale 0.29 again. Headscale
+  refused the tag request that the script sent together with a tagged key. A
+  jumpbox that is already connected was not affected.
+- `docs/CLOUD_BACKENDS.md`: the command that joins a cloud router to Headscale
+  0.29 works again and keeps the key off the command line. Google Cloud has
+  steps to block lab DNS and to give the portal's service account only the
+  permissions it uses.
 
 ### Security
 
