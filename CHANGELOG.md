@@ -12,7 +12,7 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
-## [2.2.1] - 2026-12-28
+## [2.2.1] - 2026-12-29
 
 Fixes for machine ownership, King of the Hill games, sign-in security and the
 term changeover. It has no migration and no new setting. Read the upgrade
