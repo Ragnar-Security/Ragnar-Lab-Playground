@@ -729,9 +729,10 @@ def test_tailscale_auth_key_reaches_tailscale_without_ever_being_on_a_command_li
     argv = [l for l in text.splitlines() if l.startswith("ARGV")]
     up = next(l for l in argv if l.startswith("ARGV up")).split()
     for flag in ("--login-server=https://vpn.example.edu", f"--advertise-routes={DEFAULT_ROUTES}",
-                 "--advertise-tags=tag:jumpbox", "--snat-subnet-routes=false",
-                 "--stateful-filtering=false"):
+                 "--snat-subnet-routes=false", "--stateful-filtering=false"):
         assert flag in up
+    # Headscale 0.29 refuses requested tags together with a tagged key.
+    assert not any(flag.startswith("--advertise-tags") for flag in up)
     assert key not in "\n".join(argv)
     assert f"KEYFILE {key}" in text
     assert "KEYMODE -rw-------" in text
