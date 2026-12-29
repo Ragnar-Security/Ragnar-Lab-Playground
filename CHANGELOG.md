@@ -17,10 +17,15 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
-  and the node page no longer wait several minutes either.
+  and the node page no longer wait several minutes either. This also covers a
+  Proxmox that accepts connections and never answers.
 - With a Proxmox API token, an outage no longer counts as failed deletes or
-  raises "failed to delete" alerts. Expired machines are deleted when Proxmox
-  is back, as with a password.
+  raises "failed to delete" alerts. With a token or a password, the same holds
+  for an outage that begins while expired machines are being deleted.
+- Error messages about a failed Proxmox connection no longer show the server's
+  address to students. The portal log has the detail.
+- After an outage, forgotten machines are cleaned up as soon as Proxmox is
+  back, not up to ten minutes later.
 - Comments in `.env.example` no longer become values. `SMTP_SERVER`,
   `FIXED_NODE` and other empty settings had their comment on the same line, and
   Compose used it as the value.
@@ -29,9 +34,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 ### Upgrade notes
 
 1. There is no migration and no new setting.
-2. Run `python3 scripts/preflight_env.py .env`. It now reports each setting
-   whose value is a comment, which a `.env` copied from an earlier
-   `.env.example` has. Empty the value, or move the comment to its own line.
+2. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
+   that starts with `#`. A `.env` copied from an earlier `.env.example` has
+   comments there: empty the value, or move the comment to its own line.
 
 ### Changed
 

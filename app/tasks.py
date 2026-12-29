@@ -20,7 +20,7 @@ from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, BackendNotEnabled,
-    DestroyPolicy, VMRef,
+    DestroyPolicy, VMRef, is_unreachable,
 )
 from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
@@ -308,7 +308,9 @@ def check_and_destroy_expired_vms(app):
                 # A survivor recorded while the database was down becomes a
                 # tracked, already-expired VM that this pass destroys.
                 _run_durable_step(recover_untracked_survivors)
-                skipped = _open_pass_sessions(pass_sessions)
+                # Backends that do not answer. One that stops answering later
+                # in the pass joins them.
+                skipped = set(_open_pass_sessions(pass_sessions))
 
                 # Check all active VMs in database for expiration
                 current_time = datetime.now()
@@ -348,6 +350,8 @@ def check_and_destroy_expired_vms(app):
                         vm_record = db.session.get(VMRecord, record_id)
                         if vm_record is None or vm_record.destroyed or vm_record.vmid != vmid:
                             continue
+                        if (vm_record.backend or BACKEND_PROXMOX) in skipped:
+                            continue
                         # The batch was selected before this lock was held,
                         # so an extension may have committed since. The
                         # extend route writes expires_at under this same
@@ -363,7 +367,17 @@ def check_and_destroy_expired_vms(app):
                                 continue
 
                         ref = VMRef.from_record(vm_record)
-                        deleted = _destroy_expired(ref)
+                        try:
+                            deleted = _destroy_expired(ref)
+                        except Exception as error:
+                            if not is_unreachable(error):
+                                raise
+                            # An outage, not a failed delete, and every other
+                            # machine there would wait for the same timeout.
+                            logger.error("%s stopped answering; its VMs wait "
+                                         "for the next pass", ref.backend)
+                            skipped.add(ref.backend)
+                            continue
 
                         if deleted:
                             node = vm_record.node
@@ -541,6 +555,9 @@ def _destroy_expired(ref):
     caller counts as a failed attempt so the retry backoff and the deletion
     alert see it. The record is the only thing that keeps this guest from
     running unaccounted.
+
+    Raises the provider's error when is_unreachable() says that the provider
+    itself does not answer: an outage is not an attempt.
     """
     try:
         backend = backend_for(ref)
@@ -560,6 +577,8 @@ def _destroy_expired(ref):
             vm_provisioning.destroy_vm(ref, DestroyPolicy.STRICT)
         return True
     except Exception as error:
+        if is_unreachable(error):
+            raise
         logger.error("Error destroying expired VM %s on %s: %s",
                      ref.vmid, ref.backend, error)
         return False

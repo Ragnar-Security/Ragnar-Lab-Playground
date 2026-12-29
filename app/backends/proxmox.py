@@ -10,7 +10,6 @@ Every call goes through the module attribute so the existing patch points
 Callers hold vm_lifecycle_lock(vmid) around every mutation, as they do today.
 """
 
-import copy
 import functools
 import logging
 import threading
@@ -25,7 +24,7 @@ from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
     AdmissionRefused, BackendError, DestroyPolicy, DestroyRefused, LaunchedVM,
-    ManagedResource, VMRef, VMSpec,
+    ManagedResource, VMRef, VMSpec, is_unreachable,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,10 +38,12 @@ _ALREADY_STOPPED_HINTS = (
 
 # After a connect that timed out, operations fail at once for this long. A
 # request that handles several machines opens a connection for each, and
-# would otherwise wait for every one of them.
+# would otherwise wait for every one of them. A refusal (a restarting API, a
+# rejected login) is an answer and is asked again at once.
 TIMEOUT_MEMORY_SECONDS = 15
-# A connect that failed faster (a restarting API) costs nothing to try again.
-SLOW_CONNECT_SECONDS = 1
+# How long the one operation that asks again may take; longer than a connect
+# and a login can.
+RETRY_SECONDS = 30
 
 STOP_TIMEOUT_SECONDS = 60
 DELETE_TIMEOUT_SECONDS = 120
@@ -92,8 +93,11 @@ class ProxmoxBackend:
         # Greenlet-local under gevent's monkey patching: concurrent create
         # tasks share this instance but never each other's connection.
         self._local = threading.local()
-        # (when to try again, the error) of the last connect that timed out.
-        self._timed_out = (0.0, None)
+        # What the last connects found, shared by every operation of this
+        # process: until when to fail at once, and when Proxmox last answered.
+        self._outage_guard = threading.Lock()
+        self._silent_until = None
+        self._answered_at = float('-inf')
 
     def connect(self):
         """A connection of the caller's own: the injected client, the one
@@ -104,7 +108,8 @@ class ProxmoxBackend:
         client left idle past the ticket lifetime can never authenticate
         again; a fresh connection per operation is what the routes always
         made. Raises ProxmoxConnectionError, without waiting when a connect
-        timed out in the last TIMEOUT_MEMORY_SECONDS.
+        timed out in the last TIMEOUT_MEMORY_SECONDS. Once those are over
+        one caller asks again, and the others fail until it has an answer.
         """
         if self._injected is not None:
             return self._injected
@@ -112,16 +117,29 @@ class ProxmoxBackend:
         if pinned is not None:
             return pinned
         began = time.monotonic()
-        retry_at, error = self._timed_out
-        if error is not None and began < retry_at:
-            raise copy.copy(error)
+        with self._outage_guard:
+            if self._silent_until is not None:
+                if began < self._silent_until:
+                    raise proxmox_service.ProxmoxUnreachable(timed_out=True)
+                self._silent_until = began + RETRY_SECONDS
         try:
-            return proxmox_service.get_proxmox_connection()
-        except proxmox_service.ProxmoxConnectionError as failure:
-            now = time.monotonic()
-            if now - began >= SLOW_CONNECT_SECONDS:
-                self._timed_out = (now + TIMEOUT_MEMORY_SECONDS, failure)
+            api = proxmox_service.get_proxmox_connection()
+        except Exception as error:
+            self._note_connect(began, silent=getattr(error, 'timed_out', False))
             raise
+        self._note_connect(began, silent=False)
+        return api
+
+    def _note_connect(self, began: float, *, silent: bool) -> None:
+        now = time.monotonic()
+        with self._outage_guard:
+            if not silent:
+                self._answered_at = now
+                self._silent_until = None
+            elif self._answered_at <= began:
+                self._silent_until = now + TIMEOUT_MEMORY_SECONDS
+            # Otherwise Proxmox answered someone else after this connect
+            # began: the newer answer counts.
 
     @contextmanager
     def session(self):
@@ -528,13 +546,16 @@ class ProxmoxBackend:
 
     def _display_index(self):
         """The cluster index for display reads, read once per session(): in
-        an outage the first guest's read fails, not every guest's."""
+        an outage the first guest's read fails, not every guest's. Raises
+        ProxmoxUnreachable when Proxmox does not answer."""
         memo = getattr(self._local, 'display_index', _NO_SESSION)
         if memo is not _NO_SESSION and memo is not _UNREAD:
             return memo
         try:
             index = proxmox_service.get_cluster_vm_index(self._api)
         except Exception as error:
+            if is_unreachable(error):
+                raise
             logger.warning("cluster inventory unavailable (%s); reading VM "
                            "configs directly", proxmox_service.describe_error(error))
             index = None

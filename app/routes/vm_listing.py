@@ -16,7 +16,7 @@ import logging
 
 from .. import tasks, vm_provisioning
 from ..backends import backend_for
-from ..backends.base import BACKEND_PROXMOX, VMRef
+from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
 from ..proxmox_service import ProxmoxConnectionError
 from ..auth import login_required, get_authenticated_user
@@ -65,6 +65,19 @@ class _RenderBackends:
             self._backends[name] = backend
         return self._backends[name]
 
+    def observe(self, record):
+        """_observe() on the record's backend. One that stops answering is
+        not asked about the remaining records."""
+        try:
+            return _observe(self(record), record)
+        except ProxmoxConnectionError as error:
+            name = record.backend or BACKEND_PROXMOX
+            current_app.logger.warning(
+                "backend %s stopped answering during this render: %s", name, error)
+            self._backends[name] = None
+            self.unreachable.add(name)
+            return _observe(None, record)
+
 
 def _display_state(status):
     """Map a backend status onto the confirmation states /list acts on."""
@@ -82,6 +95,7 @@ def _observe(backend, record):
 
     A disabled or unreachable backend, or a failed read, is UNKNOWN: the
     VM is listed unverified and its record is never put up for retirement.
+    Raises ProxmoxUnreachable when the whole backend does not answer.
     """
     if backend is None:
         return None, VM_UNKNOWN, 'unknown', [], None
@@ -94,6 +108,8 @@ def _observe(backend, record):
         try:
             status, diagnostic, ips = display_read(ref)
         except Exception as error:
+            if is_unreachable(error):
+                raise
             current_app.logger.warning("status of VM %s unavailable: %s",
                                        record.vmid, error)
             return backend, VM_UNKNOWN, 'unknown', [], str(error)
@@ -180,7 +196,7 @@ def list_vms():
         # lab-address filter and cache fallback stay inside ProxmoxBackend.
         with ExitStack() as sessions:
             backend_of = _RenderBackends(sessions)
-            observed = {record.id: _observe(backend_of(record), record)
+            observed = {record.id: backend_of.observe(record)
                         for record in vm_records}
 
         for record in vm_records:
@@ -420,8 +436,8 @@ def api_vm_detail(vmid):
         # backend is asked, and only for what the record cannot know.
         uptime = None
         with ExitStack() as sessions:
-            backend, state, status, ip_addresses, _diagnostic = _observe(
-                _RenderBackends(sessions)(db_vm), db_vm)
+            backend, state, status, ip_addresses, _diagnostic = (
+                _RenderBackends(sessions).observe(db_vm))
             if state == VM_PRESENT:
                 power, uptime = _power_state(backend, db_vm)
                 # A failed read keeps the present-guest status.
