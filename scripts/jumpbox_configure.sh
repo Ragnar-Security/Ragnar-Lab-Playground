@@ -653,8 +653,9 @@ apply_tailscale() {
         fi
         return 0
     fi
+    # The key carries the tag. Headscale 0.29 refuses --advertise-tags with it.
     cmd=(tailscale up --login-server="$HEADSCALE_URL" --advertise-routes="$TS_ROUTES"
-         --advertise-tags="$TS_TAG" --snat-subnet-routes=false --stateful-filtering=false)
+         --snat-subnet-routes=false --stateful-filtering=false)
     [ -n "${JUMPBOX_TS_HOSTNAME:-}" ] && cmd+=(--hostname="$JUMPBOX_TS_HOSTNAME")
     if [ "$APPLY" -ne 1 ]; then
         run "${cmd[@]}" --auth-key=file:"$KEYDIR/<auth-key-file>"
