@@ -15,7 +15,9 @@ so does a KoTH arena, whose scoring needs Proxmox.
 A tier fits a group only when every machine has a spec for its backend and
 the group uses nothing that backend lacks. A tier of the site order that does
 not fit is left out, with a note for staff; in a group's own order it is an
-error, because there it was written for exactly that group.
+error, because there it was written for exactly that group. A spec that is
+there but wrong is an error in both: leaving the tier out would send the lab
+to a later one because of a typing mistake.
 
 Everything here reads the catalog and settings only. Whether a tier is full
 or down is decided at deploy time.
@@ -145,27 +147,46 @@ def _pinned_machines(group: Mapping) -> bool:
     return any(template.get('backend') is not None for template in _templates(group))
 
 
-def _has_proxmox_spec(template: Mapping) -> bool:
-    """Flat keys are a Proxmox spec, so a machine that only runs on a cloud is
-    told apart by the image: without one Proxmox has nothing to create."""
-    block = backend_block(template, BACKEND_PROXMOX)
-    if block.get('type', 'lxc') == 'lxc':
-        return bool(block.get('ostemplate'))
-    return bool(block.get('source_vmid') or block.get('template_locations'))
+# Keys that only a machine meant for Proxmox has.
+_PROXMOX_IMAGE_KEYS = ('ostemplate', 'source_vmid', 'template_locations')
+
+
+def _spec_problem(template: Mapping, backend: str) -> Tuple[Optional[str], bool]:
+    """(why the machine has no usable spec for `backend` or None, whether the
+    operator wrote one and it is wrong)."""
+    name = template.get('name', '<unnamed>')
+    if backend != BACKEND_PROXMOX:
+        if backend not in template:
+            return f'machine {name!r} has no {backend!r} block', False
+        try:
+            backend_block(template, backend)
+        except TemplateConfigError as error:
+            return str(error), True
+        return None, False
+    try:
+        block = backend_block(template, BACKEND_PROXMOX)
+    except TemplateConfigError as error:
+        return str(error), True
+    # Flat keys are a Proxmox spec, so a machine that only runs on a cloud is
+    # told apart by the image: without one Proxmox has nothing to create.
+    keys = _PROXMOX_IMAGE_KEYS[:1] if block.get('type', 'lxc') == 'lxc' else (
+        _PROXMOX_IMAGE_KEYS[1:])
+    if any(block.get(key) for key in keys):
+        return None, False
+    written = template.get(BACKEND_PROXMOX) is not None or any(
+        key in block for key in _PROXMOX_IMAGE_KEYS)
+    return f"machine {name!r} has no proxmox image ({' or '.join(keys)})", written
+
+
+def _broken_specs(group: Mapping, backend: str) -> List[str]:
+    problems = [_spec_problem(template, backend) for template in _templates(group)]
+    return [problem for problem, written in problems if written]
 
 
 def _misfits(group: Mapping, backend: str) -> List[str]:
     """Why `group` cannot run on `backend`; empty when it can."""
-    reasons = []
-    for template in _templates(group):
-        try:
-            if backend == BACKEND_PROXMOX and not _has_proxmox_spec(template):
-                reasons.append(f"machine {template.get('name', '<unnamed>')!r} has no "
-                               'proxmox image (ostemplate, source_vmid or template_locations)')
-            else:
-                backend_block(template, backend)
-        except TemplateConfigError as error:
-            reasons.append(str(error))
+    problems = [_spec_problem(template, backend) for template in _templates(group)]
+    reasons = [problem for problem, _written in problems if problem is not None]
     if backend == BACKEND_PROXMOX:
         return reasons
     if get_group_mode(group):
@@ -233,6 +254,11 @@ def evaluate(config: Mapping, group: Mapping, enabled: Sequence[str]
         errors.append(f'{UNAVAILABLE_KEY} needs a {ORDER_KEY} beside it')
     if errors:
         return None, [prefix + error for error in errors]
+
+    broken = [f'{ORDER_KEY} entry {tier.number} ({tier.backend}): {problem}'
+              for tier in tiers for problem in _broken_specs(group, tier.backend)]
+    if broken:
+        return None, [prefix + problem for problem in broken]
 
     fitting, omitted = [], []
     for tier in tiers:

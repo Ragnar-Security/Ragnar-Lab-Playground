@@ -4,6 +4,7 @@ portal holds."""
 
 import importlib
 import threading
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -219,6 +220,50 @@ def test_the_most_constrained_machine_is_placed_first():
     cluster = Cluster(n1=(16, 10), n2=(16, 11))
     needs = [MachineNeed(4096, 1), MachineNeed(4096, 1, ('n1',))]
     assert admit(cluster, needs) == ['n2', 'n1']
+
+
+def packed(cluster, sizes, limits):
+    return admit(cluster, [MachineNeed(int(gib * 1024), 1) for gib in sizes], limits=limits)
+
+
+# Going by the best score, 6 and 4 land on different nodes and the last 3 has no
+# place, although 6+4 and 4+3+3 fill two nodes of 10 GiB exactly.
+def test_a_deployment_that_fits_is_never_called_full():
+    cluster = Cluster(n1=(100, 70), n2=(100, 70))
+    limits = TierLimits(max_memory_percent=80)
+    nodes = packed(cluster, (6, 4, 4, 3, 3), limits)
+    load = {name: sum(gib for gib, node in zip((6, 4, 4, 3, 3), nodes) if node == name)
+            for name in ('n1', 'n2')}
+    assert load == {'n1': 10, 'n2': 10}
+    assert ledger() == 5
+
+
+def test_a_deployment_that_really_does_not_fit_is_full():
+    cluster = Cluster(n1=(100, 70), n2=(100, 70))
+    with pytest.raises(CapacityExhausted):
+        packed(cluster, (7, 7, 4), TierLimits(max_memory_percent=80))
+    assert ledger() == 0
+
+
+def test_a_search_that_runs_out_of_steps_does_not_claim_full(monkeypatch):
+    monkeypatch.setattr(proxmox_service, 'PLACEMENT_SEARCH_STEPS', 3, raising=False)
+    cluster = Cluster(n1=(100, 70), n2=(100, 70))
+    with pytest.raises(AdmissionRefused) as refused:
+        packed(cluster, (6, 4, 4, 3, 3), TierLimits(max_memory_percent=80))
+    assert not isinstance(refused.value, (CapacityExhausted, InventoryUnavailable))
+    assert 'could not be told' in refused.value.detail
+    assert ledger() == 0
+
+
+# The worst case for the search: many machines of different sizes that miss by
+# a hair. It holds the admission lock, so it has to give up quickly.
+def test_the_search_is_bounded_in_time():
+    cluster = Cluster(**{f'n{i}': (100, 70) for i in range(6)})
+    sizes = [2.5 + i / 64 for i in range(24)]
+    began = time.monotonic()
+    with pytest.raises(AdmissionRefused):
+        packed(cluster, sizes, TierLimits(max_memory_percent=80))
+    assert time.monotonic() - began < 5
 
 
 # --- thresholds --------------------------------------------------------------

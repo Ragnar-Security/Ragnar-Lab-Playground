@@ -111,7 +111,9 @@ class World:
             db.session.add(user)
             db.session.commit()
         client = self.app.test_client()
-        client.post('/auth/login', data={'login_id': login, 'password': 'password123'})
+        signed_in = client.post(
+            '/auth/login', data={'login_id': login, 'password': 'password123'})
+        assert signed_in.get_json()['success'], signed_in.data
         return client
 
     def fill(self, name, count, first=20000):
@@ -437,6 +439,25 @@ def test_an_unreadable_but_answering_inventory_stops(world):
         raise BackendError('malformed page')
     world.aws.list_managed = broken
     assert deploy(world.user('s'))[0] == 503
+    assert world.gcp.creates == 0
+
+
+def test_a_placement_nobody_could_work_out_does_not_buy_a_machine(world, monkeypatch):
+    from app import proxmox_service
+    monkeypatch.setattr(proxmox_service, 'PLACEMENT_SEARCH_STEPS', 1, raising=False)
+    world.lab(machines=2)
+    world.order('proxmox', 'aws', proxmox={'max_memory_percent': 17})
+    status, answer = deploy(world.user('s'))
+    assert status == 503 and 'could not be worked out' in answer['error']
+    assert world.aws.creates == 0 and world.records() == []
+    assert world.alerts() == ['deploy_order_stopped']
+
+
+def test_a_mistake_in_the_catalog_does_not_buy_a_machine_elsewhere(world):
+    del world.lab()['templates'][0]['aws']['image_id']
+    world.order('aws', 'gcp')
+    answer = deploy(world.user('s'))[1]
+    assert not answer['success'] and 'image_id' in answer['error']
     assert world.gcp.creates == 0
 
 

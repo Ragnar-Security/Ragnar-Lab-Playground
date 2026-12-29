@@ -32,6 +32,27 @@ def _catalog_unusable(detail):
         'the portal log.')
 
 
+class _CatalogLoader(yaml.SafeLoader):
+    """safe_load that refuses a key written twice in one mapping. YAML keeps
+    the last one, so an operator's earlier max_vms, on_unavailable or backend
+    would be dropped without a word."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = {}
+        for key, _value in node.value:
+            # Written here, not merged in with `<<`, which may be overridden.
+            if not isinstance(key, yaml.ScalarNode) or key.tag == 'tag:yaml.org,2002:merge':
+                continue
+            name = (key.tag, key.value)
+            if name in seen:
+                raise yaml.constructor.ConstructorError(
+                    f'the key {key.value!r} is written twice in one mapping, first here',
+                    seen[name], 'and again here', key.start_mark)
+            seen[name] = key.start_mark
+        return node
+
+
 def load_template_config():
     """Load the operator-supplied VM template catalog.
 
@@ -40,7 +61,7 @@ def load_template_config():
     """
     try:
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+            config = yaml.load(catalog, Loader=_CatalogLoader)
         if config is None:
             raise _catalog_unusable("is empty")
         if not isinstance(config, dict):

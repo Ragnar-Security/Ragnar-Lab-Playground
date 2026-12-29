@@ -960,80 +960,60 @@ def promised_memory(node: Dict[str, Any]) -> int:
     return node['memory_used'] + node['memory_committed'] + node['memory_reserved']
 
 
-def _filter_suitable_nodes(all_nodes: List[Dict[str, Any]],
-                          required_memory_mb: int,
-                          required_cores: int,
-                          cpu_threshold: float,
-                          memory_threshold: float,
-                          max_memory_percent: Optional[float] = None
-                          ) -> List[Dict[str, Any]]:
+def _unsuitable(node: Dict[str, Any], required_memory_mb: int, required_cores: int,
+                cpu_threshold: float, memory_threshold: float,
+                max_memory_percent: Optional[float] = None) -> Optional[str]:
+    """Why the machine cannot go on `node` now, or None when it can.
+
+    max_memory_percent: the node may not end above this share of its memory
+    with the machine on it, promised memory included; None for no such limit.
     """
-    Filter nodes by resource thresholds and availability.
+    if not node['online']:
+        return 'offline'
+    if node['cpu_usage'] > cpu_threshold:
+        return f"CPU usage {node['cpu_usage']}% exceeds threshold {cpu_threshold}%"
+    if node['memory_usage'] > memory_threshold:
+        return f"Memory usage {node['memory_usage']}% exceeds threshold {memory_threshold}%"
 
-    Args:
-        all_nodes: All available nodes with resource data
-        required_memory_mb: Required memory in MB
-        required_cores: Required CPU cores
-        cpu_threshold: Maximum CPU usage percentage
-        memory_threshold: Maximum memory usage percentage
-        max_memory_percent: No node may end above this share of its memory
-            with the machine on it, promised memory included; None for no
-            such limit
-
-    Returns:
-        list: Nodes that meet all requirements
-    """
-    suitable_nodes = []
-
-    for node in all_nodes:
-        # Must be online
-        if not node['online']:
-            logger.info(f"Skipping {node['node']}: offline")
-            continue
-
-        # Must be below CPU threshold
-        if node['cpu_usage'] > cpu_threshold:
-            logger.info(f"Skipping {node['node']}: CPU usage {node['cpu_usage']}% exceeds threshold {cpu_threshold}%")
-            continue
-
-        # Must be below memory threshold
-        if node['memory_usage'] > memory_threshold:
-            logger.info(f"Skipping {node['node']}: Memory usage {node['memory_usage']}% exceeds threshold {memory_threshold}%")
-            continue
-
-        # Preserve the existing 10% headroom, but apply it to effective
-        # availability after app-owned ramp-up commitments and reservations.
-        required_memory_bytes = max(0, required_memory_mb) * 1024 * 1024 * 1.1
-        effective = node.get(
-            'memory_effective_available',
-            node.get('memory_available', node.get('memory_free', 0)))
-        if effective < required_memory_bytes:
-            logger.info(
-                "Skipping %s: insufficient effective memory "
-                "(%.2fGB available, %.2fGB committed, %.2fGB reserved, "
-                "%.2fGB effective; need %.2fGB including buffer)",
-                node['node'],
+    # Preserve the existing 10% headroom, but apply it to effective
+    # availability after app-owned ramp-up commitments and reservations.
+    required_memory_bytes = max(0, required_memory_mb) * 1024 * 1024 * 1.1
+    effective = node.get(
+        'memory_effective_available',
+        node.get('memory_available', node.get('memory_free', 0)))
+    if effective < required_memory_bytes:
+        return (
+            'insufficient effective memory '
+            '(%.2fGB available, %.2fGB committed, %.2fGB reserved, '
+            '%.2fGB effective; need %.2fGB including buffer)' % (
                 node.get('memory_available', 0) / (1024 ** 3),
                 node.get('memory_committed', 0) / (1024 ** 3),
                 node.get('memory_reserved', 0) / (1024 ** 3),
                 effective / (1024 ** 3),
-                required_memory_bytes / (1024 ** 3))
-            continue
+                required_memory_bytes / (1024 ** 3)))
+    if max_memory_percent is not None:
+        promised = promised_memory(node) + max(0, required_memory_mb) * 1024 * 1024
+        if promised * 100 > max_memory_percent * node['memory_total']:
+            return f'it would end above {max_memory_percent:g}% of its memory'
+    if node['cpu_count'] < required_cores:
+        return (f"Insufficient CPU cores ({node['cpu_count']} cores, "
+                f"need {required_cores})")
+    return None
 
-        if max_memory_percent is not None:
-            promised = promised_memory(node) + max(0, required_memory_mb) * 1024 * 1024
-            if promised * 100 > max_memory_percent * node['memory_total']:
-                logger.info("Skipping %s: it would end above %g%% of its memory",
-                            node['node'], max_memory_percent)
-                continue
 
-        # Must have enough CPU cores
-        if node['cpu_count'] < required_cores:
-            logger.info(f"Skipping {node['node']}: Insufficient CPU cores ({node['cpu_count']} cores, need {required_cores})")
-            continue
-
-        suitable_nodes.append(node)
-
+def _filter_suitable_nodes(all_nodes: List[Dict[str, Any]], required_memory_mb: int,
+                           required_cores: int, cpu_threshold: float, memory_threshold: float,
+                           max_memory_percent: Optional[float] = None
+                           ) -> List[Dict[str, Any]]:
+    """The nodes the machine can go on now; the log says why the others not."""
+    suitable_nodes = []
+    for node in all_nodes:
+        reason = _unsuitable(node, required_memory_mb, required_cores,
+                             cpu_threshold, memory_threshold, max_memory_percent)
+        if reason is None:
+            suitable_nodes.append(node)
+        else:
+            logger.info("Skipping %s: %s", node['node'], reason)
     return suitable_nodes
 
 
@@ -1141,6 +1121,12 @@ FULL = 'full'
 UNAVAILABLE = 'unavailable'
 # Something an operator has to fix; waiting or going elsewhere hides it.
 REFUSED = 'refused'
+# The bounded search ended before it could tell whether the bundle fits.
+UNDECIDED = 'undecided'
+
+# Steps of the exact search, which runs under the admission lock: about a
+# tenth of a second at most.
+PLACEMENT_SEARCH_STEPS = 20_000
 
 
 @dataclass(frozen=True)
@@ -1178,6 +1164,52 @@ def _place_bundle(needs, nodes, pick, **thresholds) -> Optional[List[str]]:
         chosen['memory_effective_available'] -= promised
         placements[index] = chosen['node']
     return placements
+
+
+class _SearchExhausted(Exception):
+    """The exact search used up its steps without an answer."""
+
+
+def _place_exactly(needs, nodes, **thresholds) -> Optional[List[str]]:
+    """One node per machine, or None when no assignment fits.
+
+    _place_bundle never takes a choice back, so it can miss the one split that
+    fits. This tries every split. The largest machine goes first: the 10 %
+    headroom is asked of each machine as it is placed, so on any one node that
+    order succeeds whenever some order does. Raises _SearchExhausted.
+    """
+    order = sorted(range(len(needs)), key=lambda index: (-needs[index].memory_mb, index))
+    nodes = [dict(node) for node in nodes]
+    placements: List[Optional[str]] = [None] * len(needs)
+    dead_ends = set()
+    steps = 0
+
+    def place(position):
+        nonlocal steps
+        if position == len(order):
+            return True
+        state = (position, tuple(node['memory_reserved'] for node in nodes))
+        if state in dead_ends:
+            return False
+        need = needs[order[position]]
+        promised = max(0, need.memory_mb) * 1024 * 1024
+        for node in _eligible(need, nodes):
+            steps += 1
+            if steps > PLACEMENT_SEARCH_STEPS:
+                raise _SearchExhausted()
+            if _unsuitable(node, need.memory_mb, need.cores, **thresholds) is not None:
+                continue
+            node['memory_reserved'] += promised
+            node['memory_effective_available'] -= promised
+            placements[order[position]] = node['node']
+            if place(position + 1):
+                return True
+            node['memory_reserved'] -= promised
+            node['memory_effective_available'] += promised
+        dead_ends.add(state)
+        return False
+
+    return placements if place(0) else None
 
 
 def _denied(error: Optional[BaseException]) -> bool:
@@ -1334,7 +1366,7 @@ def plan_bundle_placement(proxmox: ProxmoxAPI,
                 node['memory_effective_available'] / (1024 ** 3),
             )
 
-        placements = None
+        placements, undecided = None, False
         if lb_enabled:
             placements = _place_bundle(
                 needs, annotated, _select_node_weighted_random, **thresholds)
@@ -1342,9 +1374,19 @@ def plan_bundle_placement(proxmox: ProxmoxAPI,
             # The random pass may have spent a node a later machine needed.
             placements = _place_bundle(
                 needs, annotated, lambda scored: scored[0], **thresholds)
+        if placements is None and len(needs) > 1:
+            try:
+                placements = _place_exactly(needs, annotated, **thresholds)
+            except _SearchExhausted:
+                undecided = True
         if placements is None:
-            return _placement_failure(
+            failure = _placement_failure(
                 needs, annotated, list_error, guest_error, limits)
+            if undecided and failure.outcome == FULL:
+                return PlacementResult(None, UNDECIDED, (
+                    f'whether its {len(needs)} machines fit on the nodes could not be '
+                    f'told within {PLACEMENT_SEARCH_STEPS} steps'))
+            return failure
         if reservation_ids:
             conn.execute(insert(table), [
                 {'reservation_id': reservation_id, 'node': node,

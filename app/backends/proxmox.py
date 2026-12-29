@@ -26,7 +26,8 @@ from app.backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, NO_LIMITS,
     PROBE_TIMEOUT_SECONDS, AdmissionRefused, BackendError, BackendUnreachable,
     CapacityExhausted, DestroyPolicy, DestroyRefused, InventoryUnavailable,
-    LaunchedVM, MachineNeed, ManagedResource, TierLimits, VMRef, VMSpec,
+    LaunchedVM, MachineNeed, ManagedResource, PlacementUndecided, TierLimits, VMRef,
+    VMSpec,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,9 @@ _ALREADY_STOPPED_HINTS = (
 TIMEOUT_MEMORY_SECONDS = 15
 # A connect that failed faster (a restarting API) costs nothing to try again.
 SLOW_CONNECT_SECONDS = 1
+
+PLACEMENT_UNDECIDED = ('It could not be worked out in time whether this lab fits on the servers; '
+                       'nothing was changed. Try again in a few minutes.')
 
 STOP_TIMEOUT_SECONDS = 60
 DELETE_TIMEOUT_SECONDS = 120
@@ -197,6 +201,8 @@ class ProxmoxBackend:
             raise AdmissionRefused(str(error)) from None
         if result.outcome == proxmox_service.PLACED:
             return result.placements
+        if result.outcome == proxmox_service.UNDECIDED:
+            raise PlacementUndecided(PLACEMENT_UNDECIDED, result.detail)
         refusal = {
             proxmox_service.FULL: CapacityExhausted,
             proxmox_service.UNAVAILABLE: InventoryUnavailable,

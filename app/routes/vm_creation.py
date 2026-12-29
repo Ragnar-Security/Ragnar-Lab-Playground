@@ -42,7 +42,7 @@ from ..backends import enabled_backends, get_backend
 from ..backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, NO_LIMITS, AdmissionRefused,
     CapacityExhausted, DestroyPolicy, InventoryUnavailable, LabNic, MachineNeed,
-    VMRef, VMSpec, is_unreachable,
+    PlacementUndecided, VMRef, VMSpec, is_unreachable,
 )
 from ..backends.template_spec import (
     backend_block, machine_name, resolve_group_backend, validate_group_backends,
@@ -2095,14 +2095,14 @@ def _deploy_in_order(target, order, replaces, *, for_staff):
                owner=target.owning_identifier)
     tiers = {tier.backend: tier for tier in order.tiers}
 
-    def stop(tier, detail, *, alert=True):
+    def stop(tier, detail, *, alert=True, message=NEEDS_STAFF):
         logger.error("Deploy order: %s for %r stopped at tier %d (%s): %s",
                      target.deployment_group_name, target.owning_identifier,
                      tier.number, tier.backend, detail)
         deploy_order_log.record_problem(
             **log, outcome=deploy_order_log.STOPPED, tier=tier, skipped=skipped,
             detail=detail, alert=alert)
-        error = NEEDS_STAFF
+        error = message
         if for_staff:
             error += f' {tier.backend}: {detail}'
         return jsonify({'success': False, 'error': error}), 503
@@ -2144,6 +2144,9 @@ def _deploy_in_order(target, order, replaces, *, for_staff):
                     skipped.append(deploy_order_log.skipped_tier(
                         tier, deploy_order_log.FULL, refused.refusal.detail))
                     continue
+                if isinstance(refused.refusal, PlacementUndecided):
+                    # Not full: going on could buy a machine there is room for.
+                    return stop(tier, refused.refusal.detail, message=str(refused.refusal))
                 if not isinstance(refused.refusal, InventoryUnavailable):
                     return stop(tier, refused.refusal.detail)
                 down = refused.refusal.detail

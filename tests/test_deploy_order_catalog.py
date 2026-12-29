@@ -151,7 +151,7 @@ def test_an_order_excludes_every_other_backend_choice(lab, message):
 
 
 UNFIT = [
-    (lambda: group(templates=[machine('a'), machine('b', clouds=('gcp',))]), "requires its 'aws'"),
+    (lambda: group(templates=[machine('a'), machine('b', clouds=('gcp',))]), "machine 'b' has no 'aws' block"),
     (lambda: group(group_mode=True), 'group_mode'),
     (lambda: group(templates=[machine('a'),
                               machine('b', entry_point=False, start_after=['a'])]),
@@ -184,6 +184,29 @@ def test_a_cloud_tier_needs_headscale(monkeypatch, vpn_mode):
                for e in errors_of(group(deploy_order=tiers('proxmox', 'aws'))))
     order = order_of(group(), {'deploy_order': tiers('aws', 'proxmox')})
     assert [t.backend for t in order.tiers] == ['proxmox']
+
+
+def broken(backend, **block):
+    return machine(**{backend: block})
+
+
+@pytest.mark.parametrize('lab, names, key', [
+    (broken('aws', instance_type='t3.small'), ('aws', 'gcp'), 'image_id'),
+    (broken('aws', image_id='', instance_type='t3.small'), ('aws', 'gcp'), 'image_id'),
+    (broken('gcp', image='i', machine_type='e2-small', disk_gb='30'), ('gcp', 'aws'), 'disk_gb'),
+    (machine(aws=None), ('aws', 'gcp'), 'image_id'),
+    (machine(template_locations={}), ('proxmox', 'aws'), 'template_locations'),
+    (machine(proxmox={'template_locations': None}), ('proxmox', 'aws'), 'template_locations'),
+])
+def test_a_mistake_in_a_spec_never_moves_the_lab_to_another_tier(lab, names, key):
+    catalog_group = group(templates=[lab])
+    site = {'deploy_order': tiers(*names)}
+    order, errors = deploy_order.evaluate(
+        {'deployment_groups': [catalog_group], **site}, catalog_group, ALL)
+    assert order is None
+    [error] = errors
+    assert key in error and "'box'" in error and names[0] in error
+    assert errors_of(catalog_group, site) == errors
 
 
 def test_a_cloud_only_machine_does_not_fit_proxmox():

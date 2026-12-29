@@ -82,6 +82,11 @@ class CapacityExhausted(AdmissionRefused):
     """Every place the deployment could run was read successfully and is full."""
 
 
+class PlacementUndecided(AdmissionRefused):
+    """The inventory was read, but whether the deployment fits was not worked
+    out in the time allowed. Neither full nor a mistake: try again."""
+
+
 class InventoryUnavailable(AdmissionRefused):
     """The backend gave no inventory to place the deployment by: whether it
     is full is unknown."""
