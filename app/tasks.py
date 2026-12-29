@@ -452,12 +452,16 @@ def _backends_not_answering():
     a deploy_order probes nothing.
     """
     try:
-        names = deploy_order.backends_in_use(load_template_config(), enabled_backends())
+        names = set(backend_health.in_trouble())
+        names.update(deploy_order.backends_in_use(
+            load_template_config(), enabled_backends()))
+        names.intersection_update(enabled_backends())
     except Exception:
-        logger.exception("Backend health check skipped: the catalog is unusable")
+        db.session.rollback()
+        logger.exception("Backend health check skipped")
         return frozenset()
     down = set()
-    for name in names:
+    for name in sorted(names):
         try:
             health = backend_health.check(name)
         except Exception:

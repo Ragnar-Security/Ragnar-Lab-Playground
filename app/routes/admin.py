@@ -446,7 +446,7 @@ def bulk_extend():
     extended = 0
     for vm_id in vm_ids:
         vm = db.session.get(VMRecord, vm_id)
-        if not vm or vm.destroyed:
+        if not vm or vm.destroyed or vm.replaced_at is not None:
             continue
         vm.expires_at = vm.expires_at + timedelta(minutes=minutes)
         extended += 1

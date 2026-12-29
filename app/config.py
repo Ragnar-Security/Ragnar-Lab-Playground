@@ -117,6 +117,10 @@ MEMORY_THRESHOLD = _env_number('MEMORY_THRESHOLD', '85.0', float)
 # enabled backends' settings below are required (validate_config()).
 KNOWN_BACKENDS = ('proxmox', 'aws', 'gcp')
 CLOUD_BACKENDS = ('aws', 'gcp')
+# One line shown on every lab card of that backend, for sites where the way in
+# differs (another VPN route, another jump host). Unset shows nothing.
+ACCESS_NOTES = {name: (os.getenv(f'ACCESS_NOTE_{name.upper()}') or '').strip()
+                for name in KNOWN_BACKENDS}
 
 
 def _parse_enabled_backends(raw):

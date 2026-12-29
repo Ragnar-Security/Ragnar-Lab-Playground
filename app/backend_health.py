@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import or_, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -93,10 +93,25 @@ def last_known(name: str) -> Optional[Health]:
     return _health(row)
 
 
+def unreachable_backends() -> frozenset:
+    """The backends whose calls would only time out. Never probes."""
+    with _session() as session:
+        return frozenset(session.scalars(select(BackendHealth.backend).where(
+            BackendHealth.state == DOWN, BackendHealth.reachable.is_(False),
+            BackendHealth.checked_at >= coordination.lease_clock() - STALE_SECONDS)))
+
+
 def known_unreachable(name: str) -> bool:
-    """Whether calls to `name` would only time out. Never probes."""
-    known = last_known(name)
-    return known is not None and known.state == DOWN and not known.reachable
+    return name in unreachable_backends()
+
+
+def in_trouble() -> list:
+    """The backends whose last answer was not up. Someone has to ask them
+    again even when no catalog names them any more, or the alert about them
+    would never be followed by the one that they are back."""
+    with _session() as session:
+        return [name for (name,) in session.query(BackendHealth.backend).filter(
+            BackendHealth.state.in_((DOWN, REFUSED)))]
 
 
 def check(name: str) -> Health:
