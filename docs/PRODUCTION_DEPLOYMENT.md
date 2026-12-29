@@ -552,8 +552,8 @@ the new code reads the schema for ordinary deployments too. The old code
 ignores the additions, and its inserts leave the new columns empty.
 
 `migrate_add_deploy_order.py` adds `deploy_tier` and `replaced_at` to
-`vm_records`, both nullable, and the `backend_health` and
-`deploy_order_events` tables. Run it even when the catalog has no
+`vm_records`, both nullable, and the `backend_health`, `deploy_order_events` and
+`launch_claims` tables. Run it even when the catalog has no
 `deploy_order`: the new code reads the columns for every machine. The old code
 ignores the additions, and its inserts leave the new columns empty.
 

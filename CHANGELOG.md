@@ -23,7 +23,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   it with `on_unavailable: stop`. Staff get one alert when it goes down and one
   when it is back.
 - A student whose lab is on a backend that is down can start one replacement
-  on another backend. The old lab is deleted when its backend is back.
+  on another backend. The old lab is deleted when its backend is back, but only
+  if it is provably that lab.
+- A cloud launch whose outcome is unknown keeps counting against the cap until
+  the machine is found and removed, or is known not to exist.
 - A Deploy Order page for administrators: live use against each threshold, the
   state of each backend, and the labs that went past the first backend.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
@@ -35,6 +38,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   is created. A lab that does not fit as a whole creates nothing. The error is
   now "No suitable nodes available" once, not once for each machine.
 - All VMs shows the backend of each machine.
+- AWS lab machines require IMDSv2 session tokens for their metadata.
+- The catalog refuses a key that is written twice in one mapping. The portal log
+  names both lines.
 - "Test Alerts" shows whether each channel was sent, partly sent, skipped or
   failed. In the API response, `success` is now `false` when any channel
   failed.
@@ -142,32 +148,43 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      echo "migrations: ok"
    )
    ```
-   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`
-   and `deploy_order_events` tables. The previous release ignores them.
-2. If you use a webhook for alerts and a send has ever failed, the old portal
+   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
+   `deploy_order_events` and `launch_claims` tables. The previous release
+   ignores them.
+2. Check the catalog with the new image before you start it. A key written twice
+   in one mapping was ignored before and is refused now, for the whole catalog:
+   ```bash
+   docker compose run --rm -T vm-automation python -c \
+     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+   ```
+3. If an AWS image has software that reads the instance metadata without a
+   session token (IMDSv1), update it.
+4. If you use a webhook for alerts and a send has ever failed, the old portal
    log may contain its URL. Replace the webhook.
-3. If you run your own proxy instead of the bundled Caddy, set
+5. If you run your own proxy instead of the bundled Caddy, set
    `TRUSTED_PROXY_HOPS` to the number of proxies and pass the original `Host`
    header on. Without the first, all users share one address, and 100 failed
    sign-ins block everyone for up to 15 minutes.
-4. The corrected machine name check can refuse a staff lab whose
+6. The corrected machine name check can refuse a staff lab whose
    `proxmox.name` overlaps another lab's. Rename one of the machines. A lab
    with two machines of the same name is refused as well.
-5. Update the scripts on the operator host, including the one that runs the
+7. Update the scripts on the operator host, including the one that runs the
    peer watchdog.
-6. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
+8. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
    the default `on_unavailable: next`, an outage of the first backend sends new
    labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
    remain the upper limit.
-7. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
+9. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
    `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
 
 #### Rollback
 
-Remove `deploy_order` from the catalog first: the previous release ignores it
-and runs those groups on Proxmox. Give a group that should stay on a cloud its
-`backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS` while
-it has machines.
+**Drain first.** The previous release can keep a replaced lab running. Follow
+"Turn it off or roll back" in `docs/CLOUD_BACKENDS.md`; its query must return no
+row before students use the previous release. That release ignores `deploy_order`
+and runs those groups on Proxmox, so give a group that should stay on a cloud
+its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
+while it has machines.
 
 ## [2.2.0] - 2026-12-21
 

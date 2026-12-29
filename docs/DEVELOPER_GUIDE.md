@@ -167,6 +167,10 @@ provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
   the reservations. What it raises tells `app/routes/vm_creation.py` how to go
   on: `CapacityExhausted` is a full backend, `BackendUnreachable` and
   `InventoryUnavailable` one that is down, and anything else needs an operator.
+- **`app/launch_claims.py`** records a cloud launch before it is sent. A cloud
+  `create` calls `before_send(request_id)` right before the one request that can
+  start a machine, raises `LaunchRefused` only when the provider's answer proves
+  that it started nothing, and implements `trace_launch` for the reconciler.
 - **`app/deploy_order.py`** parses `deploy_order` and decides which tiers fit a
   group, **`app/backend_health.py`** decides whether a backend is down and
   alerts once per change, **`app/deploy_order_log.py`** records what was

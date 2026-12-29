@@ -54,6 +54,11 @@ Rules the code keeps, and you must keep too:
   The configured id or name alone never proves which machine it is: an
   untagged or foreign router makes every router start and stop fail, so every
   cloud deploy fails before anything is launched.
+- **Lab machines answer metadata requests only with a session token (IMDSv2) on
+  AWS.** The portal asks for it at every launch, whatever the image or the
+  account defaults to. On Google Cloud the legacy metadata endpoints are off and
+  no service account is attached. Software in an AWS image that reads the
+  metadata without a token has to be updated.
 - **No public lab address, no NAT: no direct TCP/UDP route to public
   addresses; the provider's DNS stays reachable until blocked separately.**
   Lab instances launch with `AssociatePublicIpAddress: false` (AWS; slot
@@ -1099,13 +1104,15 @@ deployed until the catalog is corrected.
 | down | connection refused, timeout, no node online, an inventory that cannot be read, the jumpbox unreachable | `next`: the next tier is tried. `stop`: the student is asked to try again later |
 | needs staff | rejected credentials, an untrusted certificate, a refused quota, a missing image or cap | nothing else is tried, and staff get an alert |
 | failed while creating | any error after a create was sent | nothing else is tried; the usual cleanup removes or records what was created |
+| undecided | a lab of many machines on nearly full nodes, for which the search for a fit ran out of time | nothing else is tried; the student is asked to try again, and staff get an alert |
 
 If no tier is left, the student reads that all lab capacity is in use, or, when
 no tier answered at all, that no lab can be started right now. The Deploy Order
 page shows which tier refused and why.
 
 **How down is decided.** The portal asks a backend for an answer with a
-5-second timeout, twice. All workers share the result. A backend that is down
+5-second timeout, twice. An answer that refuses the portal, or an untrusted
+certificate, is not an outage. All workers share the result. A backend that is down
 is asked again every 30 seconds while students deploy, and every minute
 otherwise, so it is used again shortly after it returns. Staff get one alert
 when it goes down and one when it is back. Proxmox also counts as down while
@@ -1125,11 +1132,39 @@ second click. The offer needs `on_unavailable: next` and another tier.
 
 - The old lab stays on record and is marked as replaced. It is destroyed when
   its backend answers again, **with any work on it**. The student is told so
-  before confirming.
+  before confirming. When only the jumpbox is down, that is within minutes.
+- The confirmation is good for exactly the labs it named. If the student's labs
+  change meanwhile, the portal asks again. If the backend returns before the
+  replacement starts, the old lab is kept and no new one starts.
+- **Only the machine that was replaced is deleted.** The portal writes the
+  deployment into the notes of each Proxmox guest, with the guest's
+  `vmgenid`, which Proxmox changes on every restore. If the notes are missing
+  or differ, for example because the machine was created before this release or
+  was restored from a backup, nothing is deleted and staff get an alert.
 - A student has at most one replaced lab and one usable lab. Another
   replacement is possible once the first replaced lab has been removed.
 - Backends that are down cannot destroy anything. Their machines may keep
   running, and billing on a cloud, until they answer.
+
+### A cloud launch nobody confirmed
+
+The answer to a launch can get lost: a timeout, or a portal that stops at that
+moment. The machine may then run without a record. The portal therefore notes
+each launch before it sends it, and such a launch **keeps counting against the
+cap** until one of these is certain:
+
+- The machine is found. It is removed, and staff get an alert.
+- The provider's inventory, read twice at least 15 minutes apart, does not list
+  it. Then its place is free again.
+
+Until then its owner cannot start another lab. **Deploy Order** lists these
+launches. If one stays because its backend is disabled or never answers, look
+for the machine at the provider (`lab-playground-vmid` holds the VMID), remove
+it there, and then delete the note:
+
+```sql
+DELETE FROM launch_claims WHERE vmid = <vmid>;
+```
 
 ### Access notes
 
@@ -1160,9 +1195,32 @@ a cloud in `ENABLED_BACKENDS`, with its credentials, until it has no machines
 left, as [Teardown](#teardown-and-incident-response) describes.
 
 A release without `deploy_order` ignores the key, so its groups run on Proxmox
-again. Before you switch back to one, give each group that should run on a
-cloud its `backend:`. Keep the database: the older release ignores the added
-columns and tables, and expires cloud and replaced machines as usual.
+again. It also ignores that a lab was replaced: a student who extends the
+replacement would extend the old lab with it, so both would keep running.
+**Drain first, on the newer release:**
+
+1. Give each group that should stay on a cloud its `backend:`, remove
+   `deploy_order` and restart. No further replacement can start.
+2. Block new deployments at your proxy and wait for the running ones to finish.
+3. Run this query until it returns **no row**:
+
+   ```sql
+   SELECT 'replaced lab' AS blocks_rollback, vmid, vm_name, student_name, backend
+   FROM vm_records WHERE destroyed = 0 AND replaced_at IS NOT NULL
+   UNION ALL
+   SELECT 'unsettled launch', vmid, template_name, student_name, backend
+   FROM launch_claims;
+   ```
+
+   A replaced lab goes when its backend answers. Destroy one the portal could
+   not prove to be the right machine under **All VMs**, after checking it. An
+   unsettled launch goes within about 20 minutes, or see
+   [below](#a-cloud-launch-nobody-confirmed).
+4. Stop the portal, run the query once more, and switch to the older release.
+
+If a row cannot be removed because its backend stays down, do not open the
+older release to students. Keep the database in any case: the older release
+ignores the added columns and tables.
 
 ## Working while Proxmox is down
 

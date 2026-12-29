@@ -815,7 +815,14 @@ the instances in the cloud account (the inventory query in "Teardown" of
 8. **Refused.** Put a wrong Proxmox token secret in the staging `.env` and
    recreate the portal. A deploy fails, no AWS instance appears, and one alert
    names the refusal. Restore the secret.
-9. **Stop.** Add `on_unavailable: stop` and repeat step 5: the deploy is refused
+9. **Restored guest.** Repeat step 6, but while the connection is blocked, back
+   up the old guest, delete it and restore it at the same VMID in Proxmox.
+   After the rule is removed the restored guest keeps running, and one "Check VM
+   ... by hand" alert arrives. Destroy it under All VMs.
+10. **Rollback gate.** During step 6, run the query in "Turn it off or roll back"
+   of `docs/CLOUD_BACKENDS.md`: it lists the replaced lab, and returns no row
+   once that has been removed.
+11. **Stop.** Add `on_unavailable: stop` and repeat step 5: the deploy is refused
    and no AWS instance appears.
 
 ### Stop, start, reset, remove

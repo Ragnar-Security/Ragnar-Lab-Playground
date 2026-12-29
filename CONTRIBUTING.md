@@ -291,6 +291,7 @@ app/                        # Flask app (blueprints, models, helpers)
                             # network slots, cloud admission and names
   vm_provisioning.py        # admit -> router -> slot network -> create; retire cleanup
   deploy_order.py           # deploy_order in templates.yaml: tiers, thresholds, which labs fit
+  launch_claims.py          # cloud launches whose outcome is not known; they hold their place in the cap
   backend_health.py         # is a backend up, down or refusing; shared by all workers
   deploy_order_log.py       # skipped tiers and stopped deployments, for staff
   deploy_order_view.py      # the Deploy Order admin page's data

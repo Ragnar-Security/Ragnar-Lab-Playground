@@ -222,6 +222,21 @@ Before rolling back to a version without multi-machine labs:
    WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
    ```
 
+Before rolling back to a version without `deploy_order`, whether or not you
+used it, run this query on the newer version. It must return **no row**:
+
+```sql
+SELECT 'replaced lab' AS blocks_rollback, vmid, vm_name, student_name, backend
+FROM vm_records WHERE destroyed = 0 AND replaced_at IS NOT NULL
+UNION ALL
+SELECT 'unsettled launch', vmid, template_name, student_name, backend
+FROM launch_claims;
+```
+
+Otherwise the older version can keep a replaced lab running, or lose sight of a
+cloud machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
+repository says how to drain them.
+
 For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
 and run `docker compose up -d`. Restore the database backup only when the
 upgrade notes say the migrations cannot be undone by a code rollback alone.
