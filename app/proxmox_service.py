@@ -1083,6 +1083,38 @@ def _select_node_weighted_random(scored_nodes: List[Dict[str, Any]]) -> Dict[str
     return scored_nodes[0]
 
 
+def machines_in_use(backends: Sequence[str]) -> Dict[str, int]:
+    """Live machines and open reservations per backend, as admission counts
+    them against max_vms and the caps."""
+    from .config import CLOUD_BACKENDS
+
+    def count(conn):
+        reservations = open_reservations(conn, coordination.lease_clock())
+        return {name: live_machine_count(conn, name) + sum(
+            (row.node if row.node in CLOUD_BACKENDS else BACKEND_PROXMOX) == name
+            for row in reservations) for name in backends}
+    return coordination.run_locked(
+        coordination.current_engine(), coordination.NODE_ADMISSION, count)
+
+
+def promised_memory_percent(proxmox: ProxmoxAPI) -> Dict[str, float]:
+    """{online node: percent of its memory in use or promised}, as admission
+    compares it with max_memory_percent. Raises when the cluster is unread."""
+    guests = list(proxmox.cluster.resources.get(type='vm') or [])
+    nodes, error = read_nodes(proxmox)
+    if error is not None:
+        raise error
+
+    def annotate(conn):
+        return _apply_memory_admission(
+            nodes, _load_live_vm_records(conn), guests,
+            _reserved_by_node(open_reservations(conn, coordination.lease_clock())))
+    annotated = coordination.run_locked(
+        coordination.current_engine(), coordination.NODE_ADMISSION, annotate)
+    return {node['node']: round(promised_memory(node) * 100 / max(1, node['memory_total']), 1)
+            for node in annotated if node['online']}
+
+
 PLACED = 'placed'
 FULL = 'full'
 # No usable inventory: whether the cluster is full is unknown.

@@ -131,6 +131,12 @@ def _parse(source: Mapping, enabled: Sequence[str]):
     return tuple(tiers), on_unavailable, errors
 
 
+def parse_site(config: Mapping, enabled: Sequence[str]):
+    """(tiers, on_unavailable, errors) of the site's own order; no tiers and
+    no errors when it has none."""
+    return _parse(config, enabled) if ORDER_KEY in config else ((), NEXT, [])
+
+
 def _templates(group: Mapping) -> List[Mapping]:
     return [t for t in group.get('templates') or [] if isinstance(t, Mapping)]
 

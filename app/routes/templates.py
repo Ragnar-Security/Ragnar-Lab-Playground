@@ -9,7 +9,9 @@ and /create never deploys a lab hidden from them here.
 import logging
 
 from flask import Blueprint, jsonify
+from .. import deploy_order
 from ..auth import get_authenticated_user
+from ..backends import enabled_backends
 from ..lab_access import LabAccess
 from ..template_manager import (
     load_template_config, get_group_mode, validate_template_config,
@@ -28,6 +30,15 @@ def _config_errors(config):
     except Exception as exc:
         logger.exception("Template validation failed")
         return [f'template validation failed: {exc}']
+
+
+def _config_notes(config):
+    """Tiers of the site's deploy_order that a lab cannot use."""
+    try:
+        return deploy_order.notes(config, enabled_backends())
+    except Exception:
+        logger.exception("Deploy order notes failed")
+        return []
 
 
 @templates_bp.route('/templates', methods=['GET'])
@@ -73,6 +84,9 @@ def get_templates_list():
         # Only admins can fix the YAML; students keep the unchanged listing.
         if user is not None and user.is_admin:
             response['config_errors'] = _config_errors(config)
+            notes = _config_notes(config)
+            if notes:
+                response['config_notes'] = notes
         return jsonify(response)
     except Exception as e:
         import logging

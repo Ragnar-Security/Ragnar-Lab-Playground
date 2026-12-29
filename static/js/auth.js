@@ -25,6 +25,8 @@ function loadUserInfo() {
                     if (studentsTab) studentsTab.style.display = 'block';
                     const vmsTab = document.getElementById('admin-vms-tab');
                     if (vmsTab) vmsTab.style.display = 'block';
+                    const orderTab = document.getElementById('admin-deploy-order-tab');
+                    if (orderTab) orderTab.style.display = 'block';
                     const groupsTab = document.getElementById('admin-groups-tab');
                     if (groupsTab) groupsTab.style.display = 'block';
                     const kothTab = document.getElementById('admin-koth-tab');

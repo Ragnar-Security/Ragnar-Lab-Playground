@@ -285,6 +285,10 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         formData.append('group_slug', document.getElementById('admin_group_slug').value);
     }
 
+    submitDeployment(formData);
+});
+
+function submitDeployment(formData) {
     fetch('/create', {
         method: 'POST',
         body: formData
@@ -320,6 +324,16 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
             document.getElementById('deployment-details').style.display = 'none';
             toggleAdminGroupModeFields(null);
             loadDeploymentGroups(); // Reload deployment groups
+        } else if (data.replacement_available) {
+            // The student's lab is on a backend that is down. A second machine
+            // starts only if they ask for it here.
+            showMessage('create-result', `${escapeHtml(data.error)}<br>
+                <button type="button" class="btn btn-warning btn-sm mt-2" id="start-replacement">Start a replacement</button>`, 'warning');
+            document.getElementById('start-replacement').addEventListener('click', function() {
+                formData.append('replace_unreachable', 'true');
+                showLoading('create-result');
+                submitDeployment(formData);
+            });
         } else {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
@@ -327,7 +341,7 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
     .catch(error => {
         showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(error.message)}`, 'error');
     });
-});
+}
 
 // List VMs - unified My Labs view with inline actions
 function loadVMList() {
@@ -367,13 +381,15 @@ function loadVMList() {
                                 </span>
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                ${group.game_managed_expiry
+                                ${group.replaced ? '' : group.game_managed_expiry
                                     ? '<span class="badge bg-secondary fs-6">Until the game ends</span>'
                                     : isExpired
                                         ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
                                         : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
                                 }
-                                ${group.read_only
+                                ${group.replaced
+                                    ? '<span class="badge bg-secondary">Replaced</span>'
+                                    : group.read_only
                                     // Staff manage this lab: the server refuses Extend and Destroy from this user.
                                     ? '<span class="badge bg-secondary">Managed by staff</span>'
                                     : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
@@ -386,6 +402,13 @@ function loadVMList() {
                             </div>
                         </div>
                         <div class="lab-card-body">
+                            ${group.unreachable
+                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} is down, so this lab cannot be reached right now.${group.replaced ? '' : ' It is still there and comes back with it.'}</div>`
+                                : ''}
+                            ${group.replaced
+                                ? '<p class="text-muted small">You started a replacement for this lab. It is deleted as soon as its backend is back.</p>'
+                                : ''}
+                            ${group.access_note ? `<p class="small mb-2">${escapeHtml(group.access_note)}</p>` : ''}
                             <table class="table table-sm table-hover mb-0">
                                 <thead>
                                     <tr><th>VM Name</th><th>VMID</th><th>Type</th><th>Node</th><th>IP Address</th><th>Connect</th><th>Resources</th></tr>
