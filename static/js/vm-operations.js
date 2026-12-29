@@ -386,6 +386,9 @@ function loadVMList() {
                             </div>
                         </div>
                         <div class="lab-card-body">
+                            ${group.unreachable
+                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now, so the state of this lab is unknown. The lab is still yours: reload this page later, and do not deploy it again.</div>`
+                                : ''}
                             <table class="table table-sm table-hover mb-0">
                                 <thead>
                                     <tr><th>VM Name</th><th>VMID</th><th>Type</th><th>Node</th><th>IP Address</th><th>Connect</th><th>Resources</th></tr>

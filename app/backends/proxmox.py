@@ -10,9 +10,11 @@ Every call goes through the module attribute so the existing patch points
 Callers hold vm_lifecycle_lock(vmid) around every mutation, as they do today.
 """
 
+import copy
 import functools
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Callable, List, Mapping, Optional, Tuple
@@ -34,6 +36,13 @@ logger = logging.getLogger(__name__)
 _ALREADY_STOPPED_HINTS = (
     'already stopped', 'not running', 'does not exist', 'configuration file',
 )
+
+# After a connect that timed out, operations fail at once for this long. A
+# request that handles several machines opens a connection for each, and
+# would otherwise wait for every one of them.
+TIMEOUT_MEMORY_SECONDS = 15
+# A connect that failed faster (a restarting API) costs nothing to try again.
+SLOW_CONNECT_SECONDS = 1
 
 STOP_TIMEOUT_SECONDS = 60
 DELETE_TIMEOUT_SECONDS = 120
@@ -83,6 +92,8 @@ class ProxmoxBackend:
         # Greenlet-local under gevent's monkey patching: concurrent create
         # tasks share this instance but never each other's connection.
         self._local = threading.local()
+        # (when to try again, the error) of the last connect that timed out.
+        self._timed_out = (0.0, None)
 
     def connect(self):
         """A connection of the caller's own: the injected client, the one
@@ -92,14 +103,25 @@ class ProxmoxBackend:
         only while it is still valid and does not keep the password, so a
         client left idle past the ticket lifetime can never authenticate
         again; a fresh connection per operation is what the routes always
-        made.
+        made. Raises ProxmoxConnectionError, without waiting when a connect
+        timed out in the last TIMEOUT_MEMORY_SECONDS.
         """
         if self._injected is not None:
             return self._injected
         pinned = getattr(self._local, 'api', None)
         if pinned is not None:
             return pinned
-        return proxmox_service.get_proxmox_connection()
+        began = time.monotonic()
+        retry_at, error = self._timed_out
+        if error is not None and began < retry_at:
+            raise copy.copy(error)
+        try:
+            return proxmox_service.get_proxmox_connection()
+        except proxmox_service.ProxmoxConnectionError as failure:
+            now = time.monotonic()
+            if now - began >= SLOW_CONNECT_SECONDS:
+                self._timed_out = (now + TIMEOUT_MEMORY_SECONDS, failure)
+            raise
 
     @contextmanager
     def session(self):

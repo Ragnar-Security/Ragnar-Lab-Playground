@@ -12,6 +12,7 @@ import time
 import logging
 import traceback
 from typing import Optional, Dict, List, Any, Tuple
+import requests
 from proxmoxer import ProxmoxAPI
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -354,19 +355,27 @@ def redacted_traceback(error: BaseException) -> str:
         traceback.format_exception(type(error), error, error.__traceback__)))
 
 
+# A server that is off or behind a dropping firewall never answers a connect,
+# so only an established connection gets the time a clone or a delete may take.
+CONNECT_TIMEOUT_SECONDS = 10
+READ_TIMEOUT_SECONDS = 300
+
+
 def get_proxmox_connection() -> ProxmoxAPI:
     """
     Create and return a Proxmox API connection
 
     Uses token authentication if credentials are provided, otherwise falls back to password auth.
-    Sets timeout to 300 seconds (5 minutes) to handle long-running operations like VM creation.
+    Either way the server has answered once: a caller never gets a client for
+    a server that is unreachable.
 
     Returns:
         ProxmoxAPI: Connected Proxmox API instance
 
     Raises:
-        ProxmoxConnectionError: If the token settings are malformed or the
-        client cannot be created. The message names settings, never values.
+        ProxmoxConnectionError: If the token settings are malformed, or
+        Proxmox does not answer or refuses the login. The message names
+        settings, never values.
     """
     # A malformed token would only fail inside a later request, with an error
     # that quotes the Authorization header. Refuse it before it is used. The
@@ -378,6 +387,7 @@ def get_proxmox_connection() -> ProxmoxAPI:
         raise ProxmoxConnectionError("Refusing to connect to Proxmox: " + "; ".join(
             f"{key} {problem}" for key, problem in token_problems))
     verify = proxmox_tls_verify()
+    timeout = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
     failure = None
     try:
         if PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET:
@@ -387,19 +397,27 @@ def get_proxmox_connection() -> ProxmoxAPI:
                 token_name=PROXMOX_TOKEN_ID,
                 token_value=PROXMOX_TOKEN_SECRET,
                 verify_ssl=verify,
-                timeout=300  # 5 minutes timeout for long operations
+                timeout=timeout
             )
+            # A password logs in here; a token client has sent nothing yet.
+            proxmox.version.get()
         else:
             proxmox = ProxmoxAPI(
                 PROXMOX_HOST,
                 user=PROXMOX_USER,
                 password=PROXMOX_PASSWORD,
                 verify_ssl=verify,
-                timeout=300  # 5 minutes timeout for long operations
+                timeout=timeout
             )
         return proxmox
     except Exception as e:
         failure = describe_error(e)
+        if (isinstance(e, (requests.ConnectionError, requests.Timeout))
+                and not isinstance(e, requests.exceptions.SSLError)):
+            # Students see this error; the address in the client's text is
+            # for the log only.
+            logger.error("Proxmox does not answer: %s", failure)
+            failure = "the server does not answer"
     # Raised outside the handler so the client's exception, which would print
     # unredacted, is not attached even as context.
     raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}")
