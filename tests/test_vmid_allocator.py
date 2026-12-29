@@ -148,6 +148,8 @@ class FakeProxmox:
         self.clone_attempts = []
         self.nodes = _Nodes(self)
         self.cluster = _ClusterEndpoint(self)
+        # Where proxmoxer keeps its HTTP session.
+        self._store = {'session': None}
 
     def inventory(self):
         with self._lock:
