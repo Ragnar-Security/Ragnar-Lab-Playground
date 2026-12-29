@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+import requests
 from sqlalchemy import text as sql
 from sqlalchemy.exc import OperationalError
 
@@ -25,7 +26,7 @@ from app.models import (
     AlertOutbox, DeployOrderEvent, NodeMemoryReservation, ProtectedVlanVerification, User,
     VMIDReservation, VMRecord, db,
 )
-from app.proxmox_service import ProxmoxConnectionError
+from app.proxmox_service import ProxmoxConnectionError, ProxmoxUnreachable
 from app.routes import vm_creation
 from tests.backends.fake_backend import FakeBackend
 from tests.backends.proxmox_case import forget_proxmox_caches
@@ -149,7 +150,8 @@ class World:
         backend = self.backend(name)
         backend.probe_error = BackendUnreachable('no route to host')
         if name == 'proxmox':
-            self.cluster.cluster_error = self.cluster.nodes_error = ConnectionError('no route')
+            self.cluster.cluster_error = self.cluster.nodes_error = (
+                requests.ConnectionError('no route'))
 
     def back(self, name):
         self.backend(name).probe_error = None
@@ -193,7 +195,6 @@ def world(app, clock, monkeypatch):
     for name in ('proxmox', 'aws', 'gcp'):
         register_backend_factory(name, lambda name=name: world.backend(name))
     monkeypatch.setattr(vm_creation, 'load_template_config', lambda: world.catalog)
-    monkeypatch.setattr(vm_creation, 'get_proxmox_connection', lambda: world.cluster)
     monkeypatch.setattr('app.routes.vm_listing.load_template_config', lambda: world.catalog)
     monkeypatch.setattr('app.template_manager.load_template_config', lambda: world.catalog)
     yield world
@@ -500,7 +501,7 @@ def test_a_login_that_times_out_before_any_create_is_an_outage(
         world, login_fails, on_unavailable):
     world.lab()
     world.order('proxmox', 'aws', on_unavailable=on_unavailable)
-    login_fails(world, ProxmoxConnectionError('timed out', unreachable=True))
+    login_fails(world, ProxmoxUnreachable('timed out', timed_out=True))
     status, answer = deploy(world.user('s'))
     if on_unavailable == 'next':
         assert answer['success'] and world.places() == ['aws']
@@ -513,7 +514,7 @@ def test_a_login_that_times_out_before_any_create_is_an_outage(
 def test_a_rejected_login_before_any_create_stops_and_alerts(world, login_fails):
     world.lab()
     world.order('proxmox', 'aws')
-    login_fails(world, ProxmoxConnectionError('401 Unauthorized'))
+    login_fails(world, ProxmoxConnectionError('401 Unauthorized', 401))
     status, answer = deploy(world.user('s'))
     assert (status, answer['error']) == (503, vm_creation.NEEDS_STAFF)
     assert world.aws.creates == 0 and world.alerts() == ['deploy_order_stopped']
@@ -1026,7 +1027,7 @@ def test_an_outage_during_the_pass_costs_one_read_and_no_retry(world, monkeypatc
 
     def gone():
         reads.append(True)
-        raise ConnectionError('timed out')
+        raise requests.ConnectTimeout('timed out')
     real = world.cluster.handle
 
     def handle(method, parts, kwargs):

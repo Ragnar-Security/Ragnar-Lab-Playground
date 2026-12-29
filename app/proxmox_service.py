@@ -5,6 +5,7 @@ Handles all interactions with the Proxmox API
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import errno
 import hashlib
 import importlib
 import re
@@ -12,15 +13,17 @@ import threading
 import time
 import logging
 import traceback
-from typing import Optional, Dict, List, Any, Sequence, Tuple, Union
+from typing import Optional, Dict, List, Any, Sequence, Tuple
 import requests
 from proxmoxer import ProxmoxAPI
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
+import urllib3
 from . import coordination
 from . import production_policy
 from .backends.base import (
-    BACKEND_PROXMOX, NO_LIMITS, MachineNeed, TierLimits, connection_failed)
+    BACKEND_PROXMOX, NO_LIMITS, MachineNeed, TierLimits, causes, connection_failed,
+    is_unreachable)
 from .config import (
     DISTRIBUTED_VM_LOCKS, PROXMOX_HOST, PROXMOX_USER, PROXMOX_PASSWORD,
     PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, proxmox_tls_verify,
@@ -342,39 +345,61 @@ class ProxmoxClientError(Exception):
 
     The original exception is not chained: a printed traceback includes a
     chained exception's message, unredacted. Its `status_code` is kept,
-    because callers decide on it (is_proxmox_not_found), and so is whether
-    Proxmox could not be reached at all.
+    because callers decide on it (is_proxmox_not_found).
     """
 
-    def __init__(self, message: str, status_code: Optional[int] = None,
-                 unreachable: bool = False):
+    def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code
-        self.unreachable = unreachable
 
     @classmethod
     def from_error(cls, error: BaseException) -> 'ProxmoxClientError':
-        return cls(describe_error(error), getattr(error, 'status_code', None),
-                   unreachable=is_unreachable(error))
+        if isinstance(error, ProxmoxClientError):
+            return error
+        if isinstance(error, requests.RequestException):
+            return connection_failure(error)
+        return cls(describe_error(error), getattr(error, 'status_code', None))
 
 
 class ProxmoxConnectionError(ProxmoxClientError):
-    """The Proxmox API client could not be created. The message never holds a
-    credential."""
+    """Proxmox gave no usable connection. Students see the message, so it is
+    always the same text; `detail`, without credentials, is for staff only."""
+
+    def __init__(self, detail: str = '', status_code: Optional[int] = None):
+        super().__init__("The lab server cannot be reached right now. Try again later.",
+                         status_code)
+        self.detail = detail
 
 
-def is_unreachable(error: BaseException) -> bool:
-    """Whether `error` means Proxmox gave no usable answer: no connection, a
-    timeout or a server-side failure. A rejected credential, a missing
-    permission or an untrusted certificate is an answer an operator must fix,
-    so those are False."""
-    known = getattr(error, 'unreachable', None)
-    if known is not None:
-        return bool(known)
+class ProxmoxUnreachable(ProxmoxConnectionError):
+    """Proxmox did not answer at all. `timed_out` is whether finding that out
+    took a timeout, so that asking again at once would take another."""
+    unreachable = True
+
+    def __init__(self, detail: str = '', *, timed_out: bool = False):
+        super().__init__(detail)
+        self.timed_out = timed_out
+
+
+def gave_no_answer(error: BaseException) -> bool:
+    """Whether `error` leaves open what Proxmox (or the backend whose error it
+    is) would have said: no connection, a timeout, or a failure on the server's
+    side. A rejected credential, a missing permission or an untrusted
+    certificate is an answer an operator must fix, so those are False.
+
+    Wider than is_unreachable(), which only means that the whole server is
+    silent: a deploy goes to the next backend for both."""
+    if is_unreachable(error):
+        return True
     status = getattr(error, 'status_code', None)
     if isinstance(status, int):
         return status >= 500
     return connection_failed(error)
+
+
+def staff_reason(error: BaseException) -> str:
+    """Why `error` happened, without credentials, for staff only."""
+    return getattr(error, 'detail', '') or describe_error(error)
 
 
 REDACTED = '[redacted]'
@@ -412,30 +437,69 @@ def redacted_traceback(error: BaseException) -> str:
         traceback.format_exception(type(error), error, error.__traceback__)))
 
 
-# A server that is off or behind a dropping firewall never answers a connect,
-# so only an established connection gets the time a clone or a delete may take.
+def _timed_out(error: BaseException) -> bool:
+    # The kernel reports its own timeouts, "no route to host" for one after
+    # several seconds without an ARP answer, as plain connection errors.
+    return any(isinstance(cause, (requests.Timeout, urllib3.exceptions.ReadTimeoutError))
+               or getattr(cause, 'errno', None) in (errno.ETIMEDOUT, errno.EHOSTUNREACH)
+               for cause in causes(error))
+
+
+def connection_failure(error: BaseException) -> ProxmoxConnectionError:
+    """Log why Proxmox gave no usable connection and return the error to
+    raise. Raise it outside the handler of `error`, whose text is unredacted."""
+    detail = describe_error(error)
+    logger.error("Proxmox connection failed: %s", detail)
+    if connection_failed(error):
+        return ProxmoxUnreachable(detail, timed_out=_timed_out(error))
+    return ProxmoxConnectionError(detail, getattr(error, 'status_code', None))
+
+
+# Seconds to wait for a connection, for the login or first answer on it, for a
+# read, and for a change such as a clone or a delete, which may take minutes.
 CONNECT_TIMEOUT_SECONDS = 10
-READ_TIMEOUT_SECONDS = 300
+OPEN_TIMEOUT_SECONDS = 10
+READ_TIMEOUT_SECONDS = 15
+CHANGE_TIMEOUT_SECONDS = 300
 
 
-def get_proxmox_connection(
-        timeout: Union[int, Tuple[int, int]] = (CONNECT_TIMEOUT_SECONDS, READ_TIMEOUT_SECONDS)
-) -> ProxmoxAPI:
+class _DeadlineSession:
+    """proxmoxer's HTTP session with a deadline that suits each request, and
+    connection errors that are typed and safe to show."""
+
+    def __init__(self, session, connect: float, read: float):
+        self._session = session
+        self._read = (connect, read)
+        self._change = (connect, CHANGE_TIMEOUT_SECONDS)
+
+    def request(self, method, url, timeout=None, **kwargs):
+        if timeout is None:
+            timeout = self._read if method == 'GET' else self._change
+        try:
+            return self._session.request(method, url, timeout=timeout, **kwargs)
+        except requests.RequestException as error:
+            failure = connection_failure(error)
+        raise failure
+
+
+def get_proxmox_connection(timeout: Optional[float] = None) -> ProxmoxAPI:
     """
     Create and return a Proxmox API connection
 
     Uses token authentication if credentials are provided, otherwise falls back to password auth.
     Either way the server has answered once: a caller never gets a client for
     a server that is unreachable.
-    `timeout` is (connect, read) seconds, or one number for both.
+
+    `timeout` replaces the seconds allowed for the connect, the login and each
+    read, for example for a quick health check. Changes keep theirs.
 
     Returns:
         ProxmoxAPI: Connected Proxmox API instance
 
     Raises:
+        ProxmoxUnreachable: If Proxmox does not answer.
         ProxmoxConnectionError: If the token settings are malformed, or
-        Proxmox does not answer or refuses the login. The message names
-        settings, never values.
+        Proxmox refuses the login or its certificate is not trusted.
     """
     # A malformed token would only fail inside a later request, with an error
     # that quotes the Authorization header. Refuse it before it is used. The
@@ -444,10 +508,12 @@ def get_proxmox_connection(
     token_problems = production_policy.proxmox_token_problems(
         PROXMOX_USER, PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, production=False)
     if token_problems:
-        raise ProxmoxConnectionError("Refusing to connect to Proxmox: " + "; ".join(
-            f"{key} {problem}" for key, problem in token_problems))
+        detail = "; ".join(f"{key} {problem}" for key, problem in token_problems)
+        logger.error("Refusing to connect to Proxmox: %s", detail)
+        raise ProxmoxConnectionError(detail)
     verify = proxmox_tls_verify()
-    failure = None
+    connect = timeout or CONNECT_TIMEOUT_SECONDS
+    opening = (connect, timeout or OPEN_TIMEOUT_SECONDS)
     try:
         if PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET:
             proxmox = ProxmoxAPI(
@@ -456,7 +522,7 @@ def get_proxmox_connection(
                 token_name=PROXMOX_TOKEN_ID,
                 token_value=PROXMOX_TOKEN_SECRET,
                 verify_ssl=verify,
-                timeout=timeout,
+                timeout=opening
             )
             # A password logs in here; a token client has sent nothing yet.
             proxmox.version.get()
@@ -466,21 +532,16 @@ def get_proxmox_connection(
                 user=PROXMOX_USER,
                 password=PROXMOX_PASSWORD,
                 verify_ssl=verify,
-                timeout=timeout,
+                timeout=opening
             )
+        proxmox._store['session'] = _DeadlineSession(
+            proxmox._store['session'], connect, timeout or READ_TIMEOUT_SECONDS)
         return proxmox
     except Exception as e:
-        failure, unreachable = describe_error(e), is_unreachable(e)
-        if (isinstance(e, (requests.ConnectionError, requests.Timeout))
-                and not isinstance(e, requests.exceptions.SSLError)):
-            # Students see this error; the address in the client's text is
-            # for the log only.
-            logger.error("Proxmox does not answer: %s", failure)
-            failure = "the server does not answer"
+        failure = connection_failure(e)
     # Raised outside the handler so the client's exception, which would print
     # unredacted, is not attached even as context.
-    raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}",
-                                 unreachable=unreachable)
+    raise failure
 
 
 # --- cluster VM inventory ---------------------------------------------------
@@ -520,7 +581,8 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
     decision: during a Proxmox outage an old snapshot would "confirm"
     that a live VM is absent, which is the exact data loss this guards
     against. `allow_stale=False` raises instead, and the caller degrades
-    to "unknown".
+    to "unknown". ProxmoxUnreachable is always raised: whatever the caller
+    asks next would only wait for another timeout.
     """
     global _vm_index_cache, _vm_index_fetched_at
     now = time.monotonic()
@@ -536,7 +598,7 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
     if failure is not None:
         # Raised here, outside the handler, so the client's exception is not
         # even attached as context: every caller logs or wraps this one.
-        if not allow_stale:
+        if not allow_stale or is_unreachable(failure):
             raise failure
         with _vm_index_lock:
             age = now - _vm_index_fetched_at
@@ -655,10 +717,15 @@ def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
     matches by its listed one: creating a guest writes its config first, so
     the guest that replaced another always has a config that answers. A read
     that merely failed (timeout, refused login) says nothing: ``unknown``.
+
+    Raises ProxmoxUnreachable when Proxmox itself does not answer, so that a
+    caller with more guests can stop.
     """
     try:
         index = get_cluster_vm_index(
             proxmox, max_age=0, allow_stale=False)
+    except ProxmoxUnreachable:
+        raise
     except Exception as error:
         logger.warning(
             "Cannot verify identity for VM %s before mutation: %s",
@@ -677,6 +744,10 @@ def inspect_vm_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str,
         listed = entry.get('name')
         configured, error = _configured_guest_name(
             proxmox, int(vmid), node=node, vm_type=vm_type)
+        if is_unreachable(error):
+            # Perhaps only this guest's node is silent. This raises when
+            # Proxmox is.
+            get_cluster_vm_index(proxmox, max_age=0, allow_stale=False)
         if error is None and configured == vm_name:
             if listed != vm_name:
                 logger.info(
@@ -1248,7 +1319,7 @@ def _place_exactly(needs, nodes, **thresholds) -> Optional[List[str]]:
 
 
 def _denied(error: Optional[BaseException]) -> bool:
-    return error is not None and not is_unreachable(error)
+    return error is not None and not gave_no_answer(error)
 
 
 def _placement_failure(needs, nodes, list_error, guest_error,

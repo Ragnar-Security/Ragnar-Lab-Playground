@@ -54,18 +54,22 @@ ORPHAN_REAPER_INTERVAL_SECONDS = 10 * 60
 _EXPIRATION_LINE = re.compile(r"(?:^|\r?\n)\s*Expires:\s*([^\s<]+)", re.MULTILINE)
 _schedule_lock = threading.Lock()
 _last_sweep_at = None
+# A sweep that had to leave Proxmox out does not count as one of Proxmox.
+_last_proxmox_sweep_at = None
 
 
 def reset_reaper_schedule():
     """Reset process-local scheduling state (used when a worker starts/tests)."""
-    global _last_sweep_at
+    global _last_sweep_at, _last_proxmox_sweep_at
     with _schedule_lock:
-        _last_sweep_at = None
+        _last_sweep_at = _last_proxmox_sweep_at = None
 
 
 def maybe_reap_orphaned_vms(proxmox=None, *, monotonic_now=None):
-    """Run one sweep when enabled and at least ten minutes since the last one."""
-    global _last_sweep_at
+    """Run one sweep when enabled and at least ten minutes since the last one
+    that covered as much: after an outage Proxmox is swept as soon as it is
+    passed again."""
+    global _last_sweep_at, _last_proxmox_sweep_at
 
     if not ORPHAN_REAPER_ENABLED:
         logger.info("Orphan reaper disabled by ORPHAN_REAPER_ENABLED")
@@ -73,13 +77,15 @@ def maybe_reap_orphaned_vms(proxmox=None, *, monotonic_now=None):
 
     tick = time.monotonic() if monotonic_now is None else monotonic_now
     with _schedule_lock:
-        if (_last_sweep_at is not None
-                and tick - _last_sweep_at < ORPHAN_REAPER_INTERVAL_SECONDS):
+        last = _last_sweep_at if proxmox is None else _last_proxmox_sweep_at
+        if last is not None and tick - last < ORPHAN_REAPER_INTERVAL_SECONDS:
             logger.info("Orphan reaper skipped; ten-minute interval has not elapsed")
             return []
         # Reserve the interval before making network calls. Two expiry-loop
         # greenlets must never run destructive sweeps concurrently.
         _last_sweep_at = tick
+        if proxmox is not None:
+            _last_proxmox_sweep_at = tick
 
     try:
         return reap_orphaned_vms(proxmox)

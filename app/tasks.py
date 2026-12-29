@@ -319,6 +319,8 @@ def check_and_destroy_expired_vms(app):
                 # tracked, already-expired VM that this pass destroys.
                 _run_durable_step(recover_untracked_survivors)
                 outages = _backends_not_answering()
+                # Backends that do not answer. One that stops answering later
+                # in the pass joins them.
                 skipped = set(outages | _open_pass_sessions(pass_sessions, outages))
 
                 # A launch nobody recorded becomes an expired VM here too.
@@ -383,7 +385,17 @@ def check_and_destroy_expired_vms(app):
                         # have restored another one in its place.
                         replaced = vm_record.replaced_at is not None
                         ref = replace(VMRef.from_record(vm_record), exact=replaced)
-                        identity = _destroy_expired(ref)
+                        try:
+                            identity = _destroy_expired(ref)
+                        except Exception as error:
+                            if not is_unreachable(error):
+                                raise
+                            # An outage, not a failed delete, and every other
+                            # machine there would wait for the same timeout.
+                            logger.error("%s stopped answering; its VMs wait "
+                                         "for the next pass", ref.backend)
+                            skipped.add(ref.backend)
+                            continue
                         deleted = identity == GUEST_ABSENT
 
                         if replaced and identity == GUEST_MISMATCH:
@@ -605,6 +617,9 @@ def _destroy_expired(ref):
     caller counts as a failed attempt so the retry backoff and the deletion
     alert see it. The record is the only thing that keeps this guest from
     running unaccounted.
+
+    Raises the provider's error when is_unreachable() says that the provider
+    itself does not answer: an outage is not an attempt.
     """
     try:
         backend = backend_for(ref)
@@ -624,6 +639,8 @@ def _destroy_expired(ref):
             vm_provisioning.destroy_vm(ref, DestroyPolicy.STRICT)
         return GUEST_ABSENT
     except Exception as error:
+        if is_unreachable(error):
+            raise
         logger.error("Error destroying expired VM %s on %s: %s",
                      ref.vmid, ref.backend, error)
         return GUEST_UNKNOWN

@@ -344,9 +344,6 @@ class TestAPIRoutes(unittest.TestCase):
         ) as cleanup, patch(
             'app.routes.vm_creation.deploy_bundle',
             return_value=[],
-        ), patch(
-            'app.routes.vm_creation.get_proxmox_connection',
-            return_value=MagicMock(),
         ):
             response = self.client.post(
                 '/create', data={'deployment_group': 'homework1'})
@@ -1214,8 +1211,6 @@ def test_create_refuses_invalid_backend_before_allocation(
 def test_create_flat_legacy_catalog_deploys_on_proxmox(app, student_client):
     with patch('app.routes.vm_creation.load_template_config',
                return_value=valid_proxmox_catalog()), patch(
-            'app.routes.vm_creation.get_proxmox_connection',
-            return_value=MagicMock()), patch(
             'app.routes.vm_creation._preflight_deployment_group',
             return_value=('fresh', [])) as preflight, patch(
             'app.routes.vm_creation.deploy_bundle', return_value=[]) as deploy:
@@ -1223,6 +1218,20 @@ def test_create_flat_legacy_catalog_deploys_on_proxmox(app, student_client):
     assert body['success'] is True
     assert deploy.call_args.kwargs['backend_name'] == 'proxmox'
     assert preflight.call_args.kwargs['backend_name'] == 'proxmox'
+
+
+# Catches a deploy opening a connection only to throw it away, one that the
+# inventory check then repeats.
+def test_create_checks_an_unreachable_proxmox_once(app, student_client):
+    from app.proxmox_service import ProxmoxUnreachable
+    with patch('app.routes.vm_creation.load_template_config',
+               return_value=valid_proxmox_catalog()), patch(
+            'app.proxmox_service.get_proxmox_connection',
+            side_effect=ProxmoxUnreachable(timed_out=True)) as connect:
+        response = student_client.post('/create', data={'deployment_group': 'Proxmox Lab'})
+    assert response.status_code == 503
+    assert 'nothing was changed' in response.get_json()['error']
+    assert connect.call_count == 1
 
 
 # Catches the pre-flight reading Proxmox for a cloud deploy, or destroying a

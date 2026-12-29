@@ -25,11 +25,10 @@ from sqlalchemy import and_, select
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
-    describe_error,
-    get_proxmox_connection,
     get_next_available_vmid,
     guest_description,
-    is_unreachable as proxmox_unreachable,
+    gave_no_answer,
+    staff_reason,
     is_vmid_reserved,
     wait_for_proxmox_task,
     vm_lifecycle_lock,
@@ -46,7 +45,7 @@ from ..backends import enabled_backends, get_backend
 from ..backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, NO_LIMITS, AdmissionRefused,
     CapacityExhausted, DestroyPolicy, InventoryUnavailable, LabNic, MachineNeed,
-    PlacementUndecided, VMRef, VMSpec, is_unreachable,
+    PlacementUndecided, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
     backend_block, machine_name, resolve_group_backend, validate_group_backends,
@@ -829,8 +828,7 @@ def _preflight_deployment_group(templates, *, owning_identifier,
 
     - ('unavailable', []) — the inventory or the failed-deploy survivor files
       could not be read, so nothing can be told apart. The caller refuses
-      and changes nothing. ('unreachable', []) when that is because the
-      backend gave no answer at all.
+      and changes nothing.
     - ('conflict', list[vm]) — a guest with one of this deploy's names
       belongs to another deployment: a live record or a pending survivor
       entry of another owner, another lab, another backend, or a
@@ -870,9 +868,9 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         # a free name, so the deploy stops here instead of meeting it later.
         logger.exception("Pre-flight inventory read failed for %r", prefix)
         if ordered:
-            raise (_BackendVanished if is_unreachable(error) else _BackendRefused)(
-                f'the inventory could not be read: {describe_error(error)}') from None
-        return ('unreachable' if is_unreachable(error) else 'unavailable', [])
+            raise (_BackendVanished if gave_no_answer(error) else _BackendRefused)(
+                f'the inventory could not be read: {staff_reason(error)}') from None
+        return ('unavailable', [])
     existing = [vm for vm in inventory if vm.get('name') in expected_names]
     # A machine its owner replaced during an outage keeps its name until the
     # expiry pass has removed it. Only that pass may, because it first proves
@@ -1611,9 +1609,9 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
                     raise _before_create(error, len(templates)) from None
                 # As when Proxmox was already known to be down; see above.
                 logger.warning("Allocating VMIDs without the Proxmox inventory: %s",
-                               describe_error(error))
-                if proxmox_unreachable(error):
-                    backend_health.report_unreachable(BACKEND_PROXMOX, describe_error(error))
+                               staff_reason(error))
+                if gave_no_answer(error):
+                    backend_health.report_unreachable(BACKEND_PROXMOX, staff_reason(error))
         try:
             admission = vm_provisioning.BundleAdmission.open(
                 backend_name, needs, deployment_id=uuid4().hex,
@@ -1630,10 +1628,10 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
                 )
             except Exception as error:
                 if (tier is None or backend_name == BACKEND_PROXMOX
-                        or not proxmox_unreachable(error)):
+                        or not gave_no_answer(error)):
                     raise
                 # Proxmox went away since its last check; see above.
-                backend_health.report_unreachable(BACKEND_PROXMOX, describe_error(error))
+                backend_health.report_unreachable(BACKEND_PROXMOX, staff_reason(error))
                 base_vmid = get_next_available_vmid(
                     None, count=len(templates), reservation_id=admission.deployment_id)
             admission.hold_vmids()
@@ -2020,8 +2018,8 @@ class _BackendRefused(Exception):
 
 def _before_create(error, machines):
     """What a failure before any create means for a deploy_order."""
-    detail = describe_error(error)
-    if proxmox_unreachable(error):
+    detail = staff_reason(error)
+    if gave_no_answer(error):
         return _BackendVanished(detail)
     return BundleRefused(AdmissionRefused('No suitable nodes available', detail), machines)
 
@@ -2039,13 +2037,6 @@ def _clear_the_way(target, backend_name, *, ordered=False):
         if refusal:
             return jsonify({'success': False, 'error': refusal}), 409
 
-    if backend_name == BACKEND_PROXMOX and not ordered:
-        # An unreachable cluster fails a Proxmox deploy here, as it
-        # always has. A cloud bundle on a portal with Proxmox enabled
-        # still opens a connection later, in deploy_bundle, so its
-        # VMIDs avoid manually created Proxmox guests.
-        get_proxmox_connection()
-
     # Pre-flight: refuse names another deployment holds (conflict),
     # detect an already-fully-deployed state (idempotent retry —
     # no-op and report success) or a partially-deployed state
@@ -2060,7 +2051,7 @@ def _clear_the_way(target, backend_name, *, ordered=False):
         backend_name=backend_name,
         staff_managed=target.staff_managed, ordered=ordered)
 
-    if status in ('unavailable', 'unreachable'):
+    if status == 'unavailable':
         return jsonify({
             'success': False,
             'error': (f"Could not check the {backend_name} inventory for "

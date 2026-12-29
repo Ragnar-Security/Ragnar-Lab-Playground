@@ -632,26 +632,29 @@ def test_a_token_owner_proxmox_accepts_passes(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_a_comment_that_became_a_value_is_refused_naming_its_key(tmp_path):
+def test_an_unquoted_value_that_starts_with_a_hash_is_warned_about(tmp_path):
+    """It is a comment that became the value, or a password: only the operator
+    knows, so it does not fail the check."""
     env_file = _write_env(tmp_path / '.env', {
-        **GOOD, 'SMTP_SERVER': '  # e.g., smtp.example.edu', 'FIXED_NODE': '# a node'})
+        **GOOD, 'SMTP_SERVER': '  # e.g., smtp.example.edu', 'SMTP_PASSWORD': '#literal'})
 
     result = _run(str(env_file))
 
-    assert result.returncode == 1
-    assert [line.split(':')[0] for line in result.stderr.splitlines()] == [
-        'SMTP_SERVER', 'FIXED_NODE']
+    assert result.returncode == 0, result.stderr
+    assert [line.split(':')[:2] for line in result.stderr.splitlines()] == [
+        ['WARNING', ' SMTP_SERVER'], ['WARNING', ' SMTP_PASSWORD']]
     assert 'smtp.example.edu' not in result.stderr
+    assert 'literal' not in result.stderr
 
 
-def test_a_comment_after_a_value_and_a_quoted_hash_pass(tmp_path):
+def test_a_comment_after_a_value_and_a_quoted_hash_draw_no_warning(tmp_path):
     env_file = _write_env(tmp_path / '.env', {
         **GOOD, 'CPU_THRESHOLD': '80.0  # percent', 'SMTP_PASSWORD': "'#1-password'",
         'SMTP_SERVER': ''})
 
     result = _run(str(env_file))
 
-    assert result.returncode == 0, result.stderr
+    assert (result.returncode, result.stderr) == (0, '')
 
 
 def test_no_comment_in_the_committed_example_becomes_a_value():
