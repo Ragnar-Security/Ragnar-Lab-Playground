@@ -2,7 +2,8 @@
 
 The portal can place labs on Proxmox, on Amazon EC2, and on Google Compute
 Engine. `ENABLED_BACKENDS` (default `proxmox`) selects which; a deployment
-group's `backend:` selects where each lab goes. This runbook is for the
+group's `backend:` selects where each lab goes, or a
+[`deploy_order`](#deploy-order) picks the first backend with room. This runbook is for the
 operator who adds a cloud: what the portal creates and deletes, the base
 infrastructure you create once by hand, the settings, the Headscale policy and
 jumpbox isolation that go with it, and how to take it all down again.
@@ -755,8 +756,8 @@ dials out, so a new address on the next start needs no change.
 
 - **The caps are mandatory.** Set `AWS_MAX_VMS` / `GCP_MAX_VMS` to the number
   of lab machines the class may run at once on that cloud; a missing or
-  non-positive cap refuses to start. A machine past the cap is refused at
-  admission, before its router start, slot network or launch.
+  non-positive cap refuses to start. A lab that would pass the cap is refused
+  as a whole at admission, before its router start, slot network or launch.
 - **Subnets per VPC.** Each owner with labs running uses up to two slots
   (entry and internal), and each slot is one subnet while it is in use. AWS's
   default limit of 200 subnets per VPC is therefore roughly 100 students and
@@ -951,10 +952,12 @@ Two accepted limits:
   the admin template validation reports such a
   `load_balancing.fixed_node` or `template_locations`/`storage_locations`
   key, and admission never selects a cluster node of that name.
-- **With Proxmox enabled, a Proxmox outage also blocks cloud deploys.** VMID
-  allocation still reads the Proxmox inventory so that it never hands out a
-  VMID someone occupied by hand (an accepted trade-off). A
-  cloud-only portal does not read Proxmox at all.
+- **With Proxmox enabled, a Proxmox outage also blocks labs pinned to a cloud
+  with `backend:`.** VMID allocation still reads the Proxmox inventory so that
+  it never hands out a VMID someone occupied by hand (an accepted trade-off).
+  A lab with a [`deploy_order`](#deploy-order) is not blocked: while Proxmox is
+  down its VMIDs are allocated without that inventory. A cloud-only portal
+  does not read Proxmox at all.
 
 **Do not change a placement setting while the backend holds anything.** The
 portal identifies its networks by placement as well as by tag, so changing
@@ -1008,6 +1011,194 @@ uv run python -m pytest tests/live/test_aws_contract.py -v -rs
   reported SKIPPED with the reason; it is unproven, not passed.
 - Teardown always runs and must leave the live site's inventory empty;
   otherwise it fails with the cleanup commands filled in.
+
+## Deploy order
+
+`deploy_order` in `templates.yaml` lists the backends a lab may land on, most
+preferred first. Each new deployment goes to the first one that answers and is
+below its threshold. The portal needs `VPN_MODE=headscale` for a cloud in the
+list, because only the Headscale policy keeps students out of each other's
+cloud labs.
+
+Proxmox first, then AWS, then Google Cloud:
+
+```yaml
+deploy_order:
+  - backend: proxmox
+    max_memory_percent: 80
+  - backend: aws
+    max_vms: 30
+  - backend: gcp
+    max_vms: 30
+on_unavailable: next     # the default; or: stop
+
+deployment_groups:
+  - display_name: "Linux Lab"
+    # ... no backend: here, and every machine has a Proxmox, aws: and gcp: spec
+```
+
+AWS first, then Google Cloud, then Proxmox:
+
+```yaml
+deploy_order:
+  - backend: aws
+    max_vms: 30
+  - backend: gcp
+    max_vms: 30
+  - backend: proxmox
+    max_memory_percent: 80
+```
+
+A catalog without `deploy_order` behaves as before: each group runs on its
+`backend:`, or on Proxmox.
+
+### Which labs follow it
+
+| Group | Where it runs |
+|---|---|
+| no `backend:` and no `deploy_order` of its own | the order at the top of the file |
+| its own `deploy_order` | only that order; the one at the top, with its `on_unavailable`, does not apply |
+| `backend:` on the group or on a machine | exactly that backend, no other |
+| `koth_mode: true` | Proxmox |
+
+A tier is used for a lab only if every machine has a spec for that backend and
+the lab needs nothing the backend lacks. On a cloud that excludes `group_mode`
+labs and the lab network keys (`address`, `dns`, `start_after`, `ready`). A
+tier of the top-level order that does not fit is left out for that lab, and
+administrators see why on the Deploy Order page and as `config_notes` in
+`/templates`. In a group's own order it is an error, and the lab is not
+deployed until the catalog is corrected.
+
+### Thresholds
+
+| Key | Backends | The tier is full when |
+|---|---|---|
+| `max_memory_percent` | `proxmox` | no node can take the machines without passing this share of its memory. Memory that is promised counts, not only memory in use: machines still starting, and deployments in progress |
+| `max_vms` | all | the portal's live machines there, with those being deployed, would exceed it |
+
+- **Thresholds count the whole backend**, not one lab: machines of pinned
+  groups and KoTH games count too.
+- **Without a threshold the other limits decide.** They always apply:
+  `MEMORY_THRESHOLD`, `CPU_THRESHOLD` and a group's `load_balancing` on
+  Proxmox, `AWS_MAX_VMS` and `GCP_MAX_VMS` on the clouds. A threshold above
+  them has no effect, and staff see a warning.
+- **The caps in `.env` remain the spending limit.** Every cloud in an order
+  needs one, and the portal never creates more machines than it allows.
+- **A lab lands as a whole on one backend.** Its machines are never split
+  between backends. On Proxmox they may be spread over nodes that hold the
+  template.
+- **Nothing moves later.** A lab stays where it landed until it is destroyed.
+  New labs use the first tier again as soon as it has room.
+
+### When a tier cannot take a lab
+
+| State | Examples | What happens |
+|---|---|---|
+| full | over a threshold or a cap | the next tier is tried |
+| down | connection refused, timeout, no node online, an inventory that cannot be read, the jumpbox unreachable | `next`: the next tier is tried. `stop`: the student is asked to try again later |
+| needs staff | rejected credentials, an untrusted certificate, a refused quota, a missing image or cap | nothing else is tried, and staff get an alert |
+| failed while creating | any error after a create was sent | nothing else is tried; the usual cleanup removes or records what was created |
+
+If no tier is left, the student reads that all lab capacity is in use, or, when
+no tier answered at all, that no lab can be started right now. The Deploy Order
+page shows which tier refused and why.
+
+**How down is decided.** The portal asks a backend for an answer with a
+5-second timeout, twice. All workers share the result. A backend that is down
+is asked again every 30 seconds while students deploy, and every minute
+otherwise, so it is used again shortly after it returns. Staff get one alert
+when it goes down and one when it is back. Proxmox also counts as down while
+the Headscale peer watchdog reports that it cannot reach the jumpbox, because
+students could not reach a lab there. That needs the watchdog's timer
+(`docs/JUMPBOX.md`); without it only the API is checked.
+
+**Costs.** With `next`, an outage of a site you own sends new labs to a cloud
+you pay for, up to its `max_vms` and cap. Use `on_unavailable: stop` if they
+should wait instead.
+
+### A student's lab on a backend that is down
+
+My Labs shows that the lab cannot be reached. If the student deploys again,
+the portal offers a replacement on another backend and starts it only after a
+second click. The offer needs `on_unavailable: next` and another tier.
+
+- The old lab stays on record and is marked as replaced. It is destroyed when
+  its backend answers again, **with any work on it**. The student is told so
+  before confirming.
+- A student has at most one replaced lab and one usable lab. Another
+  replacement is possible once the first replaced lab has been removed.
+- Backends that are down cannot destroy anything. Their machines may keep
+  running, and billing on a cloud, until they answer.
+
+### Access notes
+
+`ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` in `.env` each
+show one line of plain text on the lab cards of that backend. They are for
+sites where students reach one backend differently. Students see no other sign
+of which backend a lab is on.
+
+### Turn it on
+
+1. Set up each cloud, its cap and its router as this document describes, and
+   add it to `ENABLED_BACKENDS`.
+2. [Apply the Headscale policy](#apply-the-headscale-policy) after every change
+   of `ENABLED_BACKENDS`. Run the script again without `--apply`: it must
+   report no difference. Until then students cannot reach the new backend.
+3. Give every machine of the labs a spec for each backend, and deploy one lab
+   pinned with `backend:` on each cloud first.
+4. Add `deploy_order`, remove `backend:` from the groups that should follow it,
+   and restart the portal.
+5. Open **Deploy Order** as an administrator. It lists each order with live use
+   against its thresholds, the state of each backend, catalog problems, and
+   the labs that went past the first tier.
+
+### Turn it off or roll back
+
+Remove `deploy_order` and restart; labs already running are not affected. Keep
+a cloud in `ENABLED_BACKENDS`, with its credentials, until it has no machines
+left, as [Teardown](#teardown-and-incident-response) describes.
+
+A release without `deploy_order` ignores the key, so its groups run on Proxmox
+again. Before you switch back to one, give each group that should run on a
+cloud its `backend:`. Keep the database: the older release ignores the added
+columns and tables, and expires cloud and replaced machines as usual.
+
+## Working while Proxmox is down
+
+A second backend helps only if nothing on the way to it depends on the Proxmox
+site. The portal and the cloud router do not:
+
+- **The portal** starts, signs students in, lists labs and deploys to a cloud
+  without any answer from Proxmox. While Proxmox is down, new cloud machines
+  get their VMIDs without its inventory. The exception is a group pinned with
+  `backend: aws` or `backend: gcp`, which still needs that inventory (see
+  [the accepted limits](#configure-and-validate-the-portal)); give it a
+  `deploy_order` with one entry to avoid this.
+- **The cloud router** is started through the cloud's API and joins the tailnet
+  on its own. Students reach cloud labs through it. The jumpbox is not on that
+  path.
+
+Your installation must provide the rest. Check each of these before you rely
+on it:
+
+| Must not run on, or route through, the Proxmox site | Why |
+|---|---|
+| the portal host, its database and its reverse proxy | nothing can be deployed without them |
+| the Headscale server and its relay (DERP), if you run your own | the router cannot join and students cannot connect without them |
+| the DNS server for the portal and Headscale names, and any DNS server Headscale gives to clients | names stop resolving |
+| the portal's route to the cloud APIs | the portal cannot create machines or start the router |
+
+Two things cannot be done during the outage, so do them before:
+
+- **Apply the Headscale policy.** With Proxmox enabled, the script needs the
+  jumpbox and refuses to apply without it. Students and backends covered by the
+  last applied policy keep working; a student added during the outage cannot
+  reach a lab until it is applied.
+- **Approve the router's route**, and make sure its Tailscale state survives a
+  stop and start.
+
+To test it, block the portal's connection to the Proxmox API on a staging site
+and follow "Deploy order" in `docs/STAGING.md`.
 
 ## Apply the Headscale policy
 

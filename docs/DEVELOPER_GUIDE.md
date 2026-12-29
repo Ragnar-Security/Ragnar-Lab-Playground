@@ -144,7 +144,7 @@ Every lifecycle path (create, list, extend, destroy, expiry, sweep) talks to a
 provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
 `VMRef` values and never a provider client:
 
-- **`app/backends/base.py`** — the `VMBackend` protocol (`admit`, `create`,
+- **`app/backends/base.py`** — the `VMBackend` protocol (`probe`, `admit_bundle`, `create`,
   `inspect`, `destroy`, `confirm_absent`, `ip_addresses`, `status`,
   `set_expiry`, `list_managed`, `delete_resource`, slot and router hooks) and
   the rules every backend shares, such as never deleting a guest whose
@@ -162,6 +162,15 @@ provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
   gevent-safe) share `cloud_common.py` (tags and names),
   `cloud_admission.py` (the per-cloud machine cap) and `network_slots.py`
   (slot-to-`/26` arithmetic).
+- **`admit_bundle` reserves room for every machine of a deployment or for
+  none.** `BundleAdmission` in `app/vm_provisioning.py` renews and releases
+  the reservations. What it raises tells `app/routes/vm_creation.py` how to go
+  on: `CapacityExhausted` is a full backend, `BackendUnreachable` and
+  `InventoryUnavailable` one that is down, and anything else needs an operator.
+- **`app/deploy_order.py`** parses `deploy_order` and decides which tiers fit a
+  group, **`app/backend_health.py`** decides whether a backend is down and
+  alerts once per change, **`app/deploy_order_log.py`** records what was
+  skipped, and **`app/deploy_order_view.py`** builds the staff page.
 - **`template_spec.py`** resolves which backend a deployment group runs on and
   each machine's spec block.
 

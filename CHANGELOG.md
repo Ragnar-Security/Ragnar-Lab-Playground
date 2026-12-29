@@ -12,8 +12,29 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Added
+
+- `deploy_order` in the lab catalog: an ordered list of backends (Proxmox, AWS,
+  Google Cloud) with optional thresholds, `max_memory_percent` for Proxmox and
+  `max_vms` for each. A lab lands as a whole on the first backend that answers
+  and has room. It can be set for all labs or for one group. A catalog without
+  it behaves as before. See "Deploy order" in `docs/CLOUD_BACKENDS.md`.
+- When a backend is down, new labs go to the next one in the order, or wait for
+  it with `on_unavailable: stop`. Staff get one alert when it goes down and one
+  when it is back.
+- A student whose lab is on a backend that is down can start one replacement
+  on another backend. The old lab is deleted when its backend is back.
+- A Deploy Order page for administrators: live use against each threshold, the
+  state of each backend, and the labs that went past the first backend.
+- `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
+  text on the lab cards of that backend.
+
 ### Changed
 
+- Room for all machines of a lab is now reserved together, before the first one
+  is created. A lab that does not fit as a whole creates nothing. The error is
+  now "No suitable nodes available" once, not once for each machine.
+- All VMs shows the backend of each machine.
 - "Test Alerts" shows whether each channel was sent, partly sent, skipped or
   failed. In the API response, `success` is now `false` when any channel
   failed.
@@ -110,7 +131,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. There is no migration.
+1. Stop the old portal. Before starting the new one, run the migration from the
+   new image, even if you will not use `deploy_order`:
+   ```bash
+   (
+     set -e
+     for migration in migrate_add_deploy_order.py; do
+       docker compose run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
+   ```
+   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`
+   and `deploy_order_events` tables. The previous release ignores them.
 2. If you use a webhook for alerts and a send has ever failed, the old portal
    log may contain its URL. Replace the webhook.
 3. If you run your own proxy instead of the bundled Caddy, set
@@ -122,6 +155,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    with two machines of the same name is refused as well.
 5. Update the scripts on the operator host, including the one that runs the
    peer watchdog.
+6. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
+   the default `on_unavailable: next`, an outage of the first backend sends new
+   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
+   remain the upper limit.
+7. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
+   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
+
+#### Rollback
+
+Remove `deploy_order` from the catalog first: the previous release ignores it
+and runs those groups on Proxmox. Give a group that should stay on a cloud its
+`backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS` while
+it has machines.
 
 ## [2.2.0] - 2026-12-21
 

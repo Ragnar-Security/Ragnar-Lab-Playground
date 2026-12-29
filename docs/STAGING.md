@@ -756,6 +756,68 @@ launches until activation and TCP path verification.
 Record the commit, the fingerprint, guest IDs, and the results in the
 operator's staging log. Destroy the staging guests when finished.
 
+### Deploy order
+
+Needs a cloud test site with its own `LAB_SITE_ID` and router, and
+`VPN_MODE=headscale`. The steps use AWS; repeat them with Google Cloud if you
+use it. Set `ENABLED_BACKENDS=proxmox,aws` and a small `AWS_MAX_VMS`, run
+section 6's `--apply`, and check that a second dry run reports no difference.
+Run the Headscale peer watchdog on its schedule. The catalog has one
+individual lab with a Proxmox and an `aws:` spec, no `backend:`, and this
+order:
+
+```yaml
+deploy_order:
+  - backend: proxmox
+    max_vms: 1
+  - backend: aws
+    max_vms: 2
+```
+
+Before each step, no test student has a lab. Compare the guests in Proxmox and
+the instances in the cloud account (the inventory query in "Teardown" of
+`docs/CLOUD_BACKENDS.md`) before and after it.
+
+1. **In order.** `zz-a` deploys: the lab is on Proxmox. `zz-b` deploys the same
+   lab: it is on AWS, and Proxmox has no new guest. **Deploy Order** shows
+   `1 of 1 machines` and `1 of 2 machines`, and one event that names the
+   skipped tier.
+2. **Isolation.** `zz-b` reaches the AWS lab over the VPN. `zz-a` cannot open
+   any port on it. `zz-b` cannot reach `zz-a`'s lab.
+3. **Lifecycle.** With the lab's `uptime_minutes` below 60, extend the AWS lab,
+   then destroy it.
+   The instance, its security group and its slot subnet are gone, and the
+   router stops after its idle minutes.
+4. **Memory.** Replace `max_vms: 1` with a `max_memory_percent` just below the
+   node's present use, as the Deploy Order page shows it: a lab goes to AWS.
+   Set it well above: the next one goes to Proxmox.
+5. **Down.** On the portal host, block the portal's connection to the Proxmox
+   API:
+
+   ```bash
+   sudo iptables -I DOCKER-USER -p tcp -d <proxmox-api-address> --dport 8006 -j DROP
+   ```
+
+   `zz-b` deploys and gets a lab on AWS; the first deploy takes about ten
+   seconds longer, the next ones do not. One "Proxmox is
+   down" alert arrives, however many labs are deployed. Restart the portal
+   container: it starts, students can sign in, and their labs are listed.
+6. **Replacement.** With `zz-a` holding a Proxmox lab, block the connection
+   again. The card says that Proxmox is down. Deploying the lab again offers a
+   replacement; without the second click nothing is created. After the click
+   the replacement is on AWS and the old lab is marked as replaced. Remove the
+   rule (`iptables -D` with the same arguments). Within a few minutes one
+   "Proxmox is back" alert arrives and the old guest is destroyed; the AWS lab
+   keeps running.
+7. **The site offline.** Stop the staging jumpbox VM. After the watchdog's next
+   run, a new lab goes to AWS and `zz-b` reaches it, so neither the tailnet nor
+   the cloud router needs the jumpbox. Start the jumpbox again.
+8. **Refused.** Put a wrong Proxmox token secret in the staging `.env` and
+   recreate the portal. A deploy fails, no AWS instance appears, and one alert
+   names the refusal. Restore the secret.
+9. **Stop.** Add `on_unavailable: stop` and repeat step 5: the deploy is refused
+   and no AWS instance appears.
+
 ### Stop, start, reset, remove
 
 Portal commands run in the staging checkout on `<STAGING_PORTAL_HOST>`.
