@@ -474,11 +474,12 @@ def get_proxmox_connection(timeout: Optional[float] = None) -> ProxmoxAPI:
                 verify_ssl=verify,
                 timeout=opening
             )
+    except Exception as e:
+        failure = connection_failure(e)
+    else:
         proxmox._store['session'] = _DeadlineSession(
             proxmox._store['session'], connect, timeout or READ_TIMEOUT_SECONDS)
         return proxmox
-    except Exception as e:
-        failure = connection_failure(e)
     # Raised outside the handler so the client's exception, which would print
     # unredacted, is not attached even as context.
     raise failure
