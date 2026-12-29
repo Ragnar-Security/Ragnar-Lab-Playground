@@ -14,6 +14,22 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
+- While Proxmox is unreachable, My Labs answers within about 10 seconds, still
+  lists every lab and says that the lab server cannot be reached. Before, it
+  could take several minutes. Machine details, Destroy, Extend, bulk destroy
+  and the node page no longer wait several minutes either. This also covers a
+  Proxmox that accepts connections and never answers.
+- With a Proxmox API token, an outage no longer counts as failed deletes or
+  raises "failed to delete" alerts. With a token or a password, the same holds
+  for an outage that begins while expired machines are being deleted.
+- Error messages about a failed Proxmox connection no longer show the server's
+  address to students. The portal log has the detail.
+- After an outage, forgotten machines are cleaned up as soon as Proxmox is
+  back, not up to ten minutes later.
+- Comments in `.env.example` no longer become values. `SMTP_SERVER`,
+  `FIXED_NODE` and other empty settings had their comment on the same line, and
+  Compose used it as the value.
+- A new site whose roster file is present at the first start can start.
 - Google Cloud: when Google refuses a request, for example because a lab's image
   was deleted, the portal log now names Google's reason code and the setting
   it is about. Before, it only showed the HTTP status.
@@ -34,10 +50,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 ### Upgrade notes
 
 1. There is no migration and no new setting.
-2. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
+2. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
+   that starts with `#`. A `.env` copied from an earlier `.env.example` has
+   comments there: empty the value, or move the comment to its own line.
+3. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
    rule and check that the router has no service account
    (`docs/CLOUD_BACKENDS.md`, "Google Cloud one-time setup", steps 2 and 3).
-3. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
+4. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
    one. A connected jumpbox needs no run.
 
 ## [2.2.1] - 2026-12-29

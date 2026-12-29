@@ -630,3 +630,34 @@ def test_a_token_owner_proxmox_accepts_passes(tmp_path):
     result = _run(str(_with_token(tmp_path / '.env', PROXMOX_USER="'svc!ops@pve'")))
 
     assert result.returncode == 0, result.stderr
+
+
+def test_an_unquoted_value_that_starts_with_a_hash_is_warned_about(tmp_path):
+    """It is a comment that became the value, or a password: only the operator
+    knows, so it does not fail the check."""
+    env_file = _write_env(tmp_path / '.env', {
+        **GOOD, 'SMTP_SERVER': '  # e.g., smtp.example.edu', 'SMTP_PASSWORD': '#literal'})
+
+    result = _run(str(env_file))
+
+    assert result.returncode == 0, result.stderr
+    assert [line.split(':')[:2] for line in result.stderr.splitlines()] == [
+        ['WARNING', ' SMTP_SERVER'], ['WARNING', ' SMTP_PASSWORD']]
+    assert 'smtp.example.edu' not in result.stderr
+    assert 'literal' not in result.stderr
+
+
+def test_a_comment_after_a_value_and_a_quoted_hash_draw_no_warning(tmp_path):
+    env_file = _write_env(tmp_path / '.env', {
+        **GOOD, 'CPU_THRESHOLD': '80.0  # percent', 'SMTP_PASSWORD': "'#1-password'",
+        'SMTP_SERVER': ''})
+
+    result = _run(str(env_file))
+
+    assert (result.returncode, result.stderr) == (0, '')
+
+
+def test_no_comment_in_the_committed_example_becomes_a_value():
+    values = _module().parse_env((REPO / '.env.example').read_text(encoding='utf-8'))
+
+    assert [key for key, value in values.items() if value.startswith('#')] == []

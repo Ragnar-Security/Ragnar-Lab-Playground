@@ -550,6 +550,19 @@ def test_periodic_hook_honors_kill_switch_and_ten_minute_throttle(app):
     assert sweep.call_count == 2
 
 
+def test_a_sweep_without_proxmox_leaves_the_proxmox_sweep_due(app):
+    proxmox = object()
+    with app.app_context(), \
+            patch.object(orphan_reaper, "ORPHAN_REAPER_ENABLED", True), \
+            patch.object(orphan_reaper, "reap_orphaned_vms", return_value=[]) as sweep:
+        orphan_reaper.reset_reaper_schedule()
+        orphan_reaper.maybe_reap_orphaned_vms(None, monotonic_now=1.0)
+        orphan_reaper.maybe_reap_orphaned_vms(None, monotonic_now=61.0)
+        orphan_reaper.maybe_reap_orphaned_vms(proxmox, monotonic_now=121.0)
+        orphan_reaper.maybe_reap_orphaned_vms(proxmox, monotonic_now=181.0)
+    assert [call.args for call in sweep.call_args_list] == [(None,), (proxmox,)]
+
+
 class _SlowTaskClock:
     """Fake monotonic clock that Proxmox task waits advance by their maximum.
 

@@ -357,4 +357,4 @@ def test_token_auth_traffic_actually_verifies_tls(monkeypatch):
     with patch('requests.Session.request', fake_request):
         proxmox_service.get_proxmox_connection().version.get()
 
-    assert seen == [True]
+    assert seen == [True, True]

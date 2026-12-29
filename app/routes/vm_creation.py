@@ -22,7 +22,6 @@ from sqlalchemy import select
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
-    get_proxmox_connection,
     get_next_available_vmid,
     is_vmid_reserved,
     release_vmid_reservation,
@@ -2111,13 +2110,6 @@ def create_vm():
                               "finishes."),
                 }), 409
             vm_names = names
-
-            if backend_name == BACKEND_PROXMOX:
-                # An unreachable cluster fails a Proxmox deploy here, as it
-                # always has. A cloud bundle on a portal with Proxmox enabled
-                # still opens a connection later, in deploy_bundle, so its
-                # VMIDs avoid manually created Proxmox guests.
-                get_proxmox_connection()
 
             # Pre-flight: refuse names another deployment holds (conflict),
             # detect an already-fully-deployed state (idempotent retry —

@@ -76,7 +76,7 @@ def test_production_wants_a_proxmox_shaped_secret(monkeypatch):
     assert 'not-a-real-token' not in message
 
 
-def test_the_connection_is_refused_before_a_malformed_header_is_built(monkeypatch):
+def test_the_connection_is_refused_before_a_malformed_header_is_built(monkeypatch, caplog):
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_ID', 'portal')
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_SECRET', SECRET + '\n')
     with patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
@@ -84,15 +84,16 @@ def test_the_connection_is_refused_before_a_malformed_header_is_built(monkeypatc
             proxmox_service.get_proxmox_connection()
 
     proxmox_api.assert_not_called()
-    assert 'PROXMOX_TOKEN_SECRET' in str(caught.value)
-    assert SECRET not in str(caught.value)
+    assert 'PROXMOX_TOKEN_SECRET' in caplog.text
+    assert 'PROXMOX_TOKEN_SECRET' in caught.value.detail
+    assert SECRET not in caplog.text + str(caught.value) + caught.value.detail
 
 
 def _formatted(exc):
     return ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))
 
 
-def test_a_client_error_is_raised_without_the_credential(monkeypatch):
+def test_a_client_error_is_raised_without_the_credential(monkeypatch, caplog):
     monkeypatch.setattr(proxmox_service, 'PROXMOX_USER', 'svc@pve')
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_ID', 'portal')
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_SECRET', SECRET)
@@ -101,11 +102,12 @@ def test_a_client_error_is_raised_without_the_credential(monkeypatch):
         with pytest.raises(proxmox_service.ProxmoxConnectionError) as caught:
             proxmox_service.get_proxmox_connection()
 
-    assert 'Invalid header value' in str(caught.value)
-    assert SECRET not in _formatted(caught.value)
+    assert 'Invalid header value' in caplog.text
+    assert 'Invalid header value' in caught.value.detail
+    assert SECRET not in caplog.text + _formatted(caught.value) + caught.value.detail
 
 
-def test_a_password_in_a_client_error_is_redacted(monkeypatch):
+def test_a_password_in_a_client_error_is_redacted(monkeypatch, caplog):
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_ID', '')
     monkeypatch.setattr(proxmox_service, 'PROXMOX_TOKEN_SECRET', '')
     monkeypatch.setattr(proxmox_service, 'PROXMOX_PASSWORD', 'hunter2-but-longer')
@@ -114,7 +116,8 @@ def test_a_password_in_a_client_error_is_redacted(monkeypatch):
         with pytest.raises(proxmox_service.ProxmoxConnectionError) as caught:
             proxmox_service.get_proxmox_connection()
 
-    assert 'hunter2-but-longer' not in _formatted(caught.value)
+    assert 'login failed' in caplog.text
+    assert 'hunter2-but-longer' not in caplog.text + _formatted(caught.value)
 
 
 class _LeakyCluster:

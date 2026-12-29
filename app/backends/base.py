@@ -16,9 +16,10 @@ This module imports nothing from the app, so any module may import it.
 """
 
 import enum
+import ssl
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, List, Mapping, Optional, Protocol
+from typing import Any, Callable, Iterator, List, Mapping, Optional, Protocol
 
 BACKEND_PROXMOX = 'proxmox'
 BACKEND_AWS = 'aws'
@@ -44,6 +45,42 @@ class BackendError(Exception):
 
 class BackendNotEnabled(BackendError):
     """The backend is unknown, disabled, or has no implementation."""
+
+
+def is_unreachable(error: BaseException) -> bool:
+    """Whether an adapter's error says its provider gave no answer."""
+    return bool(getattr(error, 'unreachable', False))
+
+
+def causes(error: Optional[BaseException]) -> Iterator[BaseException]:
+    """`error` and everything it was raised from or wraps, the outermost
+    first. HTTP libraries hand the original on as an argument or `reason`."""
+    seen, pending = set(), [error]
+    while pending:
+        error = pending.pop(0)
+        if not isinstance(error, BaseException) or id(error) in seen:
+            continue
+        seen.add(id(error))
+        yield error
+        pending += [error.__cause__ or error.__context__, getattr(error, 'reason', None),
+                    *error.args]
+
+
+def certificate_refused(error: BaseException) -> bool:
+    """Whether the server's certificate failed verification: something
+    answered, but the address or the trust settings are wrong, or it is
+    someone else. Client libraries wrap that in their connection errors."""
+    return any(isinstance(cause, ssl.SSLCertVerificationError)
+               or 'CERTIFICATE_VERIFY_FAILED' in str(cause) for cause in causes(error))
+
+
+def connection_failed(error: BaseException) -> bool:
+    """Whether an HTTP client error means no answer came back."""
+    import requests  # not at module level: a cloud-only portal may never need it
+    if certificate_refused(error):
+        return False
+    return isinstance(error, (requests.ConnectionError, requests.Timeout,
+                              ConnectionError, TimeoutError))
 
 
 class AdmissionRefused(BackendError):

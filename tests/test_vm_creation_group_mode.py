@@ -132,7 +132,6 @@ class GroupModeCreationTestCase(unittest.TestCase):
 
         record_verified_protection([400, 401])
         with patch('app.routes.vm_creation.load_template_config', return_value=FAKE_CONFIG), \
-                patch('app.routes.vm_creation.get_proxmox_connection'), \
                 patch('app.routes.vm_creation._preflight_deployment_group',
                       return_value=('already_deployed', [])):
             r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})

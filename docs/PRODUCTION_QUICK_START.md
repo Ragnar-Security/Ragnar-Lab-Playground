@@ -191,7 +191,8 @@ du -sh data/ /root/backups/
 
 ### Required (Must Change)
 ```bash
-SECRET_KEY=                    # Generate with: python3 -c 'import secrets; print(secrets.token_hex(32))'
+# Generate with: python3 -c 'import secrets; print(secrets.token_hex(32))'
+SECRET_KEY=
 PROXMOX_HOST=<proxmox-host>
 PROXMOX_PASSWORD=<choose-a-password>
 MYSQL_ROOT_PASSWORD=<choose-a-password>
@@ -205,8 +206,10 @@ ACME_EMAIL=admin@example.edu
 ```bash
 TEMPLATES_FILE=templates.yaml  # Defaults to this app-root-relative path
 SITE_NAME="Lab Playground"     # Default shown
-SITE_BRAND_TAG=                # Optional small label above title
-SITE_ORG=                      # Optional footer organization
+# Optional small label above title
+SITE_BRAND_TAG=
+# Optional footer organization
+SITE_ORG=
 VPN_LOGIN_SERVER=https://vpn.example.edu  # Optional; unset omits --login-server
 VPN_MODE=headscale            # headscale (default), external or none; see README
 ```

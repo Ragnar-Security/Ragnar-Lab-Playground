@@ -15,7 +15,9 @@ from app import create_app, db
 from app import production_policy
 from app.config import is_production
 from app.models import User, StudentWhitelist, VMRecord
-from app.vlan_allocator import VlanPoolExhausted, user_pair_for_index, vlan_layout
+from app.vlan_allocator import (
+    VlanPoolExhausted, check_vlan_layout_record, user_pair_for_index, vlan_layout,
+)
 from app.template_manager import TemplateConfigError
 from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
@@ -88,6 +90,10 @@ def init_database():
                 # Create admin account if it doesn't exist
                 create_admin_account()
                 
+                # The import stores VLAN pairs, and startup refuses pairs
+                # without a record of the layout they were numbered under.
+                check_vlan_layout_record()
+
                 # Import students from CSV into whitelist
                 import_student_whitelist()
 

@@ -6,8 +6,9 @@ host, before `docker compose -f docker-compose.prod.yml up`.
 
 Prints one line per problem as `KEY: problem`, never the value, and exits
 1 when there is any; exits 2 when the file cannot be read; 0 otherwise.
-A file that group or other users can read or write draws a `WARNING:` line
-on stderr; it does not change the exit status.
+A file that group or other users can read or write, and an unquoted value
+that starts with #, draw a `WARNING:` line on stderr; it does not change the
+exit status.
 With --summary it first prints, on stdout, which VPN mode is active and,
 per enabled backend, whether a router is used and which client networks the
 labs admit (network ranges are not secrets).
@@ -73,15 +74,17 @@ netgen = _load('_preflight_jumpbox_netgen', 'scripts/jumpbox_netgen.py')
 class Assignment:
     """One logical assignment: its key, its value as Compose reads it, and
     the span text[start:end] it occupies, from the start of its first line
-    to the end of its last, without the final line break."""
+    to the end of its last, without the final line break. `starts_with_hash`
+    is whether the value is unquoted and starts with #."""
 
-    __slots__ = ('key', 'value', 'start', 'end')
+    __slots__ = ('key', 'value', 'start', 'end', 'starts_with_hash')
 
-    def __init__(self, key, value, start, end):
+    def __init__(self, key, value, start, end, starts_with_hash):
         self.key = key
         self.value = value
         self.start = start
         self.end = end
+        self.starts_with_hash = starts_with_hash
 
 
 _ENV_KEY = re.compile(r'[A-Za-z0-9_.\-\[\]]+')
@@ -194,7 +197,8 @@ def scan_env(text):
             if end == -1:
                 end = len(text)
         known[key] = value
-        assignments.append(Assignment(key, value, position, end))
+        assignments.append(Assignment(key, value, position, end,
+                                      raw.lstrip().startswith('#')))
         position = end + 1
     return assignments
 
@@ -388,6 +392,16 @@ def summary(env):
     return lines
 
 
+def comment_warnings(text):
+    """One warning per key whose unquoted value starts with #. Compose drops
+    ` # text` after a value, but takes it as the value when nothing precedes
+    it. A password may really start with #, so this is no problem by itself."""
+    last = {assignment.key: assignment for assignment in scan_env(text)}
+    return [f'WARNING: {key}: the value starts with #. If that is a comment, put it on its '
+            'own line; otherwise put the value in single quotes'
+            for key, assignment in last.items() if assignment.starts_with_hash]
+
+
 def problems(env):
     found = []
 
@@ -455,6 +469,8 @@ def main(argv):
     if show_summary:
         for line in summary(env):
             print(line)
+    for line in comment_warnings(text):
+        print(line, file=sys.stderr)
     found = problems(env)
     for line in found:
         print(line, file=sys.stderr)

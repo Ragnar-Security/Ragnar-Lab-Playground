@@ -27,6 +27,7 @@ from ..template_manager import (
 )
 from ..lab_network import lab_catalog_errors
 from ..koth_layout import compute_layout
+from ..proxmox_service import ProxmoxConnectionError
 from .koth import koth_bp
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX
@@ -1415,7 +1416,10 @@ def refresh_ips(game_id):
     game = db.session.get(KothGame, game_id)
     if game is None:
         return jsonify({'error': 'not found'}), 404
-    updated = _refresh_box_ips(game_id)
+    try:
+        updated = _refresh_box_ips(game_id)
+    except ProxmoxConnectionError as error:
+        return jsonify({'error': str(error)}), 503
     return jsonify({
         'updated': updated,
         'boxes': [b.to_dict() for b in KothBox.query.filter_by(game_id=game_id).all()],

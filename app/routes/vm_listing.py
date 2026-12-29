@@ -16,8 +16,9 @@ import logging
 
 from .. import tasks, vm_provisioning
 from ..backends import backend_for
-from ..backends.base import BACKEND_PROXMOX, VMRef
+from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
+from ..proxmox_service import ProxmoxConnectionError
 from ..auth import login_required, get_authenticated_user
 from ..template_manager import load_template_config, get_template_for_vm
 from .utils import (
@@ -40,11 +41,13 @@ class _RenderBackends:
     VMs it shows, not one per VM. A backend that cannot be resolved or
     reached — one later removed from ENABLED_BACKENDS included — answers
     None, and its VMs are listed unverified with their records kept.
+    `unreachable` names the backends that gave no connection.
     """
 
     def __init__(self, sessions):
         self._sessions = sessions
         self._backends = {}
+        self.unreachable = set()
 
     def __call__(self, record):
         name = record.backend or BACKEND_PROXMOX
@@ -57,8 +60,23 @@ class _RenderBackends:
                 current_app.logger.warning(
                     "backend %s unavailable for this render: %s", name, error)
                 backend = None
+                if isinstance(error, ProxmoxConnectionError):
+                    self.unreachable.add(name)
             self._backends[name] = backend
         return self._backends[name]
+
+    def observe(self, record):
+        """_observe() on the record's backend. One that stops answering is
+        not asked about the remaining records."""
+        try:
+            return _observe(self(record), record)
+        except ProxmoxConnectionError as error:
+            name = record.backend or BACKEND_PROXMOX
+            current_app.logger.warning(
+                "backend %s stopped answering during this render: %s", name, error)
+            self._backends[name] = None
+            self.unreachable.add(name)
+            return _observe(None, record)
 
 
 def _display_state(status):
@@ -77,6 +95,7 @@ def _observe(backend, record):
 
     A disabled or unreachable backend, or a failed read, is UNKNOWN: the
     VM is listed unverified and its record is never put up for retirement.
+    Raises ProxmoxUnreachable when the whole backend does not answer.
     """
     if backend is None:
         return None, VM_UNKNOWN, 'unknown', [], None
@@ -89,6 +108,8 @@ def _observe(backend, record):
         try:
             status, diagnostic, ips = display_read(ref)
         except Exception as error:
+            if is_unreachable(error):
+                raise
             current_app.logger.warning("status of VM %s unavailable: %s",
                                        record.vmid, error)
             return backend, VM_UNKNOWN, 'unknown', [], str(error)
@@ -149,6 +170,7 @@ def list_vms():
     A card the user may see but not change (a staff-managed lab, for a
     member of its group) carries read_only: true; the key is absent
     otherwise, so a portal without such labs answers as before.
+    Likewise `unreachable`: what to call the server that does not answer.
 
     Returns:
         JSON: { success: bool, students: [...] }
@@ -174,7 +196,7 @@ def list_vms():
         # lab-address filter and cache fallback stay inside ProxmoxBackend.
         with ExitStack() as sessions:
             backend_of = _RenderBackends(sessions)
-            observed = {record.id: _observe(backend_of(record), record)
+            observed = {record.id: backend_of.observe(record)
                         for record in vm_records}
 
         for record in vm_records:
@@ -261,6 +283,8 @@ def list_vms():
                     'vms': []
                 }
             card = students[student_key]['deployment_groups'][card_key]
+            if (record.backend or BACKEND_PROXMOX) in backend_of.unreachable:
+                card['unreachable'] = 'The lab server'
             if record.id in managed_ids:
                 card['game_managed_expiry'] = True
             # One record this user may not change makes the whole card
@@ -410,23 +434,14 @@ def api_vm_detail(vmid):
 
         # The record names the VM's backend and its identity, so only that
         # backend is asked, and only for what the record cannot know.
-        try:
-            backend = backend_for(db_vm)
-        except Exception as error:
-            current_app.logger.warning(
-                "backend %s unavailable for VM %s: %s", db_vm.backend, vmid, error)
-            backend = None
         uptime = None
-        if backend is None:
-            status, ip_addresses = 'unknown', []
-        else:
-            with vm_provisioning.provider_session(backend):
-                _backend, state, status, ip_addresses, _diagnostic = _observe(
-                    backend, db_vm)
-                if state == VM_PRESENT:
-                    power, uptime = _power_state(backend, db_vm)
-                    # A failed read keeps the present-guest status.
-                    status = power or status
+        with ExitStack() as sessions:
+            backend, state, status, ip_addresses, _diagnostic = (
+                _RenderBackends(sessions).observe(db_vm))
+            if state == VM_PRESENT:
+                power, uptime = _power_state(backend, db_vm)
+                # A failed read keeps the present-guest status.
+                status = power or status
         if status == VM_MISSING:
             return jsonify({'success': False,
                             'error': f'VM {vmid} not found on {db_vm.backend}'}), 404
