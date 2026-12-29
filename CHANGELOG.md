@@ -76,7 +76,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    ```
    It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
    `deploy_order_events` and `launch_claims` tables. The previous release
-   ignores them.
+   ignores them. Update the checkout on the operator host after the migration:
+   the new `term_changeover.sh` refuses to run without `launch_claims`.
 2. Check the catalog with the new image before you start it. A key written twice
    in one mapping was ignored before and is refused now, for the whole catalog:
    ```bash
