@@ -12,6 +12,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-29
+
+Fixes for machine ownership, King of the Hill games, sign-in security and the
+term changeover. It has no migration and no new setting. Read the upgrade
+notes for the scripts to update on the operator host.
+
 ### Changed
 
 - "Test Alerts" shows whether each channel was sent, partly sent, skipped or
@@ -110,18 +116,44 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. There is no migration.
-2. If you use a webhook for alerts and a send has ever failed, the old portal
+1. There is no migration, no new setting, and no change to the Compose files
+   or the Caddyfile. End any King of the Hill game first, because the restart
+   interrupts scoring. Only the portal container is replaced; signed-in users
+   stay signed in and should reload open pages.
+2. You can upgrade the portal first and the scripts later. Portal 2.2.1 works
+   with the operator and jumpbox scripts of 2.2.0. Then update:
+   - **The checkout on the operator host**, to this release's tag. It has the
+     new `term_changeover.sh`, `headscale_peer_watchdog.sh` and
+     `sync_template.sh`. If the watchdog runs from another copy, update that
+     copy too. **Do this before the next term changeover:** the 2.2.0 script
+     still purges the database while student machines exist.
+   - **The copy of `jumpbox_configure.sh` on each jumpbox**
+     (`docs/JUMPBOX.md` has the copy command). The configuration it writes is
+     the same as in 2.2.0, so this release does not need an `--apply`. Do a
+     dry run with the options you normally use. If it lists a
+     `systemctl enable` or `systemctl start`, that protection is off: run it
+     with `--apply`.
+3. If you use a webhook for alerts and a send has ever failed, the old portal
    log may contain its URL. Replace the webhook.
-3. If you run your own proxy instead of the bundled Caddy, set
+4. If you run your own proxy instead of the bundled Caddy, set
    `TRUSTED_PROXY_HOPS` to the number of proxies and pass the original `Host`
    header on. Without the first, all users share one address, and 100 failed
-   sign-ins block everyone for up to 15 minutes.
-4. The corrected machine name check can refuse a staff lab whose
+   sign-ins block everyone for up to 15 minutes. Without the second, the
+   portal can refuse its own forms.
+5. The corrected machine name check can refuse a staff lab whose
    `proxmox.name` overlaps another lab's. Rename one of the machines. A lab
    with two machines of the same name is refused as well.
-5. Update the scripts on the operator host, including the one that runs the
-   peer watchdog.
+6. A King of the Hill game without a duration now keeps its machines until
+   you end it. Before, they were removed when the lab's `uptime_minutes` ran
+   out.
+7. If a cron job or a runbook uses one of the scripts under "Removed", switch
+   it to the replacement named there.
+
+#### Rollback
+
+Set the previous image version and run `docker compose up -d`. No database
+restore is needed. End any King of the Hill game first. Keep the new operator
+and jumpbox scripts; they work with portal 2.2.0.
 
 ## [2.2.0] - 2026-12-21
 
@@ -963,7 +995,9 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.3...v2.0.0
 [2.0.0-rc.3]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.2...v2.0.0-rc.3
