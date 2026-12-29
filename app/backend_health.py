@@ -101,6 +101,15 @@ def unreachable_backends() -> frozenset:
             BackendHealth.checked_at >= coordination.lease_clock() - STALE_SECONDS)))
 
 
+def backends_down() -> frozenset:
+    """The backends whose labs nobody can reach, whether or not their API
+    answers. Never probes."""
+    with _session() as session:
+        return frozenset(session.scalars(select(BackendHealth.backend).where(
+            BackendHealth.state == DOWN,
+            BackendHealth.checked_at >= coordination.lease_clock() - STALE_SECONDS)))
+
+
 def known_unreachable(name: str) -> bool:
     return name in unreachable_backends()
 
@@ -114,13 +123,15 @@ def in_trouble() -> list:
             BackendHealth.state.in_((DOWN, REFUSED)))]
 
 
-def check(name: str) -> Health:
-    """The state of `name` now, from a probe or a recent one."""
+def check(name: str, *, max_age: Optional[float] = None) -> Health:
+    """The state of `name` now, from a probe or a recent one. `max_age` asks
+    for an answer no older than that many seconds, even of a backend that is
+    down."""
     lock = _probe_locks[name]
     if not lock.acquire(blocking=False):
         # This worker is probing. Nobody waits for a backend that was already
         # down; one that was up gets the few seconds the probe takes.
-        known = last_known(name)
+        known = last_known(name) if max_age is None else None
         if known is not None and known.state == DOWN:
             return known
         lock.acquire()
@@ -130,9 +141,11 @@ def check(name: str) -> Health:
             now = coordination.lease_clock()
             if row is not None and row.state != _UNKNOWN:
                 keep = UP_SECONDS if row.state == UP else DOWN_RETRY_SECONDS
+                if max_age is not None:
+                    keep = min(keep, max_age)
                 if 0 <= now - row.checked_at < keep:
                     return _health(row)
-                if row.state == DOWN and row.probing_until > now:
+                if max_age is None and row.state == DOWN and row.probing_until > now:
                     return _health(row)  # Another worker is asking again.
             if _claim_probe(name, row is None, now):
                 return _record(name, *_probe(name))

@@ -228,3 +228,40 @@ def test_long_calls_keep_their_read_timeout(monkeypatch, token):
     proxmox.nodes('pve').qemu(701).delete()
 
     assert timeouts['POST', 'clone'] == timeouts['DELETE', '701'] == (10, 300)
+
+
+class SilentAfterLogin(DroppedPackets):
+    """Proxmox answers the login and the first reads, then nothing any more."""
+
+    def __init__(self):
+        super().__init__()
+        self.silent = False
+
+    def send(self, _adapter, request, timeout=None, **_kwargs):
+        if self.silent or not request.path_url.endswith(('/version', '/access/ticket')):
+            self.silent = True
+            self.attempts += 1
+            self.waited += timeout[1] if isinstance(timeout, tuple) else timeout
+            raise requests.exceptions.ReadTimeout('no answer', request=request)
+        response = requests.Response()
+        response.status_code = 200
+        response.url = request.url
+        response.request = request
+        response._content = b'{"data": {"ticket": "t", "CSRFPreventionToken": "c"}}'
+        return response
+
+
+def test_a_server_that_goes_silent_holds_the_pass_for_one_machine_only(
+        app, outage, monkeypatch):
+    ids = _lab(app, None, machines=8, expired=True)
+    network = SilentAfterLogin()
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, 'send',
+                        lambda adapter, req, **kwargs: network.send(adapter, req, **kwargs))
+
+    _run_one_expiry_pass(app)
+
+    assert network.waited <= 60
+    with app.app_context():
+        assert [db.session.get(VMRecord, record_id).deletion_retry_count
+                for record_id in ids] == [0] * 8
+        assert AlertOutbox.query.count() == 0

@@ -4,15 +4,20 @@ whose lab is on a lost backend may do."""
 
 import importlib
 import json
+import re
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
+from sqlalchemy import text as sql
+from sqlalchemy.exc import OperationalError
 
-from app import backend_health, coordination, network_protection
+from app import backend_health, coordination, network_protection, vm_provisioning
 from app.backends import register_backend_factory
 from app.backends.base import (
-    AdmissionRefused, BackendError, BackendUnreachable, InventoryUnavailable, VMRef,
+    GUEST_ABSENT, AdmissionRefused, BackendError, BackendUnreachable,
+    InventoryUnavailable, VMRef,
 )
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.proxmox import ProxmoxBackend
@@ -20,6 +25,7 @@ from app.models import (
     AlertOutbox, DeployOrderEvent, NodeMemoryReservation, ProtectedVlanVerification, User,
     VMIDReservation, VMRecord, db,
 )
+from app.proxmox_service import ProxmoxConnectionError
 from app.routes import vm_creation
 from tests.backends.fake_backend import FakeBackend
 from tests.backends.proxmox_case import forget_proxmox_caches
@@ -37,6 +43,9 @@ class Cloud(FakeBackend):
     def __init__(self, name):
         super().__init__(name)
         self.creates = 0
+        # Accepted launches the inventory does not list yet.
+        self.lagging = False
+        self.worker_dies = False
 
     def admit_bundle(self, needs, *, reservation_ids, load_balancing_config, limits):
         if self.admission_error is not None:
@@ -53,9 +62,19 @@ class Cloud(FakeBackend):
         from app import proxmox_service
         return proxmox_service.release_node_reservation(reservation_id)
 
-    def create(self, spec, location, *, heartbeat):
+    def create(self, spec, location, **options):
         self.creates += 1
-        return super().create(spec, location, heartbeat=heartbeat)
+        launched = super().create(spec, location, **options)
+        if self.worker_dies:
+            raise SystemExit('killed')
+        return launched
+
+    def inspect(self, ref):
+        return GUEST_ABSENT if self.lagging else super().inspect(ref)
+
+    def list_managed(self):
+        return [r for r in super().list_managed()
+                if not (self.lagging and r.kind == 'instance')]
 
 
 class Site(ProxmoxBackend):
@@ -184,6 +203,19 @@ def world(app, clock, monkeypatch):
 def deploy(client, lab='Lab', **form):
     response = client.post('/create', data={'deployment_group': lab, **form})
     return response.status_code, response.get_json()
+
+
+def confirm(client, offer, lab='Lab'):
+    """Click the button of an offer."""
+    return deploy(client, lab, replace_unreachable='true',
+                  replacement_confirmation=offer.get('replacement_confirmation', ''))
+
+
+def replace_lab(client, lab='Lab'):
+    """Ask for the lab and, when a replacement is offered, take it."""
+    status, answer = deploy(client, lab)
+    return confirm(client, answer, lab) if answer.get('replacement_available') else (
+        status, answer)
 
 
 def mutations(cluster):
@@ -431,15 +463,60 @@ def test_a_refusal_an_operator_must_fix_stops_and_alerts_once(world, refusal):
     assert world.alerts() == ['deploy_order_stopped']
 
 
-def test_an_unreadable_but_answering_inventory_stops(world):
+# The probe may list instances although the inventory's other reads are denied.
+def test_a_refused_inventory_stops_and_tells_staff_why(world):
     world.lab()
     world.order('aws', 'gcp')
 
-    def broken():
-        raise BackendError('malformed page')
-    world.aws.list_managed = broken
-    assert deploy(world.user('s'))[0] == 503
+    def denied():
+        raise BackendError('could not look up slot subnets: UnauthorizedOperation')
+    world.aws.list_managed = denied
+    status, answer = deploy(world.user('s'))
+    assert (status, answer['error']) == (503, vm_creation.NEEDS_STAFF)
     assert world.gcp.creates == 0
+    assert world.alerts() == ['deploy_order_stopped']
+    with world.app.app_context():
+        assert 'UnauthorizedOperation' in DeployOrderEvent.query.one().detail
+
+
+# --- losing Proxmox between its last check and the first create -------------------
+
+@pytest.fixture
+def login_fails(monkeypatch):
+    """The probe and the inventory read pass; then the login for admission fails."""
+    def install(world, error):
+        real = vm_provisioning.provider_session
+
+        def provider_session(backend, **options):
+            if backend is world.proxmox:
+                raise error
+            return real(backend, **options)
+        monkeypatch.setattr(vm_provisioning, 'provider_session', provider_session)
+    return install
+
+
+@pytest.mark.parametrize('on_unavailable', ['next', 'stop'])
+def test_a_login_that_times_out_before_any_create_is_an_outage(
+        world, login_fails, on_unavailable):
+    world.lab()
+    world.order('proxmox', 'aws', on_unavailable=on_unavailable)
+    login_fails(world, ProxmoxConnectionError('timed out', unreachable=True))
+    status, answer = deploy(world.user('s'))
+    if on_unavailable == 'next':
+        assert answer['success'] and world.places() == ['aws']
+    else:
+        assert (status, answer['error']) == (503, vm_creation.NOTHING_REACHABLE)
+        assert world.aws.creates == 0
+    assert world.alerts() == ['backend_down']
+
+
+def test_a_rejected_login_before_any_create_stops_and_alerts(world, login_fails):
+    world.lab()
+    world.order('proxmox', 'aws')
+    login_fails(world, ProxmoxConnectionError('401 Unauthorized'))
+    status, answer = deploy(world.user('s'))
+    assert (status, answer['error']) == (503, vm_creation.NEEDS_STAFF)
+    assert world.aws.creates == 0 and world.alerts() == ['deploy_order_stopped']
 
 
 def test_a_placement_nobody_could_work_out_does_not_buy_a_machine(world, monkeypatch):
@@ -496,6 +573,117 @@ def test_a_backend_lost_during_a_create_leaves_a_tracked_machine_not_a_twin(worl
     assert status == 409 and world.gcp.creates == 0
 
 
+# --- a launch nobody can account for -----------------------------------------------
+
+@pytest.fixture
+def one_place(world, clock, monkeypatch):
+    """A lab whose only backend may run one machine."""
+    monkeypatch.setattr(config, 'AWS_MAX_VMS', 1)
+    world.lab()
+    world.order('aws')
+    return world
+
+
+def expiry_pass(world, monkeypatch):
+    from tests.test_backend_health import one_pass
+    one_pass(world.app, monkeypatch, world.catalog)
+
+
+# The provider accepted the launch, then the worker died before any record.
+def test_a_worker_that_dies_after_a_launch_does_not_free_the_place(
+        one_place, clock, monkeypatch):
+    world = one_place
+    world.aws.worker_dies = True
+    with pytest.raises(SystemExit):
+        deploy(world.user('a'))
+    world.aws.worker_dies = False
+    assert len(world.aws.instances) == 1 and world.records() == []
+    clock['now'] += 16 * 60  # Every lease of the dead deployment is gone.
+    second = world.user('b')
+    assert deploy(second)[1]['error'] == vm_creation.ALL_CAPACITY_IN_USE
+    assert len(world.aws.instances) == 1
+    # The expiry pass finds the machine, removes it, and only then is there room.
+    expiry_pass(world, monkeypatch)
+    assert world.aws.instances == {} and 'launch_recovered' in world.alerts()
+    assert deploy(second)[1]['success']
+
+
+# The launch was accepted, its answer was lost and the inventory lags behind.
+def test_an_empty_inventory_after_a_lost_answer_does_not_free_the_place(
+        one_place, clock, monkeypatch):
+    world = one_place
+    world.aws.fail_create_after_launch = world.aws.lagging = True
+    first, second = world.user('a'), world.user('b')
+    assert not deploy(first)[1]['success']
+    world.aws.fail_create_after_launch = False
+    for client in (first, second):
+        assert not deploy(client)[1]['success']
+    expiry_pass(world, monkeypatch)
+    assert not deploy(second)[1]['success']
+    assert world.aws.creates == 1 and len(world.aws.instances) == 1
+    world.aws.lagging = False
+    expiry_pass(world, monkeypatch)
+    assert world.aws.instances == {}
+    assert deploy(second)[1]['success']
+
+
+def test_the_owner_of_an_unsettled_launch_starts_no_second_one(world):
+    world.lab()
+    world.order('aws', 'gcp')
+    world.aws.fail_create_after_launch = world.aws.lagging = True
+    client = world.user('a')
+    deploy(client)
+    world.aws.fail_create_after_launch = False
+    status, answer = deploy(client)
+    assert (status, answer['error']) == (409, vm_creation.LAUNCH_UNSETTLED)
+    assert (world.aws.creates, world.gcp.creates) == (1, 0)
+
+
+# A launch that really never happened: its place comes back, but not after one read.
+def test_a_place_comes_back_once_the_launch_is_known_not_to_exist(
+        one_place, clock, monkeypatch):
+    world = one_place
+    world.aws.fail_create_after_launch = world.aws.lagging = True
+    deploy(world.user('a'))
+    world.aws.fail_create_after_launch = False
+    world.aws.instances.clear()
+    client = world.user('b')
+    for minutes in (0, 14):
+        clock['now'] += minutes * 60
+        expiry_pass(world, monkeypatch)
+        assert not deploy(client)[1]['success']
+    clock['now'] += 2 * 60
+    # A read that fails is no evidence either.
+    real = world.aws.list_managed
+
+    def broken():
+        raise BackendUnreachable('no answer')
+    world.aws.list_managed = broken
+    expiry_pass(world, monkeypatch)
+    world.aws.list_managed = real
+    assert not deploy(client)[1]['success']
+    expiry_pass(world, monkeypatch)
+    assert deploy(client)[1]['success']
+
+
+def test_a_refused_launch_frees_its_place_at_once(one_place):
+    world = one_place
+    world.aws.fail_next_create = True
+    client = world.user('a')
+    assert not deploy(client)[1]['success']
+    assert deploy(client)[1]['success']
+
+
+def test_nothing_is_launched_that_could_not_be_claimed(one_place, monkeypatch):
+    from app import launch_claims
+
+    def unwritable(entry, request_id):
+        raise RuntimeError('the database is gone')
+    monkeypatch.setattr(launch_claims, 'record', unwritable)
+    assert not deploy(one_place.user('a'))[1]['success']
+    assert one_place.aws.instances == {}
+
+
 # --- VMIDs without the cluster ------------------------------------------------------------
 
 def test_a_cloud_lab_gets_a_fresh_vmid_while_proxmox_is_down(world):
@@ -531,20 +719,20 @@ def test_a_replacement_needs_an_explicit_yes(world, stranded):
     assert status == 409 and answer['replacement_available'] is True
     assert 'Proxmox is down' in answer['error']
     assert world.records() == [('s', 'proxmox', 1, False)]
-    status, answer = deploy(stranded, replace_unreachable='true')
+    status, answer = replace_lab(stranded)
     assert answer['success']
     assert world.records() == [('s', 'proxmox', 1, True), ('s', 'aws', 2, False)]
 
 
 def test_a_student_cannot_collect_machines(world, stranded, clock):
     """However often backends go away: one usable and one lost lab at most."""
-    assert deploy(stranded, replace_unreachable='true')[1]['success']
+    assert replace_lab(stranded)[1]['success']
     for lab in ('Lab', 'Second'):
-        assert not deploy(stranded, lab, replace_unreachable='true')[1]['success']
+        assert not replace_lab(stranded, lab)[1]['success']
     clock['now'] += 60
     world.down('aws')
     for lab in ('Lab', 'Second'):
-        status, answer = deploy(stranded, lab, replace_unreachable='true')
+        status, answer = replace_lab(stranded, lab)
         assert status == 409 and 'replacement_available' not in answer
         assert 'already replaced' in answer['error']
     assert world.gcp.creates == 0
@@ -559,7 +747,7 @@ def test_two_replacement_requests_at_once_start_one(world, stranded):
         client = world.app.test_client()
         client.post('/auth/login', data={'login_id': 's', 'password': 'password123'})
         barrier.wait()
-        answers.append(deploy(client, replace_unreachable='true')[1]['success'])
+        answers.append(replace_lab(client)[1]['success'])
     threads = [threading.Thread(target=run) for _ in range(2)]
     for thread in threads:
         thread.start()
@@ -571,7 +759,7 @@ def test_two_replacement_requests_at_once_start_one(world, stranded):
 
 def test_a_replacement_that_fails_leaves_the_old_lab_alone(world, stranded):
     world.aws.fail_next_create = True
-    assert not deploy(stranded, replace_unreachable='true')[1]['success']
+    assert not replace_lab(stranded)[1]['success']
     assert world.records() == [('s', 'proxmox', 1, False)]
 
 
@@ -583,8 +771,7 @@ def test_no_replacement_without_a_reason_or_a_place(world, stranded, clock, case
         world.catalog['on_unavailable'] = 'stop'
     else:
         world.lab('Pinned', backend='aws')
-    answer = deploy(stranded, 'Pinned' if case == 'pinned' else 'Lab',
-                    replace_unreachable='true')[1]
+    answer = replace_lab(stranded, 'Pinned' if case == 'pinned' else 'Lab')[1]
     assert not answer['success'] and 'already have an active' in answer['error']
     assert world.aws.creates == 0
 
@@ -592,7 +779,7 @@ def test_no_replacement_without_a_reason_or_a_place(world, stranded, clock, case
 def test_the_replaced_lab_is_destroyed_when_its_backend_returns(
         app, world, stranded, clock, monkeypatch):
     from tests.test_backend_health import one_pass
-    assert deploy(stranded, replace_unreachable='true')[1]['success']
+    assert replace_lab(stranded)[1]['success']
     one_pass(app, monkeypatch, world.catalog)
     assert len(world.records()) == 2  # Still down: kept on record.
     world.back('proxmox')
@@ -610,7 +797,7 @@ def test_the_cards_show_the_lost_lab_and_its_replacement(world, stranded):
     deploy(stranded)
     [card] = cards(stranded)
     assert card['unreachable'] == 'Proxmox' and 'replaced' not in card
-    deploy(stranded, replace_unreachable='true')
+    replace_lab(stranded)
     lost, new = sorted(cards(stranded), key=lambda card: 'replaced' not in card)
     assert (lost['replaced'], lost['unreachable'], lost['vm_count']) == (True, 'Proxmox', 1)
     assert 'unreachable' not in new and new['vm_count'] == 1
@@ -618,15 +805,265 @@ def test_the_cards_show_the_lost_lab_and_its_replacement(world, stranded):
 
 # Catches the replaced machine, still there until the next expiry pass, being
 # taken for a complete lab the student already has.
-def test_a_returned_backend_starts_a_fresh_lab_not_the_replaced_one(world, stranded, clock):
-    deploy(stranded, replace_unreachable='true')
+def test_a_returned_backend_starts_a_fresh_lab_not_the_replaced_one(
+        world, stranded, clock, monkeypatch):
+    replace_lab(stranded)
     stranded.post('/destroy', data={'deployment_group': 'Lab'})
     world.back('proxmox')
     clock['now'] += 60
     answer = deploy(stranded)[1]
     assert answer['success'] and 'already_deployed' not in answer
+    assert ('s', 'proxmox', 1, False) in world.records()
+    # Only the expiry pass, which proves what it deletes, removes the old one.
+    assert len(world.cluster.guests) == 3
+    expiry_pass(world, monkeypatch)
     assert world.records() == [('s', 'proxmox', 1, False)]
     assert len(world.cluster.guests) == 2  # The template and the new machine.
+
+
+# --- what a replacement may delete --------------------------------------------------
+
+def lose_commit_answer(monkeypatch, landed=True):
+    """The database connection drops while the deployment's records commit."""
+    real, write_record = db.session.commit, vm_creation.log_vm_to_database
+    armed = []
+
+    def record(*args, **kwargs):
+        armed.append(True)
+        return write_record(*args, **kwargs)
+
+    def commit():
+        if not armed:
+            return real()
+        armed.clear()
+        monkeypatch.setattr(vm_creation, 'log_vm_to_database', write_record)
+        if landed:
+            real()
+        raise OperationalError('COMMIT', {}, Exception('server has gone away'))
+    monkeypatch.setattr(vm_creation, 'log_vm_to_database', record)
+    monkeypatch.setattr(db.session, 'commit', commit)
+
+
+def test_a_commit_that_landed_without_an_answer_keeps_the_new_lab(
+        world, stranded, monkeypatch):
+    offer = deploy(stranded)[1]
+    lose_commit_answer(monkeypatch)
+    assert confirm(stranded, offer)[1]['success']
+    assert len(world.aws.instances) == 1
+    assert world.records() == [('s', 'proxmox', 1, True), ('s', 'aws', 2, False)]
+
+
+def test_a_commit_that_did_not_land_cleans_up_and_keeps_the_old_lab(
+        world, stranded, monkeypatch):
+    offer = deploy(stranded)[1]
+    lose_commit_answer(monkeypatch, landed=False)
+    assert not confirm(stranded, offer)[1]['success']
+    assert world.aws.instances == {}
+    assert world.records() == [('s', 'proxmox', 1, False)]
+
+
+def test_a_commit_nobody_can_confirm_deletes_nothing(world, monkeypatch, clock):
+    monkeypatch.setattr(config, 'AWS_MAX_VMS', 1)
+    world.lab()
+    world.order('aws')
+    client, other = world.user('s'), world.user('other-student')
+    lose_commit_answer(monkeypatch, landed=False)
+    monkeypatch.setattr(vm_creation, '_commit_outcome', lambda *_args: None, raising=False)
+    answer = deploy(client)[1]
+    assert not answer['success'] and 'did not confirm' in answer['error']
+    assert len(world.aws.instances) == 1
+    clock['now'] += 16 * 60
+    assert not deploy(other)[1]['success'] and world.aws.creates == 1
+    # The records never arrived, so the expiry pass finds and removes it.
+    expiry_pass(world, monkeypatch)
+    assert world.aws.instances == {} and deploy(other)[1]['success']
+
+
+def _another_guest(config_):
+    return {'description': 'Expires: 2030-01-01T00:00:00', 'vmgenid': 'other'}
+
+
+def _a_restored_copy(config_):
+    return dict(config_, vmgenid='new after the restore')
+
+
+def _made_before_the_upgrade(config_):
+    return dict(config_, description=config_['description'].split('\n')[0])
+
+
+@pytest.mark.parametrize('config_of', [
+    _another_guest, _a_restored_copy, _made_before_the_upgrade])
+def test_recovery_deletes_only_the_guest_that_was_replaced(
+        world, stranded, clock, monkeypatch, config_of):
+    assert replace_lab(stranded)[1]['success']
+    [vmid] = set(world.cluster.guests) - {TEMPLATE}
+    old = world.cluster.guests.pop(vmid)
+    world.cluster.add_guest(vmid, old['name'], node=old['node'], status='running')
+    world.cluster.guests[vmid]['config'].update(config_of(old['config']))
+    world.back('proxmox')
+    for _ in range(2):
+        clock['now'] += 60
+        expiry_pass(world, monkeypatch)
+    assert world.cluster.guests[vmid]['status'] == 'running'
+    assert world.records() == [('s', 'proxmox', 1, True), ('s', 'aws', 2, False)]
+    assert world.alerts().count('replaced_lab_unproven') == 1
+    # Staff can still remove it, and the record with it.
+    admin = world.user('root', admin=True)
+    with world.app.app_context():
+        record_id = VMRecord.query.filter_by(vmid=vmid).one().id
+    assert admin.post('/admin/bulk-destroy',
+                      json={'vm_ids': [record_id]}).get_json()['destroyed'] == 1
+    assert vmid not in world.cluster.guests
+
+
+def test_an_extension_keeps_the_proof_of_what_the_guest_is(world, stranded, clock, monkeypatch):
+    world.back('proxmox')
+    with world.app.app_context():
+        VMRecord.query.update({'expires_at': datetime.now() + timedelta(minutes=5)})
+        db.session.commit()
+    form = {'deployment_group': 'Lab', 'deployment_scope': 'individual'}
+    assert stranded.post('/extend', data=form).get_json()['extended_count'] == 1
+    world.down('proxmox')
+    assert replace_lab(stranded)[1]['success']
+    world.back('proxmox')
+    clock['now'] += 60
+    expiry_pass(world, monkeypatch)
+    assert set(world.cluster.guests) == {TEMPLATE}
+
+
+# An offer for one lab stays open in a tab while the student moves on to another.
+def test_an_old_offer_does_not_confirm_the_loss_of_another_lab(
+        world, stranded, clock, monkeypatch):
+    offer = deploy(stranded)[1]
+    world.back('proxmox')
+    clock['now'] += 60
+    expiry_pass(world, monkeypatch)
+    assert stranded.post('/destroy', data={'deployment_group': 'Lab'}).get_json()['success']
+    assert deploy(stranded, 'Second')[1]['success']
+    clock['now'] += 60
+    world.down('proxmox')
+    status, answer = confirm(stranded, offer)
+    assert status == 409 and answer['replacement_available'] is True
+    assert 'Your labs changed' in answer['error'] and 'Second' in answer['error']
+    assert world.aws.creates == 0
+    assert world.records() == [('s', 'proxmox', 1, False)]
+
+
+def test_an_offer_confirms_only_the_lab_it_was_made_for(world, stranded):
+    offer = deploy(stranded)[1]
+    assert confirm(stranded, offer, 'Second')[0] == 409
+    assert world.aws.creates == 0
+
+
+@pytest.mark.parametrize('order', [('proxmox', 'aws'), ('aws', 'proxmox')])
+def test_a_source_that_returns_keeps_its_lab(world, stranded, clock, monkeypatch, order):
+    world.order(*order)
+    offer = deploy(stranded, 'Second')[1]
+    real = vm_creation._replacement
+
+    def returns_right_after(*args, **kwargs):
+        decision = real(*args, **kwargs)
+        world.back('proxmox')
+        clock['now'] += backend_health.DOWN_RETRY_SECONDS + 1
+        return decision
+    monkeypatch.setattr(vm_creation, '_replacement', returns_right_after)
+    status, answer = confirm(stranded, offer, 'Second')
+    assert status == 409 and 'can be reached again' in answer['error']
+    assert world.records() == [('s', 'proxmox', 1, False)] and world.aws.creates == 0
+    assert len(world.cluster.guests) == 2
+
+
+def test_a_lost_jumpbox_offers_a_replacement_too(world, clock, monkeypatch):
+    world.lab()
+    world.order('proxmox', 'aws')
+    client = world.user('s')
+    assert deploy(client)[1]['success']
+    clock['now'] += 60
+    with world.app.app_context():
+        db.session.add(ProtectedVlanVerification(
+            id=1, revision='r', status='unreachable', observed_at=clock['now']))
+        db.session.commit()
+    answer = deploy(client)[1]
+    assert answer['replacement_available'] is True
+    assert 'deleted within a few minutes' in answer['error']
+    assert cards(client)[0]['unreachable'] == 'Proxmox'
+    assert confirm(client, answer)[1]['success']
+    assert world.places() == ['proxmox', 'aws']
+    # The API still answers, so the old lab does not have to wait.
+    expiry_pass(world, monkeypatch)
+    assert world.places() == ['aws'] and set(world.cluster.guests) == {TEMPLATE}
+
+
+def test_a_lab_on_a_backend_the_order_dropped_gets_no_twin(world):
+    world.lab()
+    world.order('aws', 'gcp')
+    admin = world.user('root', admin=True)
+    assert deploy(admin)[1]['success']
+    world.order('gcp')
+    status, answer = deploy(admin)
+    assert status == 409 and 'already runs on AWS' in answer['error']
+    assert world.gcp.creates == 0 and world.places() == ['aws']
+
+
+def test_a_lost_lab_on_a_backend_the_order_dropped_can_be_replaced(world, stranded):
+    world.order('aws')
+    assert replace_lab(stranded)[1]['success']
+    assert world.records() == [('s', 'proxmox', 1, True), ('s', 'aws', 1, False)]
+
+
+# --- a backend that goes away while the expiry pass runs ----------------------------
+
+def test_an_outage_during_the_pass_costs_one_read_and_no_retry(world, monkeypatch):
+    world.lab()
+    world.fill('proxmox', 5)
+    world.fill('aws', 1, first=30000)
+    with world.app.app_context():
+        VMRecord.query.update({'expires_at': datetime.now() - timedelta(hours=1)})
+        db.session.commit()
+    for index in range(5):
+        world.cluster.add_guest(20000 + index, f'other-{20000 + index}', node='n1')
+    reads = []
+
+    def gone():
+        reads.append(True)
+        raise ConnectionError('timed out')
+    real = world.cluster.handle
+
+    def handle(method, parts, kwargs):
+        if parts == ('cluster', 'resources'):
+            gone()
+        return real(method, parts, kwargs)
+    monkeypatch.setattr(world.cluster, 'handle', handle)
+    world.proxmox.probe_error = BackendUnreachable('timed out')
+    expiry_pass(world, monkeypatch)
+    assert len(reads) == 1
+    with world.app.app_context():
+        assert VMRecord.query.filter_by(backend='aws').count() == 0
+        assert [r.deletion_retry_count for r in VMRecord.query] == [0] * 5
+    assert len(world.cluster.guests) == 6
+
+
+# The release before deploy_order extends a replaced lab together with its
+# replacement, so no such lab may be left when it takes over.
+@pytest.mark.parametrize('document', ['CLOUD_BACKENDS.md', 'DEPLOY-FROM-RELEASE.md'])
+def test_the_documented_rollback_query_finds_what_must_go_first(
+        world, stranded, clock, monkeypatch, document):
+    text = (Path(__file__).parents[1] / 'docs' / document).read_text(encoding='utf-8')
+    found = re.search(r"SELECT 'replaced lab'.*?;", text, flags=re.S)
+    assert found, 'the rollback instructions have no gate'
+
+    def blocking():
+        with world.app.app_context():
+            return [(row[0], row[3], row[4]) for row in db.session.execute(sql(found[0]))]
+    assert replace_lab(stranded)[1]['success']
+    world.aws.fail_create_after_launch = world.aws.lagging = True
+    deploy(world.user('t'))
+    assert blocking() == [('replaced lab', 's', 'proxmox'), ('unsettled launch', 't', 'aws')]
+    world.aws.lagging = False
+    world.back('proxmox')
+    clock['now'] += 60
+    expiry_pass(world, monkeypatch)
+    assert blocking() == []
 
 
 def cards(client):
@@ -635,7 +1072,7 @@ def cards(client):
 
 
 def test_extend_and_destroy_act_on_the_replacement_only(world, stranded):
-    deploy(stranded, replace_unreachable='true')
+    replace_lab(stranded)
     with world.app.app_context():
         VMRecord.query.filter_by(backend='aws').update(
             {'expires_at': datetime.now() + timedelta(minutes=5)})

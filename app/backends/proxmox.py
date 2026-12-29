@@ -23,7 +23,7 @@ from app import lab_network, lab_readiness, proxmox_service
 from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, NO_LIMITS,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN, NO_LIMITS,
     PROBE_TIMEOUT_SECONDS, AdmissionRefused, BackendError, BackendUnreachable,
     CapacityExhausted, DestroyPolicy, DestroyRefused, InventoryUnavailable,
     LaunchedVM, MachineNeed, ManagedResource, PlacementUndecided, TierLimits, VMRef,
@@ -100,7 +100,7 @@ class ProxmoxBackend:
         # (when to try again, the error) of the last connect that timed out.
         self._timed_out = (0.0, None)
 
-    def connect(self):
+    def connect(self, timeout=None):
         """A connection of the caller's own: the injected client, the one
         pinned by an open session(), or a new one.
 
@@ -121,7 +121,8 @@ class ProxmoxBackend:
         if error is not None and began < retry_at:
             raise copy.copy(error)
         try:
-            return proxmox_service.get_proxmox_connection()
+            return (proxmox_service.get_proxmox_connection() if timeout is None
+                    else proxmox_service.get_proxmox_connection(timeout=timeout))
         except proxmox_service.ProxmoxConnectionError as failure:
             now = time.monotonic()
             if now - began >= SLOW_CONNECT_SECONDS:
@@ -129,8 +130,9 @@ class ProxmoxBackend:
             raise
 
     @contextmanager
-    def session(self):
-        """Pin one connection for every operation run inside this block.
+    def session(self, timeout=None):
+        """Pin one connection for every operation run inside this block, with
+        its own (connect, read) `timeout` when given.
 
         Operations already open one each; a caller groups several (a create
         task's admit and create, a /list render) to make one connection, as
@@ -139,7 +141,7 @@ class ProxmoxBackend:
         if self._injected is not None or getattr(self._local, 'api', None) is not None:
             yield
             return
-        self._local.api = self.connect()
+        self._local.api = self.connect(timeout)
         self._local.display_index = _UNREAD
         try:
             yield
@@ -274,7 +276,8 @@ class ProxmoxBackend:
         def clone(target_vmid):
             return vm_creation.create_qemu_vm(
                 self._api, node, node, target_vmid, spec.vm_name, source_vmid,
-                config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic)
+                config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic,
+                deployment_id=spec.deployment_id)
 
         def clone_with_collision_retry():
             nonlocal vmid
@@ -298,7 +301,8 @@ class ProxmoxBackend:
             create_guest(
                 lambda target_vmid: vm_creation.create_lxc_container(
                     self._api, node, target_vmid, spec.vm_name, config,
-                    spec.expires_at, internal_vlan, entry_vlan),
+                    spec.expires_at, internal_vlan, entry_vlan,
+                    deployment_id=spec.deployment_id),
                 vmid)
         elif config['type'] == 'qemu':
             if not source_vmid:
@@ -403,9 +407,20 @@ class ProxmoxBackend:
 
     @_operation
     def inspect(self, ref: VMRef) -> str:
-        return proxmox_service.inspect_vm_guest(
+        identity = proxmox_service.inspect_vm_guest(
             self._api, ref.vmid, node=ref.location, vm_name=ref.vm_name,
             vm_type=ref.vm_type)
+        if identity != GUEST_MATCH or not ref.exact:
+            return identity
+        try:
+            own = proxmox_service.is_deployments_own_guest(
+                self._api, ref.vmid, node=ref.location, vm_type=ref.vm_type,
+                deployment_id=ref.deployment_id)
+        except Exception as error:
+            logger.warning("Cannot tell which deployment made VM %s: %s", ref.vmid,
+                           proxmox_service.describe_error(error))
+            return GUEST_UNKNOWN
+        return GUEST_MATCH if own else GUEST_MISMATCH
 
     def _wait(self, ref: VMRef, upid, timeout: int):
         # The 60 s stop / 120 s delete, 1 s poll every source path passes.
@@ -637,10 +652,10 @@ class ProxmoxBackend:
         # the orphan reaper would destroy it by that date.
         if not self._still_ours(ref):
             raise BackendError(f'VM {ref.vmid} no longer exists')
-        # The orphan reaper parses exactly this line; naive local time.
         try:
-            self._endpoint(ref).config.put(
-                description=f'Expires: {expires_at.isoformat()}')
+            endpoint = self._endpoint(ref)
+            endpoint.config.put(description=proxmox_service.guest_description(
+                expires_at, *proxmox_service.described_generation(endpoint.config.get())))
         except Exception as error:
             raise BackendError(
                 f'could not write expiry of VM {ref.vmid}: {error}') from error

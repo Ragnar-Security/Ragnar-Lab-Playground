@@ -975,6 +975,26 @@ class BackendHealth(db.Model):
     probing_until = db.Column(db.Double, nullable=False)
 
 
+class LaunchClaim(db.Model):
+    """A cloud launch that may have started a machine no VMRecord knows
+    (app/launch_claims.py). It counts against the backend's cap."""
+
+    __tablename__ = 'launch_claims'
+
+    vmid = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    backend = db.Column(db.String(32), nullable=False)
+    deployment_id = db.Column(db.String(64), nullable=False, index=True)
+    # What makes the provider treat a repeated request as the same launch.
+    request_id = db.Column(db.String(128), nullable=False)
+    student_name = db.Column(db.String(255), nullable=False)
+    owner_group_id = db.Column(db.Integer, nullable=True)
+    template_name = db.Column(db.String(255), nullable=False)
+    entry = db.Column(db.Text, nullable=False)  # JSON: the cleanup record's fields
+    sent_at = db.Column(db.Double, nullable=False)
+    # When a complete inventory read first did not list the machine.
+    unseen_since = db.Column(db.Double, nullable=True)
+
+
 class DeployOrderEvent(db.Model):
     """A deployment that did not simply land on the first tier of its order:
     one that went further, or that no tier took."""

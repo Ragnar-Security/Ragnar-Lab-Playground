@@ -26,11 +26,13 @@ def reserve_cloud_capacity(backend: str, location: str, max_vms: Optional[int],
     for each.
 
     `max_vms` is the operator's hard cap; `tier_max_vms`, from the catalog,
-    can only lower it. Live VMRecords and unexpired reservations both count,
-    read inside the admission transaction, so concurrent deploys in any
-    worker can never exceed the cap. Raises CapacityExhausted at the cap.
+    can only lower it. Live VMRecords, unexpired reservations and launches
+    whose outcome is unknown all count, read inside the admission transaction,
+    so concurrent deploys in any worker can never exceed the cap. Raises
+    CapacityExhausted at the cap.
     """
     # Lazy: app.proxmox_service imports app.config at module load.
+    from app.launch_claims import uncounted
     from app.proxmox_service import (
         RESERVATION_TTL_SECONDS, live_machine_count, open_reservations)
 
@@ -54,8 +56,10 @@ def reserve_cloud_capacity(backend: str, location: str, max_vms: Optional[int],
         ).first():
             raise ValueError(
                 f'Duplicate node reservation identifier in {list(reservation_ids)}')
-        in_use = live_machine_count(conn, backend) + sum(
-            row.node == backend for row in open_reservations(conn, now))
+        reservations = open_reservations(conn, now)
+        in_use = (live_machine_count(conn, backend)
+                  + sum(row.node == backend for row in reservations)
+                  + uncounted(conn, backend, reservations))
         if in_use + len(reservation_ids) > cap:
             raise CapacityExhausted(
                 f'{backend} is at its cap of {cap} machines ({in_use} in use)'

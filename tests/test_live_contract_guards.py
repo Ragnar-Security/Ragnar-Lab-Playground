@@ -8,6 +8,7 @@ Proxmox double, so CI proves the safety logic without a cluster.
 from datetime import datetime, timedelta
 import itertools
 import json
+import uuid
 
 import pytest
 from proxmoxer.core import ResourceException
@@ -230,6 +231,7 @@ class FakeProxmox(_Path):
                 raise ResourceException(500, 'Internal Server Error',
                                         f'VM {newid} already exists')
             self.add_guest(newid, kwargs['name'], node=node)
+            self.guests[newid]['config']['vmgenid'] = str(uuid.uuid4())
             if self.clone_name_lag:
                 reads, listed_as = self.clone_name_lag
                 self.guests[newid].update(lag_reads=reads, listed_as=listed_as)

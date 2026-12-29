@@ -27,6 +27,8 @@ from app.proxmox_service import reset_cluster_vm_index
 def _proxmox_with_qemu_endpoints(mock_api, vmids, *, names=None):
     proxmox = MagicMock()
     mock_api.return_value = proxmox
+    # The cluster answers: a delete that fails here is not an outage.
+    proxmox.nodes.get.return_value = [{"node": "pve", "status": "online"}]
     endpoints = {vmid: MagicMock() for vmid in vmids}
     names = names or {}
     for vmid, endpoint in endpoints.items():

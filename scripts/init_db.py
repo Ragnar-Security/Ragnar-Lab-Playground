@@ -159,7 +159,8 @@ def verify_schema():
                 print("✓ Schema verified: lab network columns and activation table exist")
 
             missing = [name for name in ('deploy_tier', 'replaced_at') if name not in columns]
-            missing += [f'the {table} table' for table in ('backend_health', 'deploy_order_events')
+            missing += [f'the {table} table' for table in (
+                'backend_health', 'deploy_order_events', 'launch_claims')
                         if table not in inspector.get_table_names()]
             if missing:
                 print(f"⚠️  WARNING: deploy order schema missing {', '.join(missing)}")

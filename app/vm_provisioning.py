@@ -25,11 +25,11 @@ from typing import (
     Any, Callable, ContextManager, Mapping, Optional, Sequence, Set,
 )
 
-from app import coordination, proxmox_service
+from app import coordination, launch_claims, proxmox_service
 from app.backends import backend_for, get_backend
 from app.backends.base import (
-    BACKEND_PROXMOX, NO_LIMITS, DestroyPolicy, LaunchedVM, MachineNeed,
-    SlotNetworkMissing, TierLimits, VMBackend, VMRef, VMSpec,
+    BACKEND_PROXMOX, NO_LIMITS, DestroyPolicy, LaunchedVM, LaunchRefused,
+    MachineNeed, SlotNetworkMissing, TierLimits, VMBackend, VMRef, VMSpec,
 )
 from app.backends.cloud_common import router_lock_key, slot_lock_key
 from app.models import NodeMemoryReservation, VMIDReservation, VMRecord, db
@@ -172,7 +172,8 @@ def ensure_router_running(backend_name: str) -> None:
 
 def create_vm(spec: VMSpec, *, location: str,
               heartbeat: Callable[[], None],
-              create_options: Optional[Mapping[str, Any]] = None
+              create_options: Optional[Mapping[str, Any]] = None,
+              claim: Optional[Mapping[str, Any]] = None
               ) -> LaunchedVM:
     """Prepare the network and create an admitted machine on `location`.
 
@@ -183,12 +184,17 @@ def create_vm(spec: VMSpec, *, location: str,
     it also runs around each step here, so a launch its lease no longer
     covers is a failed create. `create_options` are extra keyword arguments
     for this backend's create() (Proxmox: its clone semaphores and claim
-    callback).
+    callback). `claim` is the cleanup record of the machine (track_survivor's
+    entry): a cloud launch commits it as a launch claim before the request
+    goes out, and sends nothing when that fails.
     """
     backend = get_backend(spec.backend)
     options = dict(create_options or {})
     if spec.backend == BACKEND_PROXMOX:
         return backend.create(spec, location, heartbeat=heartbeat, **options)
+
+    if claim is not None:
+        options['before_send'] = lambda request_id: launch_claims.record(claim, request_id)
 
     if backend.has_router():
         with vm_lifecycle_lock(router_lock_key(spec.backend)):
@@ -198,18 +204,22 @@ def create_vm(spec: VMSpec, *, location: str,
     _ensure_slot(backend, spec)
     heartbeat()
     try:
-        launched = backend.create(spec, location, heartbeat=heartbeat, **options)
-    except SlotNetworkMissing:
-        # Reached only if this create's admission lapsed, or the subnet
-        # was deleted out of band: release_slot_if_unused and the
-        # reaper's slot recheck both refuse while any unexpired
-        # admission exists on the backend, and ours was inserted before
-        # ensure_slot. Re-ensure once.
-        logger.warning("Slot %s of %s vanished before launch of VM %s; "
-                       "re-ensuring it once", spec.network_slot,
-                       spec.backend, spec.vmid)
-        _ensure_slot(backend, spec)
-        launched = backend.create(spec, location, heartbeat=heartbeat, **options)
+        try:
+            launched = backend.create(spec, location, heartbeat=heartbeat, **options)
+        except SlotNetworkMissing:
+            # Reached only if this create's admission lapsed, or the subnet
+            # was deleted out of band: release_slot_if_unused and the
+            # reaper's slot recheck both refuse while any unexpired
+            # admission exists on the backend, and ours was inserted before
+            # ensure_slot. Re-ensure once.
+            logger.warning("Slot %s of %s vanished before launch of VM %s; "
+                           "re-ensuring it once", spec.network_slot,
+                           spec.backend, spec.vmid)
+            _ensure_slot(backend, spec)
+            launched = backend.create(spec, location, heartbeat=heartbeat, **options)
+    except LaunchRefused:
+        launch_claims.release(spec.vmid)
+        raise
     # The caller's cleanup resolves the instance by VMID when this raises, so
     # none bills unfound.
     heartbeat()
@@ -217,10 +227,13 @@ def create_vm(spec: VMSpec, *, location: str,
 
 
 def destroy_vm(ref: VMRef, policy: DestroyPolicy) -> None:
+    """Destroy a guest the caller has just seen in the provider's inventory."""
     backend_for(ref).destroy(ref, policy)
+    if ref.backend != BACKEND_PROXMOX:
+        launch_claims.release(ref.vmid)
 
 
-def provider_session(backend: VMBackend) -> ContextManager:
+def provider_session(backend: VMBackend, **options) -> ContextManager:
     """One provider connection for several operations on one guest.
 
     Proxmox opens a connection per operation (a login each); a lifecycle
@@ -229,7 +242,7 @@ def provider_session(backend: VMBackend) -> ContextManager:
     own need nothing.
     """
     session = getattr(backend, 'session', None)
-    return session() if session is not None else nullcontext()
+    return session(**options) if session is not None else nullcontext()
 
 
 def release_slot_if_unused(backend: str, slot: int) -> None:
@@ -271,7 +284,8 @@ def after_record_retired(ref: VMRef) -> None:
                 VMIDReservation.reservation_id == ref.deployment_id,
                 VMIDReservation.expires_at > coordination.lease_clock(),
             ).first()
-            if live is None and allocating is None:
+            if (live is None and allocating is None
+                    and not launch_claims.of_deployment(ref.deployment_id)):
                 backend_for(ref).cleanup_deployment(ref.deployment_id)
         except Exception:
             logger.exception("Could not clean up deployment %s of backend %s; "

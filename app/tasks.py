@@ -12,15 +12,17 @@ import smtplib
 import threading
 import requests
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Dict, List, NamedTuple, Optional
-from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
+from .proxmox_service import (
+    CONNECT_TIMEOUT_SECONDS, reset_cluster_vm_index, vm_lifecycle_lock)
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, BackendNotEnabled,
-    DestroyPolicy, VMRef,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendNotEnabled,
+    GUEST_UNKNOWN, DestroyPolicy, VMRef, is_unreachable,
 )
 from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
@@ -28,7 +30,7 @@ from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
 from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
 from .template_manager import load_template_config
-from . import backend_health, coordination, deploy_order, vm_provisioning
+from . import backend_health, coordination, deploy_order, launch_claims, vm_provisioning
 
 logger = logging.getLogger(__name__)
 
@@ -220,6 +222,14 @@ def _run_durable_step(step):
         logger.exception("%s failed; retrying next pass", step.__name__)
 
 
+def _settle_launches(skipped):
+    try:
+        launch_claims.reconcile(skipped)
+    except Exception:
+        db.session.rollback()
+        logger.exception("Unsettled launches were not checked; retrying next pass")
+
+
 def initialize_vm_monitoring(app):
     """
     Initialize VM monitoring on app startup
@@ -310,7 +320,10 @@ def check_and_destroy_expired_vms(app):
                 # tracked, already-expired VM that this pass destroys.
                 _run_durable_step(recover_untracked_survivors)
                 outages = _backends_not_answering()
-                skipped = outages | _open_pass_sessions(pass_sessions, outages)
+                skipped = set(outages | _open_pass_sessions(pass_sessions, outages))
+
+                # A launch nobody recorded becomes an expired VM here too.
+                _settle_launches(skipped)
 
                 # Check all active VMs in database for expiration
                 current_time = datetime.now()
@@ -350,6 +363,8 @@ def check_and_destroy_expired_vms(app):
                         vm_record = db.session.get(VMRecord, record_id)
                         if vm_record is None or vm_record.destroyed or vm_record.vmid != vmid:
                             continue
+                        if (vm_record.backend or BACKEND_PROXMOX) in skipped:
+                            continue  # It stopped answering during this pass.
                         # The batch was selected before this lock was held,
                         # so an extension may have committed since. The
                         # extend route writes expires_at under this same
@@ -364,8 +379,27 @@ def check_and_destroy_expired_vms(app):
                             if game_controls_vm_lifetime(vm_record, game):
                                 continue
 
-                        ref = VMRef.from_record(vm_record)
-                        deleted = _destroy_expired(ref)
+                        # A replaced lab goes only if this is provably the
+                        # guest its owner gave up. During an outage somebody may
+                        # have restored another one in its place.
+                        replaced = vm_record.replaced_at is not None
+                        ref = replace(VMRef.from_record(vm_record), exact=replaced)
+                        identity = _destroy_expired(ref)
+                        deleted = identity == GUEST_ABSENT
+
+                        if not deleted and _stopped_answering(ref.backend):
+                            # An outage, not a failed delete. Every further
+                            # machine there would only wait for a timeout.
+                            logger.error("%s stopped answering; its VMs wait for the "
+                                         "next pass", ref.backend)
+                            skipped.add(ref.backend)
+                            continue
+                        if replaced and identity == GUEST_MISMATCH:
+                            if not vm_record.deletion_alert_sent:
+                                vm_record.deletion_alert_sent = True
+                                _enqueue_unproven_replacement_alert(vm_record)
+                            db.session.commit()
+                            continue
 
                         if deleted:
                             node = vm_record.node
@@ -437,6 +471,20 @@ def check_and_destroy_expired_vms(app):
                     _run_durable_step(dispatch_pending_alerts)
 
 
+# Every call of the pass only reads or starts a task, which takes seconds. A
+# server that goes silent must not hold the pass for the minutes a create gets.
+PASS_READ_TIMEOUT_SECONDS = 30
+
+
+def _stopped_answering(backend_name):
+    """Whether a failed destroy was an outage of the whole backend."""
+    try:
+        get_backend(backend_name).probe()
+    except Exception as error:
+        return is_unreachable(error)
+    return False
+
+
 def _due(vm_record, now):
     """Whether the pass destroys this machine: it expired, or its owner
     replaced it while its backend was down."""
@@ -484,7 +532,8 @@ def _open_pass_sessions(stack, outages=frozenset()):
         return frozenset()
     try:
         stack.enter_context(vm_provisioning.provider_session(
-            get_backend(BACKEND_PROXMOX)))
+            get_backend(BACKEND_PROXMOX),
+            timeout=(CONNECT_TIMEOUT_SECONDS, PASS_READ_TIMEOUT_SECONDS)))
     except Exception as error:
         logger.error("Proxmox unreachable (%s); its VMs wait for the next "
                      "pass", error)
@@ -572,7 +621,8 @@ def _stop_idle_cloud_routers(*, now_epoch: Optional[float] = None) -> List[str]:
 def _destroy_expired(ref):
     """Destroy one expired guest through the backend its record names.
 
-    Returns whether the guest is confirmed gone. Every failure — a provider
+    Returns GUEST_ABSENT once the guest is confirmed gone, GUEST_MISMATCH when
+    another guest has its place, and otherwise GUEST_UNKNOWN. Every failure — a provider
     error, a refused STRICT delete, an identity mismatch, or a backend later
     removed from ENABLED_BACKENDS — keeps the record, which the
     caller counts as a failed attempt so the retry backoff and the deletion
@@ -584,22 +634,36 @@ def _destroy_expired(ref):
     except BackendNotEnabled as error:
         logger.error("VM %s is on %s, which is not enabled (%s); keeping its "
                      "record for retry", ref.vmid, ref.backend, error)
-        return False
+        return GUEST_UNKNOWN
     try:
         with vm_provisioning.provider_session(backend):
             identity = backend.inspect(ref)
             if identity == GUEST_ABSENT:
-                return True
+                return identity
             if identity != GUEST_MATCH:
                 logger.error("VM %s identity is %s; not destroying it",
                              ref.vmid, identity)
-                return False
+                return identity
             vm_provisioning.destroy_vm(ref, DestroyPolicy.STRICT)
-        return True
+        return GUEST_ABSENT
     except Exception as error:
         logger.error("Error destroying expired VM %s on %s: %s",
                      ref.vmid, ref.backend, error)
-        return False
+        return GUEST_UNKNOWN
+
+
+def _enqueue_unproven_replacement_alert(vm_record):
+    """In the caller's transaction. Asked again every pass, alerted once."""
+    enqueue_alert(
+        alert_type='replaced_lab_unproven', severity='error',
+        title=f'Check VM {vm_record.vmid} by hand',
+        message=(f'{vm_record.student_name} replaced lab {vm_record.template_name} while '
+                 f'{vm_record.backend} was down. VM {vm_record.vmid} ({vm_record.vm_name}) on '
+                 f'{vm_record.node} could not be proven to be that lab, so it was not deleted. '
+                 'If it is, destroy it under All VMs. Until its record is gone, the owner '
+                 'cannot replace another lab.'),
+        details={'vmid': vm_record.vmid, 'backend': vm_record.backend,
+                 'student': vm_record.student_name, 'lab': vm_record.template_name})
 
 
 def _deletion_alert_details(vm_record):

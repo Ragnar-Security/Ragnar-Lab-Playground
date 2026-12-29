@@ -45,6 +45,10 @@ class FormData {
     }
   }
   append(name, value) { this.fields.push([name, value]); }
+  set(name, value) {
+    this.fields = this.fields.filter(([field]) => field !== name);
+    this.append(name, value);
+  }
   [Symbol.iterator]() { return this.fields[Symbol.iterator](); }
 }
 const context = {

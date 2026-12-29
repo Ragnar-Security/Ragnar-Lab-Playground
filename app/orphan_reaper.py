@@ -31,7 +31,7 @@ from .config import (
 )
 from .alert_outbox import enqueue_alert
 from .models import (
-    KothBox, NodeMemoryReservation, VMIDReservation, VMRecord, db,
+    KothBox, LaunchClaim, NodeMemoryReservation, VMIDReservation, VMRecord, db,
 )
 from .proxmox_service import (
     VM_GUEST_ABSENT,
@@ -550,12 +550,15 @@ class _CloudOwners:
                 if deployment}
         keys |= {deployment_key(reservation_id) for _vmid, reservation_id in leases
                  if reservation_id}
+        claims = db.session.query(LaunchClaim.vmid, LaunchClaim.deployment_id).all()
+        keys |= {deployment_key(deployment) for _vmid, deployment in claims}
         return cls(
             instances={(backend, int(vmid)) for backend, vmid, _d, _s in records},
             slots={(backend, int(slot)) for backend, _v, _d, slot in records
                    if slot is not None},
             deployment_keys=keys,
-            leased_vmids={int(vmid) for vmid, _rid in leases},
+            # The expiry pass settles a claimed launch, whatever its age.
+            leased_vmids={int(vmid) for vmid, _owner in [*leases, *claims]},
             admitting_backends={node for (node,) in admitting})
 
 

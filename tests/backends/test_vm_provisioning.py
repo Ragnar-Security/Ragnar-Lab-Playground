@@ -210,8 +210,8 @@ class _LedgerBackend(FakeBackend):
     def release_admission(self, reservation_id):
         return proxmox_service.release_node_reservation(reservation_id)
 
-    def create(self, spec, location, *, heartbeat):
-        launched = super().create(spec, location, heartbeat=heartbeat)
+    def create(self, spec, location, *, heartbeat, **options):
+        launched = super().create(spec, location, heartbeat=heartbeat, **options)
         self.launching.set()
         assert self.release_launch.wait(timeout=10), 'launch never released'
         return launched

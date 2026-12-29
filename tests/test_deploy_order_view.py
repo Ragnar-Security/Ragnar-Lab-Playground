@@ -62,6 +62,18 @@ def test_the_page_answers_while_a_backend_is_down(world, view):  # noqa: F811
                                  'reason': 'no route to host'}]
 
 
+def test_an_unsettled_launch_is_listed_and_counted(world, view):  # noqa: F811
+    world.lab()
+    world.order('aws', aws={'max_vms': 5})
+    world.aws.fail_create_after_launch = world.aws.lagging = True
+    deploy(world.user('s'))
+    answer = view()
+    [launch] = answer['unsettled']
+    assert (launch['backend'], launch['owner']) == ('aws', 's')
+    assert uses(answer) == [[(1, 5)]]
+    assert 'outcome is not known' in _run(RENDER_ORDER, answer)
+
+
 def test_a_catalog_without_an_order_reads_no_provider(world, view, monkeypatch):  # noqa: F811
     world.lab()
     monkeypatch.setattr(proxmox_service, 'get_proxmox_connection',
@@ -151,9 +163,11 @@ def test_the_admin_page_shows_use_state_and_escapes(world, view):  # noqa: F811
 
 def test_a_replacement_is_posted_only_after_the_click():
     result = _run(REPLACE, {'success': False, 'replacement_available': True,
+                            'replacement_confirmation': 'exactly-this-offer',
                             'error': 'Your lab cannot be reached.'})
     assert result['before'] == 1
-    assert [post.get('replace_unreachable') for post in result['posts']] == [None, 'true']
+    assert [post.get('replacement_confirmation') for post in result['posts']] == [
+        None, 'exactly-this-offer']
     assert 'Your lab cannot be reached.' in result['shown']
 
 

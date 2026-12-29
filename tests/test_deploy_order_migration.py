@@ -29,14 +29,15 @@ def test_migration_is_idempotent_and_additive():
     assert engine.connection.statements == first
     assert engine.connection.columns == {
         'deploy_tier': 'SMALLINT NULL', 'replaced_at': 'DATETIME NULL'}
-    assert set(engine.connection.tables) == {'backend_health', 'deploy_order_events'}
+    assert set(engine.connection.tables) == {
+        'backend_health', 'deploy_order_events', 'launch_claims'}
 
 
 # Catches the script and the models naming different columns.
 def test_migration_creates_the_tables_the_models_describe():
-    from app.models import BackendHealth, DeployOrderEvent
+    from app.models import BackendHealth, DeployOrderEvent, LaunchClaim
     tables = dict(load_migration().TABLES)
-    for model in (BackendHealth, DeployOrderEvent):
+    for model in (BackendHealth, DeployOrderEvent, LaunchClaim):
         ddl = tables[model.__tablename__]
         for column in model.__table__.columns:
             definition = re.search(rf'(?:^|, ){column.name} ([^,]+)', ddl).group(1)

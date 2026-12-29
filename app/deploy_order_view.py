@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from . import backend_health, deploy_order, proxmox_service
 from .backends import enabled_backends
 from .backends.base import BACKEND_PROXMOX, PROBE_TIMEOUT_SECONDS
-from .models import DeployOrderEvent, VMRecord, _iso_local
+from .models import DeployOrderEvent, LaunchClaim, VMRecord, _iso_local
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +107,10 @@ def snapshot(config, days):
                   'replaced': replaced, 'machines': count}
                  for (_id, owner, group, backend, tier, replaced), count in sorted(
                      labs.items(), key=lambda item: tuple(map(str, item[0])))],
+        'unsettled': [{
+            'vmid': claim.vmid, 'backend': claim.backend, 'owner': claim.student_name,
+            'lab': claim.template_name, 'since': _iso_local(datetime.fromtimestamp(claim.sent_at)),
+        } for claim in LaunchClaim.query.order_by(LaunchClaim.sent_at)],
         'events': [{
             'at': _iso_local(event.created_at), 'owner': event.owner,
             'deployment_group': event.deployment_group_name, 'outcome': event.outcome,

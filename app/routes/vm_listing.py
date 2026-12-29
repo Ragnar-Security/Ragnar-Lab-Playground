@@ -181,6 +181,8 @@ def list_vms():
         # serves both from one cached cluster read per render, and its 10/8
         # lab-address filter and cache fallback stay inside ProxmoxBackend.
         outages = backend_health.unreachable_backends()
+        # A lab can be out of reach although its backend's API answers.
+        down = backend_health.backends_down()
         with ExitStack() as sessions:
             backend_of = _RenderBackends(sessions, outages)
             observed = {record.id: _observe(backend_of(record), record)
@@ -275,7 +277,7 @@ def list_vms():
             # Like read_only, these keys are absent when they do not apply.
             if replaced:
                 card['replaced'] = True
-            if record.backend in outages:
+            if record.backend in down:
                 card['unreachable'] = backend_health.NAMES[record.backend]
             elif record.backend in backend_of.unreachable:
                 card['unreachable'] = 'The lab server'

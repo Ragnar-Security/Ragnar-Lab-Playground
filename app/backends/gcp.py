@@ -46,9 +46,10 @@ import requests
 
 from app.backends.base import (
     BACKEND_GCP, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN,
-    NO_LIMITS, PROBE_TIMEOUT_SECONDS, BackendError, BackendUnreachable,
-    DestroyPolicy, DestroyRefused, LaunchedVM, MachineNeed, ManagedResource,
-    SlotNetworkMissing, TierLimits, VMRef, VMSpec, connection_failed,
+    LAUNCH_FOUND, LAUNCH_UNSEEN, NO_LIMITS, PROBE_TIMEOUT_SECONDS, BackendError,
+    BackendUnreachable, DestroyPolicy, DestroyRefused, LaunchedVM, LaunchRefused,
+    MachineNeed, ManagedResource, SlotNetworkMissing, TierLimits, VMRef, VMSpec,
+    causes, certificate_refused, connection_failed,
 )
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import (
@@ -115,6 +116,10 @@ class OperationFailed(BackendError):
         self.operation = operation
 
 
+class InsertFailed(OperationFailed, LaunchRefused):
+    """An insert operation that ended in errors and left no instance."""
+
+
 class _ProviderFailure(requests.RequestException):
     """A provider-boundary failure with no HTTP status: an undecodable body,
     or credentials that could not be refreshed."""
@@ -145,6 +150,14 @@ def _http_status(error: BaseException) -> Optional[int]:
     return None
 
 
+def _insert_refused(error: requests.RequestException) -> bool:
+    """Whether Compute answered an insert with a refusal, which proves it
+    started nothing. 408 is its own timeout, and 409 speaks of an instance
+    that exists."""
+    status = _http_status(error)
+    return status is not None and 400 <= status < 500 and status not in (408, 409)
+
+
 def _is_auth_error(error: BaseException) -> bool:
     # Only reachable through an AuthorizedSession, so google.auth is loaded.
     exceptions = sys.modules.get('google.auth.exceptions')
@@ -157,14 +170,20 @@ def _read_error(what: str, error: requests.RequestException) -> BackendError:
     BackendError: Compute answered and refused."""
     message = f'{what}: {error}'
     status = _http_status(error)
-    if status is not None:
-        failed = status >= 500
-    else:
-        exceptions = sys.modules.get('google.auth.exceptions')
-        failed = connection_failed(error) or (
-            exceptions is not None
-            and isinstance(error.__cause__, exceptions.TransportError))
+    failed = (status >= 500 if status is not None
+              else connection_failed(error) or _credentials_unanswered(error))
     return BackendUnreachable(message) if failed else BackendError(message)
+
+
+def _credentials_unanswered(error: BaseException) -> bool:
+    """Whether the credentials could not be refreshed because their endpoint
+    gave no usable answer, rather than because it rejected them."""
+    exceptions = sys.modules.get('google.auth.exceptions')
+    if exceptions is None or certificate_refused(error):
+        return False
+    return any(isinstance(cause, exceptions.TransportError)
+               or (isinstance(cause, exceptions.RefreshError) and cause.retryable)
+               for cause in causes(error))
 
 
 def _last_segment(link) -> Optional[str]:
@@ -647,7 +666,8 @@ class GCPBackend:
             return False
 
     def create(self, spec: VMSpec, location: str, *,
-               heartbeat: Callable[[], None]) -> LaunchedVM:
+               heartbeat: Callable[[], None],
+               before_send: Callable[[str], None] = lambda request_id: None) -> LaunchedVM:
         config = _config()
         site = config.LAB_SITE_ID
         template = spec.template
@@ -696,17 +716,29 @@ class GCPBackend:
             # target of the operator's static tailnet rule.
             'tags': {'items': [deployment_network_name(site, spec.deployment_id),
                                f'{site_prefix(site)}lab']},
+            # What a lab machine can read from its metadata server. Compute
+            # only answers requests with its own header; the legacy endpoints
+            # that did not ask for it stay off, and no service account is
+            # attached, whatever the project defaults to.
+            'metadata': {'items': [{'key': 'disable-legacy-endpoints', 'value': 'TRUE'}]},
+            'serviceAccounts': [],
         }
         key = (spec.deployment_id, spec.vmid)
         with self._attempts_lock:
             attempt = self._insert_attempts.get(key, 0)
         heartbeat()
+        request_id = _request_id('instance-insert', spec.deployment_id, spec.vmid, attempt)
+        before_send(request_id)
+        what = f'launch of VM {spec.vmid}'
+        nothing_launched = False
         try:
-            self._mutate(
-                'POST', ('zones', location, 'instances'), what=f'launch of VM {spec.vmid}',
-                params={'requestId': _request_id('instance-insert', spec.deployment_id,
-                                                 spec.vmid, attempt)},
-                body=body, heartbeat=heartbeat)
+            try:
+                operation = self._send('POST', ('zones', location, 'instances'),
+                                       params={'requestId': request_id}, body=body)
+            except requests.RequestException as error:
+                nothing_launched = _insert_refused(error)
+                raise BackendError(f'{what} failed: {error}') from error
+            self._wait(operation, what=what, heartbeat=heartbeat)
         except BackendError as error:
             if isinstance(error, OperationFailed):
                 # Compute keeps a requestId's result, so a terminally failed
@@ -719,6 +751,7 @@ class GCPBackend:
                 except BackendError:
                     absent = False
                 if absent:
+                    nothing_launched = True
                     with self._attempts_lock:
                         if self._insert_attempts.get(key, 0) == attempt:
                             self._insert_attempts[key] = attempt + 1
@@ -728,6 +761,10 @@ class GCPBackend:
                 raise SlotNetworkMissing(
                     f'slot {slot} lost its subnetwork during the launch of VM '
                     f'{spec.vmid}: {error}') from error
+            if nothing_launched:
+                if isinstance(error, OperationFailed):
+                    raise InsertFailed(str(error), error.operation) from error
+                raise LaunchRefused(str(error)) from error
             raise
         resolution = self._fetch(location, name, {k: v for k, v in labels.items()
                                                   if k != TAG_EXPIRES})
@@ -738,6 +775,20 @@ class GCPBackend:
         heartbeat()
         return LaunchedVM(vmid=spec.vmid, vm_type=BACKEND_GCP, location=location,
                           network_slot=slot, provider_id=resolution.instance['name'])
+
+    def trace_launch(self, ref: VMRef, request_id: str
+                     ) -> Tuple[str, Optional[ManagedResource]]:
+        name = instance_name(_config().LAB_SITE_ID, ref.vmid)
+        found = self._discover(name)
+        if found is None:
+            return LAUNCH_UNSEEN, None
+        zone, instance = found
+        resolution = self._judge(zone, name, instance, self._expected_labels(ref),
+                                 placement=False)
+        if resolution.verdict != GUEST_MATCH:
+            raise BackendError(f'instance {name} is not the launch of VM {ref.vmid}: '
+                               f'{resolution.reason}')
+        return LAUNCH_FOUND, self._instance_resource(zone, instance)
 
     # Identity
 
@@ -836,6 +887,8 @@ class GCPBackend:
         return self._identify(name, self._expected_labels(ref), reread=reread)
 
     def inspect(self, ref: VMRef) -> str:
+        if ref.exact and ref.deployment_id is None:
+            return GUEST_MISMATCH  # Nothing says which launch it came from.
         return self._resolve(ref).verdict
 
     def _delete_instance(self, resolution: _Resolution) -> None:
@@ -990,19 +1043,24 @@ class GCPBackend:
             name = instance.get('name')
             if not isinstance(name, str) or not name:
                 raise BackendError('Compute instance inventory: an owned instance has no name')
-            expires = _decimal(labels.get(TAG_EXPIRES))
-            description = instance.get('description')
-            resources.append(ManagedResource(
-                backend=BACKEND_GCP, kind=KIND_INSTANCE, provider_id=name,
-                name=description if isinstance(description, str) else '',
-                vmid=_decimal(labels.get(TAG_VMID)),
-                location=zone,
-                deployment_id=labels.get(TAG_DEPLOYMENT),
-                network_slot=_decimal(labels.get(TAG_SLOT)),
-                expires_at_epoch=float(expires) if expires is not None else None,
-                created_at_epoch=_created_epoch(instance.get('creationTimestamp')),
-                status=_status(instance)))
+            resources.append(self._instance_resource(zone, instance))
         return resources
+
+    @staticmethod
+    def _instance_resource(zone: str, instance: dict) -> ManagedResource:
+        labels = _labels(instance)
+        expires = _decimal(labels.get(TAG_EXPIRES))
+        description = instance.get('description')
+        return ManagedResource(
+            backend=BACKEND_GCP, kind=KIND_INSTANCE, provider_id=instance['name'],
+            name=description if isinstance(description, str) else '',
+            vmid=_decimal(labels.get(TAG_VMID)),
+            location=zone,
+            deployment_id=labels.get(TAG_DEPLOYMENT),
+            network_slot=_decimal(labels.get(TAG_SLOT)),
+            expires_at_epoch=float(expires) if expires is not None else None,
+            created_at_epoch=_created_epoch(instance.get('creationTimestamp')),
+            status=_status(instance))
 
     def _managed_networks(self) -> List[ManagedResource]:
         resources = []

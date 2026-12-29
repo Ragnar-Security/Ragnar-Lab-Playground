@@ -1677,3 +1677,60 @@ assert monkey.is_module_patched("socket")
                             env=dict(os.environ, AWS_EC2_METADATA_DISABLED='true'),
                             capture_output=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+# --- what a failed launch proves -----------------------------------------------
+
+def _launch_with(backend, spec, error, monkeypatch):
+    """create() whose RunInstances raises `error`: (what it raised, the
+    request ids announced before it)."""
+    announced = []
+
+    def run_instances(**_request):
+        assert announced, 'the request went out before it was announced'
+        raise error
+    monkeypatch.setattr(backend._ec2, 'run_instances', run_instances)
+    with pytest.raises(BackendError) as failure:
+        backend.create(spec, 'us-east-1a', heartbeat=lambda: None,
+                       before_send=announced.append)
+    return failure.value, announced
+
+
+@pytest.mark.parametrize('code, status, nothing_launched', [
+    ('InvalidAMIID.NotFound', 400, True),
+    ('VcpuLimitExceeded', 400, True),
+    ('UnauthorizedOperation', 403, True),
+    ('InsufficientInstanceCapacity', 500, True),
+    ('InternalError', 500, False),
+    ('IdempotentParameterMismatch', 400, False),
+])
+def test_only_a_refusal_proves_that_nothing_was_launched(
+        aws_instance_backend, monkeypatch, code, status, nothing_launched):
+    from app.backends.base import LaunchRefused
+    backend, spec, *_rest = aws_instance_backend
+    error, announced = _launch_with(backend, spec, ClientError(
+        {'Error': {'Code': code, 'Message': 'm'},
+         'ResponseMetadata': {'HTTPStatusCode': status}}, 'RunInstances'), monkeypatch)
+    assert isinstance(error, LaunchRefused) is nothing_launched
+    assert len(announced) == 1
+
+
+def test_a_launch_is_traced_by_its_tags_until_it_is_terminated(aws_instance_backend):
+    backend, spec, *_rest = aws_instance_backend
+    ref = VMRef(vmid=spec.vmid, vm_name=spec.vm_name, vm_type='aws', location='aws',
+                backend='aws', deployment_id=spec.deployment_id)
+    assert backend.trace_launch(ref, 'token') == ('unseen', None)
+    launched = backend.create(spec, 'us-east-1a', heartbeat=lambda: None)
+    outcome, resource = backend.trace_launch(ref, 'token')
+    assert (outcome, resource.provider_id, resource.location) == (
+        'found', launched.provider_id, 'us-east-1a')
+    backend.destroy(ref, DestroyPolicy.STRICT)
+    assert backend.trace_launch(ref, 'token') == ('gone', None)
+
+
+def test_a_lab_machine_answers_only_session_tokens_for_its_metadata(aws_instance_backend):
+    backend, spec, *_rest = aws_instance_backend
+    launched = backend.create(spec, 'us-east-1a', heartbeat=lambda: None)
+    [reservation] = backend._ec2.describe_instances(
+        InstanceIds=[launched.provider_id])['Reservations']
+    assert reservation['Instances'][0]['MetadataOptions']['HttpTokens'] == 'required'

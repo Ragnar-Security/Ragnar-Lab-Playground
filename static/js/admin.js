@@ -357,6 +357,12 @@ function deployOrderHtml(data) {
             data.live.map(l => [l.owner, l.deployment_group, l.backend, l.tier ?? '-', l.machines,
                 l.replaced ? 'replaced; destroyed when its backend is back' : '']));
     }
+    if (data.unsettled.length) {
+        html += '<h6>Launches whose outcome is not known yet</h6>' + deployOrderTable(
+            ['VMID', 'Backend', 'Owner', 'Lab', 'Since'],
+            data.unsettled.map(c => [c.vmid, c.backend, c.owner, c.lab, new Date(c.since).toLocaleString()]))
+            + '<p class="small text-muted">Each may be a running machine, so it counts against the cap until that is settled.</p>';
+    }
     if (data.counts.length) {
         html += `<h6>Last ${escapeHtml(data.days)} days</h6>` + deployOrderTable(
             ['Lab', 'Outcome', 'Backend', 'Deployments'],

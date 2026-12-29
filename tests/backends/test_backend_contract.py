@@ -11,7 +11,7 @@ import pytest
 
 from app.backends.base import (
     GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendError, DestroyPolicy,
-    DestroyRefused, SlotNetworkMissing,
+    DestroyRefused, LaunchRefused, SlotNetworkMissing,
 )
 from app.backends.cloud_common import deployment_key
 from app.proxmox_service import vm_lifecycle_lock
@@ -170,7 +170,7 @@ def test_fake_fail_next_create_is_one_shot():
     case = make_memory_backend_case(None)
     case.backend.ensure_slot(case.spec.network_slot)
     case.backend.fail_next_create = True
-    with pytest.raises(RuntimeError):
+    with pytest.raises(LaunchRefused):
         case.backend.create(case.spec, 'memory-zone', heartbeat=lambda: None)
     assert case.spec.vmid not in case.backend.instances
     case.backend.create(case.spec, 'memory-zone', heartbeat=lambda: None)

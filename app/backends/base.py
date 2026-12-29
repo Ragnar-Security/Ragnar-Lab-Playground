@@ -16,9 +16,12 @@ This module imports nothing from the app, so any module may import it.
 """
 
 import enum
+import ssl
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import (
+    Any, Callable, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple,
+)
 
 BACKEND_PROXMOX = 'proxmox'
 BACKEND_AWS = 'aws'
@@ -30,6 +33,13 @@ GUEST_MATCH = 'match'
 GUEST_ABSENT = 'absent'
 GUEST_MISMATCH = 'mismatch'
 GUEST_UNKNOWN = 'unknown'
+
+
+# trace_launch() verdicts. LAUNCH_UNSEEN is no proof that nothing was launched:
+# an inventory may list a new instance late.
+LAUNCH_FOUND = 'found'
+LAUNCH_GONE = 'gone'
+LAUNCH_UNSEEN = 'unseen'
 
 
 class DestroyPolicy(enum.Enum):
@@ -58,12 +68,32 @@ def is_unreachable(error: BaseException) -> bool:
     return bool(getattr(error, 'unreachable', False))
 
 
+def causes(error: Optional[BaseException]) -> Iterator[BaseException]:
+    """`error` and everything it was raised from or wraps, the outermost
+    first. HTTP libraries hand the original on as an argument or `reason`."""
+    seen, pending = set(), [error]
+    while pending:
+        error = pending.pop(0)
+        if not isinstance(error, BaseException) or id(error) in seen:
+            continue
+        seen.add(id(error))
+        yield error
+        pending += [error.__cause__ or error.__context__, getattr(error, 'reason', None),
+                    *error.args]
+
+
+def certificate_refused(error: BaseException) -> bool:
+    """Whether the server's certificate failed verification: something
+    answered, but the address or the trust settings are wrong, or it is
+    someone else. Client libraries wrap that in their connection errors."""
+    return any(isinstance(cause, ssl.SSLCertVerificationError)
+               or 'CERTIFICATE_VERIFY_FAILED' in str(cause) for cause in causes(error))
+
+
 def connection_failed(error: BaseException) -> bool:
-    """Whether an HTTP client error means no answer came back. A certificate
-    that fails verification did come back: the address or the trust settings
-    are wrong, or someone else is answering."""
+    """Whether an HTTP client error means no answer came back."""
     import requests  # not at module level: a cloud-only portal may never need it
-    if 'CERTIFICATE_VERIFY_FAILED' in str(error):
+    if certificate_refused(error):
         return False
     return isinstance(error, (requests.ConnectionError, requests.Timeout,
                               ConnectionError, TimeoutError))
@@ -96,6 +126,11 @@ class DestroyRefused(BackendError):
     """The policy or an identity check forbade the delete."""
 
 
+class LaunchRefused(BackendError):
+    """A cloud create that certainly left no machine: the request was answered
+    with a refusal. Any other failure after it was sent leaves that open."""
+
+
 class SlotNetworkMissing(BackendError):
     """A cloud create found its slot network gone (released after ensure_slot).
 
@@ -113,6 +148,10 @@ class VMRef:
     provider_id: Optional[str] = None
     deployment_id: Optional[str] = None
     network_slot: Optional[int] = None
+    # True where a guest that only looks like this one must not do: inspect()
+    # then answers GUEST_MATCH only for the very guest its deployment created,
+    # and GUEST_MISMATCH when that cannot be proven.
+    exact: bool = False
 
     @classmethod
     def from_record(cls, record) -> 'VMRef':
@@ -251,6 +290,18 @@ class VMBackend(Protocol):
 
     def create(self, spec: VMSpec, location: str, *,
                heartbeat: Callable[[], None]) -> LaunchedVM:
+        """A cloud also takes `before_send(request_id)`, called right before
+        the one request that can start a machine; when it raises, nothing is
+        sent. A cloud raises LaunchRefused when the provider's answer proves
+        that nothing was launched."""
+        ...
+
+    def trace_launch(self, ref: VMRef, request_id: str
+                     ) -> Tuple[str, Optional[ManagedResource]]:
+        """Clouds only: what became of a launch, from one complete fresh read:
+        (LAUNCH_FOUND, the live instance), (LAUNCH_GONE, None) when it is
+        known to have ended, or (LAUNCH_UNSEEN, None). Raises BackendError
+        when the inventory cannot be read."""
         ...
 
     def inspect(self, ref: VMRef) -> str:

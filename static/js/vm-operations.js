@@ -330,7 +330,8 @@ function submitDeployment(formData) {
             showMessage('create-result', `${escapeHtml(data.error)}<br>
                 <button type="button" class="btn btn-warning btn-sm mt-2" id="start-replacement">Start a replacement</button>`, 'warning');
             document.getElementById('start-replacement').addEventListener('click', function() {
-                formData.append('replace_unreachable', 'true');
+                // Good for exactly the labs named in the question above.
+                formData.set('replacement_confirmation', data.replacement_confirmation);
                 showLoading('create-result');
                 submitDeployment(formData);
             });

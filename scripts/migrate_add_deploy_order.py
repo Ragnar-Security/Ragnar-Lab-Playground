@@ -5,8 +5,9 @@ vm_records gains deploy_tier (the tier a machine landed on) and replaced_at
 (its owner started a replacement while its backend was down), both nullable,
 so existing rows and the previous release's inserts mean "neither".
 backend_health holds the last probe of each backend and deploy_order_events
-the deployments that went past the first tier; the previous release ignores
-both.
+the deployments that went past the first tier. launch_claims holds cloud
+launches whose outcome is not known yet. The previous release ignores all
+three.
 """
 
 import os
@@ -36,6 +37,12 @@ TABLES = (
      "outcome VARCHAR(16) NOT NULL, backend VARCHAR(32) NULL, tier SMALLINT NULL, "
      "skipped TEXT NOT NULL, detail TEXT NULL, deployment_id VARCHAR(64) NULL, "
      "INDEX ix_deploy_order_events_created_at (created_at)"),
+    ("launch_claims",
+     "vmid INT NOT NULL PRIMARY KEY, backend VARCHAR(32) NOT NULL, "
+     "deployment_id VARCHAR(64) NOT NULL, request_id VARCHAR(128) NOT NULL, "
+     "student_name VARCHAR(255) NOT NULL, owner_group_id INT NULL, "
+     "template_name VARCHAR(255) NOT NULL, entry TEXT NOT NULL, sent_at DOUBLE NOT NULL, "
+     "unseen_since DOUBLE NULL, INDEX ix_launch_claims_deployment_id (deployment_id)"),
 )
 
 

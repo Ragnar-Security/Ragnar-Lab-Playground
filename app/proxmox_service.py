@@ -580,6 +580,38 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
     return index
 
 
+_GENERATION_LINE = re.compile(r'^Deployment: (\S+)(?: (\S+))?\s*$', re.MULTILINE)
+
+
+def guest_description(expires_at, deployment_id: Optional[str] = None,
+                      generation: Optional[str] = None) -> str:
+    """The notes of a guest. The orphan reaper parses the first line. The
+    second ties the guest to the deployment that made it: a name and a VMID
+    can come back on another guest, for example from a backup."""
+    text = f'Expires: {expires_at.isoformat()}'
+    if deployment_id:
+        text += f'\nDeployment: {deployment_id}' + (f' {generation}' if generation else '')
+    return text
+
+
+def described_generation(config: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """(deployment id, generation) from a guest's notes; None where absent."""
+    description = config.get('description')
+    match = _GENERATION_LINE.search(description) if isinstance(description, str) else None
+    return match.groups() if match else (None, None)
+
+
+def is_deployments_own_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str, vm_type: str,
+                             deployment_id: Optional[str]) -> bool:
+    """Whether the guest is the very one `deployment_id` created. Proxmox gives
+    a QEMU guest a new vmgenid when it is cloned or restored, so a copy that
+    kept the notes still differs. Raises when the config cannot be read."""
+    config = getattr(proxmox.nodes(node), vm_type)(vmid).config.get()
+    made_by, generation = described_generation(config)
+    return (deployment_id is not None and made_by == deployment_id
+            and (config.get('vmgenid') or None) == generation)
+
+
 VM_GUEST_MATCH = 'match'
 VM_GUEST_ABSENT = 'absent'
 VM_GUEST_MISMATCH = 'mismatch'
@@ -1084,15 +1116,18 @@ def _select_node_weighted_random(scored_nodes: List[Dict[str, Any]]) -> Dict[str
 
 
 def machines_in_use(backends: Sequence[str]) -> Dict[str, int]:
-    """Live machines and open reservations per backend, as admission counts
-    them against max_vms and the caps."""
+    """Live machines, open reservations and unsettled launches per backend, as
+    admission counts them against max_vms and the caps."""
     from .config import CLOUD_BACKENDS
+
+    from .launch_claims import uncounted
 
     def count(conn):
         reservations = open_reservations(conn, coordination.lease_clock())
         return {name: live_machine_count(conn, name) + sum(
             (row.node if row.node in CLOUD_BACKENDS else BACKEND_PROXMOX) == name
-            for row in reservations) for name in backends}
+            for row in reservations) + uncounted(conn, name, reservations)
+            for name in backends}
     return coordination.run_locked(
         coordination.current_engine(), coordination.NODE_ADMISSION, count)
 

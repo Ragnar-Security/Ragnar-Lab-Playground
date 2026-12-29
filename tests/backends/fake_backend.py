@@ -17,8 +17,9 @@ from unittest.mock import patch
 from app.backends import register_backend_factory, reset_backends_for_tests
 from app.backends.aws import AWSBackend
 from app.backends.base import (
-    GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, NO_LIMITS, BackendError,
-    DestroyPolicy, DestroyRefused, LaunchedVM, MachineNeed, ManagedResource,
+    GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, LAUNCH_FOUND, LAUNCH_UNSEEN, NO_LIMITS,
+    BackendError, DestroyPolicy, DestroyRefused, LaunchedVM, LaunchRefused, MachineNeed,
+    ManagedResource,
     SlotNetworkMissing, TierLimits, VMBackend, VMRef, VMSpec,
 )
 from app.backends.cloud_common import TAG_KIND, TAG_SITE
@@ -95,7 +96,8 @@ class FakeBackend:
     # Instances
 
     def create(self, spec: VMSpec, location: str, *,
-               heartbeat: Callable[[], None]) -> LaunchedVM:
+               heartbeat: Callable[[], None],
+               before_send: Callable[[str], None] = lambda request_id: None) -> LaunchedVM:
         self._observe_locks('create')
         slot = spec.network_slot
         if self.lose_slot_once:
@@ -104,9 +106,10 @@ class FakeBackend:
             self.slot_networks.discard(slot)
         if slot not in self.slot_networks:
             raise SlotNetworkMissing(f'slot network {slot} does not exist')
+        before_send(f'request-{spec.deployment_id}-{spec.vmid}')
         if self.fail_next_create:
             self.fail_next_create = False
-            raise RuntimeError('injected create failure before launch')
+            raise LaunchRefused('injected create failure before launch')
         heartbeat()
         launched = LaunchedVM(vmid=spec.vmid, vm_type=self.name,
                               location=MEMORY_LOCATION, network_slot=slot,
@@ -119,6 +122,13 @@ class FakeBackend:
         if self.fail_create_after_launch:
             raise RuntimeError('injected create failure')
         return launched
+
+    def trace_launch(self, ref: VMRef, request_id: str):
+        for resource in self.list_managed():
+            if resource.kind == 'instance' and (resource.vmid, resource.deployment_id) == (
+                    ref.vmid, ref.deployment_id):
+                return LAUNCH_FOUND, resource
+        return LAUNCH_UNSEEN, None
 
     def inspect(self, ref: VMRef) -> str:
         if self.inspect_result is not None:
@@ -327,9 +337,8 @@ class RecordingAWSBackend(AWSBackend):
         super().__init__(ec2_client=ec2_client)
         self._expected_ips = expected_ips
 
-    def create(self, spec: VMSpec, location: str, *,
-               heartbeat: Callable[[], None]) -> LaunchedVM:
-        launched = super().create(spec, location, heartbeat=heartbeat)
+    def create(self, spec: VMSpec, location: str, **options) -> LaunchedVM:
+        launched = super().create(spec, location, **options)
         [instance] = self._ec2.describe_instances(
             InstanceIds=[launched.provider_id])['Reservations'][0]['Instances']
         self._expected_ips[:] = [instance['PrivateIpAddress']]
