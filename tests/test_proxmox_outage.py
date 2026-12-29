@@ -14,7 +14,7 @@ import requests
 
 from app import proxmox_service
 from app.backends import proxmox as proxmox_backend
-from app.models import AdminAlert, AlertOutbox, User, VMRecord, db
+from app.models import AdminAlert, AlertOutbox, KothBox, KothGame, User, VMRecord, db
 from tests.test_tasks import _run_one_expiry_pass
 
 # A page may wait this long for a server that does not answer.
@@ -150,6 +150,26 @@ def test_node_resources_report_the_outage_instead_of_an_empty_cluster(app, clien
 
     assert outage.waited <= PAGE_SECONDS
     assert answer['success'] is False
+
+
+def test_refreshing_koth_addresses_reports_the_outage(app, client, outage):
+    _lab(app, client, admin=True)
+    with app.app_context():
+        game = KothGame(name='game', deployment_group_name='arena',
+                        entry_vlan_tag=550, internal_vlan_tag=551, status='active')
+        db.session.add(game)
+        db.session.flush()
+        db.session.add_all([
+            KothBox(game_id=game.id, vm_record_id=record.id, name=record.vm_name,
+                    ips=[], services=[]) for record in VMRecord.query.all()])
+        db.session.commit()
+        game_id = game.id
+
+    response = client.post(f'/koth/api/games/{game_id}/refresh-ips')
+
+    assert outage.waited <= PAGE_SECONDS
+    assert response.status_code == 503
+    assert 'the server does not answer' in response.get_json()['error']
 
 
 def test_an_outage_is_not_a_failed_delete(app, outage):
