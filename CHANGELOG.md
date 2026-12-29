@@ -41,16 +41,6 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - AWS lab machines require IMDSv2 session tokens for their metadata.
 - The catalog refuses a key that is written twice in one mapping. The portal log
   names both lines.
-- "Test Alerts" shows whether each channel was sent, partly sent, skipped or
-  failed. In the API response, `success` is now `false` when any channel
-  failed.
-- Hiding the KoTH map or scoreboard no longer hides a team's own boxes and
-  score from that team.
-- `submission_count_limit` on a KoTH flag must be 1, because each team can
-  score a flag once. Flags saved with another value can still be edited.
-- Every machine of a lab needs its own name. A lab where two machines get the
-  same name, also through `proxmox.name`, is not deployed, and staff see it
-  among the catalog problems.
 
 ### Fixed
 
@@ -70,6 +60,71 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   `FIXED_NODE` and other empty settings had their comment on the same line, and
   Compose used it as the value.
 - A new site whose roster file is present at the first start can start.
+
+### Upgrade notes
+
+1. Stop the old portal. Before starting the new one, run the migration from the
+   new image, even if you will not use `deploy_order`:
+   ```bash
+   (
+     set -e
+     for migration in migrate_add_deploy_order.py; do
+       docker compose run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
+   ```
+   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
+   `deploy_order_events` and `launch_claims` tables. The previous release
+   ignores them.
+2. Check the catalog with the new image before you start it. A key written twice
+   in one mapping was ignored before and is refused now, for the whole catalog:
+   ```bash
+   docker compose run --rm -T vm-automation python -c \
+     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+   ```
+3. If an AWS image has software that reads the instance metadata without a
+   session token (IMDSv1), update it.
+4. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
+   the default `on_unavailable: next`, an outage of the first backend sends new
+   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
+   remain the upper limit.
+5. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
+   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
+6. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
+   that starts with `#`. A `.env` copied from an earlier `.env.example` has
+   comments there: empty the value, or move the comment to its own line.
+
+#### Rollback
+
+**Drain first.** The previous release can keep a replaced lab running. Follow
+"Turn it off or roll back" in `docs/CLOUD_BACKENDS.md`; its query must return no
+row before students use the previous release. That release ignores `deploy_order`
+and runs those groups on Proxmox, so give a group that should stay on a cloud
+its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
+while it has machines.
+
+## [2.2.1] - 2026-12-29
+
+Fixes for machine ownership, King of the Hill games, sign-in security and the
+term changeover. It has no migration and no new setting. Read the upgrade
+notes for the scripts to update on the operator host.
+
+### Changed
+
+- "Test Alerts" shows whether each channel was sent, partly sent, skipped or
+  failed. In the API response, `success` is now `false` when any channel
+  failed.
+- Hiding the KoTH map or scoreboard no longer hides a team's own boxes and
+  score from that team.
+- `submission_count_limit` on a KoTH flag must be 1, because each team can
+  score a flag once. Flags saved with another value can still be edited.
+- Every machine of a lab needs its own name. A lab where two machines get the
+  same name, also through `proxmox.name`, is not deployed, and staff see it
+  among the catalog problems.
+
+### Fixed
+
 - Deploying a lab no longer destroys another owner's machine that is still
   being created under the same name.
 - Deleting a group no longer destroys another group's machine. The delete is
@@ -153,57 +208,44 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. Stop the old portal. Before starting the new one, run the migration from the
-   new image, even if you will not use `deploy_order`:
-   ```bash
-   (
-     set -e
-     for migration in migrate_add_deploy_order.py; do
-       docker compose run --rm -T vm-automation python scripts/$migration
-     done
-     echo "migrations: ok"
-   )
-   ```
-   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
-   `deploy_order_events` and `launch_claims` tables. The previous release
-   ignores them.
-2. Check the catalog with the new image before you start it. A key written twice
-   in one mapping was ignored before and is refused now, for the whole catalog:
-   ```bash
-   docker compose run --rm -T vm-automation python -c \
-     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
-   ```
-3. If an AWS image has software that reads the instance metadata without a
-   session token (IMDSv1), update it.
-4. If you use a webhook for alerts and a send has ever failed, the old portal
+1. There is no migration, no new setting, and no change to the Compose files
+   or the Caddyfile. End any King of the Hill game first, because the restart
+   interrupts scoring. Only the portal container is replaced; signed-in users
+   stay signed in and should reload open pages.
+2. You can upgrade the portal first and the scripts later. Portal 2.2.1 works
+   with the operator and jumpbox scripts of 2.2.0. Then update:
+   - **The checkout on the operator host**, to this release's tag. It has the
+     new `term_changeover.sh`, `headscale_peer_watchdog.sh` and
+     `sync_template.sh`. If the watchdog runs from another copy, update that
+     copy too. **Do this before the next term changeover:** the 2.2.0 script
+     still purges the database while student machines exist.
+   - **The copy of `jumpbox_configure.sh` on each jumpbox**
+     (`docs/JUMPBOX.md` has the copy command). The configuration it writes is
+     the same as in 2.2.0, so this release does not need an `--apply`. Do a
+     dry run with the options you normally use. If it lists a
+     `systemctl enable` or `systemctl start`, that protection is off: run it
+     with `--apply`.
+3. If you use a webhook for alerts and a send has ever failed, the old portal
    log may contain its URL. Replace the webhook.
-5. If you run your own proxy instead of the bundled Caddy, set
+4. If you run your own proxy instead of the bundled Caddy, set
    `TRUSTED_PROXY_HOPS` to the number of proxies and pass the original `Host`
    header on. Without the first, all users share one address, and 100 failed
-   sign-ins block everyone for up to 15 minutes.
-6. The corrected machine name check can refuse a staff lab whose
+   sign-ins block everyone for up to 15 minutes. Without the second, the
+   portal can refuse its own forms.
+5. The corrected machine name check can refuse a staff lab whose
    `proxmox.name` overlaps another lab's. Rename one of the machines. A lab
    with two machines of the same name is refused as well.
-7. Update the scripts on the operator host, including the one that runs the
-   peer watchdog.
-8. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
-   the default `on_unavailable: next`, an outage of the first backend sends new
-   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
-   remain the upper limit.
-9. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
-   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
-10. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
-    that starts with `#`. A `.env` copied from an earlier `.env.example` has
-    comments there: empty the value, or move the comment to its own line.
+6. A King of the Hill game without a duration now keeps its machines until
+   you end it. Before, they were removed when the lab's `uptime_minutes` ran
+   out.
+7. If a cron job or a runbook uses one of the scripts under "Removed", switch
+   it to the replacement named there.
 
 #### Rollback
 
-**Drain first.** The previous release can keep a replaced lab running. Follow
-"Turn it off or roll back" in `docs/CLOUD_BACKENDS.md`; its query must return no
-row before students use the previous release. That release ignores `deploy_order`
-and runs those groups on Proxmox, so give a group that should stay on a cloud
-its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
-while it has machines.
+Set the previous image version and run `docker compose up -d`. No database
+restore is needed. End any King of the Hill game first. Keep the new operator
+and jumpbox scripts; they work with portal 2.2.0.
 
 ## [2.2.0] - 2026-12-21
 
@@ -1045,7 +1087,9 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...HEAD
+[2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.3...v2.0.0
 [2.0.0-rc.3]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0-rc.2...v2.0.0-rc.3
