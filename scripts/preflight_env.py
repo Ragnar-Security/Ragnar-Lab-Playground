@@ -73,15 +73,17 @@ netgen = _load('_preflight_jumpbox_netgen', 'scripts/jumpbox_netgen.py')
 class Assignment:
     """One logical assignment: its key, its value as Compose reads it, and
     the span text[start:end] it occupies, from the start of its first line
-    to the end of its last, without the final line break."""
+    to the end of its last, without the final line break. `is_comment` is
+    whether the value is a comment written after an empty value."""
 
-    __slots__ = ('key', 'value', 'start', 'end')
+    __slots__ = ('key', 'value', 'start', 'end', 'is_comment')
 
-    def __init__(self, key, value, start, end):
+    def __init__(self, key, value, start, end, is_comment):
         self.key = key
         self.value = value
         self.start = start
         self.end = end
+        self.is_comment = is_comment
 
 
 _ENV_KEY = re.compile(r'[A-Za-z0-9_.\-\[\]]+')
@@ -194,7 +196,8 @@ def scan_env(text):
             if end == -1:
                 end = len(text)
         known[key] = value
-        assignments.append(Assignment(key, value, position, end))
+        assignments.append(Assignment(key, value, position, end,
+                                      raw.lstrip().startswith('#')))
         position = end + 1
     return assignments
 
@@ -388,6 +391,15 @@ def summary(env):
     return lines
 
 
+def comment_problems(text):
+    """One problem per key whose value is a comment: Compose drops ` # text`
+    after a value, but takes it as the value when nothing precedes it."""
+    last = {assignment.key: assignment for assignment in scan_env(text)}
+    return [f'{key}: the value starts with #, so the comment is the value; put the '
+            'comment on its own line, or quote a value that really starts with #'
+            for key, assignment in last.items() if assignment.is_comment]
+
+
 def problems(env):
     found = []
 
@@ -455,7 +467,7 @@ def main(argv):
     if show_summary:
         for line in summary(env):
             print(line)
-    found = problems(env)
+    found = comment_problems(text) + problems(env)
     for line in found:
         print(line, file=sys.stderr)
     if found:

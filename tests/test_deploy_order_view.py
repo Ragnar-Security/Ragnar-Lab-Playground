@@ -161,7 +161,7 @@ def test_a_lost_card_says_so_and_a_replaced_one_has_no_buttons():
     lost = _card('individual', student_name='s')
     lost['deployment_groups'][0].update(unreachable='Proxmox', access_note='<i>note')
     html = _run(RENDER_CARDS, {'success': True, 'students': [lost]})
-    assert 'Proxmox is down' in html and 'destroy-lab-btn' in html
+    assert 'Proxmox cannot be reached right now' in html and 'destroy-lab-btn' in html
     assert '&lt;i&gt;note' in html
     lost['deployment_groups'][0]['replaced'] = True
     html = _run(RENDER_CARDS, {'success': True, 'students': [lost]})

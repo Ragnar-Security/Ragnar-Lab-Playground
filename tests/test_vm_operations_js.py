@@ -87,7 +87,7 @@ setImmediate(() => setImmediate(() => {
       for (const handler of button.handlers) handler.call(button);
     }
   }
-  process.stdout.write(JSON.stringify(posts));
+  process.stdout.write(JSON.stringify({ posts, html: element('my-labs-content').innerHTML }));
 }));
 """
 
@@ -107,7 +107,8 @@ def _card(scope, *, student_name, group_id=None):
     }
 
 
-def _button_posts(payload):
+def _my_labs(payload):
+    """The markup My Labs renders for `payload` and what its buttons post."""
     node = shutil.which('node')
     if node is None:
         pytest.skip('node is required to execute static/js')
@@ -119,6 +120,10 @@ def _button_posts(payload):
         capture_output=True, text=True, timeout=30, check=True,
     )
     return json.loads(result.stdout)
+
+
+def _button_posts(payload):
+    return _my_labs(payload)['posts']
 
 
 def _identities(posts, url):
@@ -154,6 +159,20 @@ def test_each_destroy_button_posts_its_own_deployment():
         ('homework1', 'team1', 'group', '7'),
         ('homework1', 'team2', 'group', '8'),
     ]
+
+
+# Catches an outage that shows only as unknown addresses, which students read
+# as a broken lab.
+def test_an_unreachable_lab_server_is_named_on_its_cards_only():
+    unreachable = _card('individual', student_name='alice')
+    unreachable['deployment_groups'][0]['unreachable'] = 'The lab server'
+
+    page = _my_labs({'success': True, 'students': [unreachable]})
+    healthy = _my_labs({'success': True, 'students': [_card('individual', student_name='alice')]})
+
+    assert 'The lab server cannot be reached right now' in page['html']
+    assert 'homework1' in page['html']
+    assert 'cannot be reached' not in healthy['html']
 
 
 # Catches a staff-managed card still offering Extend and Destroy to a member.

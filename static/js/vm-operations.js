@@ -403,7 +403,7 @@ function loadVMList() {
                         </div>
                         <div class="lab-card-body">
                             ${group.unreachable
-                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} is down, so this lab cannot be reached right now.${group.replaced ? '' : ' It is still there and comes back with it.'}</div>`
+                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now${group.replaced ? '.' : ', so the state of this lab is unknown. The lab is still yours: reload this page later.'}</div>`
                                 : ''}
                             ${group.replaced
                                 ? '<p class="text-muted small">You started a replacement for this lab. It is deleted as soon as its backend is back.</p>'

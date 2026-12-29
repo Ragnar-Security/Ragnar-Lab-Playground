@@ -630,3 +630,31 @@ def test_a_token_owner_proxmox_accepts_passes(tmp_path):
     result = _run(str(_with_token(tmp_path / '.env', PROXMOX_USER="'svc!ops@pve'")))
 
     assert result.returncode == 0, result.stderr
+
+
+def test_a_comment_that_became_a_value_is_refused_naming_its_key(tmp_path):
+    env_file = _write_env(tmp_path / '.env', {
+        **GOOD, 'SMTP_SERVER': '  # e.g., smtp.example.edu', 'FIXED_NODE': '# a node'})
+
+    result = _run(str(env_file))
+
+    assert result.returncode == 1
+    assert [line.split(':')[0] for line in result.stderr.splitlines()] == [
+        'SMTP_SERVER', 'FIXED_NODE']
+    assert 'smtp.example.edu' not in result.stderr
+
+
+def test_a_comment_after_a_value_and_a_quoted_hash_pass(tmp_path):
+    env_file = _write_env(tmp_path / '.env', {
+        **GOOD, 'CPU_THRESHOLD': '80.0  # percent', 'SMTP_PASSWORD': "'#1-password'",
+        'SMTP_SERVER': ''})
+
+    result = _run(str(env_file))
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_no_comment_in_the_committed_example_becomes_a_value():
+    values = _module().parse_env((REPO / '.env.example').read_text(encoding='utf-8'))
+
+    assert [key for key, value in values.items() if value.startswith('#')] == []
