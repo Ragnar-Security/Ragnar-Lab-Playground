@@ -180,6 +180,11 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_deploy_order_migration_mysql.py::test_mysql_a_commit_in_progress_is_waited_for"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_sign_in_mysql.py::test_only_the_stored_spelling_reaches_an_account"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 

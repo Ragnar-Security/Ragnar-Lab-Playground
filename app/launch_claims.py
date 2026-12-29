@@ -73,13 +73,22 @@ def drop_recorded(deployment_id: str) -> None:
     db.session.execute(delete(_CLAIMS).where(_CLAIMS.c.deployment_id == deployment_id))
 
 
+# Both on a transaction of their own: on MySQL the caller's may hold a snapshot
+# from before a helper thread committed the claim.
+
 def of_deployment(deployment_id: str) -> bool:
-    return LaunchClaim.query.filter_by(deployment_id=deployment_id).first() is not None
+    with db.engine.connect() as conn:
+        return conn.execute(select(_CLAIMS.c.vmid).where(
+            _CLAIMS.c.deployment_id == deployment_id)).first() is not None
 
 
 def of_owner(student_name: str, owner_group_id: Optional[int]) -> list:
-    return LaunchClaim.query.filter_by(
-        student_name=student_name, owner_group_id=owner_group_id).all()
+    """The template names of the owner's unsettled launches."""
+    with db.engine.connect() as conn:
+        return list(conn.execute(select(_CLAIMS.c.template_name).where(
+            _CLAIMS.c.student_name == student_name,
+            _CLAIMS.c.owner_group_id.is_(None) if owner_group_id is None
+            else _CLAIMS.c.owner_group_id == owner_group_id)).scalars())
 
 
 def uncounted(conn, backend: str, reservations) -> int:
@@ -103,6 +112,7 @@ def uncounted(conn, backend: str, reservations) -> int:
 
 def reconcile(skip_backends=frozenset()) -> None:
     """Settle every claim that no deployment in progress holds."""
+    db.session.rollback()
     for vmid, backend_name in db.session.query(LaunchClaim.vmid, LaunchClaim.backend).order_by(
             LaunchClaim.vmid).all():
         if backend_name in skip_backends:

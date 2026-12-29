@@ -1353,8 +1353,8 @@ LAUNCH_UNSETTLED = ('A machine from an earlier try may still have been started, 
 def _unsettled_launch_refusal(owning_identifier, owner_group_id, lab=None):
     """Refuse while a launch of this owner (of `lab` only, when given) may have
     started a machine nobody knows of: another try could start a second one."""
-    claims = launch_claims.of_owner(owning_identifier, owner_group_id)
-    if any(lab is None or _record_of_lab(claim.template_name, lab) for claim in claims):
+    launches = launch_claims.of_owner(owning_identifier, owner_group_id)
+    if any(lab is None or _record_of_lab(name, lab) for name in launches):
         return jsonify({'success': False, 'error': LAUNCH_UNSETTLED}), 409
     return None
 
