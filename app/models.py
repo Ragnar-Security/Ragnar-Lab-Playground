@@ -113,6 +113,14 @@ class VMRecord(db.Model):
     start_wave = db.Column(db.SmallInteger, nullable=True)
     ready_check = db.Column(db.String(64), nullable=True)
 
+    # The deploy_order tier this machine landed on, numbered from 1; NULL for
+    # a lab that follows no order.
+    deploy_tier = db.Column(db.SmallInteger, nullable=True)
+    # When the owner started a replacement because this machine's backend was
+    # down. Never cleared: the machine is destroyed once its backend answers,
+    # whatever its expiry says, and nobody can extend it.
+    replaced_at = db.Column(db.DateTime, nullable=True)
+
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     expires_at = db.Column(db.DateTime, nullable=False, index=True)
@@ -131,8 +139,15 @@ class VMRecord(db.Model):
         super().__init__(**kwargs)
 
     def to_dict(self):
-        """Convert model to dictionary for JSON serialization"""
+        """Convert model to dictionary for JSON serialization. The
+        deploy_order fields appear only on machines that have them."""
+        ordered = {}
+        if self.deploy_tier is not None:
+            ordered['deploy_tier'] = self.deploy_tier
+        if self.replaced_at is not None:
+            ordered['replaced_at'] = self.replaced_at.isoformat()
         return {
+            **ordered,
             'id': self.id,
             'vmid': self.vmid,
             'vm_name': self.vm_name,
@@ -938,6 +953,48 @@ class NodeMemoryReservation(db.Model):
 
     __table_args__ = (
         Index('ix_node_memory_reservations_expires_at', 'expires_at'),
+    )
+
+
+class BackendHealth(db.Model):
+    """What the last probe of a backend said (app/backend_health.py), shared
+    by every worker, so one of them waits for an outage and the others read
+    its answer. Only backends some deploy_order names have a row."""
+
+    __tablename__ = 'backend_health'
+
+    backend = db.Column(db.String(32), primary_key=True)
+    state = db.Column(db.String(16), nullable=False)
+    # False when the API itself gives no answer; a backend can also be down
+    # because its lab network is.
+    reachable = db.Column(db.Boolean, nullable=False)
+    reason = db.Column(db.String(500), nullable=False)
+    since = db.Column(db.DateTime, nullable=False)
+    checked_at = db.Column(db.Double, nullable=False)
+    # A worker is probing until then; the others do not start a second probe.
+    probing_until = db.Column(db.Double, nullable=False)
+
+
+class DeployOrderEvent(db.Model):
+    """A deployment that did not simply land on the first tier of its order:
+    one that went further, or that no tier took."""
+
+    __tablename__ = 'deploy_order_events'
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    deployment_group_name = db.Column(db.String(255), nullable=False)
+    owner = db.Column(db.String(255), nullable=False)
+    outcome = db.Column(db.String(16), nullable=False)
+    # Where it landed, or the tier that ended the search.
+    backend = db.Column(db.String(32), nullable=True)
+    tier = db.Column(db.SmallInteger, nullable=True)
+    skipped = db.Column(db.Text, nullable=False)  # JSON: [{tier, backend, state, reason}]
+    detail = db.Column(db.Text, nullable=True)
+    deployment_id = db.Column(db.String(64), nullable=True)
+
+    __table_args__ = (
+        Index('ix_deploy_order_events_created_at', 'created_at'),
     )
 
 

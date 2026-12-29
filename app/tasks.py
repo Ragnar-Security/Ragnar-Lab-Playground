@@ -27,7 +27,8 @@ from .orphan_reaper import maybe_reap_orphaned_vms
 from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
 from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
-from . import coordination, vm_provisioning
+from .template_manager import load_template_config
+from . import backend_health, coordination, deploy_order, vm_provisioning
 
 logger = logging.getLogger(__name__)
 
@@ -308,7 +309,8 @@ def check_and_destroy_expired_vms(app):
                 # A survivor recorded while the database was down becomes a
                 # tracked, already-expired VM that this pass destroys.
                 _run_durable_step(recover_untracked_survivors)
-                skipped = _open_pass_sessions(pass_sessions)
+                outages = _backends_not_answering()
+                skipped = outages | _open_pass_sessions(pass_sessions, outages)
 
                 # Check all active VMs in database for expiration
                 current_time = datetime.now()
@@ -322,7 +324,7 @@ def check_and_destroy_expired_vms(app):
                     try:
                         time_remaining = (vm_record.expires_at - current_time).total_seconds()
                         
-                        if current_time > vm_record.expires_at:
+                        if _due(vm_record, current_time):
                             if (vm_record.backend or BACKEND_PROXMOX) in skipped:
                                 # An outage, not a failed delete: no retry
                                 # is counted and no alert raised for it.
@@ -352,7 +354,7 @@ def check_and_destroy_expired_vms(app):
                         # so an extension may have committed since. The
                         # extend route writes expires_at under this same
                         # lock, so this fresh read is the deciding one.
-                        if vm_record.expires_at > datetime.now():
+                        if not _due(vm_record, datetime.now()):
                             logger.info(
                                 f"[Worker {worker_id}] VM {vmid} was extended "
                                 f"to {vm_record.expires_at}; not destroying")
@@ -435,7 +437,38 @@ def check_and_destroy_expired_vms(app):
                     _run_durable_step(dispatch_pending_alerts)
 
 
-def _open_pass_sessions(stack):
+def _due(vm_record, now):
+    """Whether the pass destroys this machine: it expired, or its owner
+    replaced it while its backend was down."""
+    return vm_record.replaced_at is not None or now >= vm_record.expires_at
+
+
+def _backends_not_answering():
+    """Probe every backend a deploy_order uses; return those whose API gives
+    no answer, so the pass does not wait for each of their machines.
+
+    Once a minute, whether or not anyone deploys: this is what notices an
+    outage and its end, and raises the one alert for each. A catalog without
+    a deploy_order probes nothing.
+    """
+    try:
+        names = deploy_order.backends_in_use(load_template_config(), enabled_backends())
+    except Exception:
+        logger.exception("Backend health check skipped: the catalog is unusable")
+        return frozenset()
+    down = set()
+    for name in names:
+        try:
+            health = backend_health.check(name)
+        except Exception:
+            logger.exception("Could not check the health of %s", name)
+            continue
+        if health.state == backend_health.DOWN and not health.reachable:
+            down.add(name)
+    return frozenset(down)
+
+
+def _open_pass_sessions(stack, outages=frozenset()):
     """Open the expiry pass's Proxmox connection; return backends to skip.
 
     A Proxmox that cannot be reached at the start of a pass is an outage,
@@ -443,7 +476,7 @@ def _open_pass_sessions(stack):
     counted or an alert raised, as when the loop opened its connection
     first. Cloud records and alert delivery go ahead.
     """
-    if BACKEND_PROXMOX not in enabled_backends():
+    if BACKEND_PROXMOX not in enabled_backends() or BACKEND_PROXMOX in outages:
         return frozenset()
     try:
         stack.enter_context(vm_provisioning.provider_session(
@@ -489,7 +522,7 @@ def _stop_idle_cloud_routers(*, now_epoch: Optional[float] = None) -> List[str]:
     config = importlib.import_module('app.config')
     stopped = []
     for name in enabled_backends():
-        if name == BACKEND_PROXMOX:
+        if name == BACKEND_PROXMOX or backend_health.known_unreachable(name):
             continue
         try:
             if not get_backend(name).has_router():
@@ -665,8 +698,12 @@ def _log_alert_to_file(vm_record, message):
     try:
         with open(ALERT_LOG_FILE, 'a') as f:
             timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            f.write(f"[{timestamp}] CRITICAL: {message}\n")
-            f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
+            title = getattr(vm_record, 'alert_title', None)
+            if title is not None:
+                f.write(f"[{timestamp}] {vm_record.alert_severity.upper()}: {title}: {message}\n")
+            else:
+                f.write(f"[{timestamp}] CRITICAL: {message}\n")
+                f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
         logger.info(f"Alert logged to {ALERT_LOG_FILE}")
         return ALERT_SENT
     except Exception as e:
@@ -724,9 +761,11 @@ def _send_email_alert(vm_record, message):
         msg = MIMEMultipart()
         msg['From'] = smtp_from
         msg['To'] = ', '.join(admin_emails)
-        msg['Subject'] = f"[CRITICAL] VM Deletion Failed: {vm_record.vm_name}"
+        title = getattr(vm_record, 'alert_title', None)
+        msg['Subject'] = (f"[{vm_record.alert_severity.upper()}] {title}" if title is not None
+                          else f"[CRITICAL] VM Deletion Failed: {vm_record.vm_name}")
         
-        body = f"""
+        body = f"{message}\n" if title is not None else f"""
 VM Deletion Failure Alert
 
 {message}
@@ -774,7 +813,12 @@ def _send_webhook_alert(vm_record, message):
         logger.info("Webhook notifications not configured - skipping webhook alert")
         return AlertOutcome('skipped', 'ALERT_WEBHOOK_URL is not set')
 
-    if alert_webhook_type() == 'discord':
+    title = getattr(vm_record, 'alert_title', None)
+    if title is not None:
+        payload = ({"embeds": [{"title": title, "description": message}]}
+                   if alert_webhook_type() == 'discord'
+                   else {"text": f"*{title}*\n{message}"})
+    elif alert_webhook_type() == 'discord':
         payload = {
             "embeds": [{
                 "title": "🚨 VM Deletion Failed",

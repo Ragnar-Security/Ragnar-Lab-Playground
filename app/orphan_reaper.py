@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import or_
 
-from . import coordination
+from . import backend_health, coordination
 from .backends import enabled_backends, get_backend
 from .backends.base import BACKEND_PROXMOX
 from .backends.cloud_common import deployment_key, slot_lock_key
@@ -465,7 +465,8 @@ def reap_orphaned_cloud_resources(*, now_epoch=None, grace_minutes=None,
         ORPHAN_REAPER_MAX_PASS_GUESTS if max_candidates is None else max_candidates,
         time.monotonic if clock is None else clock)
 
-    clouds = [name for name in enabled_backends() if name != BACKEND_PROXMOX]
+    clouds = [name for name in enabled_backends()
+              if name != BACKEND_PROXMOX and not backend_health.known_unreachable(name)]
     if not clouds or not budget.may_start():
         return []
 

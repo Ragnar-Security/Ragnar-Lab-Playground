@@ -44,11 +44,14 @@ MAX_BACKOFF_MINUTES = 60
 
 
 def enqueue_alert(*, alert_type, severity, message, vmid=None, vm_name=None,
-                  details=None, vm=None, channels=ALL_CHANNELS):
+                  details=None, vm=None, title=None, channels=ALL_CHANNELS,
+                  session=None):
     """Stage an alert in the caller's open transaction; the caller commits.
 
     `vm` is a JSON-safe snapshot of the VM fields the senders print. The
     alert must not depend on the VMRecord still existing at delivery time.
+    An alert that is not about one VM has a `title` instead. `session` is
+    the transaction to join when it is not the request's.
     """
     now = datetime.now()
     row = AlertOutbox(
@@ -60,6 +63,7 @@ def enqueue_alert(*, alert_type, severity, message, vmid=None, vm_name=None,
             'vm_name': vm_name,
             'details': details,
             'vm': vm,
+            'title': title,
         }),
         pending_channels=','.join(channels),
         status=STATUS_PENDING,
@@ -67,7 +71,7 @@ def enqueue_alert(*, alert_type, severity, message, vmid=None, vm_name=None,
         next_attempt_at=now,
         created_at=now,
     )
-    db.session.add(row)
+    (session or db.session).add(row)
     return row
 
 
@@ -182,8 +186,12 @@ def _deliver(row, now):
 
 
 def _vm_view(payload):
-    """The VM snapshot shaped like the VMRecord the senders were written for."""
-    vm = dict(payload.get('vm') or {})
+    """The VM snapshot shaped like the VMRecord the senders were written for,
+    or the alert's title and severity when it is about no VM."""
+    if not payload.get('vm'):
+        return SimpleNamespace(alert_title=payload.get('title') or 'Portal alert',
+                               alert_severity=payload['severity'])
+    vm = dict(payload['vm'])
     for key in ('created_at', 'expires_at'):
         if vm.get(key):
             vm[key] = datetime.fromisoformat(vm[key])

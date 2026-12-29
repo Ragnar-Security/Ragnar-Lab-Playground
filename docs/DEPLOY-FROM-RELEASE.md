@@ -149,9 +149,10 @@ checkout of the same release tag as this portal, as
    ```
 
    For example, the release that adds multi-machine labs lists
-   `migrate_add_vm_lab_network.py`: the new code reads the columns it adds
-   on every deploy, and `scripts/init_db.py` names it at startup while they
-   are missing.
+   `migrate_add_vm_lab_network.py`, and the release that adds `deploy_order`
+   lists `migrate_add_deploy_order.py`: the new code reads the columns they
+   add on every deploy, and `scripts/init_db.py` names each one at startup
+   while its columns are missing.
 
 6. When crossing the release that adds multi-machine labs, use the jumpbox
    and policy tools from the release tag in the repository. The deploy

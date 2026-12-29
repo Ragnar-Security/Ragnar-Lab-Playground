@@ -64,6 +64,11 @@ def test_backend_lifecycle_contract(backend_case):
     assert case.backend.confirm_absent(ref)
 
 
+# Catches a health probe that needs more than a healthy provider answers.
+def test_a_healthy_backend_passes_its_probe(backend_case):
+    backend_case.backend.probe()
+
+
 # Acceptance smoke: catches an adapter that rejects a policy value or leaves
 # a healthy matching guest behind under it. It does not prove a policy is
 # enforced — clouds terminate in one call, so every policy behaves the same
