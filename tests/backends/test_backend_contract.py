@@ -15,6 +15,7 @@ from app.backends.base import (
 )
 from app.backends.cloud_common import deployment_key
 from app.proxmox_service import vm_lifecycle_lock
+from tests.admission import admit_one
 from tests.backends.fake_backend import (
     FakeBackend, make_aws_backend_case, make_memory_backend_case,
 )
@@ -40,8 +41,7 @@ def test_backend_lifecycle_contract(backend_case):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-a',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-a')
     heartbeats = []
     launched = case.backend.create(case.spec, location,
                                    heartbeat=lambda: heartbeats.append(True))
@@ -74,9 +74,7 @@ def test_every_policy_destroys_a_healthy_matching_guest(backend_case, policy):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(
-        case.spec, reservation_id=f'reservation-{policy.value}',
-        load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id=f'reservation-{policy.value}')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     ref = case.ref(launched, location)
     assert case.backend.release_admission(f'reservation-{policy.value}') is True
@@ -90,8 +88,7 @@ def test_backend_cleanup_invariant(backend_case):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-cleanup',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-cleanup')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     ref = case.ref(launched, location)
     assert case.backend.release_admission('reservation-cleanup') is True
@@ -115,8 +112,7 @@ def _launched_fake():
     case = make_memory_backend_case(None)
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-f',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-f')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     return case, case.ref(launched, location)
 

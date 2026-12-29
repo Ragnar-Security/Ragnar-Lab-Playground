@@ -15,15 +15,16 @@ import logging
 import threading
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Callable, List, Mapping, Optional, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 from app import lab_network, lab_readiness, proxmox_service
 from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
-    AdmissionRefused, BackendError, DestroyPolicy, DestroyRefused, LaunchedVM,
-    ManagedResource, VMRef, VMSpec,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, NO_LIMITS,
+    PROBE_TIMEOUT_SECONDS, AdmissionRefused, BackendError, BackendUnreachable,
+    CapacityExhausted, DestroyPolicy, DestroyRefused, InventoryUnavailable,
+    LaunchedVM, MachineNeed, ManagedResource, TierLimits, VMRef, VMSpec,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,24 +144,42 @@ class ProxmoxBackend:
 
     # Admission and create
 
-    @_operation
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
-        locations = spec.template.get('template_locations') or {}
+    def probe(self) -> None:
         try:
-            node = proxmox_service.select_best_node(
-                self._api,
-                required_memory_mb=spec.memory_mb,
-                required_cores=spec.cores,
-                load_balancing_config=load_balancing_config,
-                available_nodes=list(locations) if locations else None,
-                reservation_id=reservation_id,
-            )
+            # Not the session's connection, whose timeout suits a clone.
+            api = (self._injected if self._injected is not None else
+                   proxmox_service.get_proxmox_connection(timeout=PROBE_TIMEOUT_SECONDS))
+            nodes = api.nodes.get()
+        except Exception as error:
+            failure = (BackendUnreachable if proxmox_service.is_unreachable(error)
+                       else BackendError)
+            message = proxmox_service.describe_error(error)
+        else:
+            if any(node.get('status', 'online') == 'online' for node in nodes):
+                return
+            failure, message = BackendUnreachable, 'no node is online'
+        # Raised outside the handler: the client's exception, unredacted, is
+        # not attached even as context.
+        raise failure(f'Proxmox: {message}')
+
+    @_operation
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
+        try:
+            result = proxmox_service.plan_bundle_placement(
+                self._api, needs, reservation_ids=reservation_ids,
+                load_balancing_config=load_balancing_config, limits=limits)
         except VlanLayoutStale as error:
             raise AdmissionRefused(str(error)) from None
-        if not node:
-            raise AdmissionRefused('No suitable nodes available')
-        return node
+        if result.outcome == proxmox_service.PLACED:
+            return result.placements
+        refusal = {
+            proxmox_service.FULL: CapacityExhausted,
+            proxmox_service.UNAVAILABLE: InventoryUnavailable,
+        }.get(result.outcome, AdmissionRefused)
+        raise refusal('No suitable nodes available', result.detail)
 
     def renew_admission(self, reservation_id: str) -> bool:
         return proxmox_service.renew_node_reservation(reservation_id)

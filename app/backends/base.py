@@ -46,8 +46,45 @@ class BackendNotEnabled(BackendError):
     """The backend is unknown, disabled, or has no implementation."""
 
 
+class BackendUnreachable(BackendError):
+    """The provider's API gave no answer: a refused connection, a timeout, no
+    route, or a server-side failure. Never raised for an answer that rejects
+    the request (credentials, permissions, quota, an invalid argument)."""
+    unreachable = True
+
+
+def is_unreachable(error: BaseException) -> bool:
+    """Whether an adapter's error says its provider gave no answer."""
+    return bool(getattr(error, 'unreachable', False))
+
+
+def connection_failed(error: BaseException) -> bool:
+    """Whether an HTTP client error means no answer came back. A certificate
+    that fails verification did come back: the address or the trust settings
+    are wrong, or someone else is answering."""
+    import requests  # not at module level: a cloud-only portal may never need it
+    if 'CERTIFICATE_VERIFY_FAILED' in str(error):
+        return False
+    return isinstance(error, (requests.ConnectionError, requests.Timeout,
+                              ConnectionError, TimeoutError))
+
+
 class AdmissionRefused(BackendError):
-    """Capacity cap reached or no node can take the guest."""
+    """No capacity was reserved, and nothing was created. `detail` is for
+    staff; the message may reach a student."""
+
+    def __init__(self, message: str, detail: str = ''):
+        super().__init__(message)
+        self.detail = detail or message
+
+
+class CapacityExhausted(AdmissionRefused):
+    """Every place the deployment could run was read successfully and is full."""
+
+
+class InventoryUnavailable(AdmissionRefused):
+    """The backend gave no inventory to place the deployment by: whether it
+    is full is unknown."""
 
 
 class DestroyRefused(BackendError):
@@ -112,6 +149,10 @@ class TierLimits:
 
 
 NO_LIMITS = TierLimits()
+
+# Seconds a health probe waits for a connection and for its answer, instead of
+# the minutes a clone or a launch may take.
+PROBE_TIMEOUT_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -178,9 +219,23 @@ class ManagedResource:
 class VMBackend(Protocol):
     name: str
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
-        """Reserve capacity; return the location. Raises AdmissionRefused."""
+    def probe(self) -> None:
+        """One cheap read under a short timeout. Raises BackendUnreachable
+        when the backend cannot place or manage a machine now because it does
+        not answer, and another BackendError when it answers but refuses the
+        portal (credentials, permissions)."""
+        ...
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
+        """Reserve capacity for every machine of one deployment, or for none.
+
+        One transaction; returns one location per need, in order. Raises
+        CapacityExhausted when the backend is verifiably full,
+        InventoryUnavailable when that cannot be told, and a plain
+        AdmissionRefused for anything an operator has to fix."""
         ...
 
     def renew_admission(self, reservation_id: str) -> bool:

@@ -9,7 +9,6 @@ import importlib
 import threading
 import time
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -17,7 +16,9 @@ from proxmoxer.core import ResourceException
 
 from app import coordination, proxmox_service, vm_provisioning
 from app.backends import register_backend_factory
-from app.backends.base import BACKEND_PROXMOX, DestroyPolicy, VMRef, VMSpec
+from app.backends.base import (
+    BACKEND_PROXMOX, DestroyPolicy, MachineNeed, VMRef, VMSpec,
+)
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import router_lock_key, slot_lock_key
 from app.backends.proxmox import ProxmoxBackend
@@ -33,8 +34,9 @@ from app.routes.vm_creation import (
 )
 from app.tasks import _reset_router_idle_state_for_tests, _stop_idle_cloud_routers
 from app.vm_provisioning import (
-    after_record_retired, create_vm, destroy_vm, release_slot_if_unused,
+    BundleAdmission, LeaseLost, after_record_retired, create_vm, destroy_vm, release_slot_if_unused,
 )
+from tests.admission import admit_one
 from tests.backends.fake_backend import (
     MEMORY_LOCATION, FakeBackend, make_memory_backend_case,
 )
@@ -50,10 +52,8 @@ config = importlib.import_module('app.config')
 # launching before the router/slot exist.
 def test_cloud_create_locks_only_router_start_and_slot_ensure(app, memory_backend_case):
     case = memory_backend_case
-    location, launched = create_vm(
-        case.spec, reservation_id='reservation-a', load_balancing_config=None,
-        heartbeat=lambda: None)
-    assert location == launched.location
+    launched = create_vm(case.spec, location=MEMORY_LOCATION, heartbeat=lambda: None)
+    assert launched.location == MEMORY_LOCATION
     assert case.backend.router_running
     assert launched.vmid in case.backend.instances
     assert case.backend.slot_networks == {case.spec.network_slot}
@@ -79,9 +79,7 @@ def test_router_less_create_skips_the_router_and_its_lock(app, memory_backend_ca
         return real_lock(key, *args, **kwargs)
 
     monkeypatch.setattr(vm_provisioning, 'vm_lifecycle_lock', recording_lock)
-    _location, launched = create_vm(
-        case.spec, reservation_id='reservation-r', load_balancing_config=None,
-        heartbeat=lambda: None)
+    launched = create_vm(case.spec, location=MEMORY_LOCATION, heartbeat=lambda: None)
     vm_provisioning.ensure_router_running('aws')
     assert launched.vmid in case.backend.instances
     assert case.backend.router_touches == 0 and not case.backend.router_running
@@ -95,9 +93,7 @@ def test_router_less_create_skips_the_router_and_its_lock(app, memory_backend_ca
 def test_create_re_ensures_a_slot_lost_before_launch_once(app, memory_backend_case):
     case = memory_backend_case
     case.backend.lose_slot_once = True
-    _location, launched = create_vm(
-        case.spec, reservation_id='reservation-b', load_balancing_config=None,
-        heartbeat=lambda: None)
+    launched = create_vm(case.spec, location=MEMORY_LOCATION, heartbeat=lambda: None)
     assert launched.vmid in case.backend.instances
     assert case.spec.network_slot in case.backend.slot_networks
 
@@ -124,9 +120,9 @@ def test_create_failure_keeps_admission_reserved_for_caller(
         app, memory_backend_case):
     case = memory_backend_case
     case.backend.fail_create_after_launch = True
+    admit_one(case.backend, case.spec, reservation_id='reservation-failed')
     with pytest.raises(RuntimeError, match='injected create failure'):
-        create_vm(case.spec, reservation_id='reservation-failed',
-                  load_balancing_config=None, heartbeat=lambda: None)
+        create_vm(case.spec, location=MEMORY_LOCATION, heartbeat=lambda: None)
     assert 'reservation-failed' in case.backend.reservations
     assert case.spec.vmid in case.backend.instances
 
@@ -201,8 +197,9 @@ class _LedgerBackend(FakeBackend):
         self.release_launch = threading.Event()
         self.renewal_failed = threading.Event()
 
-    def admit(self, spec, *, reservation_id, load_balancing_config):
-        return reserve_cloud_capacity('aws', MEMORY_LOCATION, 5, reservation_id)
+    def admit_bundle(self, needs, *, reservation_ids, load_balancing_config, limits):
+        return reserve_cloud_capacity('aws', MEMORY_LOCATION, 5, reservation_ids,
+                                      limits.max_vms)
 
     def renew_admission(self, reservation_id):
         renewed = proxmox_service.renew_node_reservation(reservation_id)
@@ -359,11 +356,11 @@ def test_cloud_create_fails_when_its_admission_lease_is_lost_mid_create(
         app, ledger_cloud):
     backend, _clock = ledger_cloud
     spec = make_memory_backend_case(app).spec
-    lost = threading.Event()
+    with app.app_context():
+        reserve_cloud_capacity('aws', MEMORY_LOCATION, 5, ['r-lost'])
 
     def heartbeat():
         if not backend.renew_admission('r-lost'):
-            lost.set()
             raise RuntimeError('Admission reservation expired')
 
     errors = []
@@ -371,8 +368,7 @@ def test_cloud_create_fails_when_its_admission_lease_is_lost_mid_create(
     def create():
         with app.app_context():
             try:
-                create_vm(spec, reservation_id='r-lost',
-                          load_balancing_config=None, heartbeat=heartbeat)
+                create_vm(spec, location=MEMORY_LOCATION, heartbeat=heartbeat)
             except Exception as error:
                 errors.append(error)
 
@@ -383,7 +379,6 @@ def test_cloud_create_fails_when_its_admission_lease_is_lost_mid_create(
         with app.app_context():
             NodeMemoryReservation.query.filter_by(reservation_id='r-lost').delete()
             db.session.commit()
-        assert lost.wait(timeout=5), 'nothing renewed the lease during create'
     finally:
         backend.release_launch.set()
         creator.join(timeout=10)
@@ -393,55 +388,42 @@ def test_cloud_create_fails_when_its_admission_lease_is_lost_mid_create(
     assert spec.vmid in backend.instances
 
 
-class _TeardownSignal(threading.Event):
-    """The renewer's stop event, announcing when create_vm starts tearing down."""
-    began = None  # set per test
+# Catches a machine waiting its turn losing its place: every lease of the
+# deployment is renewed from admission on, not only once its create starts.
+def test_queued_machines_keep_their_leases_past_the_ttl(app, ledger_cloud):
+    backend, clock = ledger_cloud
+    with app.app_context():
+        admission = BundleAdmission.open(
+            'aws', [MachineNeed(1024, 1)] * 3, deployment_id='b' * 32,
+            load_balancing_config=None)
+        try:
+            for _ in range(4):
+                clock['now'] += 300
+                assert _renewed_at(clock)
+            admission.check()
+            assert NodeMemoryReservation.query.count() == 3
+        finally:
+            admission.close()
+        db.session.rollback()
+        assert NodeMemoryReservation.query.count() == 0
 
-    def set(self):
-        super().set()
-        _TeardownSignal.began.set()
 
-
-# Catches a renewal that fails while create_vm stops its renewer being dropped,
-# so a launch its lease no longer covers is reported as a success.
-def test_cloud_create_fails_when_renewal_fails_during_renewer_teardown(
-        app, ledger_cloud, monkeypatch):
+# Catches a lost lease being forgotten once a later renewal succeeds.
+def test_a_lapsed_lease_stays_lapsed(app, ledger_cloud):
     backend, _clock = ledger_cloud
-    spec = make_memory_backend_case(app).spec
-    _TeardownSignal.began = threading.Event()
-    monkeypatch.setattr(vm_provisioning, 'threading', SimpleNamespace(
-        Thread=threading.Thread, Event=_TeardownSignal))
-    renewer_entered = threading.Event()
-
-    def heartbeat():
-        if threading.current_thread().name != 'admission-heartbeat':
-            return  # the backend's own before-launch heartbeat
-        renewer_entered.set()
-        assert _TeardownSignal.began.wait(timeout=5), 'teardown never began'
-        raise RuntimeError('Admission reservation expired')
-
-    errors = []
-
-    def create():
-        with app.app_context():
-            try:
-                create_vm(spec, reservation_id='r-teardown',
-                          load_balancing_config=None, heartbeat=heartbeat)
-            except Exception as error:
-                errors.append(error)
-
-    creator = threading.Thread(target=create)
-    creator.start()
-    try:
-        assert backend.launching.wait(timeout=5), 'create never launched'
-        assert renewer_entered.wait(timeout=5), 'the renewer never ran'
-    finally:
-        backend.release_launch.set()
-        creator.join(timeout=10)
-    assert len(errors) == 1 and isinstance(errors[0], RuntimeError), errors
-    assert 'Admission reservation expired' in str(errors[0])
-    # The launched instance is left for the caller's failed-create cleanup.
-    assert spec.vmid in backend.instances
+    with app.app_context():
+        admission = BundleAdmission.open(
+            'aws', [MachineNeed(1024, 1)], deployment_id='b' * 32,
+            load_balancing_config=None)
+        try:
+            backend.renew_admission = lambda reservation_id: False
+            admission.renew()
+            backend.renew_admission = lambda reservation_id: True
+            admission.renew()
+            with pytest.raises(LeaseLost):
+                admission.check()
+        finally:
+            admission.close()
 
 
 # --- cloud: retirement --------------------------------------------------------
@@ -517,10 +499,8 @@ def test_after_record_retired_never_raises(app, memory_backend_case):
 def test_destroy_vm_dispatches_to_the_ref_backend(app, memory_backend_case):
     case = memory_backend_case
     case.backend.ensure_slot(case.spec.network_slot)
-    location, launched = create_vm(
-        case.spec, reservation_id='reservation-d', load_balancing_config=None,
-        heartbeat=lambda: None)
-    destroy_vm(case.ref(launched, location), DestroyPolicy.STRICT)
+    launched = create_vm(case.spec, location=MEMORY_LOCATION, heartbeat=lambda: None)
+    destroy_vm(case.ref(launched, MEMORY_LOCATION), DestroyPolicy.STRICT)
     assert case.backend.destroyed == {case.spec.vmid: DestroyPolicy.STRICT}
     assert case.spec.vmid not in case.backend.instances
 
@@ -633,8 +613,9 @@ def test_create_task_stops_when_admission_renewal_fails(app, proxmox_portal):
     api = proxmox_portal
     with patch('app.proxmox_service.renew_node_reservation', return_value=False):
         result = create_single_vm_task(
-            1, _qemu('web'), 500, 'student-a', None, 101, 201,
-            datetime.now() + timedelta(hours=1), {}, flask_app=app)
+            1, _qemu('web'), 500, 'student-a', NODE, 101, 201,
+            datetime.now() + timedelta(hours=1), {}, flask_app=app,
+            reservation_id='lapsed')
     assert result['success'] is False
     assert result['error'] == 'Admission reservation expired before clone'
     assert result['_backend'] == 'proxmox'
@@ -873,7 +854,7 @@ def test_proxmox_bundle_releases_leases_only_after_commit(app, proxmox_portal):
         return release_vmid_reservation(reservation_id)
 
     with patch('app.proxmox_service.release_node_reservation', side_effect=node_release), \
-         patch('app.routes.vm_creation.release_vmid_reservation', side_effect=vmid_release):
+         patch('app.proxmox_service.release_vmid_reservation', side_effect=vmid_release):
         _deploy(app, [_qemu('web'), _qemu('db')])
 
     assert seen == [('node', 2), ('node', 2), ('vmid', 2)]

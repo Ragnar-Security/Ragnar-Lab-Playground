@@ -375,8 +375,7 @@ class ConcurrentStudentDeployTestCase(unittest.TestCase):
                  'get',
                  side_effect=RuntimeError('node inventory unavailable'),
              ):
-            with self.assertRaisesRegex(
-                    RuntimeError, 'node inventory unavailable'):
+            with self.assertRaisesRegex(DeployFailed, 'nothing was created'):
                 self._deploy([self.template])
 
         self.assertEqual(VMIDReservation.query.count(), 0)

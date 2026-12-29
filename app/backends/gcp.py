@@ -39,15 +39,16 @@ import threading
 import time
 import uuid
 from datetime import datetime
-from typing import Callable, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import Callable, Iterable, Iterator, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import requests
 
 from app.backends.base import (
     BACKEND_GCP, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN,
-    BackendError, DestroyPolicy, DestroyRefused, LaunchedVM, ManagedResource,
-    SlotNetworkMissing, VMRef, VMSpec,
+    NO_LIMITS, PROBE_TIMEOUT_SECONDS, BackendError, BackendUnreachable,
+    DestroyPolicy, DestroyRefused, LaunchedVM, MachineNeed, ManagedResource,
+    SlotNetworkMissing, TierLimits, VMRef, VMSpec, connection_failed,
 )
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import (
@@ -150,6 +151,22 @@ def _is_auth_error(error: BaseException) -> bool:
     return exceptions is not None and isinstance(error, exceptions.GoogleAuthError)
 
 
+def _read_error(what: str, error: requests.RequestException) -> BackendError:
+    """A failed read as BackendUnreachable when Compute (or the credential
+    endpoint before it) gave no answer or failed itself, else as a
+    BackendError: Compute answered and refused."""
+    message = f'{what}: {error}'
+    status = _http_status(error)
+    if status is not None:
+        failed = status >= 500
+    else:
+        exceptions = sys.modules.get('google.auth.exceptions')
+        failed = connection_failed(error) or (
+            exceptions is not None
+            and isinstance(error.__cause__, exceptions.TransportError))
+    return BackendUnreachable(message) if failed else BackendError(message)
+
+
 def _last_segment(link) -> Optional[str]:
     if not isinstance(link, str) or not link:
         return None
@@ -187,7 +204,8 @@ def _check_warning(warning, scope: str, what: str) -> None:
     code = warning.get('code') if isinstance(warning, dict) else None
     if code not in _COMPLETE_WARNINGS:
         message = warning.get('message') if isinstance(warning, dict) else warning
-        raise BackendError(f'{what}: {scope} answered incompletely ({code}: {message})')
+        failure = BackendUnreachable if code == 'UNREACHABLE' else BackendError
+        raise failure(f'{what}: {scope} answered incompletely ({code}: {message})')
 
 
 def _operation_errors(operation: Mapping) -> Optional[str]:
@@ -356,11 +374,22 @@ class GCPBackend:
 
     # Admission
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
+    def probe(self) -> None:
+        # compute.instances.list, which the inventory needs anyway.
+        try:
+            self._send('GET', ('zones', _config().GCP_ZONE, 'instances'),
+                       params={'maxResults': 1}, timeout=PROBE_TIMEOUT_SECONDS)
+        except requests.RequestException as error:
+            raise _read_error('Compute Engine does not answer', error) from error
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
         config = _config()
         return reserve_cloud_capacity(
-            BACKEND_GCP, config.GCP_ZONE, config.GCP_MAX_VMS, reservation_id)
+            BACKEND_GCP, config.GCP_ZONE, config.GCP_MAX_VMS, reservation_ids,
+            limits.max_vms)
 
     def renew_admission(self, reservation_id: str) -> bool:
         from app import proxmox_service
@@ -900,7 +929,7 @@ class GCPBackend:
             try:
                 page = self._send('GET', path, params=query)
             except requests.RequestException as error:
-                raise BackendError(f'{what} unavailable: {error}') from error
+                raise _read_error(f'{what} unavailable', error) from error
             yield page
             token = page.get('nextPageToken')
             if not token:
@@ -920,7 +949,7 @@ class GCPBackend:
         found = []
         for page in self._pages(('aggregated', collection), params, what=what):
             if page.get('unreachables'):
-                raise BackendError(f'{what}: unreachable {page["unreachables"]!r}')
+                raise BackendUnreachable(f'{what}: unreachable {page["unreachables"]!r}')
             _check_warning(page.get('warning'), 'the project', what)
             scopes = page.get('items', {})
             if not isinstance(scopes, dict):

@@ -29,6 +29,7 @@ from app.backends.gcp import GCPBackend, OperationFailed, _request_id
 from app.models import NodeMemoryReservation, VMRecord, db
 from app.proxmox_service import vm_lifecycle_lock
 from app.routes.vm_creation import named_instances
+from tests.admission import admit_one
 from tests.backends.fake_gce import (
     CREATION_TIMESTAMP, GCP_TEST_CONFIG, FakeGCESession, gcp_test_spec,
 )
@@ -732,11 +733,11 @@ def test_admit_counts_live_records_and_pending_reservations_at_the_cap(app, back
                               memory_bytes=1, expires_at=now + 600),
     ])
     db.session.commit()
-    assert backend.admit(spec, reservation_id='r1', load_balancing_config=None) == ZONE
+    assert admit_one(backend, spec, reservation_id='r1') == ZONE
     assert NodeMemoryReservation.query.filter_by(
         reservation_id='r1', node='gcp', memory_bytes=1).one()
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='r2', load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='r2')
     assert db.session.get(NodeMemoryReservation, 'expired-gcp') is None
     assert db.session.get(NodeMemoryReservation, 'live-aws') is not None
 
@@ -744,14 +745,14 @@ def test_admit_counts_live_records_and_pending_reservations_at_the_cap(app, back
 def test_release_and_renew_admission_use_the_shared_lease(app, backend, spec):
     # Catches a GCP lease that cannot be renewed during a slow create or is
     # never released, holding the cap after the VM is gone.
-    backend.admit(spec, reservation_id='r1', load_balancing_config=None)
-    backend.admit(spec, reservation_id='r2', load_balancing_config=None)
+    admit_one(backend, spec, reservation_id='r1')
+    admit_one(backend, spec, reservation_id='r2')
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='r3', load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='r3')
     assert backend.renew_admission('r1') is True
     assert backend.release_admission('r1') is True
     assert backend.release_admission('r1') is False
-    assert backend.admit(spec, reservation_id='r3', load_balancing_config=None) == ZONE
+    assert admit_one(backend, spec, reservation_id='r3') == ZONE
     assert backend.release_admission('r2') is True
     assert backend.release_admission('r3') is True
 

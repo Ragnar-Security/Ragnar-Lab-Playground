@@ -28,15 +28,20 @@ import math
 import re
 import time
 from datetime import datetime
-from typing import Callable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Callable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError, WaiterError
+from botocore.config import Config as ClientConfig
+from botocore.exceptions import (
+    BotoCoreError, ClientError, ConnectionError as BotoConnectionError,
+    HTTPClientError, WaiterError,
+)
 
 from app.backends.base import (
     BACKEND_AWS, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN,
-    BackendError, DestroyPolicy, DestroyRefused, LaunchedVM, ManagedResource,
-    SlotNetworkMissing, VMRef, VMSpec,
+    NO_LIMITS, PROBE_TIMEOUT_SECONDS, BackendError, BackendUnreachable,
+    DestroyPolicy, DestroyRefused, LaunchedVM, MachineNeed, ManagedResource,
+    SlotNetworkMissing, TierLimits, VMRef, VMSpec,
 )
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import (
@@ -124,6 +129,20 @@ def _client_token(deployment_id: str, vmid: int) -> str:
     """The run_instances idempotency token: one per (deployment, VMID), the
     same in every process, so a retried launch can never start a twin."""
     return hashlib.sha256(f'{deployment_id}:{vmid}'.encode('utf-8')).hexdigest()
+
+
+def _read_error(what: str, error: Exception) -> BackendError:
+    """A failed inventory read as BackendUnreachable when EC2 gave no answer
+    or failed itself, else as a BackendError: EC2 answered and refused."""
+    message = f'{what}: {error}'
+    if isinstance(error, ClientError):
+        status = error.response.get('ResponseMetadata', {}).get('HTTPStatusCode', 0)
+        # Throttling is a 503 too, but EC2 is up and asks for fewer calls.
+        failed = status >= 500 and _error_code(error) != 'RequestLimitExceeded'
+    else:
+        failed = (isinstance(error, (BotoConnectionError, HTTPClientError))
+                  and 'CERTIFICATE_VERIFY_FAILED' not in str(error))
+    return BackendUnreachable(message) if failed else BackendError(message)
 
 
 def _waiter_config(timeout_seconds: int) -> dict:
@@ -239,16 +258,30 @@ class AWSBackend:
         # No credentials here: boto3's standard chain (instance role, env,
         # shared config) stays the only source.
         self._ec2 = ec2_client or boto3.client('ec2', region_name=_config().AWS_REGION)
+        self._probe_ec2 = ec2_client or boto3.client(
+            'ec2', region_name=_config().AWS_REGION, config=ClientConfig(
+                connect_timeout=PROBE_TIMEOUT_SECONDS, read_timeout=PROBE_TIMEOUT_SECONDS,
+                retries={'total_max_attempts': 1}))
         self._network_resolver = network_resolver or self._resolve_network
 
     # Admission
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
+    def probe(self) -> None:
+        # The inventory read's own call, so no further permission is needed.
+        try:
+            self._probe_ec2.describe_instances(
+                Filters=_filters({TAG_SITE: _config().LAB_SITE_ID}), MaxResults=5)
+        except _PROVIDER_ERRORS as error:
+            raise _read_error('EC2 does not answer', error) from error
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
         config = _config()
         return reserve_cloud_capacity(
             BACKEND_AWS, config.AWS_AVAILABILITY_ZONE, config.AWS_MAX_VMS,
-            reservation_id)
+            reservation_ids, limits.max_vms)
 
     def renew_admission(self, reservation_id: str) -> bool:
         from app import proxmox_service
@@ -272,7 +305,7 @@ class AWSBackend:
             return [item for page in pages for item in page[kind.key]
                     if _carries(item, pairs)]
         except _PROVIDER_ERRORS as error:
-            raise BackendError(f'could not look up {kind.label}s: {error}') from error
+            raise _read_error(f'could not look up {kind.label}s', error) from error
 
     def _delete_network(self, kind: _NetworkKind, provider_id: str) -> None:
         """Delete one network resource; absent is done. Anything else, a
@@ -944,7 +977,7 @@ class AWSBackend:
             instances = [i for page in pages for r in page['Reservations']
                          for i in r['Instances']]
         except _PROVIDER_ERRORS as error:
-            raise BackendError(f'EC2 inventory unavailable: {error}') from error
+            raise _read_error('EC2 inventory unavailable', error) from error
         resources = []
         for instance in instances:
             tags = _tag_map(instance)

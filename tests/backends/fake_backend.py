@@ -11,15 +11,15 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Callable, Dict, Iterator, List, Mapping, Optional, Set
+from typing import Callable, Dict, Iterator, List, Mapping, Optional, Sequence, Set
 from unittest.mock import patch
 
 from app.backends import register_backend_factory, reset_backends_for_tests
 from app.backends.aws import AWSBackend
 from app.backends.base import (
-    GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendError,
-    DestroyPolicy, DestroyRefused, LaunchedVM, ManagedResource,
-    SlotNetworkMissing, VMBackend, VMRef, VMSpec,
+    GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, NO_LIMITS, BackendError,
+    DestroyPolicy, DestroyRefused, LaunchedVM, MachineNeed, ManagedResource,
+    SlotNetworkMissing, TierLimits, VMBackend, VMRef, VMSpec,
 )
 from app.backends.cloud_common import TAG_KIND, TAG_SITE
 
@@ -44,7 +44,10 @@ class FakeBackend:
         self.destroyed: Dict[int, DestroyPolicy] = {}
         self.expiry: Dict[int, int] = {}
         self.observed_locks: Dict[str, Set[int]] = {}
+        self.probes = 0
         # Failure knobs.
+        self.probe_error: Optional[Exception] = None
+        self.admission_error: Optional[Exception] = None
         self.inspect_result: Optional[str] = None
         self.fail_create_after_launch = False
         self.fail_next_create = False
@@ -66,10 +69,19 @@ class FakeBackend:
 
     # Admission
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
-        self.reservations.add(reservation_id)
-        return MEMORY_LOCATION
+    def probe(self) -> None:
+        self.probes += 1
+        if self.probe_error is not None:
+            raise self.probe_error
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
+        if self.admission_error is not None:
+            raise self.admission_error
+        self.reservations.update(reservation_ids)
+        return [MEMORY_LOCATION] * len(needs)
 
     def renew_admission(self, reservation_id: str) -> bool:
         return reservation_id in self.reservations

@@ -4,6 +4,7 @@ Handles all interactions with the Proxmox API
 """
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import importlib
 import re
@@ -11,12 +12,14 @@ import threading
 import time
 import logging
 import traceback
-from typing import Optional, Dict, List, Any, Tuple
+from typing import Optional, Dict, List, Any, Sequence, Tuple
 from proxmoxer import ProxmoxAPI
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from . import coordination
 from . import production_policy
+from .backends.base import (
+    BACKEND_PROXMOX, NO_LIMITS, MachineNeed, TierLimits, connection_failed)
 from .config import (
     DISTRIBUTED_VM_LOCKS, PROXMOX_HOST, PROXMOX_USER, PROXMOX_PASSWORD,
     PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, proxmox_tls_verify,
@@ -210,7 +213,14 @@ def renew_node_reservation(reservation_id: Optional[str]) -> bool:
         _NODE_RESERVATIONS, reservation_id, RESERVATION_TTL_SECONDS)
 
 
-def _reservation_totals_locked(conn, now: float) -> Dict[str, int]:
+def open_reservations(conn, now: float) -> List[Any]:
+    """Every (reservation_id, node, memory_bytes) that still stands for a
+    machine without a record, inside an admission transaction.
+
+    A bundle's leases are named '<deployment>:<n>' and released just after
+    its records commit. Between the two the machines would count twice, and a
+    deployment admitted at that moment would be turned away early.
+    """
     table = _NODE_RESERVATIONS
     expired = conn.execute(
         select(table.c.reservation_id, table.c.node, table.c.memory_bytes)
@@ -221,11 +231,40 @@ def _reservation_totals_locked(conn, now: float) -> Dict[str, int]:
             reservation_id, node, memory_bytes / (1024 ** 3))
     if expired:
         conn.execute(delete(table).where(table.c.expires_at <= now))
+    rows = conn.execute(select(
+        table.c.reservation_id, table.c.node, table.c.memory_bytes)).all()
+    if not rows or not coordination.is_application_database(conn.engine):
+        return rows
+    records = VMRecord.__table__
+    recorded = set(conn.execute(
+        select(records.c.deployment_id)
+        .where(records.c.destroyed == False,  # noqa: E712
+               records.c.deployment_id.in_(
+                   {row.reservation_id.partition(':')[0] for row in rows}))
+    ).scalars())
+    return [row for row in rows
+            if row.reservation_id.partition(':')[0] not in recorded]
 
-    rows = conn.execute(
-        select(table.c.node, func.sum(table.c.memory_bytes))
-        .group_by(table.c.node)).all()
-    return {node: int(total) for node, total in rows}
+
+def _reserved_by_node(reservations) -> Dict[str, int]:
+    totals: Dict[str, int] = {}
+    for row in reservations:
+        totals[row.node] = totals.get(row.node, 0) + int(row.memory_bytes)
+    return totals
+
+
+def live_machine_count(conn, backend: str) -> int:
+    """The portal's live records on `backend`, inside an admission transaction."""
+    # The process-local store (no app context) has no VMRecords.
+    if not coordination.is_application_database(conn.engine):
+        return 0
+    records = VMRecord.__table__
+    return int(conn.execute(
+        select(func.count())
+        .select_from(records)
+        .where(records.c.backend == backend,
+               records.c.destroyed == False)  # noqa: E712
+    ).scalar_one())
 
 
 def _apply_memory_admission(
@@ -302,21 +341,39 @@ class ProxmoxClientError(Exception):
 
     The original exception is not chained: a printed traceback includes a
     chained exception's message, unredacted. Its `status_code` is kept,
-    because callers decide on it (is_proxmox_not_found).
+    because callers decide on it (is_proxmox_not_found), and so is whether
+    Proxmox could not be reached at all.
     """
 
-    def __init__(self, message: str, status_code: Optional[int] = None):
+    def __init__(self, message: str, status_code: Optional[int] = None,
+                 unreachable: bool = False):
         super().__init__(message)
         self.status_code = status_code
+        self.unreachable = unreachable
 
     @classmethod
     def from_error(cls, error: BaseException) -> 'ProxmoxClientError':
-        return cls(describe_error(error), getattr(error, 'status_code', None))
+        return cls(describe_error(error), getattr(error, 'status_code', None),
+                   unreachable=is_unreachable(error))
 
 
 class ProxmoxConnectionError(ProxmoxClientError):
     """The Proxmox API client could not be created. The message never holds a
     credential."""
+
+
+def is_unreachable(error: BaseException) -> bool:
+    """Whether `error` means Proxmox gave no usable answer: no connection, a
+    timeout or a server-side failure. A rejected credential, a missing
+    permission or an untrusted certificate is an answer an operator must fix,
+    so those are False."""
+    known = getattr(error, 'unreachable', None)
+    if known is not None:
+        return bool(known)
+    status = getattr(error, 'status_code', None)
+    if isinstance(status, int):
+        return status >= 500
+    return connection_failed(error)
 
 
 REDACTED = '[redacted]'
@@ -354,12 +411,13 @@ def redacted_traceback(error: BaseException) -> str:
         traceback.format_exception(type(error), error, error.__traceback__)))
 
 
-def get_proxmox_connection() -> ProxmoxAPI:
+def get_proxmox_connection(timeout: int = 300) -> ProxmoxAPI:
     """
     Create and return a Proxmox API connection
 
     Uses token authentication if credentials are provided, otherwise falls back to password auth.
-    Sets timeout to 300 seconds (5 minutes) to handle long-running operations like VM creation.
+    The default timeout of 300 seconds (5 minutes) covers long-running operations like VM creation;
+    a health probe asks for a short one.
 
     Returns:
         ProxmoxAPI: Connected Proxmox API instance
@@ -378,7 +436,6 @@ def get_proxmox_connection() -> ProxmoxAPI:
         raise ProxmoxConnectionError("Refusing to connect to Proxmox: " + "; ".join(
             f"{key} {problem}" for key, problem in token_problems))
     verify = proxmox_tls_verify()
-    failure = None
     try:
         if PROXMOX_TOKEN_ID and PROXMOX_TOKEN_SECRET:
             proxmox = ProxmoxAPI(
@@ -387,7 +444,7 @@ def get_proxmox_connection() -> ProxmoxAPI:
                 token_name=PROXMOX_TOKEN_ID,
                 token_value=PROXMOX_TOKEN_SECRET,
                 verify_ssl=verify,
-                timeout=300  # 5 minutes timeout for long operations
+                timeout=timeout,
             )
         else:
             proxmox = ProxmoxAPI(
@@ -395,14 +452,15 @@ def get_proxmox_connection() -> ProxmoxAPI:
                 user=PROXMOX_USER,
                 password=PROXMOX_PASSWORD,
                 verify_ssl=verify,
-                timeout=300  # 5 minutes timeout for long operations
+                timeout=timeout,
             )
         return proxmox
     except Exception as e:
-        failure = describe_error(e)
+        failure, unreachable = describe_error(e), is_unreachable(e)
     # Raised outside the handler so the client's exception, which would print
     # unredacted, is not attached even as context.
-    raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}")
+    raise ProxmoxConnectionError(f"Failed to connect to Proxmox: {failure}",
+                                 unreachable=unreachable)
 
 
 # --- cluster VM inventory ---------------------------------------------------
@@ -787,9 +845,12 @@ def get_node_resources(proxmox: ProxmoxAPI, node_name: str) -> Dict[str, Any]:
             - memory_available (int): Reclaimable memory in bytes
             - memory_free (int): Legacy alias for memory_available
             - memory_linux_free (int): Linux MemFree in bytes
+            - memory_used (int): Memory in use in bytes
             - memory_total (int): Total memory in bytes
             - cpu_count (int): Number of CPU cores
             - online (bool): Whether node is online
+            - read_error (Exception): why the status could not be read; the
+              key is absent when it was
     """
     try:
         status = proxmox.nodes(node_name).status.get()
@@ -822,6 +883,7 @@ def get_node_resources(proxmox: ProxmoxAPI, node_name: str) -> Dict[str, Any]:
             'memory_available': memory_available,
             'memory_free': memory_available,
             'memory_linux_free': memory_linux_free,
+            'memory_used': memory_used,
             'memory_total': memory_total,
             'cpu_count': status.get('cpuinfo', {}).get('cpus', 1),
             'online': is_online
@@ -835,10 +897,28 @@ def get_node_resources(proxmox: ProxmoxAPI, node_name: str) -> Dict[str, Any]:
             'memory_available': 0,
             'memory_free': 0,
             'memory_linux_free': 0,
+            'memory_used': 0,
             'memory_total': 1,
             'cpu_count': 1,
-            'online': False
+            'online': False,
+            'read_error': e,
         }
+
+
+def read_nodes(proxmox: ProxmoxAPI) -> Tuple[List[Dict[str, Any]], Optional[Exception]]:
+    """(one get_node_resources() row per cluster node, the error that cut the
+    list short or None). `listed_offline` marks a node the cluster itself
+    reports as down, whose failed status read is expected."""
+    rows = []
+    try:
+        for node in proxmox.nodes.get():
+            row = get_node_resources(proxmox, node['node'])
+            row['listed_offline'] = node.get('status') == 'offline'
+            rows.append(row)
+    except Exception as e:
+        logger.error("Error getting cluster resources: %s", describe_error(e))
+        return rows, e
+    return rows, None
 
 
 def get_all_nodes_resources(proxmox: ProxmoxAPI) -> List[Dict[str, Any]]:
@@ -851,25 +931,22 @@ def get_all_nodes_resources(proxmox: ProxmoxAPI) -> List[Dict[str, Any]]:
     Returns:
         list: List of dictionaries containing resource info for each node
     """
-    nodes_resources = []
-    
-    try:
-        nodes = proxmox.nodes.get()
-        for node in nodes:
-            node_name = node['node']
-            resources = get_node_resources(proxmox, node_name)
-            nodes_resources.append(resources)
-    except Exception as e:
-        logger.error("Error getting cluster resources: %s", describe_error(e))
-    
-    return nodes_resources
+    return read_nodes(proxmox)[0]
+
+
+def promised_memory(node: Dict[str, Any]) -> int:
+    """Bytes in use on an admission-annotated node plus what the portal's
+    machines there may still claim."""
+    return node['memory_used'] + node['memory_committed'] + node['memory_reserved']
 
 
 def _filter_suitable_nodes(all_nodes: List[Dict[str, Any]],
                           required_memory_mb: int,
                           required_cores: int,
                           cpu_threshold: float,
-                          memory_threshold: float) -> List[Dict[str, Any]]:
+                          memory_threshold: float,
+                          max_memory_percent: Optional[float] = None
+                          ) -> List[Dict[str, Any]]:
     """
     Filter nodes by resource thresholds and availability.
 
@@ -879,6 +956,9 @@ def _filter_suitable_nodes(all_nodes: List[Dict[str, Any]],
         required_cores: Required CPU cores
         cpu_threshold: Maximum CPU usage percentage
         memory_threshold: Maximum memory usage percentage
+        max_memory_percent: No node may end above this share of its memory
+            with the machine on it, promised memory included; None for no
+            such limit
 
     Returns:
         list: Nodes that meet all requirements
@@ -919,6 +999,13 @@ def _filter_suitable_nodes(all_nodes: List[Dict[str, Any]],
                 effective / (1024 ** 3),
                 required_memory_bytes / (1024 ** 3))
             continue
+
+        if max_memory_percent is not None:
+            promised = promised_memory(node) + max(0, required_memory_mb) * 1024 * 1024
+            if promised * 100 > max_memory_percent * node['memory_total']:
+                logger.info("Skipping %s: it would end above %g%% of its memory",
+                            node['node'], max_memory_percent)
+                continue
 
         # Must have enough CPU cores
         if node['cpu_count'] < required_cores:
@@ -996,47 +1083,137 @@ def _select_node_weighted_random(scored_nodes: List[Dict[str, Any]]) -> Dict[str
     return scored_nodes[0]
 
 
-def select_best_node(proxmox: ProxmoxAPI,
-                     required_memory_mb: int = 2048,
-                     required_cores: int = 2,
-                     load_balancing_config: Optional[Dict[str, Any]] = None,
-                     cached_resources: Optional[List[Dict[str, Any]]] = None,
-                     available_nodes: Optional[List[str]] = None,
-                     reservation_id: Optional[str] = None) -> Optional[str]:
-    """Select a suitable node and optionally reserve its requested memory.
+PLACED = 'placed'
+FULL = 'full'
+# No usable inventory: whether the cluster is full is unknown.
+UNAVAILABLE = 'unavailable'
+# Something an operator has to fix; waiting or going elsewhere hides it.
+REFUSED = 'refused'
 
-    Every selection takes one cluster VM inventory snapshot. App-owned live
+
+@dataclass(frozen=True)
+class PlacementResult:
+    # One node per machine, in the order asked; None unless outcome is PLACED.
+    placements: Optional[List[str]]
+    outcome: str
+    detail: str = ''
+
+
+def _eligible(need: MachineNeed, nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [node for node in nodes
+            if not need.locations or node['node'] in need.locations]
+
+
+def _place_bundle(needs, nodes, pick, **thresholds) -> Optional[List[str]]:
+    """One node per machine, or None. Each placed machine's memory counts
+    against the next, and the machine with the fewest nodes to choose from
+    goes first, so an unconstrained one cannot take its only place."""
+    nodes = [dict(node) for node in nodes]
+    order = sorted(range(len(needs)), key=lambda index: (
+        len(_eligible(needs[index], nodes)), -needs[index].memory_mb, index))
+    placements: List[Optional[str]] = [None] * len(needs)
+    for index in order:
+        need = needs[index]
+        suitable = _filter_suitable_nodes(
+            _eligible(need, nodes), need.memory_mb, need.cores, **thresholds)
+        if not suitable:
+            return None
+        chosen = pick(_score_nodes(suitable))
+        # A negative size must never become a negative reservation, which
+        # would hand capacity to every later caller.
+        promised = max(0, need.memory_mb) * 1024 * 1024
+        chosen['memory_reserved'] += promised
+        chosen['memory_effective_available'] -= promised
+        placements[index] = chosen['node']
+    return placements
+
+
+def _denied(error: Optional[BaseException]) -> bool:
+    return error is not None and not is_unreachable(error)
+
+
+def _placement_failure(needs, nodes, list_error, guest_error,
+                       limits: TierLimits) -> PlacementResult:
+    """Why the bundle found no place. FULL needs positive evidence: every
+    node it could use was read, is online or known to be down, and is large
+    enough in principle."""
+    def result(outcome, detail):
+        return PlacementResult(None, outcome, detail)
+
+    if list_error is not None:
+        return result(REFUSED if _denied(list_error) else UNAVAILABLE,
+                      'the cluster nodes could not be read')
+    if not nodes:
+        return result(UNAVAILABLE, 'the cluster lists no usable node')
+    for need in needs:
+        eligible = _eligible(need, nodes)
+        if not eligible:
+            return result(REFUSED, 'no node of the cluster may run a machine of this lab '
+                                   '(template_locations, fixed_node)')
+        unread = [node for node in eligible
+                  if 'read_error' in node and not node.get('listed_offline')]
+        if any(_denied(node['read_error']) for node in unread):
+            return result(REFUSED, 'the portal may not read the node status')
+        if unread:
+            return result(UNAVAILABLE, f"node {unread[0]['node']} could not be read")
+        online = [node for node in eligible if node['online']]
+        if not online:
+            return result(UNAVAILABLE, 'no node this lab can run on is online')
+        if not any(node['cpu_count'] >= need.cores
+                   and node['memory_total'] >= need.memory_mb * 1024 * 1024 * 1.1
+                   for node in online):
+            if len(online) < len(eligible):
+                return result(UNAVAILABLE, 'the only nodes large enough are offline')
+            return result(REFUSED, 'no node is large enough for a machine of this lab')
+    if guest_error is not None:
+        # Every guest was charged its full memory, so "full" may be wrong.
+        return result(REFUSED if _denied(guest_error) else UNAVAILABLE,
+                      'the memory use of the guests could not be read')
+    used = ', '.join(
+        f"{node['node']} {promised_memory(node) * 100 / max(1, node['memory_total']):.0f}%"
+        for node in nodes if node['online'])
+    limit = (f', limit {limits.max_memory_percent:g}%'
+             if limits.max_memory_percent is not None else '')
+    return result(FULL, f'no room on any node (memory promised: {used}{limit})')
+
+
+def plan_bundle_placement(proxmox: ProxmoxAPI,
+                          needs: Sequence[MachineNeed],
+                          *,
+                          reservation_ids: Sequence[str] = (),
+                          load_balancing_config: Optional[Dict[str, Any]] = None,
+                          limits: TierLimits = NO_LIMITS) -> PlacementResult:
+    """Place every machine of one deployment, or none, and reserve its memory.
+
+    One inventory snapshot serves the whole deployment. App-owned live
     VMRecords bridge the gap between configured RAM and the memory each guest
     has touched so far. Pending reservations bridge the earlier gap between
-    selection and VMRecord commit.
+    placement and VMRecord commit.
 
-    Passing ``reservation_id`` makes the capacity check and ledger insert one
-    lock-protected operation. The caller must release that identifier after
-    the VMRecord commit or after every failure/cleanup path.
+    With ``reservation_ids`` (one per machine) the capacity check and every
+    ledger insert are one lock-protected transaction. The caller must release
+    those identifiers after the VMRecords commit or after every
+    failure/cleanup path.
     """
     from .config import (
         CLOUD_BACKENDS, CPU_THRESHOLD, MEMORY_THRESHOLD, ENABLE_LOAD_BALANCING,
         FIXED_NODE)
 
-    if load_balancing_config:
-        lb_enabled = load_balancing_config.get(
-            'enabled', ENABLE_LOAD_BALANCING)
-        fixed_node = load_balancing_config.get('fixed_node', FIXED_NODE)
-        cpu_threshold = load_balancing_config.get(
-            'cpu_threshold', CPU_THRESHOLD)
-        memory_threshold = load_balancing_config.get(
-            'memory_threshold', MEMORY_THRESHOLD)
-    else:
-        lb_enabled = ENABLE_LOAD_BALANCING
-        fixed_node = FIXED_NODE
-        cpu_threshold = CPU_THRESHOLD
-        memory_threshold = MEMORY_THRESHOLD
-
+    settings = load_balancing_config or {}
+    lb_enabled = settings.get('enabled', ENABLE_LOAD_BALANCING)
+    fixed_node = settings.get('fixed_node', FIXED_NODE)
+    thresholds = {
+        'cpu_threshold': settings.get('cpu_threshold', CPU_THRESHOLD),
+        'memory_threshold': settings.get('memory_threshold', MEMORY_THRESHOLD),
+        'max_memory_percent': limits.max_memory_percent,
+    }
     logger.info(
-        "Selecting node for VM (memory=%dMB, cores=%d, cpu threshold=%.1f%%, "
+        "Placing %d machine(s) (memory=%dMB, cpu threshold=%.1f%%, "
         "memory threshold=%.1f%%)",
-        required_memory_mb, required_cores, cpu_threshold, memory_threshold)
+        len(needs), sum(need.memory_mb for need in needs),
+        thresholds['cpu_threshold'], thresholds['memory_threshold'])
 
+    guest_error = None
     try:
         guest_resources = list(
             proxmox.cluster.resources.get(type='vm') or [])
@@ -1046,74 +1223,54 @@ def select_best_node(proxmox: ProxmoxAPI,
         logger.warning(
             "Unable to read cluster VM memory usage; charging full app-owned "
             "commitment: %s", describe_error(error))
-        guest_resources = []
-    if cached_resources is not None:
-        all_nodes = cached_resources
-        logger.info("Using cached node resources (%d nodes)", len(all_nodes))
-    else:
-        all_nodes = get_all_nodes_resources(proxmox)
-        logger.info("Fetched fresh node resources (%d nodes)", len(all_nodes))
+        guest_resources, guest_error = [], error
+    nodes, list_error = read_nodes(proxmox)
 
     # Admission reservations are keyed by node name, and a cloud backend
     # reserves under its own name ('aws', 'gcp'), so a Proxmox node with that
     # name would share the cloud's ledger and miscount both. Never admit to it.
-    shadowed = sorted(node['node'] for node in all_nodes
+    shadowed = sorted(node['node'] for node in nodes
                       if str(node.get('node', '')).lower() in CLOUD_BACKENDS)
     if shadowed:
         logger.error("Refusing Proxmox node(s) %s: a node may not be named after a "
                      "cloud backend (%s)", ', '.join(shadowed), ', '.join(CLOUD_BACKENDS))
-        all_nodes = [node for node in all_nodes
-                     if str(node.get('node', '')).lower() not in CLOUD_BACKENDS]
-
-    if not all_nodes:
-        logger.info("No nodes available")
-        return None
-
-    allowed_nodes = set(available_nodes) if available_nodes else None
-    if not lb_enabled and fixed_node:
-        allowed_nodes = (
-            {fixed_node}
-            if allowed_nodes is None
-            else allowed_nodes.intersection({fixed_node})
-        )
+        nodes = [node for node in nodes
+                 if str(node.get('node', '')).lower() not in CLOUD_BACKENDS]
+    if not lb_enabled and fixed_node and nodes:
         logger.info("Load balancing disabled; restricting admission to %s",
                     fixed_node)
+        needs = [MachineNeed(
+            need.memory_mb, need.cores,
+            # An impossible location, not (), which would mean any node.
+            (fixed_node,) if not need.locations or fixed_node in need.locations
+            else ('',)) for need in needs]
 
-    if allowed_nodes is not None:
-        all_nodes = [
-            node for node in all_nodes if node['node'] in allowed_nodes]
-        if not all_nodes:
-            logger.info("No eligible node has the required template")
-            return None
-
-
-    # A negative size must never become a negative reservation, which would
-    # hand capacity to every later caller.
-    required_memory_bytes = max(0, required_memory_mb) * 1024 * 1024
     engine = coordination.current_engine()
-    reservations = _NODE_RESERVATIONS
+    table = _NODE_RESERVATIONS
 
     def admit(conn):
         # A process left on an older VLAN layout must not place labs.
         from .vlan_allocator import check_layout_current
         check_layout_current(conn)
         now = coordination.lease_clock()
-        if reservation_id and conn.execute(
-                select(reservations.c.reservation_id)
-                .where(reservations.c.reservation_id == reservation_id)
+        if reservation_ids and conn.execute(
+                select(table.c.reservation_id)
+                .where(table.c.reservation_id.in_(reservation_ids))
         ).first():
             raise ValueError(
-                f"Duplicate node reservation identifier: {reservation_id}")
+                f"Duplicate node reservation identifier in {list(reservation_ids)}")
 
-        reserved_by_node = _reservation_totals_locked(conn, now)
-        nodes_with_admission = _apply_memory_admission(
-            all_nodes,
-            _load_live_vm_records(conn),
-            guest_resources,
-            reserved_by_node,
-        )
-
-        for node in nodes_with_admission:
+        reservations = open_reservations(conn, now)
+        if limits.max_vms is not None:
+            in_use = live_machine_count(conn, BACKEND_PROXMOX) + sum(
+                row.node not in CLOUD_BACKENDS for row in reservations)
+            if in_use + len(needs) > limits.max_vms:
+                return PlacementResult(
+                    None, FULL, f'{in_use} of {limits.max_vms} machines in use')
+        annotated = _apply_memory_admission(
+            nodes, _load_live_vm_records(conn), guest_resources,
+            _reserved_by_node(reservations))
+        for node in annotated:
             logger.info(
                 "Node %s memory: free=%.2fGB available=%.2fGB "
                 "committed=%.2fGB reserved=%.2fGB effective=%.2fGB",
@@ -1125,46 +1282,32 @@ def select_best_node(proxmox: ProxmoxAPI,
                 node['memory_effective_available'] / (1024 ** 3),
             )
 
-        suitable_nodes = _filter_suitable_nodes(
-            nodes_with_admission, required_memory_mb, required_cores,
-            cpu_threshold, memory_threshold)
-        if not suitable_nodes:
-            return None, []
+        placements = None
+        if lb_enabled:
+            placements = _place_bundle(
+                needs, annotated, _select_node_weighted_random, **thresholds)
+        if placements is None:
+            # The random pass may have spent a node a later machine needed.
+            placements = _place_bundle(
+                needs, annotated, lambda scored: scored[0], **thresholds)
+        if placements is None:
+            return _placement_failure(
+                needs, annotated, list_error, guest_error, limits)
+        if reservation_ids:
+            conn.execute(insert(table), [
+                {'reservation_id': reservation_id, 'node': node,
+                 'memory_bytes': max(0, need.memory_mb) * 1024 * 1024,
+                 'expires_at': now + RESERVATION_TTL_SECONDS}
+                for reservation_id, node, need in zip(
+                    reservation_ids, placements, needs, strict=True)])
+        return PlacementResult(placements, PLACED)
 
-        scored_nodes = _score_nodes(suitable_nodes)
-        best_node = (
-            _select_node_weighted_random(scored_nodes)
-            if lb_enabled else scored_nodes[0]
-        )
-
-        if reservation_id:
-            conn.execute(insert(reservations).values(
-                reservation_id=reservation_id,
-                node=best_node['node'],
-                memory_bytes=required_memory_bytes,
-                expires_at=now + RESERVATION_TTL_SECONDS,
-            ))
-        return best_node, scored_nodes
-
-    best_node, scored_nodes = coordination.run_locked(
-        engine, coordination.NODE_ADMISSION, admit)
-    if best_node is None:
-        logger.info("No suitable nodes found")
-        return None
-    if reservation_id:
-        coordination.remember_lease_engine(
-            reservations, reservation_id, engine)
-
-    logger.info(
-        "Selected node %s (CPU %.1f%%, memory %.1f%%, score %.2f%s)",
-        best_node['node'], best_node['cpu_usage'], best_node['memory_usage'],
-        best_node['score'],
-        f", reservation={reservation_id}" if reservation_id else "")
-    other_nodes = [
-        (node['node'], round(node['score'], 2))
-        for node in scored_nodes if node['node'] != best_node['node']
-    ]
-    if other_nodes:
-        logger.info("Other candidates: %s", other_nodes)
-
-    return best_node['node']
+    result = coordination.run_locked(engine, coordination.NODE_ADMISSION, admit)
+    if result.outcome != PLACED:
+        logger.info("No placement (%s): %s", result.outcome, result.detail)
+        return result
+    for reservation_id in reservation_ids:
+        coordination.remember_lease_engine(table, reservation_id, engine)
+    logger.info("Placed on %s%s", ', '.join(result.placements),
+                f" (reservations {', '.join(reservation_ids)})" if reservation_ids else "")
+    return result

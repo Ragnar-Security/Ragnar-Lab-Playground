@@ -3,14 +3,14 @@ VM Creation routes module - REFACTORED FOR CLARITY
 Handles VM creation from deployment groups with parallel processing
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 import importlib
 from flask import Blueprint, request, jsonify, current_app, has_app_context
 from datetime import datetime, timedelta
 import time
 import re
 import logging
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 from types import SimpleNamespace
 from typing import Dict
@@ -25,8 +25,6 @@ from ..proxmox_service import (
     get_proxmox_connection,
     get_next_available_vmid,
     is_vmid_reserved,
-    release_vmid_reservation,
-    renew_vmid_reservation,
     wait_for_proxmox_task,
     vm_lifecycle_lock,
 )
@@ -37,7 +35,8 @@ from ..lab_network import lab_catalog_errors
 from ..lab_readiness import ReadyCheck, StartOrderFailed, parse_ready, wait_ready
 from ..backends import enabled_backends, get_backend
 from ..backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, LabNic, VMRef, VMSpec,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, AdmissionRefused, DestroyPolicy,
+    LabNic, MachineNeed, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
     backend_block, machine_name, resolve_group_backend, validate_group_backends,
@@ -45,7 +44,7 @@ from ..backends.template_spec import (
 from ..utils import sanitize_name
 from ..lab_access import LabAccess
 from ..template_manager import (
-    admin_only_errors, ambiguous_display_names, get_group_mode,
+    TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
     load_template_config,
 )
 from ..models import StudentGroup, StudentGroupMember, User
@@ -930,47 +929,55 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     return ('partial', existing)
 
 
+def _machine_config(template_config, backend_name):
+    """(recorded config, create spec) of a catalog machine on one backend."""
+    block = backend_block(template_config, backend_name)
+    if backend_name == BACKEND_PROXMOX:
+        config = extract_template_config(block)
+        return config, config
+    # Name, entry point and the recorded sizes are catalog-level; the
+    # provider's machine spec is the backend's own block.
+    return (dict(extract_template_config(template_config), storage=block['disk_gb']),
+            block)
+
+
+def _machine_needs(templates, backend_name):
+    """What each machine asks of admission, in template order."""
+    configs = [_machine_config(template, backend_name)[0] for template in templates]
+    return [MachineNeed(memory_mb=config['memory'], cores=config['cores'],
+                        locations=tuple(config['template_locations'] or ())
+                        if backend_name == BACKEND_PROXMOX else ())
+            for config in configs]
+
+
 def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name,
-                          load_balancing_config, user_entry_vlan, user_internal_vlan,
+                          location, user_entry_vlan, user_internal_vlan,
                           expiration_time, node_semaphores, owner_group_id=None,
                           koth_game_id=None, flask_app=None,
                           vmid_reservation_id=None, backend_name=BACKEND_PROXMOX,
-                          lab_plan=None, defer_start=False):
-    """Create one VM on `backend_name` while holding its admission reservation.
+                          lab_plan=None, defer_start=False, reservation_id=None):
+    """Create one admitted VM on `backend_name` at `location`.
 
-    The caller owns a successful task's reservation and releases it only
-    after the corresponding VMRecord commit. Failed task reservations are
-    returned too, so bundle cleanup can finish before capacity is reusable.
+    `reservation_id` is this machine's admission lease; the caller owns it
+    (vm_provisioning.BundleAdmission) and the create fails once it lapsed.
     `node_semaphores` are Proxmox's per-node clone limits (None for a cloud
-    bundle). Every result names its backend, admission reservation and
-    deployment so finalization can release and clean up through it.
+    bundle). Every result names its backend and deployment so finalization
+    can clean up through them.
     """
     config = {}
     spec = None
     vm_name = None
     # (vmid, node) of a Proxmox guest this task may have created.
     claimed = None
-    reservation_id = uuid4().hex
     identity = {
         '_backend': backend_name,
-        '_reservation_id': reservation_id,
-        '_vmid_reservation_id': vmid_reservation_id,
         'deployment_id': vmid_reservation_id,
     }
     if lab_plan is not None and lab_plan.host is not None:
         # On failure results too: a guest cleanup cannot delete keeps it.
         identity['lab_address'] = lab_network.lab_address(lab_plan.internal_tag, lab_plan.host)
     try:
-        block = backend_block(template_config, backend_name)
-        if backend_name == BACKEND_PROXMOX:
-            config = extract_template_config(block)
-            template = config
-        else:
-            # Name, entry point and the recorded sizes are catalog-level; the
-            # provider's machine spec is the backend's own block.
-            config = dict(extract_template_config(template_config),
-                          storage=block['disk_gb'])
-            template = block
+        config, template = _machine_config(template_config, backend_name)
         if koth_game_id is not None:
             vm_name = build_koth_vm_name(koth_game_id, config['name'])
         elif owner_group_id is not None:
@@ -1010,19 +1017,15 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
 
             create_options = {'clone_semaphores': node_semaphores,
                               'on_claim': on_claim}
-            # One connection for this task's admission and clone, as the
-            # task always opened.
+            # One connection for this task, as it always opened.
             connection = backend.session()
 
-        # ThreadPoolExecutor workers do not inherit Flask's app context.
-        # Supplying it here gives each admission a fresh scoped DB session,
-        # so a just-committed VMRecord is visible before its reservation is
-        # released; the collision retry's allocation and distributed router
-        # and slot locks need it too.
+        # ThreadPoolExecutor workers do not inherit Flask's app context. The
+        # collision retry's allocation and distributed router and slot locks
+        # need it.
         with flask_app.app_context(), connection:
-            _location, launched = vm_provisioning.create_vm(
-                spec, reservation_id=reservation_id,
-                load_balancing_config=load_balancing_config,
+            launched = vm_provisioning.create_vm(
+                spec, location=location,
                 heartbeat=heartbeat, create_options=create_options)
 
         result = {
@@ -1088,61 +1091,6 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
                 'is_entry_point': config['is_entry_point'],
             })
         return result
-
-
-def _admission_backend(result):
-    # Results without a backend (test doubles of create_single_vm_task)
-    # are Proxmox admissions, as every result was before backends existed.
-    return get_backend(result.get('_backend') or BACKEND_PROXMOX)
-
-
-def _release_vm_reservations(vm_results) -> None:
-    for result in vm_results:
-        _admission_backend(result).release_admission(
-            result.get('_reservation_id'))
-
-
-@contextmanager
-def _heartbeat_deployment_reservations(vm_results, vmid_reservation_id):
-    """Renew create leases until cleanup and survivor tracking finish.
-
-    Yields the set of admission reservation ids whose renewal failed (False
-    or raised) at least once; renewal goes on for the rest either way.
-    """
-    reservations = [
-        (_admission_backend(result), result['_reservation_id'])
-        for result in vm_results
-        if result.get('_reservation_id')
-    ]
-    stopped = threading.Event()
-    lapsed = set()
-
-    def heartbeat():
-        while not stopped.is_set():
-            if vmid_reservation_id:
-                renew_vmid_reservation(vmid_reservation_id)
-            for backend, reservation_id in reservations:
-                try:
-                    renewed = backend.renew_admission(reservation_id)
-                except Exception:
-                    logger.exception("Could not renew admission reservation %s",
-                                     reservation_id)
-                    renewed = False
-                if not renewed:
-                    lapsed.add(reservation_id)
-            stopped.wait(RESERVATION_HEARTBEAT_SECONDS)
-
-    worker = threading.Thread(
-        target=heartbeat,
-        name='failed-deploy-reservation-heartbeat',
-        daemon=True,
-    )
-    worker.start()
-    try:
-        yield lapsed
-    finally:
-        stopped.set()
-        worker.join()
 
 
 def _persist_failed_deploy_leftovers(
@@ -1247,53 +1195,57 @@ def _persist_failed_deploy_leftovers(
 
 
 def _finalize_failed_deployment(
-        vm_results, *, vmid_reservation_id, templates,
+        vm_results, *, admission, templates,
         deployment_group_name, owning_identifier, user_id,
         owner_group_id=None, koth_game_id=None, backend_name=BACKEND_PROXMOX,
         staff_managed=False):
-    """Clean a failed deployment and transfer survivors into VMRecords."""
+    """Clean a failed deployment and transfer survivors into VMRecords.
+
+    `admission` keeps renewing until every guest is gone or tracked, and only
+    then frees the capacity; when this raises, its leases stay held.
+    """
+    deployment_id = admission.deployment_id
     attempted_vms = list(vm_results)
-    with _heartbeat_deployment_reservations(
-            vm_results, vmid_reservation_id):
-        try:
-            destroyed = _cleanup_with_sweep(
-                vm_results,
-                templates=templates,
-                owning_identifier=owning_identifier,
-                owner_group_id=owner_group_id,
-                koth_game_id=koth_game_id,
-                attempted_vms=attempted_vms,
-                backend_name=backend_name,
-                deployment_id=vmid_reservation_id,
-            )
-        except Exception:
-            destroyed = set()
-            logger.exception(
-                "Failed-deploy cleanup aborted; tracking every known guest "
-                "for immediate expiry retry")
-        _mark_cleaned_records_destroyed(destroyed)
-        survivors = _persist_failed_deploy_leftovers(
-            attempted_vms,
-            destroyed,
-            deployment_group_name=deployment_group_name,
+    admission.renew()
+    try:
+        destroyed = _cleanup_with_sweep(
+            vm_results,
+            templates=templates,
             owning_identifier=owning_identifier,
-            user_id=user_id,
             owner_group_id=owner_group_id,
             koth_game_id=koth_game_id,
-            staff_managed=staff_managed,
-            deployment_id=vmid_reservation_id,
+            attempted_vms=attempted_vms,
+            backend_name=backend_name,
+            deployment_id=deployment_id,
         )
-        if backend_name != BACKEND_PROXMOX and not survivors:
-            # Every launched instance is confirmed gone, so nothing uses the
-            # deployment's network. With a survivor it stays for that
-            # record's retirement, or for the sweeper.
-            try:
-                get_backend(backend_name).cleanup_deployment(vmid_reservation_id)
-            except Exception:
-                logger.exception("Could not clean up deployment %s of %s; the "
-                                 "sweeper will retry", vmid_reservation_id,
-                                 backend_name)
-    _release_vm_reservations(vm_results)
+    except Exception:
+        destroyed = set()
+        logger.exception(
+            "Failed-deploy cleanup aborted; tracking every known guest "
+            "for immediate expiry retry")
+    _mark_cleaned_records_destroyed(destroyed)
+    survivors = _persist_failed_deploy_leftovers(
+        attempted_vms,
+        destroyed,
+        deployment_group_name=deployment_group_name,
+        owning_identifier=owning_identifier,
+        user_id=user_id,
+        owner_group_id=owner_group_id,
+        koth_game_id=koth_game_id,
+        staff_managed=staff_managed,
+        deployment_id=deployment_id,
+    )
+    if backend_name != BACKEND_PROXMOX and not survivors:
+        # Every launched instance is confirmed gone, so nothing uses the
+        # deployment's network. With a survivor it stays for that
+        # record's retirement, or for the sweeper.
+        try:
+            get_backend(backend_name).cleanup_deployment(deployment_id)
+        except Exception:
+            logger.exception("Could not clean up deployment %s of %s; the "
+                             "sweeper will retry", deployment_id,
+                             backend_name)
+    admission.release_admissions()
     if backend_name != BACKEND_PROXMOX:
         # Slot networks carry no deployment id, so only this release keeps a
         # failed deploy from leaking its subnet. After the
@@ -1302,40 +1254,6 @@ def _finalize_failed_deployment(
                             if vm.get('network_slot') is not None}):
             vm_provisioning.release_slot_if_unused(backend_name, slot)
     return destroyed, survivors
-
-
-
-
-def _collect_vm_results(
-        futures, created_vms, failed_vms, vmid_reservation_id=None) -> None:
-    """Collect clone results while heartbeating deployment reservations."""
-    pending = set(futures)
-    while pending:
-        done, pending = wait(
-            pending,
-            timeout=RESERVATION_HEARTBEAT_SECONDS,
-            return_when=FIRST_COMPLETED,
-        )
-        if (vmid_reservation_id
-                and not renew_vmid_reservation(vmid_reservation_id)):
-            logger.error(
-                "VMID reservation %s expired before bundle finalization",
-                vmid_reservation_id)
-        for future in done:
-            result = future.result()
-            (created_vms if result['success'] else failed_vms).append(result)
-
-        # A fast VM can finish long before a slow sibling gets a clone slot.
-        # Keep both successful and failed reservations until the orchestrator
-        # can commit or clean up the whole bundle.
-        for result in created_vms + failed_vms:
-            reservation_id = result.get('_reservation_id')
-            if (reservation_id
-                    and not _admission_backend(result).renew_admission(
-                        reservation_id)):
-                logger.error(
-                    "Admission reservation %s expired before bundle "
-                    "finalization", reservation_id)
 
 
 class LeftoversTrackedInFile(Exception):
@@ -1356,6 +1274,16 @@ class DeployFailed(Exception):
     confirmed deleted or committed as a promptly-expiring cleanup record;
     the message lists which templates failed and why.
     """
+
+
+class BundleRefused(DeployFailed):
+    """Admission turned the deployment away: nothing was created. `refusal`
+    is the backend's AdmissionRefused."""
+
+    def __init__(self, refusal, machines):
+        super().__init__(f"failed to create {machines}/{machines} VM(s) "
+                         f"({refusal}); nothing was created")
+        self.refusal = refusal
 
 
 class LabAddressInUse(DeployFailed):
@@ -1414,70 +1342,13 @@ def _lab_address_refusal(addresses):
     return None
 
 
-class _BundleLeaseKeeper:
-    """Holds an ordered lab's VMID reservation and every admission lease from
-    the end of its clones through its starts and record commit.
-
-    Unlike _collect_vm_results, which only logs a failed renewal, a lapse
-    here is final: check() then raises StartOrderFailed(reason 'lease'), so
-    the deploy ends in cleanup instead of committing machines whose
-    reservations another deploy may already hold.
-    """
-
-    def __init__(self, vm_results, vmid_reservation_id):
-        self._leases = [(_admission_backend(result), result['_reservation_id'])
-                        for result in vm_results if result.get('_reservation_id')]
-        self._vmid_reservation_id = vmid_reservation_id
-        self._stopped = threading.Event()
-        self._lapsed = False
-        self._worker = None
-        self.active = False
-
-    def _renew(self):
-        # A renewal that raises is a lapse too: nobody can say the lease held.
-        try:
-            renewed = bool(renew_vmid_reservation(self._vmid_reservation_id))
-        except Exception:
-            logger.exception("Could not renew VMID reservation %s", self._vmid_reservation_id)
-            renewed = False
-        for backend, reservation_id in self._leases:
-            try:
-                renewed = backend.renew_admission(reservation_id) and renewed
-            except Exception:
-                logger.exception("Could not renew admission reservation %s", reservation_id)
-                renewed = False
-        if not renewed and not self._lapsed:
-            logger.error("A reservation of deployment %s lapsed while its machines started",
-                         self._vmid_reservation_id)
-            self._lapsed = True
-
-    def _loop(self):
-        while not self._stopped.wait(RESERVATION_HEARTBEAT_SECONDS):
-            self._renew()
-
-    def open(self):
-        self._renew()
-        self.active = True
-        self._worker = threading.Thread(target=self._loop, name='ordered-start-lease-keeper',
-                                        daemon=True)
-        self._worker.start()
-
-    def close(self):
-        self._stopped.set()
-        if self._worker is not None:
-            self._worker.join()
-        self.active = False
-
-    def check(self):
-        if self._lapsed:
-            raise StartOrderFailed('', 'lease')
-
-
-def _start_ordered_lab(created_vms, keeper):
+def _start_ordered_lab(created_vms, lease_check):
     """Start every machine wave by wave, each a confirmed start, the next wave
     only once the machines it waits for pass their checks. The order and the
     checks come from the results' start_wave and ready_check, the same facts
-    the records keep."""
+    the records keep. `lease_check` raises StartOrderFailed(reason 'lease')
+    once a reservation lapsed, so the deploy ends in cleanup instead of
+    committing machines whose place another deploy may already hold."""
     backend = get_backend(BACKEND_PROXMOX)
     by_name = {vm['vm_display_name']: vm for vm in created_vms}
     members = [lab_order.OrderMember(
@@ -1491,7 +1362,7 @@ def _start_ordered_lab(created_vms, keeper):
                     location=vm['node'], backend=BACKEND_PROXMOX,
                     deployment_id=vm.get('deployment_id'))
         try:
-            backend.start_new(ref, deadline=stage_deadline, heartbeat=keeper.check)
+            backend.start_new(ref, deadline=stage_deadline, heartbeat=lease_check)
         except StartOrderFailed as error:
             if error.reason == 'lease':
                 raise
@@ -1502,10 +1373,10 @@ def _start_ordered_lab(created_vms, keeper):
         return wait_ready(member.ready, machine=member.name, connect=backend.connect,
                           node=vm['node'], vmid=vm['vmid'], address=vm.get('lab_address'),
                           lab_mac=vm.get('lab_mac'), deadline=deadline,
-                          keeper_check=keeper.check)
+                          keeper_check=lease_check)
 
-    lab_order.start_in_order(members, start=start, wait_ready=wait, keeper_check=keeper.check)
-    keeper.check()
+    lab_order.start_in_order(members, start=start, wait_ready=wait, keeper_check=lease_check)
+    lease_check()
 
 
 def _lab_bundle_plans(templates, *, lab_dns, internal_vlan, entry_vlan):
@@ -1638,40 +1509,87 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
                               entry_vlan, internal_vlan, uptime_minutes, user_id,
                               load_balancing_config, owner_group_id, koth_game_id,
                               backend_name, staff_managed, lab_plans, uses_lab_network):
-    """deploy_bundle once its checks passed: reserve VMIDs, clone, start an
-    ordered lab in waves, commit the records, or clean up."""
+    """deploy_bundle once its checks passed: admit every machine or none,
+    reserve VMIDs, create, start an ordered lab in waves, commit the records,
+    or clean up."""
+    backend = get_backend(backend_name)  # refuse a disabled backend first
+    try:
+        needs = _machine_needs(templates, backend_name)
+    except TemplateConfigError as error:
+        raise DeployFailed(str(error)) from None
+    # Whenever Proxmox is enabled the allocator must see its inventory, even
+    # for a cloud bundle: VMIDs are one namespace, and a manually created
+    # Proxmox guest must not share one with a cloud VM. A cloud-only portal
+    # has no cluster to read.
+    inventory = (get_backend(BACKEND_PROXMOX)
+                 if BACKEND_PROXMOX in enabled_backends() else None)
+    # One connection for the inventory, the admission and the allocation.
+    with (vm_provisioning.provider_session(inventory)
+          if inventory is not None else nullcontext()):
+        proxmox = inventory.connect() if inventory is not None else None
+        try:
+            admission = vm_provisioning.BundleAdmission.open(
+                backend_name, needs, deployment_id=uuid4().hex,
+                load_balancing_config=load_balancing_config)
+        except AdmissionRefused as refusal:
+            raise BundleRefused(refusal, len(templates)) from None
+        try:
+            base_vmid = get_next_available_vmid(
+                proxmox,
+                count=len(templates),
+                reservation_id=admission.deployment_id,
+            )
+            admission.hold_vmids()
+            node_semaphores = None
+            if backend_name == BACKEND_PROXMOX:
+                node_semaphores = get_node_clone_semaphores(
+                    n['node'] for n in proxmox.nodes.get())
+        except BaseException:
+            admission.close()
+            raise
+    try:
+        return _create_admitted_bundle(
+            admission=admission, base_vmid=base_vmid, node_semaphores=node_semaphores,
+            deployment_group_name=deployment_group_name, templates=templates,
+            owning_identifier=owning_identifier, entry_vlan=entry_vlan,
+            internal_vlan=internal_vlan, uptime_minutes=uptime_minutes, user_id=user_id,
+            owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+            backend_name=backend_name, staff_managed=staff_managed, lab_plans=lab_plans,
+            uses_lab_network=uses_lab_network)
+    finally:
+        admission.close()
+
+
+def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
+                            deployment_group_name, templates, owning_identifier,
+                            entry_vlan, internal_vlan, uptime_minutes, user_id,
+                            owner_group_id, koth_game_id, backend_name,
+                            staff_managed, lab_plans, uses_lab_network):
+    """Create, start and record an admitted deployment, or clean it up.
+    `admission` holds its leases throughout; the caller closes it."""
     lab_facts = _lab_record_facts(templates)
     # Machines of an ordered lab are cloned stopped and started in waves.
     ordered = any(wave is not None for wave, _ready in lab_facts)
     # A failure of a lab using these keys reports fixed text: database and
     # provider errors carry SQL parameters such as its fixed addresses.
     fixed_failure_text = uses_lab_network or ordered
-    get_backend(backend_name)  # refuse a disabled backend before reserving
-    # Whenever Proxmox is enabled the allocator must see its inventory, even
-    # for a cloud bundle: VMIDs are one namespace, and a manually created
-    # Proxmox guest must not share one with a cloud VM. A cloud-only portal
-    # has no cluster to read.
-    proxmox = (get_backend(BACKEND_PROXMOX).connect()
-               if BACKEND_PROXMOX in enabled_backends() else None)
     flask_app = current_app._get_current_object()
-    vmid_reservation_id = uuid4().hex
-    base_vmid = get_next_available_vmid(
-        proxmox,
-        count=len(templates),
-        reservation_id=vmid_reservation_id,
-    )
-    vmid_safe_to_release = True
+
+    def lease_check():
+        try:
+            admission.check()
+        except vm_provisioning.LeaseLost:
+            raise StartOrderFailed('', 'lease') from None
 
     def finalize_failed(vm_results, failure):
         """_finalize_failed_deployment; returns the survivors. With fixed
         failure text, cleanup tracking that only the fallback file took
         releases the VMID lease (the survivors are tracked) and, like
         tracking nobody took, ends in DeployFailed(`failure` + fixed text)."""
-        nonlocal vmid_safe_to_release
         try:
             _destroyed, survivors = _finalize_failed_deployment(
                 vm_results,
-                vmid_reservation_id=vmid_reservation_id,
+                admission=admission,
                 templates=templates,
                 deployment_group_name=deployment_group_name,
                 owning_identifier=owning_identifier,
@@ -1684,209 +1602,185 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
         except LeftoversTrackedInFile as tracked:
             if not fixed_failure_text:
                 raise tracked.original
-            vmid_safe_to_release = True
+            admission.release_vmids()
             raise DeployFailed(f"{failure}; {LAB_LEFTOVERS_IN_FILE}") from None
         except Exception:
             if not fixed_failure_text:
                 raise
             raise DeployFailed(f"{failure}; {LAB_LEFTOVERS_UNTRACKED}") from None
-        vmid_safe_to_release = True
+        admission.release_vmids()
         return survivors
 
-    try:
-        vm_assignments = [
-            (idx + 1, template, base_vmid + idx)
-            for idx, template in enumerate(templates)
-        ]
-        too_large = [vmid for (_idx, _template, vmid), plan in zip(vm_assignments, lab_plans)
-                     if plan is not None and lab_network.needs_vmid_mac(plan)
-                     and not lab_network.vmid_fits(vmid)]
-        if too_large:
-            raise DeployFailed(f'VMID {too_large[0]} does not fit a lab MAC (24 bits); '
-                               'nothing was created')
-        logger.info(
-            f"deploy_bundle: {deployment_group_name} ({len(templates)} VMs) "
-            f"on {backend_name}, "
-            f"vmids {base_vmid}-{base_vmid + len(templates) - 1}, "
-            f"owning={owning_identifier!r} group={owner_group_id} "
-            f"koth={koth_game_id}"
-        )
+    vm_assignments = [
+        (idx + 1, template, base_vmid + idx)
+        for idx, template in enumerate(templates)
+    ]
+    too_large = [vmid for (_idx, _template, vmid), plan in zip(vm_assignments, lab_plans)
+                 if plan is not None and lab_network.needs_vmid_mac(plan)
+                 and not lab_network.vmid_fits(vmid)]
+    if too_large:
+        raise DeployFailed(f'VMID {too_large[0]} does not fit a lab MAC (24 bits); '
+                           'nothing was created')
+    logger.info(
+        f"deploy_bundle: {deployment_group_name} ({len(templates)} VMs) "
+        f"on {backend_name}, "
+        f"vmids {base_vmid}-{base_vmid + len(templates) - 1}, "
+        f"owning={owning_identifier!r} group={owner_group_id} "
+        f"koth={koth_game_id}"
+    )
 
-        node_semaphores = None
-        if backend_name == BACKEND_PROXMOX:
-            all_nodes = proxmox.nodes.get()
-            node_semaphores = get_node_clone_semaphores(
-                n['node'] for n in all_nodes)
+    initial_expiration = (
+        datetime.now() + timedelta(minutes=uptime_minutes))
+    created_vms = []
+    failed_vms = []
 
-        initial_expiration = (
-            datetime.now() + timedelta(minutes=uptime_minutes))
-        created_vms = []
-        failed_vms = []
+    max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        admission.creating = True
+        futures = {}
+        for idx, template, vmid in vm_assignments:
+            # Only a lab using the keys passes them, so every other
+            # deploy calls the task exactly as before.
+            lab_options = {}
+            if lab_plans[idx - 1] is not None:
+                lab_options['lab_plan'] = lab_plans[idx - 1]
+            if ordered:
+                lab_options['defer_start'] = True
+            try:
+                future = executor.submit(
+                    create_single_vm_task,
+                    idx, template, vmid,
+                    owning_identifier, admission.locations[idx - 1],
+                    entry_vlan, internal_vlan,
+                    initial_expiration, node_semaphores,
+                    owner_group_id, koth_game_id, flask_app,
+                    admission.deployment_id, backend_name,
+                    reservation_id=admission.reservation_ids[idx - 1],
+                    **lab_options,
+                )
+            except Exception as submit_error:
+                logger.exception(
+                    "Could not submit VM %s for creation", vmid)
+                failed_vms.append({
+                    'success': False,
+                    'error': f'executor submission failed: {submit_error}',
+                    'template_name': template.get(
+                        'name', f'vm{idx}'),
+                    'vm_index': idx,
+                    '_backend': backend_name,
+                    'deployment_id': admission.deployment_id,
+                    'provider_id': None,
+                    'network_slot': None,
+                })
+                break
+            futures[future] = (idx, template, vmid)
+        for future in as_completed(futures):
+            result = future.result()
+            (created_vms if result['success'] else failed_vms).append(result)
 
-        max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            vmid_safe_to_release = False
-            futures = {}
-            for idx, template, vmid in vm_assignments:
-                # Only a lab using the keys passes them, so every other
-                # deploy calls the task exactly as before.
-                lab_options = {}
-                if lab_plans[idx - 1] is not None:
-                    lab_options['lab_plan'] = lab_plans[idx - 1]
-                if ordered:
-                    lab_options['defer_start'] = True
-                try:
-                    future = executor.submit(
-                        create_single_vm_task,
-                        idx, template, vmid,
-                        owning_identifier, load_balancing_config,
-                        entry_vlan, internal_vlan,
-                        initial_expiration, node_semaphores,
-                        owner_group_id, koth_game_id, flask_app,
-                        vmid_reservation_id, backend_name,
-                        **lab_options,
-                    )
-                except Exception as submit_error:
-                    logger.exception(
-                        "Could not submit VM %s for creation", vmid)
-                    failed_vms.append({
-                        'success': False,
-                        'error': f'executor submission failed: {submit_error}',
-                        'template_name': template.get(
-                            'name', f'vm{idx}'),
-                        'vm_index': idx,
-                        '_backend': backend_name,
-                        '_reservation_id': None,
-                        '_vmid_reservation_id': vmid_reservation_id,
-                        'deployment_id': vmid_reservation_id,
-                        'provider_id': None,
-                        'network_slot': None,
-                    })
-                    break
-                futures[future] = (idx, template, vmid)
-            if futures:
-                _collect_vm_results(
-                    futures, created_vms, failed_vms,
-                    vmid_reservation_id)
+    for result in created_vms + failed_vms:
+        start_wave, ready_check = lab_facts[result['vm_index'] - 1]
+        if start_wave is not None:
+            result['start_wave'] = start_wave
+            result['ready_check'] = ready_check
 
-        for result in created_vms + failed_vms:
-            start_wave, ready_check = lab_facts[result['vm_index'] - 1]
-            if start_wave is not None:
-                result['start_wave'] = start_wave
-                result['ready_check'] = ready_check
+    if failed_vms:
+        survivors = finalize_failed(
+            created_vms + failed_vms,
+            f"failed to create {len(failed_vms)}/{len(vm_assignments)} VM(s)")
+        leftover = [vm['vmid'] for vm in survivors]
+        details = ", ".join(
+            f"{vm['template_name']}: {vm['error']}"
+            for vm in failed_vms)
+        cleanup_msg = (
+            "cleanup of created VMs succeeded" if not leftover
+            else f"cleanup retained {len(leftover)} VM(s) for immediate "
+                 f"expiry retry (vmids: {leftover})")
+        raise DeployFailed(
+            f"failed to create {len(failed_vms)}/"
+            f"{len(vm_assignments)} VM(s) ({details}); {cleanup_msg}")
 
-        if failed_vms:
-            survivors = finalize_failed(
-                created_vms + failed_vms,
-                f"failed to create {len(failed_vms)}/{len(vm_assignments)} VM(s)")
+    if ordered:
+        # Wave by wave, under the same leases as the creates. A lapse here is
+        # final: nothing is committed on a place that may be someone else's.
+        try:
+            admission.renew()
+            _start_ordered_lab(created_vms, lease_check)
+        except Exception as error:
+            if isinstance(error, StartOrderFailed):
+                failure = str(error)
+                by_name = {vm['vm_display_name']: vm for vm in created_vms}
+                logger.error(
+                    "deploy_bundle: %s for %r did not start: %s (address %s); "
+                    "cleaning up", deployment_group_name, owning_identifier, error,
+                    by_name.get(error.machine, {}).get('lab_address'))
+            else:
+                failure = LAB_START_FAILED
+                logger.exception("deploy_bundle: %s for %r did not start; cleaning up",
+                                 deployment_group_name, owning_identifier)
+            survivors = finalize_failed(created_vms, failure)
             leftover = [vm['vmid'] for vm in survivors]
-            details = ", ".join(
-                f"{vm['template_name']}: {vm['error']}"
-                for vm in failed_vms)
             cleanup_msg = (
                 "cleanup of created VMs succeeded" if not leftover
                 else f"cleanup retained {len(leftover)} VM(s) for immediate "
                      f"expiry retry (vmids: {leftover})")
-            raise DeployFailed(
-                f"failed to create {len(failed_vms)}/"
-                f"{len(vm_assignments)} VM(s) ({details}); {cleanup_msg}")
+            raise DeployFailed(f"{failure}; {cleanup_msg}") from None
 
-        # An ordered lab starts here, wave by wave, while one lease keeper
-        # holds every reservation through the starts, the record commit and,
-        # on failure, until cleanup's own heartbeat holds them.
-        keeper = None
+    # Recompute expiration from now so the countdown reflects when VMs
+    # are ready, not when the request was received.
+    expiration_time = (
+        datetime.now() + timedelta(minutes=uptime_minutes))
+    vm_records = []
+    try:
+        by_index = {vm['vm_index']: vm for vm in created_vms}
+        for idx, _template, _vmid in vm_assignments:
+            vm_info = by_index[idx]
+            rec = log_vm_to_database(
+                vm_info, deployment_group_name, owning_identifier,
+                expiration_time, user_id, owner_group_id, koth_game_id,
+                staff_managed=staff_managed)
+            vm_records.append(rec)
+        if ordered:
+            # The last moment a lost lease can still stop the commit.
+            lease_check()
+        db.session.commit()
+    except Exception as db_error:
+        logger.error(
+            "deploy_bundle: DB logging failed; rolling back: %s",
+            db_error)
+        db.session.rollback()
+        if fixed_failure_text:
+            failure = (str(db_error) if isinstance(db_error, StartOrderFailed)
+                       else LAB_RECORDS_FAILED)
+        else:
+            failure = f"VMs created in Proxmox but DB logging failed: {db_error}"
+        survivors = finalize_failed(created_vms, failure)
+        leftover = [vm['vmid'] for vm in survivors]
+        cleanup_msg = (
+            "all VMs have been cleaned up" if not leftover
+            else f"cleanup retained {len(leftover)} VM(s) for immediate "
+                 f"expiry retry (vmids: {leftover})")
+        if fixed_failure_text:
+            raise DeployFailed(f"{failure}; {cleanup_msg}") from None
+        raise DeployFailed(f"{failure}; {cleanup_msg}")
+
+    admission.stop()
+    if admission.lapsed and backend_name != BACKEND_PROXMOX:
+        # Live, launched VMs are committed regardless; a lapsed lease
+        # only means the idle step may have stopped their router before
+        # the commit protected it, so start it again.
+        logger.warning(
+            "Admission reservation(s) %s lapsed before the %s records "
+            "committed; re-ensuring the router", sorted(admission.lapsed),
+            backend_name)
         try:
-            if ordered:
-                try:
-                    keeper = _BundleLeaseKeeper(created_vms, vmid_reservation_id)
-                    keeper.open()
-                    _start_ordered_lab(created_vms, keeper)
-                except Exception as error:
-                    if isinstance(error, StartOrderFailed):
-                        failure = str(error)
-                        by_name = {vm['vm_display_name']: vm for vm in created_vms}
-                        logger.error(
-                            "deploy_bundle: %s for %r did not start: %s (address %s); "
-                            "cleaning up", deployment_group_name, owning_identifier, error,
-                            by_name.get(error.machine, {}).get('lab_address'))
-                    else:
-                        failure = LAB_START_FAILED
-                        logger.exception("deploy_bundle: %s for %r did not start; cleaning up",
-                                         deployment_group_name, owning_identifier)
-                    survivors = finalize_failed(created_vms, failure)
-                    leftover = [vm['vmid'] for vm in survivors]
-                    cleanup_msg = (
-                        "cleanup of created VMs succeeded" if not leftover
-                        else f"cleanup retained {len(leftover)} VM(s) for immediate "
-                             f"expiry retry (vmids: {leftover})")
-                    raise DeployFailed(f"{failure}; {cleanup_msg}") from None
-
-            # Recompute expiration from now so the countdown reflects when VMs
-            # are ready, not when the request was received.
-            expiration_time = (
-                datetime.now() + timedelta(minutes=uptime_minutes))
-            vm_records = []
-            # A cloud admission must stay live until its VMRecord commits, or the
-            # router idle step could stop the router under it.
-            renewing = (nullcontext(set()) if backend_name == BACKEND_PROXMOX else
-                        _heartbeat_deployment_reservations(
-                            created_vms, vmid_reservation_id))
-            try:
-                with renewing as lapsed:
-                    by_index = {vm['vm_index']: vm for vm in created_vms}
-                    for idx, _template, _vmid in vm_assignments:
-                        vm_info = by_index[idx]
-                        rec = log_vm_to_database(
-                            vm_info, deployment_group_name, owning_identifier,
-                            expiration_time, user_id, owner_group_id, koth_game_id,
-                            staff_managed=staff_managed)
-                        vm_records.append(rec)
-                    if keeper is not None:
-                        # The last moment a lost lease can still stop the commit.
-                        keeper.check()
-                    db.session.commit()
-            except Exception as db_error:
-                logger.error(
-                    "deploy_bundle: DB logging failed; rolling back: %s",
-                    db_error)
-                db.session.rollback()
-                if fixed_failure_text:
-                    failure = (str(db_error) if isinstance(db_error, StartOrderFailed)
-                               else LAB_RECORDS_FAILED)
-                else:
-                    failure = f"VMs created in Proxmox but DB logging failed: {db_error}"
-                survivors = finalize_failed(created_vms, failure)
-                leftover = [vm['vmid'] for vm in survivors]
-                cleanup_msg = (
-                    "all VMs have been cleaned up" if not leftover
-                    else f"cleanup retained {len(leftover)} VM(s) for immediate "
-                         f"expiry retry (vmids: {leftover})")
-                if fixed_failure_text:
-                    raise DeployFailed(f"{failure}; {cleanup_msg}") from None
-                raise DeployFailed(f"{failure}; {cleanup_msg}")
-
-            if lapsed:
-                # Live, launched VMs are committed regardless; a lapsed lease
-                # only means the idle step may have stopped their router before
-                # the commit protected it, so start it again.
-                logger.warning(
-                    "Admission reservation(s) %s lapsed before the %s records "
-                    "committed; re-ensuring the router", sorted(lapsed),
-                    backend_name)
-                try:
-                    vm_provisioning.ensure_router_running(backend_name)
-                except Exception:
-                    logger.exception("Could not re-ensure the %s router after "
-                                     "its admission lapsed", backend_name)
-            vmid_safe_to_release = True
-            _release_vm_reservations(created_vms)
-            return vm_records
-        finally:
-            if keeper is not None:
-                keeper.close()
-    finally:
-        if vmid_safe_to_release:
-            release_vmid_reservation(vmid_reservation_id)
+            vm_provisioning.ensure_router_running(backend_name)
+        except Exception:
+            logger.exception("Could not re-ensure the %s router after "
+                             "its admission lapsed", backend_name)
+    admission.release_admissions()
+    admission.release_vmids()
+    return vm_records
 
 
 def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_time, user_id,
