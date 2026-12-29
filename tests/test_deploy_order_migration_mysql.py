@@ -7,7 +7,7 @@ allowed to create and drop databases. Each test works in its own database.
 import importlib.util
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -75,7 +75,9 @@ def test_mysql_deploy_order_migration_and_previous_image_insert(mysql_url):  # n
             deploy_order_log.stage(deployment_group_name='Lab', owner='s',
                                    outcome=deploy_order_log.NO_ROOM)
             db.session.commit()
-            assert DeployOrderEvent.query.one().created_at <= datetime.now()
+            # MySQL rounds a DATETIME to the nearest second, so up as well.
+            assert (DeployOrderEvent.query.one().created_at
+                    <= datetime.now() + timedelta(seconds=1))
             db.session.remove()
             db.engine.dispose()
     finally:
