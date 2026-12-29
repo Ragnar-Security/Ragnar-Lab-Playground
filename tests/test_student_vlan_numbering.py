@@ -2,9 +2,10 @@
 
 import pytest
 
+from app import create_app
 from app.models import db, KothGame, StudentGroup, StudentWhitelist, User
-from app.vlan_allocator import VlanPoolExhausted
-from scripts import import_students, migrate_add_vlan
+from app.vlan_allocator import VlanPoolExhausted, check_stored_vlan_tags
+from scripts import import_students, init_db, migrate_add_vlan
 from scripts.init_db import import_student_whitelist
 
 
@@ -181,3 +182,25 @@ def test_migrate_add_vlan_refuses_when_no_globally_safe_pair_exists(app, model, 
             getattr(migrate_add_vlan, assign)([target])
         db.session.rollback()
         assert model.query.filter_by(login_id='late').one().entry_vlan_tag is None
+
+
+def test_a_site_whose_roster_is_there_at_first_start_can_start(tmp_path, monkeypatch):
+    """The import stores pairs, and the server that starts next refuses pairs
+    whose layout nobody recorded."""
+    def open_portal(**kwargs):
+        return create_app(testing=True, test_config={
+            'SQLALCHEMY_DATABASE_URI': f"sqlite:///{tmp_path / 'portal.db'}",
+            'TESTING': False,
+        }, **kwargs)
+
+    monkeypatch.setenv('SEED_ADMIN_ACCOUNT', 'false')
+    monkeypatch.delenv('SEED_TEST_STUDENT', raising=False)
+    monkeypatch.setattr(init_db, 'create_app', open_portal)
+    monkeypatch.setattr(init_db, 'import_student_whitelist',
+                        lambda: import_student_whitelist(_roster(tmp_path / 'r.csv', 3)))
+
+    init_db.init_database()
+
+    with open_portal(start_background_tasks=False).app_context():
+        assert StudentWhitelist.query.count() == 3
+        check_stored_vlan_tags()  # The server's startup check, which testing=True skips.
