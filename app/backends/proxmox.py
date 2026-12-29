@@ -100,7 +100,7 @@ class ProxmoxBackend:
         # (when to try again, the error) of the last connect that timed out.
         self._timed_out = (0.0, None)
 
-    def connect(self, timeout=None):
+    def connect(self):
         """A connection of the caller's own: the injected client, the one
         pinned by an open session(), or a new one.
 
@@ -121,8 +121,7 @@ class ProxmoxBackend:
         if error is not None and began < retry_at:
             raise copy.copy(error)
         try:
-            return (proxmox_service.get_proxmox_connection() if timeout is None
-                    else proxmox_service.get_proxmox_connection(timeout=timeout))
+            return proxmox_service.get_proxmox_connection()
         except proxmox_service.ProxmoxConnectionError as failure:
             now = time.monotonic()
             if now - began >= SLOW_CONNECT_SECONDS:
@@ -130,9 +129,8 @@ class ProxmoxBackend:
             raise
 
     @contextmanager
-    def session(self, timeout=None):
-        """Pin one connection for every operation run inside this block, with
-        its own (connect, read) `timeout` when given.
+    def session(self):
+        """Pin one connection for every operation run inside this block.
 
         Operations already open one each; a caller groups several (a create
         task's admit and create, a /list render) to make one connection, as
@@ -141,7 +139,7 @@ class ProxmoxBackend:
         if self._injected is not None or getattr(self._local, 'api', None) is not None:
             yield
             return
-        self._local.api = self.connect(timeout)
+        self._local.api = self.connect()
         self._local.display_index = _UNREAD
         try:
             yield

@@ -233,7 +233,7 @@ def destroy_vm(ref: VMRef, policy: DestroyPolicy) -> None:
         launch_claims.release(ref.vmid)
 
 
-def provider_session(backend: VMBackend, **options) -> ContextManager:
+def provider_session(backend: VMBackend) -> ContextManager:
     """One provider connection for several operations on one guest.
 
     Proxmox opens a connection per operation (a login each); a lifecycle
@@ -242,7 +242,7 @@ def provider_session(backend: VMBackend, **options) -> ContextManager:
     own need nothing.
     """
     session = getattr(backend, 'session', None)
-    return session(**options) if session is not None else nullcontext()
+    return session() if session is not None else nullcontext()
 
 
 def release_slot_if_unused(backend: str, slot: int) -> None:

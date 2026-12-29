@@ -17,8 +17,7 @@ from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Dict, List, NamedTuple, Optional
-from .proxmox_service import (
-    CONNECT_TIMEOUT_SECONDS, reset_cluster_vm_index, vm_lifecycle_lock)
+from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
     BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendNotEnabled,
@@ -364,7 +363,7 @@ def check_and_destroy_expired_vms(app):
                         if vm_record is None or vm_record.destroyed or vm_record.vmid != vmid:
                             continue
                         if (vm_record.backend or BACKEND_PROXMOX) in skipped:
-                            continue  # It stopped answering during this pass.
+                            continue
                         # The batch was selected before this lock was held,
                         # so an extension may have committed since. The
                         # extend route writes expires_at under this same
@@ -387,13 +386,6 @@ def check_and_destroy_expired_vms(app):
                         identity = _destroy_expired(ref)
                         deleted = identity == GUEST_ABSENT
 
-                        if not deleted and _stopped_answering(ref.backend):
-                            # An outage, not a failed delete. Every further
-                            # machine there would only wait for a timeout.
-                            logger.error("%s stopped answering; its VMs wait for the "
-                                         "next pass", ref.backend)
-                            skipped.add(ref.backend)
-                            continue
                         if replaced and identity == GUEST_MISMATCH:
                             if not vm_record.deletion_alert_sent:
                                 vm_record.deletion_alert_sent = True
@@ -471,20 +463,6 @@ def check_and_destroy_expired_vms(app):
                     _run_durable_step(dispatch_pending_alerts)
 
 
-# Every call of the pass only reads or starts a task, which takes seconds. A
-# server that goes silent must not hold the pass for the minutes a create gets.
-PASS_READ_TIMEOUT_SECONDS = 30
-
-
-def _stopped_answering(backend_name):
-    """Whether a failed destroy was an outage of the whole backend."""
-    try:
-        get_backend(backend_name).probe()
-    except Exception as error:
-        return is_unreachable(error)
-    return False
-
-
 def _due(vm_record, now):
     """Whether the pass destroys this machine: it expired, or its owner
     replaced it while its backend was down."""
@@ -532,8 +510,7 @@ def _open_pass_sessions(stack, outages=frozenset()):
         return frozenset()
     try:
         stack.enter_context(vm_provisioning.provider_session(
-            get_backend(BACKEND_PROXMOX),
-            timeout=(CONNECT_TIMEOUT_SECONDS, PASS_READ_TIMEOUT_SECONDS)))
+            get_backend(BACKEND_PROXMOX)))
     except Exception as error:
         logger.error("Proxmox unreachable (%s); its VMs wait for the next "
                      "pass", error)
