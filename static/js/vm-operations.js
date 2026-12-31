@@ -106,6 +106,25 @@ document.addEventListener('click', function(event) {
   if (el && window.bootstrap) bootstrap.Modal.getOrCreateInstance(el).show();
 });
 
+const CLOUD_NAMES = { aws: 'AWS', gcp: 'Google Cloud' };
+
+// A machine's size in words, from the values the portal has: memory and cores
+// on Proxmox, the provider's machine type on a cloud. '' when it has none.
+function machineSize(machine) {
+    const parts = [];
+    if (machine.machine_type) parts.push(machine.machine_type);
+    if (machine.memory) parts.push(`${machine.memory}MB RAM`);
+    if (machine.cores) parts.push(`${machine.cores} core${machine.cores > 1 ? 's' : ''}`);
+    return parts.join(', ');
+}
+
+// Where a machine runs and its size: "QEMU, 2048MB RAM, 1 core" or
+// "Google Cloud, e2-medium".
+function machineDetails(machine) {
+    const type = machine.type ? CLOUD_NAMES[machine.type] || machine.type.toUpperCase() : '';
+    return [type, machineSize(machine)].filter(Boolean).join(', ');
+}
+
 // Load deployment groups
 function loadDeploymentGroups(retryCount = 0) {
     console.log('Loading deployment groups...');
@@ -152,7 +171,8 @@ function loadDeploymentGroups(retryCount = 0) {
                         let templatesHTML = '<strong>VMs to be created:</strong><ul class="mt-1 mb-0">';
                         group.templates.forEach((template, index) => {
                             const vmLabel = template.name || `vm${index + 1}`;
-                            templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code> (${escapeHtml(template.type.toUpperCase())}, ${escapeHtml(template.memory)}MB RAM, ${escapeHtml(template.cores)} core${template.cores > 1 ? 's' : ''})</li>`;
+                            const details = machineDetails(template);
+                            templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code>${details ? ` (${escapeHtml(details)})` : ''}</li>`;
                         });
                         templatesHTML += '</ul>';
 
@@ -414,11 +434,11 @@ function loadVMList() {
                                     <tr class="${rowClass}">
                                         <td><code>${escapeHtml(vm.name)}</code>${statusBadge}</td>
                                         <td><code>${escapeHtml(vm.vmid)}</code></td>
-                                        <td><span class="badge bg-info">${escapeHtml(vm.type.toUpperCase())}</span></td>
+                                        <td><span class="badge bg-info">${escapeHtml(CLOUD_NAMES[vm.type] || vm.type.toUpperCase())}</span></td>
                                         <td>${escapeHtml(vm.node)}</td>
                                         <td>${ipDisplay}</td>
                                         ${connectCell(vm)}
-                                        <td><small>${escapeHtml(vm.memory)}MB, ${escapeHtml(vm.cores)} core${vm.cores > 1 ? 's' : ''}</small></td>
+                                        <td><small>${escapeHtml(machineSize(vm) || '-')}</small></td>
                                     </tr>`;
                     });
 

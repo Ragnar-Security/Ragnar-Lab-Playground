@@ -33,6 +33,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Google Cloud: when Google refuses a request, for example because a lab's image
   was deleted, the portal log now names Google's reason code and the setting
   it is about. Before, it only showed the HTTP status.
+- The launch page shows what a cloud machine really is, for example "Google
+  Cloud, e2-medium". Before, it said "LXC, MB RAM, core". My Labs shows the
+  machine type of a cloud machine instead of a memory size and core count that
+  it does not have.
 - `jumpbox_configure.sh` can join a jumpbox to Headscale 0.29 again. Headscale
   refused the tag request that the script sent together with a tagged key. A
   jumpbox that is already connected was not affected.
