@@ -171,9 +171,12 @@ function loadDeploymentGroups(retryCount = 0) {
                         let templatesHTML = '<strong>VMs to be created:</strong><ul class="mt-1 mb-0">';
                         group.templates.forEach((template, index) => {
                             const vmLabel = template.name || `vm${index + 1}`;
-                            // A lab with a deploy order runs on one of several backends.
-                            const details = [template, ...(template.alternatives || [])]
-                                .map(machineDetails).filter(Boolean).join('; or ');
+                            // A lab with a deploy order runs on one of several backends,
+                            // and Proxmox may have its own name for the machine.
+                            const details = [machineDetails(template),
+                                ...(template.alternatives || []).map(other => machineDetails(other)
+                                    + (other.name !== template.name ? `, named ${other.name}` : '')),
+                            ].filter(Boolean).join('; or ');
                             templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code>${details ? ` (${escapeHtml(details)})` : ''}</li>`;
                         });
                         templatesHTML += '</ul>';

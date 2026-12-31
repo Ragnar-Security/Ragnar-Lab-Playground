@@ -12,7 +12,7 @@ from flask import Blueprint, jsonify
 from .. import deploy_order
 from ..auth import get_authenticated_user
 from ..backends import enabled_backends
-from ..backends.template_spec import displayed_spec, resolve_group_backend
+from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
     TemplateConfigError, load_template_config, get_group_mode, needs_student_group,
@@ -61,7 +61,8 @@ def _group_backends(config, group):
 def _machine_specs(template, backends):
     """What the launch page shows about one machine. `alternatives` holds the
     later backends of a deploy_order and is absent without any."""
-    first, *others = [displayed_spec(template, backend) for backend in backends]
+    first, *others = [{'name': machine_name(template, backend),
+                       **displayed_spec(template, backend)} for backend in backends]
     return {**first, 'alternatives': others} if others else first
 
 
@@ -92,8 +93,7 @@ def get_templates_list():
                     'koth_mode': bool(g.get('koth_mode')),
                     'templates': [
                         {
-                            'name': t.get('name', f'vm{i+1}'),
-                            **_machine_specs(t, backends),
+                            **_machine_specs({'name': f'vm{i+1}', **t}, backends),
                             'connect': t.get('connect')
                         }
                         for i, t in enumerate(g.get('templates', []))
