@@ -17,7 +17,7 @@ from app.models import (
 )
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR, NEEDS_GROUP,
-    NO_OWN_NETWORKS, SELF_LAUNCH_STAFF_ONLY, STAFF_LAB_REMOVED,
+    NO_OWN_NETWORKS, SELF_LAUNCH_STAFF_ONLY, STAFF_LAB_RUNNING,
 )
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
@@ -147,9 +147,8 @@ def test_an_administrator_without_networks_is_told_so(portal, missing):  # noqa:
 
 
 @pytest.mark.parametrize('lab', [
-    staff_lab(requires_group=True), staff_lab(requires_group='false'),
-    ordinary_lab(name='Staff Lab') | {'koth_mode': True},
-], ids=['requires_group', 'malformed', 'arena'])
+    staff_lab(requires_group=True), ordinary_lab(name='Staff Lab') | {'koth_mode': True},
+], ids=['requires_group', 'arena'])
 def test_a_lab_for_several_people_needs_a_group(portal, lab):  # noqa: F811
     portal.set_catalog(catalog(lab, ordinary_lab()))
 
@@ -160,13 +159,29 @@ def test_a_lab_for_several_people_needs_a_group(portal, lab):  # noqa: F811
     assert listed == {'Staff Lab': None, 'Ordinary Lab': True}
 
 
-def test_requires_group_is_checked_with_the_catalog(portal):  # noqa: F811
+def test_a_valid_requires_group_is_no_catalog_problem(portal):  # noqa: F811
     with portal.app.app_context():
         assert validate_template_config(catalog(staff_lab(requires_group=True))) == ([], [])
-        assert validate_template_config(catalog(staff_lab(requires_group='yes')))[0] == [
-            "deployment_group 'Staff Lab': requires_group must be true or false"]
-        assert validate_template_config(catalog(solo_lab() | {'requires_group': True}))[0] == [
-            "deployment_group 'Solo Lab': requires_group: true requires group_mode: true"]
+
+
+# Catches a lab meant for a group being handed to one person because
+# group_mode is missing, also a student who is in no group.
+@pytest.mark.parametrize('login', ['loner', 'member', 'admin'])
+@pytest.mark.parametrize('lab,error', [
+    (solo_lab() | {'requires_group': True},
+     "deployment_group 'Solo Lab': requires_group: true requires group_mode: true"),
+    (solo_lab() | {'requires_group': 'yes'},
+     "deployment_group 'Solo Lab': requires_group must be true or false"),
+], ids=['individual', 'malformed'])
+def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  # noqa: F811
+    portal.set_catalog(catalog(lab))
+    with portal.app.app_context():
+        assert validate_template_config(catalog(lab))[0] == [error]
+
+    _status, body = _launch(portal, 'Solo Lab', login)
+
+    assert body == {'success': False, 'error': error}
+    assert portal.clones() == [] and _live(portal) == []
 
 
 # --- while it runs -------------------------------------------------------------------
@@ -268,13 +283,7 @@ def test_a_machine_name_in_use_is_left_alone(portal):  # noqa: F811
 
 # --- the account loses the role -----------------------------------------------------------
 
-def test_a_staff_lab_does_not_outlive_the_role(portal):  # noqa: F811
-    group_copy = portal.staff_record()
-    assert _launch(portal)[1]['success'] is True
-    [own] = _live(portal, owner_group_id=None)
-
-    _demote(portal)
-
+def _hidden_from_the_former_administrator(portal, own):
     former = portal.client('admin')
     assert _listed_cards(former) == []
     for active in ('true', 'false'):
@@ -286,14 +295,42 @@ def test_a_staff_lab_does_not_outlive_the_role(portal):  # noqa: F811
         assert (status, body['error']) == (
             200, 'No VMs found in deployment group "Staff Lab"')
     # Nothing starts beside it on the same networks.
-    assert _launch(portal, 'Solo Lab') == (409, {'success': False, 'error': STAFF_LAB_REMOVED})
+    assert _launch(portal, 'Solo Lab') == (409, {'success': False, 'error': STAFF_LAB_RUNNING})
+
+
+# Catches a staff lab that nobody can see or remove any more, and one that is
+# taken away before its time.
+def test_other_administrators_keep_the_staff_lab_of_a_former_one(portal):  # noqa: F811
+    assert _launch(portal)[1]['success'] is True
+    before = [own] = _live(portal)
+    _demote(portal)
+    _hidden_from_the_former_administrator(portal, own)
+
+    run_one_expiry_pass(portal.app)
+    assert _live(portal) == before and own['vmid'] in portal.fake.guests
+
+    other = portal.client('other-admin')
+    [card] = _listed_cards(other)
+    assert [vm['vmid'] for vm in card['vms']] == [own['vmid']] and 'read_only' not in card
+    assert own['vmid'] in {vm['vmid'] for vm in
+                           other.get('/admin/vms').get_json()['vms']}
+    # What the card's Destroy button sends.
+    assert _post(other, '/destroy', **_own_card())[1]['success'] is True
+    assert _live(portal) == [] and own['vmid'] not in portal.fake.guests
+    assert _launch(portal, 'Solo Lab')[1]['success'] is True
+
+
+def test_the_staff_lab_of_a_former_administrator_ends_at_its_expiry(portal):  # noqa: F811
+    assert _launch(portal)[1]['success'] is True
+    [own] = _live(portal)
+    _demote(portal)
+    with portal.app.app_context():
+        VMRecord.query.update({'expires_at': datetime.now() - timedelta(seconds=1)})
+        db.session.commit()
 
     run_one_expiry_pass(portal.app)
 
-    assert own['vmid'] not in portal.fake.guests
-    # The copy staff put on a student group is the group's, not the account's.
-    assert [record['vmid'] for record in _live(portal)] == [group_copy]
-    assert _launch(portal, 'Solo Lab')[1]['success'] is True
+    assert _live(portal) == [] and own['vmid'] not in portal.fake.guests
 
 
 def test_an_ordinary_lab_stays_with_the_account(portal):  # noqa: F811
@@ -307,8 +344,9 @@ def test_an_ordinary_lab_stays_with_the_account(portal):  # noqa: F811
     assert _post(former, '/destroy', **_own_card(lab='Ordinary Lab'))[1]['success'] is True
 
 
-# Catches a launch that finishes after the role is gone and then keeps running.
-def test_a_role_lost_during_the_launch_removes_the_lab(portal):  # noqa: F811
+# Catches a launch that finishes after the role is gone and shows up in the
+# account's own list.
+def test_a_role_lost_during_the_launch_hides_the_lab(portal):  # noqa: F811
     demoted = []
 
     def lose_role(_newid):
@@ -318,12 +356,10 @@ def test_a_role_lost_during_the_launch_removes_the_lab(portal):  # noqa: F811
 
     portal.fake.before_clone = lose_role
     _launch(portal)
-    assert demoted and _listed_cards(portal.client('admin')) == []
-
-    run_one_expiry_pass(portal.app)
-
-    assert _live(portal) == []
-    assert [guest for guest in portal.fake.guests if guest != 9001] == []
+    assert demoted
+    [own] = _live(portal)
+    _hidden_from_the_former_administrator(portal, own)
+    assert _listed_vmids(portal.client('other-admin')) == {own['vmid']}
 
 
 def test_a_role_lost_before_the_launch_starts_nothing(portal, monkeypatch):  # noqa: F811

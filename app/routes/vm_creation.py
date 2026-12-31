@@ -54,7 +54,7 @@ from ..utils import sanitize_name
 from ..lab_access import LabAccess
 from ..template_manager import (
     TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
-    load_template_config, needs_student_group,
+    load_template_config, needs_student_group, requires_group_errors,
 )
 from ..models import StudentGroup, StudentGroupMember, User
 from ..untracked_survivors import (
@@ -76,7 +76,8 @@ NEEDS_GROUP = 'This lab needs a student group, so you cannot launch it just for 
 SELF_LAUNCH_STAFF_ONLY = 'Only an administrator can launch a group lab for one person.'
 NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of its own. '
                    'Choose a student group, or use an administrator account from the roster.')
-STAFF_LAB_REMOVED = 'An earlier lab of this account is being removed; try again in a few minutes.'
+STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
+                     'networks. Ask an administrator to destroy it, or wait until it expires.')
 # template_name prefix of the promptly-expiring records a failed deploy
 # leaves for guests its cleanup could not confirm gone.
 FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
@@ -2507,7 +2508,8 @@ def create_vm():
                     f'Deployment group {deployment_group_name} cannot be deployed: '
                     'display names must be unique, ignoring case')})
             return jsonify({'success': False, 'error': f'Deployment group {deployment_group_name} not found'})
-        catalog_errors = admin_only_errors(config, deployment_group)
+        catalog_errors = (admin_only_errors(config, deployment_group)
+                          + requires_group_errors(deployment_group))
         if catalog_errors:
             return jsonify({'success': False, 'error': '; '.join(catalog_errors)})
         staff_managed = deployment_group.get('admin_only') is True
@@ -2721,7 +2723,7 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         if not user.is_admin and any(record.staff_managed for record in owned):
             # Left from when the account was an administrator's. It cannot see
             # that lab, and nothing new starts beside it on the same networks.
-            return [], (jsonify({'success': False, 'error': STAFF_LAB_REMOVED}), 409)
+            return [], (jsonify({'success': False, 'error': STAFF_LAB_RUNNING}), 409)
         replaces, refusal = _replacement(
             user, owned, order, deployment_group_name, replacement_confirmation)
         if replaces or refusal is not None or user.is_admin:

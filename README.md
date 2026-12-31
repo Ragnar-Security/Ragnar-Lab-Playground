@@ -466,9 +466,10 @@ nothing. A group's copy of the same lab is not affected.
 - A lab that needs several people sets `requires_group: true`, and a KOTH arena
   always needs a group. "Just me" is then not available.
 - A student cannot use this: `/create` answers 403.
-- When the account stops being an admin, its own copy of a staff-only lab
-  is hidden from it at once and destroyed within a few minutes. A group lab that
-  is not staff-only stays with the account as its own lab.
+- Destroy a person's staff-only labs before you remove their admin role. Their
+  own copy is hidden from the account at once, but the person can reach its
+  machines over the VPN until an admin destroys it or it expires. A group lab
+  that is not staff-only stays with the account as its own lab.
 
 #### Staff-only labs (`admin_only`)
 
@@ -477,9 +478,10 @@ students. Students do not see it on the launch page, and a direct `/create`
 for it answers 403 "This lab is not available to you." An admin deploys it
 from the launch page, either for a student group, whose networks its machines
 land on as a group lab's would, or with "Just me" on the admin's own networks.
-No student sees an admin's own copy.
+Students do not see an admin's own copy.
 
-**What members see.** The group's members see the deployment on their
+**What members see.** A copy that staff launch for a group is meant for its
+members: they see it and reach its entry host. They see the deployment on their
 dashboard, with its machines and time remaining, marked "Managed by staff".
 Extend and Destroy are not offered, and the server answers 403 "This lab is
 managed by staff." to anyone but an admin. Students outside the group do
@@ -491,7 +493,10 @@ run one live copy of a given staff-only lab per group.
 record carries `staff_managed`, set when staff deploy it and never changed.
 Renaming the group in `templates.yaml`, removing `admin_only` or deleting
 the group leaves live deployments protected until an admin destroys them or
-they expire. The catalog key only decides who can see and deploy the lab.
+they expire. The catalog key only decides who can see and deploy the lab. The
+reverse holds too: a lab that already runs when you add `admin_only` keeps its
+owner, who still sees, extends and destroys it. Destroy the running copies
+before you make a lab staff-only.
 
 **Name rules.** The catalog check (the admin's template listing, and
 `/create`) refuses:

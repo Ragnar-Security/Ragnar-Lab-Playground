@@ -370,7 +370,7 @@ def validate_template_config(config):
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - deploy_order problems (app/deploy_order.py), the site's own once
         - Proxmox node names that are reserved cloud backend names
-        - admin_only and requires_group rules
+        - admin_only and requires_group rules, which /create checks too
         - multi-machine lab keys (address, dns, start_after, ready), checked
           with the group's resolved backend and KOTH context
         - display names that repeat, ignoring case (display_name_errors)

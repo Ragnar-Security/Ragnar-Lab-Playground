@@ -90,7 +90,7 @@ ADMIN_USERS=jsmith,mjones,taname
 
 **Lab networks.** An account gets its own pair of lab networks from its roster row when it registers. The bootstrap admin has no roster row and therefore no networks: it can launch group labs for a student group, but no lab for itself. To try labs on your own networks, register a roster account and make it an admin.
 
-**Taking the role away.** When an account stops being an admin, a staff-only lab that it launched with "Just me" disappears from its My Labs at once and is destroyed within a few minutes. If the lab's backend is down, that happens when the backend is back; until then the account can still reach the machines over the VPN. Its other labs stay.
+**Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it in My Labs and under All VMs and can destroy it. While it runs, the account cannot launch an individual lab of its own.
 
 ### 3. Database Initialization
 
