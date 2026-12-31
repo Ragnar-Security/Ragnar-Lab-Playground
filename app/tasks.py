@@ -27,7 +27,7 @@ from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
 from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
-from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
+from .models import db, KothGame, NodeMemoryReservation, User, VMRecord, AdminAlert
 from .template_manager import load_template_config
 from . import backend_health, coordination, deploy_order, launch_claims, vm_provisioning
 
@@ -476,9 +476,24 @@ def check_and_destroy_expired_vms(app):
 
 
 def _due(vm_record, now):
-    """Whether the pass destroys this machine: it expired, or its owner
-    replaced it while its backend was down."""
-    return vm_record.replaced_at is not None or now >= vm_record.expires_at
+    """Whether the pass destroys this machine: it expired, its owner replaced
+    it while its backend was down, or it is a staff-only lab whose owner is no
+    longer an administrator."""
+    return (vm_record.replaced_at is not None or now >= vm_record.expires_at
+            or _outlived_its_administrator(vm_record))
+
+
+def _outlived_its_administrator(vm_record):
+    """An administrator's own copy of a staff-only lab runs on their own
+    networks, which stay reachable for the account when it loses the role.
+    Decided here and not where the role changes, so it also covers a role
+    changed in the database and a launch that was still running."""
+    if (not vm_record.staff_managed or vm_record.owner_group_id is not None
+            or vm_record.koth_game_id is not None):
+        return False
+    # Without a creator on the record nobody can say, so it runs until it expires.
+    creator = User.query.filter_by(id=vm_record.created_by_user_id).first()
+    return creator is not None and not creator.is_admin
 
 
 def _backends_not_answering():

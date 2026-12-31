@@ -15,7 +15,8 @@ from ..backends import enabled_backends
 from ..backends.template_spec import displayed_spec, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
-    TemplateConfigError, load_template_config, get_group_mode, validate_template_config,
+    TemplateConfigError, load_template_config, get_group_mode, needs_student_group,
+    validate_template_config,
 )
 
 # Create templates blueprint
@@ -103,6 +104,9 @@ def get_templates_list():
         }
         # Only admins can fix the YAML; students keep the unchanged listing.
         if user is not None and user.is_admin:
+            for listed, group in zip(response['deployment_groups'], enabled_groups):
+                if get_group_mode(group) and not needs_student_group(group):
+                    listed['self_launch'] = True
             response['config_errors'] = _config_errors(config)
             notes = _config_notes(config)
             if notes:

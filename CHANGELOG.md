@@ -31,6 +31,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   state of each backend, and the labs that went past the first backend.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
   text on the lab cards of that backend.
+- An administrator can launch a group lab, staff-only labs included, just for
+  themselves. The launch page asks who the lab is for: a student group or "Just
+  me", which runs it on the administrator's own networks. Students never see an
+  administrator's copy. See "Trying a group lab as staff" in `README.md`.
+- `requires_group: true` in the lab catalog, for a group lab that needs several
+  people. It removes "Just me" for that lab.
 
 ### Changed
 
@@ -38,6 +44,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   is created. A lab that does not fit as a whole creates nothing. The error is
   now "No suitable nodes available" once, not once for each machine.
 - All VMs shows the backend of each machine.
+- `/create` refuses a group lab from an administrator who names neither a group
+  (`group_slug`) nor themselves (`deploy_for=me`) with status 400. Before, the
+  status was 200 with an error.
 - AWS lab machines require IMDSv2 session tokens for their metadata.
 - The catalog refuses a key that is written twice in one mapping. The portal log
   names both lines.
@@ -129,6 +138,10 @@ row before students use the previous release. That release ignores `deploy_order
 and runs those groups on Proxmox, so give a group that should stay on a cloud
 its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
 while it has machines.
+
+Before you take the administrator role from an account under the previous
+release, destroy the staff-only labs that the account launched with "Just me".
+That release shows them to the account and does not remove them.
 
 ## [2.2.1] - 2026-12-29
 

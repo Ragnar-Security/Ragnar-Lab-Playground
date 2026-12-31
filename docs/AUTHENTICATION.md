@@ -88,6 +88,10 @@ ADMIN_USERS=jsmith,mjones,taname
 2. System automatically grants admin privileges if their login ID is in `ADMIN_USERS`
 3. Existing users can be promoted to admin by adding them to `ADMIN_USERS` and restarting the container
 
+**Lab networks.** An account gets its own pair of lab networks from its roster row when it registers. The bootstrap admin has no roster row and therefore no networks: it can launch group labs for a student group, but no lab for itself. To try labs on your own networks, register a roster account and make it an admin.
+
+**Taking the role away.** When an account stops being an admin, a staff-only lab that it launched with "Just me" disappears from its My Labs at once and is destroyed within a few minutes. If the lab's backend is down, that happens when the backend is back; until then the account can still reach the machines over the VPN. Its other labs stay.
+
 ### 3. Database Initialization
 
 The authentication tables are created automatically when you start the application:
