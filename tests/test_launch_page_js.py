@@ -138,12 +138,13 @@ def test_a_proxmox_machine_shows_only_what_the_catalog_has(portal):  # noqa: F81
         _lab('Container', {'name': 'ct', 'entry_point': True, 'ostemplate': 'local:x',
                            'memory': 512, 'cores': 2}),
         _lab('No sizes', {'name': 'vm', 'type': 'qemu', 'entry_point': True}),
-        _lab('Nested', {'name': 'vm', 'entry_point': True, 'memory': 512,
-                        'proxmox': {'type': 'qemu', 'memory': 4096, 'cores': 4}}))
+        _lab('Nested', {'name': 'generic', 'entry_point': True, 'memory': 512,
+                        'proxmox': {'name': 'renamed', 'type': 'qemu', 'memory': 4096,
+                                    'cores': 4}}))
 
     assert texts == {'Container': 'ct (LXC, 512MB RAM, 2 cores)',
                      'No sizes': 'vm (QEMU)',
-                     'Nested': 'vm (QEMU, 4096MB RAM, 4 cores)'}
+                     'Nested': 'renamed (QEMU, 4096MB RAM, 4 cores)'}
 
 
 # Catches a catalog mistake that hides every lab, or that is dressed up as LXC.
@@ -156,9 +157,20 @@ def test_a_lab_without_a_usable_backend_shows_the_machine_name_only(portal, clou
     assert texts == {'Mixed': 'a b', 'No block': 'c (Google Cloud)'}
 
 
-# Catches My Labs showing the record's Proxmox defaults (2048 MB, 2 cores) as
-# the size of a cloud instance.
-def test_my_labs_shows_the_size_of_each_backend(portal):  # noqa: F811
+# Catches a Proxmox-only name being shown for the machine a cloud creates.
+def test_a_proxmox_name_is_not_shown_for_a_cloud_machine(portal, clouds):  # noqa: F811
+    box = dict(machine('generic', entry_point=True), gcp=GCP, proxmox={'name': 'renamed'})
+
+    texts = _launch_texts(portal, _lab('Here', box), _lab('There', box, backend='gcp'))
+
+    assert texts == {'Here': 'renamed (QEMU, 1024MB RAM, 1 core)',
+                     'There': 'generic (Google Cloud, e2-medium)'}
+
+
+# Catches My Labs showing a size a cloud machine may not have: the record's
+# Proxmox defaults (2048 MB, 2 cores), or the machine type the catalog names
+# today, which may have changed since the launch.
+def test_my_labs_shows_only_the_provider_of_a_cloud_machine(portal):  # noqa: F811
     portal.set_catalog(catalog(
         _lab('Cloud Lab', {'name': 'target', 'entry_point': True, 'gcp': GCP}, backend='gcp')))
     portal.add_record(vmid=811, vm_name='student-member-box', template_name='Solo Lab/box',
@@ -166,12 +178,11 @@ def test_my_labs_shows_the_size_of_each_backend(portal):  # noqa: F811
     with portal.app.app_context():
         db.session.get(VMRecord, 1).memory = 1024
         db.session.get(VMRecord, 1).cores = 1
-        for vmid, lab in ((812, 'Cloud Lab'), (813, 'Removed Lab')):
-            db.session.add(VMRecord(
-                vmid=vmid, vm_name=f'cloud-{vmid}', vm_type='gcp', backend='gcp',
-                node='zone-a', template_name=f'{lab}/target', student_name='member',
-                created_by_user_id=portal.ids['member'], memory=2048, cores=2,
-                expires_at=datetime.now() + timedelta(hours=1)))
+        db.session.add(VMRecord(
+            vmid=812, vm_name='cloud-812', vm_type='gcp', backend='gcp',
+            node='zone-a', template_name='Cloud Lab/target', student_name='member',
+            created_by_user_id=portal.ids['member'], memory=2048, cores=2,
+            expires_at=datetime.now() + timedelta(hours=1)))
         db.session.commit()
 
     with registered_fake_backend('gcp'):
@@ -182,5 +193,4 @@ def test_my_labs_shows_the_size_of_each_backend(portal):  # noqa: F811
                  _text(re.findall(r'<small>.*?</small>', row)[-1]))
              for row in re.findall(r'<tr class="[^"]*">.*?</tr>', labs, re.S)}
     assert sizes == {'student-member-box': ('QEMU', '1024MB RAM, 1 core'),
-                     'cloud-812': ('Google Cloud', 'e2-medium'),
-                     'cloud-813': ('Google Cloud', '-')}
+                     'cloud-812': ('Google Cloud', '-')}

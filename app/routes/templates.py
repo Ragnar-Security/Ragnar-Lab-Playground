@@ -10,7 +10,7 @@ import logging
 
 from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
-from ..backends.template_spec import displayed_spec, resolve_group_backend
+from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
     TemplateConfigError, load_template_config, get_group_mode, validate_template_config,
@@ -67,7 +67,7 @@ def get_templates_list():
                     'koth_mode': bool(g.get('koth_mode')),
                     'templates': [
                         {
-                            'name': t.get('name', f'vm{i+1}'),
+                            'name': machine_name({'name': f'vm{i+1}', **t}, backend),
                             **displayed_spec(t, backend),
                             'connect': t.get('connect')
                         }
