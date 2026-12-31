@@ -18,6 +18,7 @@ import logging
 from .. import backend_health, tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
+from ..backends.template_spec import displayed_spec
 from ..models import db, KothGame, VMRecord
 from ..proxmox_service import ProxmoxConnectionError
 from ..auth import login_required, get_authenticated_user
@@ -158,6 +159,17 @@ def serialize_vm_records(records):
     managed_ids = game_managed_vm_ids(records)
     return [dict(r.to_dict(), game_managed_expiry=True) if r.id in managed_ids
             else r.to_dict() for r in records]
+
+
+def _displayed_size(record, template):
+    """The size My Labs shows for a machine. The memory and cores on a cloud
+    machine's record are Proxmox catalog values or defaults, which say nothing
+    about the instance; its size is the catalog's machine type, while the lab
+    is still in the catalog."""
+    if (record.backend or BACKEND_PROXMOX) == BACKEND_PROXMOX:
+        return {'memory': record.memory, 'cores': record.cores}
+    spec = displayed_spec(template or {}, record.backend)
+    return {key: spec[key] for key in ('memory', 'cores', 'machine_type')}
 
 
 @vm_listing_bp.route('/list', methods=['GET'])
@@ -339,8 +351,7 @@ def list_vms():
                 'status': vm_status,
                 'template': record.template_name,
                 'ip_address': ip_display,
-                'memory': record.memory,
-                'cores': record.cores,
+                **_displayed_size(record, tpl),
                 'has_config_issues': has_config_issues,
                 'is_entry_point': record.is_entry_point,
                 'connect': tpl.get('connect') if tpl else None
