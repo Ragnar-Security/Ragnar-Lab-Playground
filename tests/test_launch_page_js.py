@@ -214,3 +214,5 @@ def test_my_labs_shows_only_the_provider_of_a_cloud_machine(portal):  # noqa: F8
              for row in re.findall(r'<tr class="[^"]*">.*?</tr>', labs, re.S)}
     assert sizes == {'student-member-box': ('QEMU', '1024MB RAM, 1 core'),
                      'cloud-812': ('Google Cloud', '-')}
+    # A cloud lab has no jumpbox to connect through.
+    assert labs.count('<td>SSH</td>') == 2 and 'jumpbox' not in labs

@@ -9,7 +9,7 @@ const DEFAULT_RDP_PORT = 3389;
 // destination is a real address, the port is valid, and no field can break
 // the line-oriented .rdp file.
 function connectCell(vm) {
-  if (!vm.connect || vm.connect.protocol !== 'rdp') return '<td>SSH via jumpbox</td>';
+  if (!vm.connect || vm.connect.protocol !== 'rdp') return '<td>SSH</td>';
   // A control character in any raw field could add a directive to the
   // line-oriented .rdp file. Check the raw values before any trim or coercion.
   const rawFields = [vm.ip_address, vm.connect.port, vm.connect.username];
