@@ -324,8 +324,9 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
     })
-    .catch(error => {
-        showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(error.message)}`, 'error');
+    .catch(() => {
+        // No answer is not a refusal: the server may still be deploying.
+        showMessage('create-result', '<strong>Connection lost.</strong> Your lab may still be starting. Check <strong>My Labs</strong> in a few minutes before you deploy it again.', 'warning');
     });
 });
 
@@ -460,10 +461,10 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
+                        .catch(() => {
+                            // The list shows whether the server extended the lab.
+                            showLabsNotice('Connection lost while extending. Check the remaining time below.');
+                            setTimeout(loadVMList, LAB_CHECK_INTERVAL_MS);
                         });
                 });
             });
@@ -494,11 +495,7 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
-                        });
+                        .catch(() => checkDestroyed(this, formData));
                 });
             });
         } else {
@@ -517,3 +514,75 @@ document.addEventListener('DOMContentLoaded', function() {
         refreshBtn.addEventListener('click', loadVMList);
     }
 });
+
+// ============ LOST CONNECTIONS ============
+
+// The server finishes a request even when the browser drops the connection, so
+// a missing answer says nothing about what happened. Nothing here sends a POST
+// again.
+const LAB_CHECK_INTERVAL_MS = 5000;
+const LAB_CHECK_LIMIT_MS = 3 * 60 * 1000;
+// A check that never answers must not hold the Destroy button for ever.
+const LAB_CHECK_TIMEOUT_MS = 30000;
+
+// Whether /list shows the deployment that `lab`, the posted form, names: true
+// or false, or null when /list does not say.
+function isLabListed(lab) {
+    return fetch('/list', { signal: AbortSignal.timeout?.(LAB_CHECK_TIMEOUT_MS) })
+        .then(response => response.json())
+        .then(data => data.success
+            ? data.students.some(student => student.student_name === lab.get('student_name')
+                && student.deployment_groups.some(group =>
+                    group.group_name === lab.get('deployment_group')
+                    && group.deployment_scope === lab.get('deployment_scope')
+                    && String(group.group_id ?? '') === lab.get('group_id')))
+            : null)
+        .catch(() => null);
+}
+
+// A note at the top of one lab card. Rendering the list again removes it.
+function showCardNotice(button, type, text) {
+    const body = button.closest('.lab-card').querySelector('.lab-card-body');
+    if (!body.querySelector('.lab-notice')) {
+        body.insertAdjacentHTML('afterbegin', '<div class="lab-notice" role="status"></div>');
+    }
+    const notice = body.querySelector('.lab-notice');
+    notice.className = `lab-notice alert alert-${type} py-2`;
+    notice.textContent = text;
+}
+
+// After /destroy got no answer: watch the list until the lab leaves it. The
+// check ends when the list is loaded again, which takes `button` off the page.
+function checkDestroyed(button, lab) {
+    const deadline = Date.now() + LAB_CHECK_LIMIT_MS;
+    const check = () => {
+        if (!button.isConnected) return;
+        isLabListed(lab).then(listed => {
+            if (!button.isConnected) return;
+            if (listed === false) {
+                loadVMList();
+            } else if (Date.now() < deadline) {
+                setTimeout(check, LAB_CHECK_INTERVAL_MS);
+            } else {
+                showCardNotice(button, 'warning', listed
+                    ? 'Connection lost. The lab is still listed, so you can try Destroy again.'
+                    : 'Connection lost. Could not check whether the lab was destroyed. Reload My Labs to see, or try Destroy again.');
+                button.disabled = false;
+                button.innerHTML = '<i class="bi bi-trash"></i> Destroy';
+            }
+        });
+    };
+    showCardNotice(button, 'info', 'Connection lost. Checking whether the lab was destroyed...');
+    setTimeout(check, LAB_CHECK_INTERVAL_MS);
+}
+
+// A note above My Labs that stays while the list below it is loaded again.
+function showLabsNotice(message) {
+    if (!document.getElementById('my-labs-notice')) {
+        const holder = document.createElement('div');
+        holder.id = 'my-labs-notice';
+        document.getElementById('my-labs-content').before(holder);
+        document.getElementById('refresh-labs').addEventListener('click', () => { holder.innerHTML = ''; });
+    }
+    showMessage('my-labs-notice', message, 'warning');
+}

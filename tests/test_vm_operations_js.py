@@ -1,10 +1,10 @@
-"""Run the real My Labs script under Node and observe what each button posts.
+"""Run the real My Labs script under Node and observe what it posts and shows.
 
 /extend and /destroy can only act on the deployment the browser names, so
-the request body is the contract (ops#44). The harness stubs just enough DOM
-for static/js/utils.js and static/js/vm-operations.js to render a /list
-payload, then clicks each rendered Extend and Destroy button and records the
-form it submits.
+the request body is the contract (ops#44). The server also finishes a request
+whose connection the browser dropped, so a missing answer must not be shown as
+a failure. The harness stubs just enough DOM for static/js/utils.js and
+static/js/vm-operations.js, with a clock the tests move by hand.
 """
 
 import json
@@ -20,75 +20,180 @@ ROOT = Path(__file__).resolve().parent.parent
 HARNESS = r"""
 const fs = require('fs');
 const vm = require('vm');
-const [utilsPath, opsPath, payloadJson] = process.argv.slice(1);
-
-const elements = {};
-function element(id) {
-  if (!elements[id]) {
-    elements[id] = { id, innerHTML: '', value: '', addEventListener() {},
-                     querySelector() { return null; } };
-  }
-  return elements[id];
-}
+const [utilsPath, opsPath, scenarioJson] = process.argv.slice(1);
+const scenario = JSON.parse(scenarioJson);
 
 const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'")
   .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
-// Rendered buttons, rebuilt from the markup the script wrote.
-function buttons(className) {
-  const html = element('my-labs-content').innerHTML;
-  const found = [];
-  const tag = new RegExp('<button[^>]*class="[^"]*\\b' + className + '\\b[^"]*"[^>]*>', 'g');
-  for (const match of html.matchAll(tag)) {
+// A clock that only an "advance" step moves.
+let clock = 0;
+let timers = [];
+const setTimeout = (fn, ms = 0) => timers.push({ at: clock + ms, fn });
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+async function advance(ms) {
+  const end = clock + ms;
+  await flush();
+  for (;;) {
+    timers.sort((a, b) => a.at - b.at);
+    if (!timers.length || timers[0].at > end) break;
+    const timer = timers.shift();
+    clock = timer.at;
+    timer.fn();
+    await flush();
+  }
+  clock = end;
+}
+
+// Buttons and cards, rebuilt from the markup the script wrote. Writing the
+// list again detaches the old ones, as it does in a browser.
+let generation = 0;
+let cards = null;
+function card(html) {
+  let notice = null;
+  const body = {
+    querySelector: () => notice,
+    insertAdjacentHTML() { notice = { className: '', textContent: '' }; },
+  };
+  const rendered = generation;
+  const self = { querySelector: () => body, notice: () => notice, buttons: [] };
+  for (const match of html.matchAll(/<button[^>]*class="[^"]*\b(extend|destroy)-lab-btn\b[^"]*"[^>]*>/g)) {
     const dataset = {};
     for (const attr of match[0].matchAll(/data-([a-z-]+)="([^"]*)"/g)) {
       const key = attr[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase());
       dataset[key] = unescape(attr[2]);
     }
-    const button = { dataset, disabled: false, innerHTML: '', handlers: [],
-                     addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); } };
-    found.push(button);
+    self.buttons.push({
+      kind: match[1], dataset, disabled: false, innerHTML: '', handlers: [],
+      get isConnected() { return rendered === generation; },
+      closest: () => self,
+      addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); },
+    });
   }
-  return found;
+  return self;
+}
+function renderedCards() {
+  if (!cards) {
+    cards = element('my-labs-content').innerHTML.split('<div class="lab-card mb-4">').slice(1).map(card);
+  }
+  return cards;
+}
+const buttons = (kind) => renderedCards().flatMap((c) => c.buttons).filter((b) => b.kind === kind);
+
+const elements = {};
+function newElement() {
+  return { innerHTML: '', value: '', style: {}, handlers: {}, reset() {},
+           addEventListener(type, fn) { this.handlers[type] = fn; },
+           querySelector() { return null; } };
+}
+function element(id) {
+  // Only the script creates this one.
+  if (id === 'my-labs-notice') return elements[id] || null;
+  if (!elements[id]) elements[id] = newElement();
+  return elements[id];
+}
+let listHtml = '';
+Object.defineProperty(element('my-labs-content'), 'innerHTML', {
+  get: () => listHtml,
+  set(html) { listHtml = html; generation += 1; cards = null; },
+});
+element('my-labs-content').before = (node) => { elements[node.id] = node; };
+element('admin-group-mode-fields').style.display = 'none';
+element('deployment_group').value = 'homework1';
+
+// An answer is "reject" (the connection dropped), "html" (a proxy's error
+// page), "pending" (nothing yet), or else the portal's JSON.
+function respond(answer, signal) {
+  if (answer === 'reject') return Promise.reject(new TypeError('Load failed'));
+  if (answer === 'html') {
+    return Promise.resolve({ json: () => Promise.reject(new SyntaxError('Unexpected token <')) });
+  }
+  if (answer === 'pending') {
+    return new Promise((_, reject) => signal?.listeners.push(() => reject(new Error('timed out'))));
+  }
+  return Promise.resolve({ json: () => Promise.resolve(answer) });
 }
 
-const rendered = {};
 const posts = [];
+const alerts = [];
+let lists = 0;
+let listsInFlight = 0;
+let mostListsInFlight = 0;
 const context = {
-  console, setTimeout() {}, setInterval() { return 0; }, clearInterval() {},
-  confirm: () => true, alert() {}, FormData, URLSearchParams,
+  console, setTimeout, setInterval() { return 0; }, clearInterval() {},
+  confirm: () => true, alert: (text) => alerts.push(text), FormData, URLSearchParams,
   navigator: {},
-  document: {
-    getElementById: element,
-    addEventListener() {},
-    querySelectorAll(selector) {
-      const name = selector.replace(/^\./, '');
-      if (!rendered[name]) rendered[name] = buttons(name);
-      return rendered[name];
+  Date: class extends Date { static now() { return clock; } },
+  AbortSignal: {
+    timeout(ms) {
+      const signal = { listeners: [] };
+      setTimeout(() => signal.listeners.forEach((fn) => fn()), ms);
+      return signal;
     },
   },
-  fetch(url, options) {
+  document: {
+    getElementById: element,
+    createElement: newElement,
+    addEventListener() {},
+    querySelectorAll(selector) {
+      const kind = /^\.(extend|destroy)-lab-btn$/.exec(selector);
+      return kind ? buttons(kind[1]) : [];
+    },
+  },
+  fetch(url, options = {}) {
     if (url === '/list') {
-      return Promise.resolve({ json: () => Promise.resolve(JSON.parse(payloadJson)) });
+      const answer = scenario.lists[Math.min(lists, scenario.lists.length - 1)];
+      lists += 1;
+      mostListsInFlight = Math.max(mostListsInFlight, ++listsInFlight);
+      return respond(answer, options.signal).finally(() => { listsInFlight -= 1; });
     }
     posts.push({ url, form: Object.fromEntries(options.body.entries()) });
-    return new Promise(() => {});
+    return respond(scenario.post);
   },
 };
 context.window = context;
+context.deploymentGroupsData = {};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(utilsPath, 'utf8'), context);
 vm.runInContext(fs.readFileSync(opsPath, 'utf8'), context);
-vm.runInContext('loadVMList()', context);
 
-setImmediate(() => setImmediate(() => {
-  for (const name of ['.extend-lab-btn', '.destroy-lab-btn']) {
-    for (const button of context.document.querySelectorAll(name)) {
-      for (const handler of button.handlers) handler.call(button);
+function state() {
+  return {
+    posts, alerts, lists, mostListsInFlight,
+    html: listHtml,
+    created: element('create-result').innerHTML,
+    labsNotice: element('my-labs-notice')?.innerHTML ?? '',
+    cards: renderedCards().map((c) => ({
+      notice: c.notice()?.textContent ?? '',
+      buttons: Object.fromEntries(c.buttons.map(
+        (b) => [b.kind, { disabled: b.disabled, label: b.innerHTML }])),
+    })),
+  };
+}
+
+(async () => {
+  const snapshots = [];
+  vm.runInContext('loadVMList()', context);
+  await flush();
+  for (const [step, argument, index] of scenario.steps) {
+    if (step === 'click') {
+      const chosen = index === undefined ? buttons(argument) : [buttons(argument)[index]];
+      for (const button of chosen) {
+        for (const handler of button.handlers) handler.call(button);
+      }
+    } else if (step === 'deploy') {
+      element('create-form').handlers.submit({ preventDefault() {} });
+    } else if (step === 'reload') {
+      vm.runInContext('loadVMList()', context);
+    } else if (step === 'advance') {
+      await advance(argument * 1000);
+    } else if (step === 'snapshot') {
+      snapshots.push(JSON.parse(JSON.stringify(state())));
     }
+    await flush();
   }
-  process.stdout.write(JSON.stringify({ posts, html: element('my-labs-content').innerHTML }));
-}));
+  process.stdout.write(JSON.stringify(snapshots.concat(state())));
+})();
 """
 
 
@@ -107,8 +212,10 @@ def _card(scope, *, student_name, group_id=None):
     }
 
 
-def _my_labs(payload):
-    """The markup My Labs renders for `payload` and what its buttons post."""
+def _run(lists, *steps, post='pending'):
+    """Load My Labs, take `steps`, and return the page at each snapshot and
+    at the end. /list gives `lists` in turn and then repeats the last one;
+    /extend, /destroy and /create give `post`."""
     node = shutil.which('node')
     if node is None:
         pytest.skip('node is required to execute static/js')
@@ -116,10 +223,15 @@ def _my_labs(payload):
         [node, '-e', HARNESS,
          str(ROOT / 'static/js/utils.js'),
          str(ROOT / 'static/js/vm-operations.js'),
-         json.dumps(payload)],
+         json.dumps({'lists': lists, 'post': post, 'steps': steps})],
         capture_output=True, text=True, timeout=30, check=True,
     )
     return json.loads(result.stdout)
+
+
+def _my_labs(payload):
+    """The markup My Labs renders for `payload` and what its buttons post."""
+    return _run([payload], ('click', 'extend'), ('click', 'destroy'))[-1]
 
 
 def _button_posts(payload):
@@ -188,3 +300,134 @@ def test_js_hides_buttons_on_read_only_card():
 
     for url in ('/extend', '/destroy'):
         assert _identities(posts, url) == [('homework1', 'team2', 'group', '8')]
+
+
+# The ways a request ends without an answer from the portal.
+NO_ANSWER = ['reject', 'html']
+REFUSED = {'success': False, 'error': 'the portal said no'}
+NO_LABS = {'success': True, 'students': []}
+
+
+def _labs(*cards):
+    return {'success': True, 'students': list(cards)}
+
+
+TEAM = _card('group', student_name='team1', group_id=7)
+OWN = _card('individual', student_name='alice')
+
+
+@pytest.mark.parametrize('drop', NO_ANSWER)
+def test_a_lost_destroy_answer_is_followed_until_the_lab_is_gone(drop):
+    waiting, done = _run(
+        [_labs(TEAM), _labs(TEAM), NO_LABS],
+        ('click', 'destroy', 0), ('advance', 6), ('snapshot',),
+        ('advance', 600), post=drop)
+
+    assert waiting['cards'][0]['notice'] == (
+        'Connection lost. Checking whether the lab was destroyed...')
+    assert waiting['cards'][0]['buttons']['destroy']['disabled']
+    assert 'No active labs' in done['html']
+    assert done['alerts'] == []
+    assert len(done['posts']) == 1
+    # First load, two checks, the refresh; nothing after that.
+    assert done['lists'] == 4
+
+
+@pytest.mark.parametrize('card', [OWN, TEAM], ids=['individual', 'group'])
+def test_a_lab_that_stays_listed_gets_its_destroy_button_back(card):
+    waiting, after, later = _run(
+        [_labs(card)],
+        ('click', 'destroy', 0), ('advance', 170), ('snapshot',),
+        ('advance', 30), ('snapshot',),
+        ('advance', 600), post='reject')
+
+    assert waiting['cards'][0]['buttons']['destroy']['disabled']
+    assert after['cards'][0]['notice'] == (
+        'Connection lost. The lab is still listed, so you can try Destroy again.')
+    assert not after['cards'][0]['buttons']['destroy']['disabled']
+    assert after['cards'][0]['buttons']['destroy']['label'].endswith(' Destroy')
+    assert later['lists'] == after['lists']
+    assert later['alerts'] == []
+    assert len(later['posts']) == 1
+
+
+@pytest.mark.parametrize('answer', ['reject', 'html', 'pending', REFUSED],
+                         ids=['reject', 'html', 'pending', 'refused'])
+def test_a_list_that_cannot_be_read_never_counts_as_destroyed(answer):
+    end, = _run([_labs(TEAM), answer],
+                ('click', 'destroy', 0), ('advance', 250), post='reject')
+
+    assert end['cards'][0]['notice'] == (
+        'Connection lost. Could not check whether the lab was destroyed. '
+        'Reload My Labs to see, or try Destroy again.')
+    assert not end['cards'][0]['buttons']['destroy']['disabled']
+    assert 'homework1' in end['html']
+    assert end['alerts'] == []
+    assert end['mostListsInFlight'] == 1
+
+
+def test_a_failed_check_is_followed_by_another():
+    end, = _run([_labs(TEAM), 'reject', NO_LABS],
+                ('click', 'destroy', 0), ('advance', 11), post='reject')
+
+    assert 'No active labs' in end['html']
+
+
+# Each of these shares the lab's name; none of them is the lab being destroyed.
+@pytest.mark.parametrize('namesake', [
+    _card('individual', student_name='team1'),
+    _card('group', student_name='team1', group_id=8),
+    _card('group', student_name='team2', group_id=7),
+], ids=['scope', 'group-id', 'student'])
+def test_a_namesake_is_not_mistaken_for_the_destroyed_lab(namesake):
+    end, = _run([_labs(TEAM, namesake), _labs(namesake)],
+                ('click', 'destroy', 0), ('advance', 6), post='reject')
+
+    # First load, one check, the refresh.
+    assert end['lists'] == 3
+    assert end['cards'][0]['notice'] == ''
+
+
+# A check left running would reload a list the user has since replaced.
+def test_reloading_the_list_ends_the_check():
+    end, = _run([_labs(TEAM)],
+                ('click', 'destroy', 0), ('advance', 6), ('reload',),
+                ('advance', 600), post='reject')
+
+    # First load, one check, the user's reload.
+    assert end['lists'] == 3
+    assert end['cards'][0]['notice'] == ''
+
+
+@pytest.mark.parametrize('kind, label', [('destroy', 'Destroy Lab'), ('extend', 'Extend Time')])
+def test_only_an_answer_from_the_portal_is_shown_as_an_error(kind, label):
+    refused, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post=REFUSED)
+    dropped, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post='reject')
+
+    assert refused['alerts'] == ['Error: the portal said no']
+    assert not refused['cards'][0]['buttons'][kind]['disabled']
+    assert refused['cards'][0]['buttons'][kind]['label'].endswith(label)
+    assert refused['lists'] == 1
+    assert dropped['alerts'] == []
+
+
+@pytest.mark.parametrize('drop', NO_ANSWER)
+def test_a_lost_extend_answer_reloads_the_list(drop):
+    end, = _run([_labs(TEAM)],
+                ('click', 'extend', 0), ('advance', 600), post=drop)
+
+    assert 'Connection lost while extending. Check the remaining time below.' in end['labsNotice']
+    assert end['lists'] == 2
+    assert end['alerts'] == []
+    assert len(end['posts']) == 1
+
+
+@pytest.mark.parametrize('drop', NO_ANSWER)
+def test_a_lost_create_answer_claims_no_failure_and_sends_nothing_again(drop):
+    refused, = _run([NO_LABS], ('deploy',), post=REFUSED)
+    dropped, = _run([NO_LABS], ('deploy',), ('advance', 600), post=drop)
+
+    assert '<strong>Error:</strong> the portal said no' in refused['created']
+    assert 'Your lab may still be starting. Check <strong>My Labs</strong>' in dropped['created']
+    assert 'Error' not in dropped['created']
+    assert [post['url'] for post in dropped['posts']] == ['/create']
