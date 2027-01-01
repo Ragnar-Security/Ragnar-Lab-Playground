@@ -483,6 +483,17 @@ def test_a_lost_extend_answer_reloads_the_list(drop):
     assert len(end['posts']) == 1
 
 
+# What /create answers for a lab that runs already names no machine role.
+def test_launching_a_running_lab_shows_what_the_portal_says():
+    end, = _run([NO_LABS], ('deploy',), post={
+        'success': True, 'already_deployed': True, 'deployment_group': 'homework1',
+        'message': "Deployment 'homework1' <is> in place", 'vm_count': 1,
+        'vms': [{'vm_name': 'student-alice-box', 'vm_id': 101, 'node': 'n', 'vm_type': 'qemu'}]})
+
+    assert 'Deployment &#39;homework1&#39; &lt;is&gt; in place' in end['created']
+    assert 'Created' not in end['created'] and 'Connection lost' not in end['created']
+
+
 @pytest.mark.parametrize('drop', NO_ANSWER)
 def test_a_lost_create_answer_claims_no_failure_and_sends_nothing_again(drop):
     refused, = _run([NO_LABS], ('deploy',), post=REFUSED)

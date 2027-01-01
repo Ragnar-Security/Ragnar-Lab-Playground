@@ -28,6 +28,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - `/create` refuses a group lab from an administrator who names neither a group
   (`group_slug`) nor themselves (`deploy_for=me`) with status 400. Before, the
   status was 200 with an error.
+- `/create` refuses `group_slug` and `deploy_for` from an account that is not an
+  administrator's, with status 403. Before, it ignored `group_slug` and launched
+  the lab for the account's own group.
+- `/create` refuses a launch when the lab's `group_mode`, `admin_only`,
+  `requires_group` or `koth_mode` changes in the catalog while the request waits.
 
 ### Fixed
 
@@ -39,6 +44,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A dropped connection during Destroy, Extend or a lab deployment is no longer
   shown as a failure. The page says that the connection was lost, and after
   Destroy or Extend it reads the lab list again. No request is sent twice.
+- Launching a lab that already runs says so. Before, the page said that machines
+  were created and listed them without a name.
 - With a Proxmox API token, an outage no longer counts as failed deletes or
   raises "failed to delete" alerts. With a token or a password, the same holds
   for an outage that begins while expired machines are being deleted.

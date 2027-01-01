@@ -212,6 +212,13 @@ def requires_group_errors(deployment_group) -> List[str]:
     return []
 
 
+def launch_policy(deployment_group) -> tuple:
+    """The values of the keys that decide who the lab may be launched for. A
+    missing key counts as false, so writing out the default changes nothing."""
+    return tuple(deployment_group.get(key, False) for key in
+                 ('group_mode', 'admin_only', 'requires_group', 'koth_mode'))
+
+
 def admin_only_group_names(config) -> FrozenSet[str]:
     """Display names of the groups only staff deploy.
 

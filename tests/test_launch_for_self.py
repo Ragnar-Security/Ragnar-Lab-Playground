@@ -12,10 +12,10 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import update
 
-from app.models import User, VMRecord, db
+from app.models import StudentGroupMember, User, VMRecord, db
 from app.routes.vm_creation import (
-    ACCOUNT_CHANGED, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR, NEEDS_GROUP,
-    NO_OWN_NETWORKS, SELF_LAUNCH_STAFF_ONLY, STAFF_LAB_RUNNING,
+    ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
+    LAB_CHANGED, NEEDS_GROUP, NO_OWN_NETWORKS, STAFF_LAB_RUNNING,
 )
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
@@ -29,6 +29,11 @@ from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
 def _launch(portal, lab='Staff Lab', login='admin', **form):
     return _post(portal.client(login), '/create', deployment_group=lab,
                  **(form or {'deploy_for': 'me'}))
+
+
+def _launch_plainly(portal, lab, login):
+    """What the form sends for a student, and for every individual lab."""
+    return _post(portal.client(login), '/create', deployment_group=lab)
 
 
 def _live(portal, **filters):
@@ -118,18 +123,30 @@ def test_a_named_group_still_gets_the_lab(portal):  # noqa: F811
 
 
 # Catches a student getting a personal copy of a group lab, or any copy of a
-# staff-only one, by writing the request by hand.
-@pytest.mark.parametrize('login,lab,error', [
-    ('member', 'Ordinary Lab', SELF_LAUNCH_STAFF_ONLY),
-    ('member', 'Staff Lab', NOT_AVAILABLE),
-    ('loner', 'Ordinary Lab', NOT_AVAILABLE),
-    ('loner', 'Staff Lab', NOT_AVAILABLE),
+# staff-only one, by writing the request by hand, and an answer that differs
+# between labs or groups that exist and those that do not.
+@pytest.mark.parametrize('login', ['member', 'loner'])
+@pytest.mark.parametrize('lab', ['Ordinary Lab', 'Staff Lab', 'Solo Lab', 'No Such Lab'])
+@pytest.mark.parametrize('form', [
+    {'deploy_for': 'me'}, {'deploy_for': 'me', 'is_admin': 'true'},
+    {'deploy_for': 'group', 'group_slug': 'team-b'},
+    {'group_slug': 'team-a'}, {'group_slug': 'no-such-team'},
 ])
-@pytest.mark.parametrize('extra', [{}, {'group_slug': 'team-b'}, {'is_admin': 'true'}])
-def test_a_forged_student_request_is_refused(portal, login, lab, error, extra):  # noqa: F811
-    assert _launch(portal, lab, login, deploy_for='me', **extra) == (
-        403, {'success': False, 'error': error})
+def test_a_forged_student_request_is_refused(portal, login, lab, form):  # noqa: F811
+    assert _launch(portal, lab, login, **form) == (
+        403, {'success': False, 'error': CHOICE_IS_STAFF_ONLY})
     assert portal.clones() == [] and _live(portal) == []
+
+
+# Catches the refusal above reaching a student who chose nothing.
+@pytest.mark.parametrize('form', [
+    {}, {'deploy_for': '', 'group_slug': ''}], ids=['absent', 'empty'])
+def test_a_student_launch_without_a_choice_runs_for_their_group(portal, form):  # noqa: F811
+    status, body = _post(portal.client('member'), '/create',
+                         deployment_group='Ordinary Lab', **form)
+
+    assert status == 200 and body['success'] is True, body
+    assert [record['group'] for record in _live(portal)] == [portal.ids['team-a']]
 
 
 @pytest.mark.parametrize('missing', ['entry_vlan_tag', 'internal_vlan_tag'])
@@ -175,10 +192,38 @@ def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  #
     with portal.app.app_context():
         assert validate_template_config(catalog(lab))[0] == [error]
 
-    _status, body = _launch(portal, 'Solo Lab', login)
+    _status, body = _launch_plainly(portal, 'Solo Lab', login)
 
     assert body == {'success': False, 'error': error}
     assert portal.clones() == [] and _live(portal) == []
+
+
+# Catches a launch that goes on under settings the operator has just replaced:
+# a lab for several people started for one, or a lab that is now staff-only
+# started without its staff mark.
+@pytest.mark.parametrize('before,after,form', [
+    (staff_lab(), staff_lab(requires_group=True), {'deploy_for': 'me'}),
+    (ordinary_lab(name='Staff Lab'), staff_lab(), {'deploy_for': 'me'}),
+    (ordinary_lab(name='Staff Lab'), staff_lab(), {'group_slug': 'team-a'}),
+    (staff_lab(), ordinary_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
+    (ordinary_lab(name='Staff Lab'), solo_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
+], ids=['needs-group', 'staff-only-me', 'staff-only-group', 'no-longer-staff', 'individual'])
+def test_settings_changed_before_the_lock_start_nothing(
+        portal, monkeypatch, before, after, form):  # noqa: F811
+    portal.set_catalog(catalog(before))
+    _lock_with(monkeypatch, lambda: portal.set_catalog(catalog(after)))
+
+    assert _launch(portal, **form) == (409, {'success': False, 'error': LAB_CHANGED})
+    assert portal.fake.calls == [] and _live(portal) == []
+
+
+# Catches an unrelated edit of the catalog refusing a launch.
+def test_an_edit_that_changes_nobodys_access_does_not_stop_a_launch(
+        portal, monkeypatch):  # noqa: F811
+    edited = staff_lab(requires_group=False) | {'description': 'new text'}
+    _lock_with(monkeypatch, lambda: portal.set_catalog(catalog(edited)))
+
+    assert _launch(portal)[1]['success'] is True
 
 
 # --- while it runs -------------------------------------------------------------------
@@ -264,6 +309,37 @@ def test_two_launches_at_once_make_one_copy(portal):  # noqa: F811
     assert len(portal.clones()) == 1
 
 
+# Catches a copy for oneself and one for a group standing in each other's way.
+@pytest.mark.parametrize('first,second', [
+    ({'deploy_for': 'me'}, {'group_slug': 'team-a'}),
+    ({'group_slug': 'team-a'}, {'deploy_for': 'me'}),
+], ids=['me-first', 'group-first'])
+def test_a_copy_for_oneself_and_one_for_a_group_at_once(portal, first, second):  # noqa: F811
+    cloning, release = threading.Event(), threading.Event()
+
+    def hold_first_clone(_newid):
+        if not cloning.is_set():
+            cloning.set()
+            assert release.wait(20)
+
+    portal.fake.before_clone = hold_first_clone
+    results = []
+    worker = threading.Thread(target=lambda: results.append(_launch(portal, **first)))
+    worker.start()
+    try:
+        assert cloning.wait(10)
+        status, body = _launch(portal, **second)
+        assert status == 200 and body['success'] is True, body
+    finally:
+        release.set()
+        worker.join(20)
+
+    assert results[0][1]['success'] is True, results
+    assert {(record['name'], record['group']) for record in _live(portal)} == {
+        ('student-admin-target', None), ('group-team-a-target', portal.ids['team-a'])}
+    assert len(portal.clones()) == 2
+
+
 # Catches a personal copy taking over the machine of another lab of the same
 # administrator, whose machines carry the same names.
 def test_a_machine_name_in_use_is_left_alone(portal):  # noqa: F811
@@ -292,7 +368,8 @@ def _hidden_from_the_former_administrator(portal, own):
         assert (status, body['error']) == (
             200, 'No VMs found in deployment group "Staff Lab"')
     # Nothing starts beside it on the same networks.
-    assert _launch(portal, 'Solo Lab') == (409, {'success': False, 'error': STAFF_LAB_RUNNING})
+    assert _launch_plainly(portal, 'Solo Lab', 'admin') == (
+        409, {'success': False, 'error': STAFF_LAB_RUNNING})
 
 
 # Catches a staff lab that nobody can see or remove any more, and one that is
@@ -314,7 +391,7 @@ def test_other_administrators_keep_the_staff_lab_of_a_former_one(portal):  # noq
     # What the card's Destroy button sends.
     assert _post(other, '/destroy', **_own_card())[1]['success'] is True
     assert _live(portal) == [] and own['vmid'] not in portal.fake.guests
-    assert _launch(portal, 'Solo Lab')[1]['success'] is True
+    assert _launch_plainly(portal, 'Solo Lab', 'admin')[1]['success'] is True
 
 
 def test_the_staff_lab_of_a_former_administrator_ends_at_its_expiry(portal):  # noqa: F811
@@ -357,6 +434,21 @@ def test_a_role_lost_during_the_launch_hides_the_lab(portal):  # noqa: F811
     [own] = _live(portal)
     _hidden_from_the_former_administrator(portal, own)
     assert _listed_vmids(portal.client('other-admin')) == {own['vmid']}
+
+
+# Catches a form opened as an administrator, and sent after the role is gone,
+# starting the lab for the account's own group instead of the chosen one.
+def test_a_group_named_before_the_role_was_lost_gets_nothing(portal):  # noqa: F811
+    with portal.app.app_context():
+        db.session.add(StudentGroupMember(
+            group_id=portal.ids['team-a'], user_id=portal.ids['admin']))
+        db.session.commit()
+    _demote(portal)
+
+    for form in ({'deploy_for': 'group', 'group_slug': 'team-b'}, {'group_slug': 'team-b'}):
+        assert _launch(portal, 'Ordinary Lab', **form) == (
+            403, {'success': False, 'error': CHOICE_IS_STAFF_ONLY})
+    assert portal.clones() == [] and _live(portal) == []
 
 
 def test_a_role_lost_before_the_launch_starts_nothing(portal, monkeypatch):  # noqa: F811

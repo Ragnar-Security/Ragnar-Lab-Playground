@@ -343,7 +343,10 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
     })
     .then(response => response.json())
     .then(data => {
-        if (data.success) {
+        if (data.already_deployed) {
+            // The lab runs already; nothing was created.
+            showMessage('create-result', escapeHtml(data.message), 'success');
+        } else if (data.success) {
             let message = `
                 <strong>VM(s) Created Successfully!</strong><br>
                 <small>Deployment Group: <code>${escapeHtml(data.deployment_group)}</code></small><br>

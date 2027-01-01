@@ -458,11 +458,13 @@ nothing. A group's copy of the same lab is not affected.
 
 - The admin's account needs its own lab networks. The bootstrap admin has none
   (`docs/AUTHENTICATION.md`, "Lab networks").
-- On your own networks your VPN also reaches the lab's internal machines. The
-  members of a group reach those only through the entry host.
-- A lab that needs several people sets `requires_group: true`, and a KOTH arena
-  always needs a group. "Just me" is then not available.
-- A student cannot use this: `/create` answers 403.
+- On your own networks your VPN also reaches the lab's internal machines. On
+  Proxmox, the members of a group reach those only through the entry host; on a
+  cloud they reach them directly.
+- A lab that needs several people sets `requires_group: true`. "Just me" is then
+  not available, and neither is it for a KOTH arena with `group_mode: true`.
+- A student cannot use this: `/create` answers 403 to any request from a
+  student that names a group or sends `deploy_for`.
 - Destroy a person's staff-only labs before you remove their admin role. Their
   own copy is hidden from the account at once, but the person can reach its
   machines over the VPN until an admin destroys it or it expires. A group lab
