@@ -1,21 +1,112 @@
 """
-Page rendering routes
-Simple template rendering for login, register, and main pages
+Page rendering routes: the pages people open in a browser.
+
+They only send the frame of a page. Its content comes from the JSON routes,
+which check access themselves; the checks here decide who sees which page.
 """
 
-from flask import Blueprint, make_response, render_template
+from functools import wraps
+
+from flask import Blueprint, make_response, redirect, render_template, request, url_for
+
 from ..auth import get_authenticated_user
+from ..page_context import has_vpn_page, render_page, safe_next
 
 # Create pages blueprint
 pages_bp = Blueprint('pages', __name__)
 
 
+def page_login_required(view):
+    """For a page: whoever is not signed in goes to the sign-in form and comes
+    back afterwards. JSON routes use auth.login_required, which answers 401.
+    The view gets the signed-in user as its first argument."""
+    @wraps(view)
+    def checked(*args, **kwargs):
+        user = get_authenticated_user()
+        if user is None:
+            return redirect(url_for('api.pages.index', next=request.path))
+        return view(user, *args, **kwargs)
+    return checked
+
+
+def page_admin_required(view):
+    """Like page_login_required, and answers 403 to anyone who is not staff."""
+    @wraps(view)
+    @page_login_required
+    def checked(user, *args, **kwargs):
+        if not user.is_admin:
+            return render_template(
+                'pages/error.html', title='No access',
+                message='Your account cannot open this page.'), 403
+        return view(user, *args, **kwargs)
+    return checked
+
+
 @pages_bp.route('/')
 def index():
-    """Main page - serve the web interface or redirect to login"""
+    """The sign-in form, and the dashboard for whoever is signed in.
+
+    With ?next=<page>, a signed-in person is sent on to that page. So the form
+    only has to open its own address again after signing in, and no script ever
+    decides where to go.
+    """
     if get_authenticated_user() is None:
         return render_template('login.html')
+    wanted = safe_next(request.args.get('next'))
+    if wanted:
+        return redirect(wanted)
     return render_template('index.html')
+
+
+@pages_bp.route('/launch')
+@page_login_required
+def launch_page(user):
+    return render_page('pages/launch.html', user, 'launch')
+
+
+@pages_bp.route('/labs')
+@page_login_required
+def labs_page(user):
+    return render_page('pages/labs.html', user, 'labs')
+
+
+@pages_bp.route('/vpn')
+@page_login_required
+def vpn_page(user):
+    """Sites without a VPN have no such page; an old bookmark still works."""
+    if not has_vpn_page():
+        return redirect(url_for('api.pages.launch_page'))
+    return render_page('pages/vpn.html', user, 'vpn')
+
+
+@pages_bp.route('/machines')
+@page_admin_required
+def machines_page(user):
+    return render_page('pages/machines.html', user, 'machines')
+
+
+@pages_bp.route('/people')
+@page_admin_required
+def people_page(user):
+    return render_page('pages/people.html', user, 'people')
+
+
+@pages_bp.route('/groups')
+@page_admin_required
+def groups_page(user):
+    return render_page('pages/groups.html', user, 'groups')
+
+
+@pages_bp.route('/access')
+@page_admin_required
+def access_page(user):
+    return render_page('pages/access.html', user, 'access')
+
+
+@pages_bp.route('/settings')
+@page_admin_required
+def settings_page(user):
+    return render_page('pages/settings.html', user, 'settings')
 
 
 @pages_bp.route('/register')

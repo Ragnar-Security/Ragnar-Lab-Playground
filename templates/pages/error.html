@@ -1,0 +1,10 @@
+{# A page that cannot be shown. Needs `title` and `message`, one sentence. #}
+{% extends 'layout/bare.html' %}
+
+{% block title %}{{ title }}{% endblock %}
+
+{% block content %}
+<h1>{{ title }}</h1>
+<p class="prose">{{ message }}</p>
+<div class="panel__section"><a class="button" href="/launch">Go to the labs</a></div>
+{% endblock %}

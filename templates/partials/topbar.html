@@ -1,0 +1,33 @@
+{#
+  Top bar: name of the site, the pages of this person, and on small screens the
+  menu. `nav` only holds the pages that this person may open.
+#}
+{% macro tab(page) %}
+<a class="tab" href="{{ page.path }}" data-shortcut="{{ page.key }}"{% if page.current %} aria-current="page"{% endif %}>
+  <span class="tab__key" aria-hidden="true">{{ page.key }}</span>{{ page.label }}</a>
+{% endmacro %}
+
+{% set brand = ((site_brand_tag ~ ' ') if site_brand_tag else '') ~ site_name %}
+<header class="topbar">
+  <a class="topbar__brand" href="/launch" title="{{ brand }}"><span class="topbar__name">{{ brand }}</span></a>
+
+  {# Pages that everyone has. On small screens this is the bar at the bottom. #}
+  <nav class="topbar__tabs topbar__tabs--main" aria-label="Labs">
+    {% for page in nav if not page.staff %}{{ tab(page) }}{% endfor %}
+  </nav>
+
+  {# On small screens, this button opens what follows it. #}
+  <button class="button topbar__menu only-small" type="button" aria-expanded="false" aria-controls="menu">menu</button>
+  <div class="topbar__more" id="menu">
+    {% if viewer.is_staff %}
+    <nav class="topbar__tabs topbar__tabs--staff" aria-label="Staff">
+      {% for page in nav if page.staff %}{{ tab(page) }}{% endfor %}
+    </nav>
+    {% endif %}
+    <div class="topbar__account only-small">
+      <p class="soft">{{ viewer.login }}{% if viewer.is_staff %}, staff{% endif %}</p>
+      <button class="button" type="button" data-dialog="keys-help">keys</button>
+      <button class="button" type="button" data-sign-out>sign out</button>
+    </div>
+  </div>
+</header>

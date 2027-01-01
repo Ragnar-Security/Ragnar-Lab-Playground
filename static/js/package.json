@@ -1,0 +1,5 @@
+{
+  "description": "Tells Node that these files are ES modules, so that the tests can load the files the browser loads. There is nothing to install or build.",
+  "private": true,
+  "type": "module"
+}

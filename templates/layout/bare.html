@@ -1,0 +1,24 @@
+{#
+  Layout without top bar and status bar: one narrow block in the middle of the
+  window. For pages that work without signing in, and for errors.
+
+  Blocks: title, content, head and script, as in layout/page.html. Here the
+  title is only for the browser tab; the content starts with its own <h1>.
+#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  {% include 'partials/head.html' %}
+  <title>{% block title %}{% endblock %} - {{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}</title>
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <main class="page page--bare">
+    <div>
+      {% block content %}{% endblock %}
+    </div>
+  </main>
+
+  {% block script %}{% endblock %}
+</body>
+</html>

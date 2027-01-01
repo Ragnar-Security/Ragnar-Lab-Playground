@@ -1,0 +1,73 @@
+{#
+  Parts for templates. Import what you need:
+
+    {% from 'macros/ui.html' import field, command %}
+
+  Each macro writes one component of static/css/components.css, which says when
+  to use it. Parts that show data from the portal are built in the browser, with
+  static/js/core/ui.js. Values are escaped, as everywhere in Jinja.
+#}
+
+
+{# Label and field. `type` is any input type. More attributes go at the end:
+   field('login', 'login id', autocomplete='username', required=true)
+   An underscore in a name becomes a dash, and true writes the name alone. #}
+{% macro field(name, label, type='text', value='', hint='') %}
+<label class="label" for="{{ name }}">{{ label }}</label>
+<div class="field">
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}" value="{{ value }}"{{ attributes(kwargs) }}
+    {%- if hint %} aria-describedby="{{ name }}-hint"{% endif %}>
+</div>
+{% if hint %}<p class="hint weak" id="{{ name }}-hint">{{ hint }}</p>{% endif %}
+{% endmacro %}
+
+
+{# Filter above a list or a table. The key "/" puts the cursor into it. #}
+{% macro filter(id, label) %}
+<div class="field field--filter">
+  <input id="{{ id }}" type="search" placeholder="{{ label }}" aria-label="{{ label }}" data-shortcut="/" autocomplete="off">
+  <kbd aria-hidden="true">/</kbd>
+</div>
+{% endmacro %}
+
+
+{# Check box with its text. Put several into <ul class="options">. #}
+{% macro check(name, text, checked=false) %}
+<label class="check"><input type="checkbox" name="{{ name }}"{{ ' checked' if checked }}{{ attributes(kwargs) }}><span>{{ text }}</span></label>
+{% endmacro %}
+
+
+{# Two or three options, one of them active. `options` is a list of pairs: value
+   and text. Nothing is chosen at the start unless you give `chosen`. #}
+{% macro choice(name, label, options, chosen=none) %}
+<p class="label" id="{{ name }}-label">{{ label }}</p>
+<div class="choice" role="radiogroup" aria-labelledby="{{ name }}-label">
+  {% for value, text in options %}
+  <label class="choice__option"><input type="radio" name="{{ name }}" value="{{ value }}"{{ ' checked' if value == chosen }}>{{ text }}</label>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+
+{# Button. `variant` is main, danger, wide or inline, or several with a space
+   between them, and `extra` any other class. With shortcut='Enter' it also shows
+   the key. #}
+{% macro button(text, variant='', type='button', shortcut='', extra='') %}
+<button class="button{% for name in variant.split() %} button--{{ name }}{% endfor %}{{ ' ' ~ extra if extra }}" type="{{ type }}"
+  {%- if shortcut %} data-shortcut="{{ shortcut }}"{% endif %}{{ attributes(kwargs) }}>{{ text }}
+  {%- if shortcut %} <kbd aria-hidden="true">{{ shortcut }}</kbd>{% endif %}</button>
+{% endmacro %}
+
+
+{# A command that is always the same, with its copy button. For a command with
+   data from the portal use copyButton() in the browser. #}
+{% macro command(text) %}
+<div class="command command--block"><code>{{ text }}</code>{{ button('copy', 'inline', data_copy=text) }}</div>
+{% endmacro %}
+
+
+{# Writes the extra arguments of a macro as attributes. Only used above. #}
+{% macro attributes(extra) %}
+{%- for name, value in extra.items() if value is not false and value is not none %} {{ name | replace('_', '-') }}
+{%- if value is not true %}="{{ value }}"{% endif %}{% endfor %}
+{%- endmacro %}
