@@ -137,7 +137,7 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns',
+    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns', 'requires_group',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -189,6 +189,27 @@ def is_admin_only(deployment_group) -> bool:
     """
     return ('admin_only' in deployment_group
             and deployment_group['admin_only'] is not False)
+
+
+def needs_student_group(deployment_group) -> bool:
+    """True when a group-mode lab makes no sense for one person, so an
+    administrator cannot launch it just for themselves: a KOTH arena, or a
+    lab whose `requires_group` is not false. A malformed value counts as true
+    until it is fixed, as with admin_only."""
+    return (bool(deployment_group.get('koth_mode'))
+            or deployment_group.get('requires_group', False) is not False)
+
+
+def requires_group_errors(deployment_group) -> List[str]:
+    """The requires_group rules for one group."""
+    value = deployment_group.get('requires_group', False)
+    name = deployment_group.get('display_name', '<unnamed>')
+    if not isinstance(value, bool):
+        return [f"deployment_group {name!r}: requires_group must be true or false"]
+    if value and not get_group_mode(deployment_group):
+        return [f"deployment_group {name!r}: requires_group: true requires "
+                "group_mode: true"]
+    return []
 
 
 def admin_only_group_names(config) -> FrozenSet[str]:
@@ -273,8 +294,10 @@ def admin_only_errors(config, deployment_group) -> List[str]:
     """The admin_only rules for one group; empty when it has no admin_only key.
 
     - the value is a boolean;
-    - a staff-only group is group-mode, so staff deploy it onto a named
-      student group instead of their own networks;
+    - a staff-only group is group-mode, so a launch always says where the lab
+      lands: on a named student group, or, when the administrator asks for it
+      in so many words, on their own networks. An individual lab would land on
+      the networks of whoever pressed the button;
     - it is never a KOTH arena, whose name and boxes are shown to players;
     - its display name has no '/', because records store '<group>/<machine>'
       and split on the first slash;
@@ -324,7 +347,7 @@ def validate_template_config(config):
         - backend problems (mixed, unknown, not enabled, koth_mode on cloud,
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
         - Proxmox node names that are reserved cloud backend names
-        - admin_only rules (admin_only_errors)
+        - admin_only and requires_group rules, which /create checks too
         - multi-machine lab keys (address, dns, start_after, ready), checked
           with the group's resolved backend and KOTH context
         - display names that repeat, ignoring case (display_name_errors)
@@ -357,6 +380,7 @@ def validate_template_config(config):
         errors.extend(backend_errors)
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
+        errors.extend(requires_group_errors(group))
         backend = None if backend_errors else resolve_group_backend(group)
         errors.extend(lab_catalog_errors(group, backend=backend,
                                          koth=group.get('koth_mode') is True))

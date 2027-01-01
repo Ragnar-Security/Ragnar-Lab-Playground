@@ -232,21 +232,51 @@ function loadDeploymentGroups(retryCount = 0) {
     });
 }
 
-// Show or hide the admin "deploy on behalf of group" fields based on selected lab.
-// Only renders for admins; for everyone else this is a no-op (the block stays hidden).
+// Why an administrator cannot launch this group lab just for themselves, or ''.
+// The server decides again.
+function selfLaunchObstacle(group) {
+    const user = window.currentUser;
+    if (!group.self_launch) return 'This lab needs a student group.';
+    if (user.entry_vlan_tag == null || user.internal_vlan_tag == null) {
+        return 'Your account has no lab networks of its own.';
+    }
+    return '';
+}
+
+// The administrator's choice on the launch form: 'group', 'me', or '' while
+// nothing is chosen.
+function deployFor() {
+    return ['group', 'me'].find(value => document.getElementById(`deploy_for_${value}`).checked) || '';
+}
+
+function showGroupPicker() {
+    document.getElementById('admin-group-picker').style.display = deployFor() === 'group' ? '' : 'none';
+}
+
+['group', 'me'].forEach(value =>
+    document.getElementById(`deploy_for_${value}`).addEventListener('change', showGroupPicker));
+
+// Ask an administrator who a group-mode lab is for. Every lab starts without
+// an answer: a choice made for one lab must not decide where the next one runs.
+// For everyone else the block stays hidden.
 function toggleAdminGroupModeFields(group) {
     const block = document.getElementById('admin-group-mode-fields');
-    if (!block) return;
+    const slugSelect = document.getElementById('admin_group_slug');
+    const forMe = document.getElementById('deploy_for_me');
+    document.getElementById('deploy_for_group').checked = false;
+    forMe.checked = false;
+    slugSelect.value = '';
+    showGroupPicker();
     const isAdmin = !!(window.currentUser && window.currentUser.is_admin);
-    const needsGroup = !!(group && group.group_mode);
-    if (!isAdmin || !needsGroup) {
+    if (!isAdmin || !group || !group.group_mode) {
         block.style.display = 'none';
-        const slug = document.getElementById('admin_group_slug');
-        if (slug) slug.value = '';
         return;
     }
     block.style.display = '';
-    const slugSelect = document.getElementById('admin_group_slug');
+    const obstacle = selfLaunchObstacle(group);
+    forMe.disabled = obstacle !== '';
+    document.getElementById('deploy_for_me_note').textContent = obstacle
+        || 'It runs under your account, on your own networks. Only administrators see it.';
     if (slugSelect.dataset.populated === 'true') return;
     fetch('/admin/groups')
         .then(r => r.json())
@@ -271,14 +301,15 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         return;
     }
 
-    // For admins deploying a group-mode lab, require a group selection up front.
-    const groupModeFields = document.getElementById('admin-group-mode-fields');
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        const slug = document.getElementById('admin_group_slug').value;
-        if (!slug) {
-            showMessage('create-result', '<strong>Error:</strong> Pick the student group to deploy on behalf of.', 'error');
-            return;
-        }
+    // An administrator says who a group-mode lab is for.
+    const asksWhoFor = document.getElementById('admin-group-mode-fields').style.display !== 'none';
+    const choice = deployFor();
+    const groupSlug = document.getElementById('admin_group_slug').value;
+    if (asksWhoFor && (!choice || (choice === 'group' && !groupSlug))) {
+        showMessage('create-result', `<strong>Error:</strong> ${choice
+            ? 'Choose the student group this lab is for.'
+            : 'Choose who this lab is for: a student group, or just you.'}`, 'error');
+        return;
     }
 
     // Get group details for display
@@ -301,8 +332,9 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
 
     const formData = new FormData();
     formData.append('deployment_group', deploymentGroup);
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        formData.append('group_slug', document.getElementById('admin_group_slug').value);
+    if (asksWhoFor) {
+        formData.append('deploy_for', choice);
+        if (choice === 'group') formData.append('group_slug', groupSlug);
     }
 
     fetch('/create', {

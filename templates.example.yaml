@@ -133,13 +133,15 @@ deployment_groups:
           node2: 7204
 
   # A staff-only lab (admin_only: true). Students never see it on the launch
-  # page and cannot deploy it; an admin deploys it onto one student group
-  # (the group picker on the launch page). The group's members see it on
+  # page and cannot deploy it; an admin deploys it onto one student group, or
+  # with "Just me" onto their own networks. The group's members see it on
   # their dashboard read-only: only admins extend or destroy it, even after
   # this entry is renamed, edited or removed. It needs group_mode: true,
   # cannot be a koth_mode lab, has no '/' in its display name, and its
   # machine names must differ from every other group-mode lab's. It does not
-  # take the group's slot for its own lab. VMIDs below are placeholders.
+  # take the group's slot for its own lab. `requires_group: true` on a
+  # group-mode lab that needs several people removes "Just me". VMIDs below
+  # are placeholders.
   # - display_name: "staff-managed-example"
   #   description: >
   #     A target machine staff deploy onto a student group.
