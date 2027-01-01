@@ -158,6 +158,16 @@ def serialize_vm_records(records):
             else r.to_dict() for r in records]
 
 
+def _displayed_size(record):
+    """The size My Labs shows for a machine. The memory and cores on a cloud
+    machine's record are Proxmox catalog values or defaults, and nothing
+    records the machine type it was launched with. The catalog may have
+    changed since, so a cloud machine has no size here."""
+    if (record.backend or BACKEND_PROXMOX) == BACKEND_PROXMOX:
+        return {'memory': record.memory, 'cores': record.cores}
+    return {'memory': None, 'cores': None}
+
+
 @vm_listing_bp.route('/list', methods=['GET'])
 @login_required
 def list_vms():
@@ -324,8 +334,7 @@ def list_vms():
                 'status': vm_status,
                 'template': record.template_name,
                 'ip_address': ip_display,
-                'memory': record.memory,
-                'cores': record.cores,
+                **_displayed_size(record),
                 'has_config_issues': has_config_issues,
                 'is_entry_point': record.is_entry_point,
                 'connect': tpl.get('connect') if tpl else None

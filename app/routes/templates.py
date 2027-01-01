@@ -10,9 +10,10 @@ import logging
 
 from flask import Blueprint, jsonify
 from ..auth import get_authenticated_user
+from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
-    load_template_config, get_group_mode, validate_template_config,
+    TemplateConfigError, load_template_config, get_group_mode, validate_template_config,
 )
 
 # Create templates blueprint
@@ -28,6 +29,15 @@ def _config_errors(config):
     except Exception as exc:
         logger.exception("Template validation failed")
         return [f'template validation failed: {exc}']
+
+
+def _group_backend(group):
+    """The backend the group runs on, or None while the catalog names no
+    usable one (the admin's config_errors say why)."""
+    try:
+        return resolve_group_backend(group)
+    except TemplateConfigError:
+        return None
 
 
 @templates_bp.route('/templates', methods=['GET'])
@@ -57,17 +67,14 @@ def get_templates_list():
                     'koth_mode': bool(g.get('koth_mode')),
                     'templates': [
                         {
-                            'name': t.get('name', f'vm{i+1}'),
-                            'type': t.get('type', 'lxc'),
-                            'memory': t.get('memory'),
-                            'cores': t.get('cores'),
-                            'storage': t.get('storage'),
+                            'name': machine_name({'name': f'vm{i+1}', **t}, backend),
+                            **displayed_spec(t, backend),
                             'connect': t.get('connect')
                         }
                         for i, t in enumerate(g.get('templates', []))
                     ]
                 }
-                for g in enabled_groups
+                for g, backend in ((g, _group_backend(g)) for g in enabled_groups)
             ]
         }
         # Only admins can fix the YAML; students keep the unchanged listing.

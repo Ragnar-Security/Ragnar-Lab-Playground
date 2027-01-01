@@ -33,6 +33,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Google Cloud: when Google refuses a request, for example because a lab's image
   was deleted, the portal log now names Google's reason code and the setting
   it is about. Before, it only showed the HTTP status.
+- The launch page shows what a cloud machine really is, for example "Google
+  Cloud, e2-medium". Before, it said "LXC, MB RAM, core". A machine that
+  `proxmox.name` renames has that name there too. My Labs no longer shows a
+  memory size and core count for a cloud machine, because the portal does not
+  record its size.
+- The Connect column of My Labs says "SSH" instead of "SSH via jumpbox". Cloud
+  machines and some sites have no jumpbox.
 - `jumpbox_configure.sh` can join a jumpbox to Headscale 0.29 again. Headscale
   refused the tag request that the script sent together with a tagged key. A
   jumpbox that is already connected was not affected.
