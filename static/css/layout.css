@@ -1,0 +1,292 @@
+/* ==========================================================================
+   Layout: the frame around every page.
+
+   Wide screens:   top bar with all pages, the page, status bar at the bottom.
+   Small screens:  the pages that everyone has sit at the bottom, in reach of
+                   the thumb; staff pages and "sign out" open from "menu".
+
+   Markup: templates/layout/page.html and templates/partials/.
+   ========================================================================== */
+
+
+/* Skip link: the first stop of the Tab key, invisible until it is reached. */
+.skip {
+  position: fixed;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 3;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+
+/* Top bar ================================================================= */
+
+.topbar {
+  display: flex;
+  align-items: stretch;
+  height: var(--topbar-height);
+  border-bottom: 1px solid var(--line);
+}
+
+/* Name of the site, as the operator has set it. A long one takes two lines;
+   what does not fit then is cut, and the full name is in the title. */
+.topbar__brand {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-inline: var(--space-5);
+  border-right: 1px solid var(--line);
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+}
+
+.topbar__name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* A group of pages: one for everybody, and one for staff */
+.topbar__tabs {
+  display: flex;
+  flex: none;
+}
+
+/* On a wide screen, the menu is simply the second half of the bar. */
+.topbar__more { display: flex; }
+
+/* The line separates the staff pages from the pages that everyone has. */
+.topbar__tabs--staff { border-left: 1px solid var(--line); }
+
+/* Tab: link to one page. Put aria-current="page" on the page that is open. */
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  /* Nine tabs and the name of the site must fit on every wide screen. */
+  padding-inline: clamp(var(--space-2), 1vw, var(--space-4));
+  color: var(--text-soft);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tab:hover {
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.tab[aria-current] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+/* "You are here" */
+.tab[aria-current]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--accent);
+}
+
+/* The number in front of a page is also its key. */
+.tab__key {
+  color: var(--text-weak);
+  font-size: var(--size-fine);
+}
+
+/* The bar ends at the edge of the window, so the ring goes inside. */
+.topbar :focus-visible { outline-offset: -2px; }
+
+
+/* Page ==================================================================== */
+
+.page {
+  max-width: var(--page-width);
+  margin-inline: auto;
+  padding: var(--space-8) var(--space-6) calc(var(--bottombar-height) + var(--space-8));
+}
+
+/* The skip link moves the focus to the page; a ring around it says nothing. */
+.page:focus { outline: 0; }
+
+/* Title of the page, and at the right its actions or a few numbers */
+.page__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-6);
+}
+
+/* Long titles break instead of pushing the page wider. */
+.page__head > * { min-width: 0; }
+
+/* A page without bars: one narrow block in the middle of the window.
+   Used by templates/layout/bare.html for signing in and for errors. */
+.page--bare {
+  display: grid;
+  min-height: 100dvh;
+  padding-block: var(--space-6);
+  place-content: center;
+  grid-template-columns: min(340px, 100%);
+}
+
+
+/* Status bar ==============================================================
+   Who is signed in, what ends next, help and "sign out". Wide screens only;
+   on small ones the same is in the menu and on the pages.                   */
+
+.statusbar {
+  position: fixed;
+  inset: auto 0 0;
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-6);
+  height: var(--bottombar-height);
+  padding-inline: var(--space-5);
+  border-top: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font-size: var(--size-small);
+  white-space: nowrap;
+}
+
+.statusbar__group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+/* A very long login is cut; the full one is in its title. */
+.statusbar__login {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Looks like the text around it, but can be clicked. */
+.statusbar__button {
+  min-height: var(--target);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.statusbar__button:hover { color: var(--text); }
+.statusbar :focus-visible { outline-offset: -2px; }
+
+
+/* Small screens =========================================================== */
+
+@media (width <= 960px) {
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: var(--space-2);
+    background: var(--bg);
+  }
+
+  .topbar__brand {
+    min-height: var(--target);
+    padding-inline: var(--space-4);
+    border: 0;
+  }
+
+  .topbar__menu { flex: none; }
+
+  /* Everyone's pages, as a bar at the bottom */
+  .topbar__tabs--main {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 2;
+    /* Keeps clear of the home bar on phones without a button. */
+    padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid var(--line);
+    background: var(--bg-raised);
+  }
+
+  .topbar__tabs--main .tab {
+    flex: 1;
+    justify-content: center;
+    min-height: var(--bottombar-height);
+    padding-inline: var(--space-1);
+  }
+
+  /* In the bar at the bottom, the red line is at the top of the tab. */
+  .topbar__tabs--main .tab[aria-current]::after { inset: 0 0 auto; }
+
+  /* The menu: closed until the button in front of it says "expanded" */
+  .topbar__more {
+    position: absolute;
+    inset: 100% 0 auto;
+    flex-direction: column;
+    max-height: calc(100dvh - var(--topbar-height) - var(--bottombar-height));
+    overflow-y: auto;
+    border-bottom: 1px solid var(--line-strong);
+    background: var(--bg-raised);
+  }
+
+  .topbar__menu[aria-expanded='false'] + .topbar__more { display: none; }
+
+  .topbar__tabs--staff {
+    flex-direction: column;
+    border: 0;
+  }
+
+  .topbar__tabs--staff .tab {
+    min-height: var(--target);
+    padding-inline: var(--space-4);
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* In the menu, the red line is at the left. */
+  .topbar__tabs--staff .tab[aria-current]::after {
+    inset: 0 auto 0 0;
+    width: 2px;
+    height: auto;
+  }
+
+  /* Who is signed in, and "sign out" */
+  .topbar__account {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .topbar__account > p {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Phones have no keys to press. */
+  .tab__key,
+  kbd { display: none; }
+
+  .page {
+    padding: var(--space-5) var(--space-4) calc(var(--bottombar-height) + var(--space-8) + env(safe-area-inset-bottom));
+  }
+
+  .page__head { margin-bottom: var(--space-4); }
+}

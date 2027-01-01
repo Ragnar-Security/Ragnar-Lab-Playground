@@ -1,2 +1,14 @@
 Ragnar Lab Playground
 Copyright 2026 Ragnar Security
+
+This product includes the following fonts, unchanged, in static/fonts/:
+
+JetBrains Mono 2.304
+Copyright 2020 The JetBrains Mono Project Authors
+(https://github.com/JetBrains/JetBrainsMono)
+SIL Open Font License 1.1, see static/fonts/jetbrains-mono/OFL.txt
+
+IBM Plex Sans 1.3.6
+Copyright 2017 IBM Corp. with Reserved Font Name "Plex"
+(https://github.com/IBM/plex)
+SIL Open Font License 1.1, see static/fonts/ibm-plex-sans/LICENSE.txt

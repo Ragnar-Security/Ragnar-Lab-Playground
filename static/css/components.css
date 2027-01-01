@@ -1,0 +1,850 @@
+/* ==========================================================================
+   Components: the parts that pages are built from.
+
+   Look at all of them in every state: start "python -m tests.preview.app" and
+   open /components. The markup of each part is in
+   tests/preview/templates/components.html, ready to copy.
+
+   Names:  block            a part, for example .panel
+           block__part      something inside it, for example .panel__head
+           block--variant   another look of it, for example .button--main
+   A state is an attribute where HTML has one (disabled, aria-current), and a
+   class like .is-open where it has none.
+
+   Contents:  button, label, field, check, choice          things to use
+              panel, actions, facts, table, meter, clock   things to read
+              steps, command, log, path, team
+              dialog, notice                               messages
+              launch and lab-list                          list with details
+
+   Each part ends with its own rules for small screens.
+   ========================================================================== */
+
+
+/* Button ==================================================================
+   For everything that does something, and for links that are the next step.
+   The plain button is quiet. A page has at most one .button--main.          */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--target);
+  min-height: var(--target);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--size-body)/1.4 var(--mono);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.button:hover { background: var(--bg-active); }
+
+/* The one main action of a page or a dialog */
+.button--main {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.button--main:hover { background: var(--accent-hover); }
+
+/* Ends something that cannot be brought back, or that other people use */
+.button--danger {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+
+.button--danger:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* As wide as its container: the last thing in a form */
+.button--wide { width: 100%; }
+
+/* Small button inside a row or a field, for example "copy". Its text starts
+   with a small letter. */
+.button--inline {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border-color: var(--line);
+  color: var(--text-soft);
+  font-size: var(--size-small);
+}
+
+/* Not possible now. Say why in the title or next to it. */
+.button:disabled {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--text-weak);
+  cursor: default;
+}
+
+
+/* Label ===================================================================
+   Name above a field, a choice or a command.                                */
+
+.label {
+  display: block;
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--text-weak);
+  font-size: var(--size-small);
+  font-weight: 400;
+}
+
+.label:first-child { margin-top: 0; }
+
+
+/* Field ===================================================================
+   Frame around one input, select or textarea. A key or a small button can
+   stand at its end. Every field has a label, or an aria-label when it is a
+   filter.                                                                   */
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-inline: var(--space-3);
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius);
+  color: var(--text-weak);
+}
+
+.field:has(:disabled) { border-color: var(--line); }
+
+/* The ring goes around the whole field. */
+.field:has(> :focus-visible:not(.button)) {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.field > input,
+.field > select,
+.field > textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: calc(var(--target) + var(--space-2));
+  padding: var(--space-2) 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+/* Browsers indent the text of a select. */
+.field > select { margin-left: calc(-1 * var(--space-1)); }
+
+.field > textarea {
+  min-height: 10rem;
+  resize: vertical;
+}
+
+.field > :disabled { color: var(--text-weak); }
+
+.field > ::placeholder {
+  color: var(--text-weak);
+  opacity: 1;
+}
+
+/* One sentence below a field: what belongs into it, or what is wrong with it.
+   Together with .weak or .bad. */
+.hint {
+  margin-top: var(--space-2);
+  font: 400 var(--size-small)/1.5 var(--sans);
+}
+
+/* Filter above a list or a table */
+.field--filter { margin-bottom: var(--space-4); }
+
+/* Takes the free space of a row, for example at the foot of a panel */
+.field--grow { flex: 1; }
+
+/* Below 16px, phones and tablets zoom into the page when a field is tapped. */
+@media (pointer: coarse), (width <= 960px) {
+  .field { font-size: var(--size-field); }
+}
+
+
+/* Check ===================================================================
+   Check box with its text. The whole line can be clicked. Put several into a
+   list with the class .options.                                             */
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--target);
+  padding: var(--space-2) var(--space-4);
+  font: 400 var(--size-prose)/1.5 var(--sans);
+  cursor: pointer;
+}
+
+.check:hover { background: var(--bg-active); }
+
+.check > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.check input {
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius);
+  background: var(--bg);
+  appearance: none;
+}
+
+.check input:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+/* The tick */
+.check input:checked::before {
+  content: '';
+  width: 0.625rem;
+  height: 0.625rem;
+  background: var(--on-accent);
+  clip-path: polygon(14% 44%, 0 58%, 40% 96%, 100% 20%, 86% 8%, 39% 69%);
+}
+
+.check:has(:disabled) {
+  color: var(--text-weak);
+  cursor: default;
+}
+
+/* In the body of a panel or a dialog, the text lines up with the fields. */
+.panel__body > .check { padding-inline: 0; }
+
+.options { padding-block: var(--space-2); }
+
+
+/* Choice ==================================================================
+   Two or three options, exactly one of them active. These are real radio
+   buttons, so the arrow keys work. None has to be chosen at the start.      */
+
+.choice {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius);
+}
+
+.choice__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(var(--target) + var(--space-2));
+  padding: var(--space-2);
+  border: 1px solid transparent;
+  color: var(--text-soft);
+  text-align: center;
+  cursor: pointer;
+}
+
+.choice__option:hover { color: var(--text); }
+
+.choice__option:has(:checked) {
+  border-color: var(--text-weak);
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.choice__option:has(:focus-visible) {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+/* The radio button covers its option and cannot be seen. */
+.choice__option input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+/* High-contrast mode of the system removes fills: show the browser's own. */
+@media (forced-colors: active) {
+  .check input,
+  .choice__option input { all: revert; }
+}
+
+
+/* Panel ===================================================================
+   Framed area for one subject. Parts from top to bottom, all optional: head,
+   body, a table or a log, foot. Never put a panel inside another one.       */
+
+.panel,
+.dialog {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.panel + .panel { margin-top: var(--space-5); }
+
+/* Title at the left, buttons at the right */
+.panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+}
+
+.panel__head > :first-child {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.panel__body { padding: var(--space-4); }
+
+/* One closing sentence, and at most one small button or field */
+.panel__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+}
+
+/* A line between two parts. A table below a body needs none: its headings
+   already separate the two. */
+.panel > * + * { border-top: 1px solid var(--line); }
+
+@media (width > 960px) {
+  .panel > .panel__body + .table { border-top: 0; }
+}
+
+/* Part of a panel body with a small heading (.label) */
+.panel__section { margin-top: var(--space-5); }
+
+
+/* Actions =================================================================
+   Buttons that belong together, side by side.                               */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+@media (width <= 960px) {
+  /* In the head of a panel, two or more buttons share one full line. */
+  .panel__head > .actions:has(.button + .button) { width: 100%; }
+  .panel__head > .actions > .button { flex: 1; }
+}
+
+
+/* Facts ===================================================================
+   Names and values of one thing. Use a table for more than one thing.       */
+
+.facts {
+  display: grid;
+  grid-template-columns: var(--label-width) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-4);
+}
+
+.facts dt { color: var(--text-weak); }
+.facts dd { overflow-wrap: anywhere; }
+
+
+/* Table ===================================================================
+   Several things with the same properties. Let table() in
+   static/js/core/ui.js write it: it also writes what .table--stack needs.   */
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.table th {
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-weak);
+  font: 400 var(--size-body)/1.55 var(--mono);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.table td {
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+/* Without visible headings, the panel already draws the line above. */
+.table .visually-hidden + tbody > tr:first-child > td { border-top: 0; }
+
+.table tbody tr:hover { background: var(--bg-active); }
+
+/* Addresses, times and other short values, which must stay on one line */
+.table .short { white-space: nowrap; }
+
+/* Numbers that a person compares */
+.table .num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Buttons at the end of a row */
+.table .row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* The row of the person who is looking, and a row that is switched off */
+.table .is-mine { background: var(--bg-active); }
+.table .is-off  { color: var(--text-weak); }
+
+/* On a small screen, this table becomes a list: one block per row, and each
+   value has the heading of its column in front (data-label). Leave the
+   variant out for two or three short columns that fit on a phone. */
+@media (width <= 960px) {
+  .table--stack thead { display: none; }
+
+  .table--stack tr {
+    position: relative;
+    display: block;
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .table--stack tr + tr { border-top: 1px solid var(--line); }
+
+  .table--stack td {
+    position: relative;
+    display: block;
+    min-height: 1.875rem;  /* room for the heading when the value is empty */
+    padding: var(--space-1) 0 var(--space-1) var(--label-width);
+    border: 0;
+  }
+
+  .table--stack td::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    color: var(--text-weak);
+    font: 400 var(--size-small)/1.7 var(--mono);
+  }
+
+  /* The first value is the title of the block. */
+  .table--stack td:first-child {
+    padding-left: 0;
+    font-weight: 600;
+  }
+
+  .table--stack .num { text-align: left; }
+
+  /* Several buttons share one line below the values. */
+  .table--stack .row-actions {
+    display: flex;
+    gap: var(--space-2);
+    padding: var(--space-2) 0 0;
+  }
+
+  .table--stack .row-actions .button { flex: 1; }
+
+  .table--stack td:first-child::before,
+  .table--stack .row-actions::before { content: none; }
+
+  /* A single button stands at the right, which keeps a long list short. */
+  .table--stack tr:has(.row-actions .button:only-child) { padding-right: 7rem; }
+
+  .table--stack .row-actions:has(.button:only-child) {
+    position: absolute;
+    top: var(--space-3);
+    right: var(--space-4);
+    padding: 0;
+  }
+}
+
+
+/* Meter ===================================================================
+   How full a place is. Write the numbers next to it: "3 of 10 machines".    */
+
+.meter {
+  width: 7rem;
+  height: 6px;
+  margin-right: var(--space-2);
+  border: 0;
+  background: var(--line-strong);
+  vertical-align: 2px;
+  appearance: none;
+}
+
+.meter::-webkit-meter-bar {
+  border: 0;
+  background: var(--line-strong);
+}
+
+.meter::-webkit-meter-optimum-value { background: var(--text-soft); }
+.meter::-moz-meter-bar { background: var(--text-soft); }
+
+
+/* Clock ===================================================================
+   The time that a whole page is about, for example until a game ends. Times
+   inside a sentence need no class.                                          */
+
+.clock {
+  font-size: var(--size-clock);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+
+/* Steps ===================================================================
+   Numbered instructions that a person follows. What the portal itself is
+   doing is a log.                                                           */
+
+.steps { counter-reset: step; }
+
+.steps__item {
+  position: relative;
+  padding: var(--space-4) var(--space-4) var(--space-4) calc(2 * var(--space-6));
+  counter-increment: step;
+}
+
+.steps__item + .steps__item { border-top: 1px solid var(--line); }
+
+.steps__item::before {
+  content: counter(step);
+  position: absolute;
+  left: var(--space-5);
+  color: var(--text-weak);
+}
+
+.steps__item > .command { margin-top: var(--space-3); }
+
+
+/* Command =================================================================
+   Something to type or to paste, with a button that copies it. Plain inside a
+   table, .command--block everywhere else.                                   */
+
+.command {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.command > code {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.command--block {
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+
+/* Log =====================================================================
+   What the portal is doing or what has happened, one line per step: time, one
+   word (done, now, next, failed, or the name of a team), and the step. Give
+   the list role="log" while lines are added, so that they are read out.     */
+
+.log {
+  display: grid;
+  grid-template-columns: minmax(3rem, max-content) fit-content(8rem) minmax(0, 1fr);
+  column-gap: var(--space-4);
+  padding-block: var(--space-3);
+}
+
+/* All lines share the columns of the list. */
+.log__line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  padding: var(--space-1) var(--space-4);
+}
+
+.log__line > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.log__line time { color: var(--text-weak); }
+
+/* The step that is running, and the steps after it */
+.log__line--now  { background: var(--bg-active); }
+.log__line--next { color: var(--text-weak); }
+
+/* Cursor behind the running step: the only thing on the site that moves */
+.log__cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  margin-left: var(--space-2);
+  background: var(--text);
+  vertical-align: -2px;
+  animation: blink 1.1s steps(2, jump-none) infinite;
+}
+
+@keyframes blink {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .log__cursor { animation: none; }
+}
+
+
+/* Path ====================================================================
+   How a person gets to the machines of a lab: you, router, hosts. An ordered
+   list with one .path__stop per step. Hosts on the same network share a stop.
+   The second line of a host (small) holds its address or its state.         */
+
+.path {
+  --link: var(--space-8);  /* length of the line between two stops */
+  display: flex;
+  align-items: center;
+}
+
+.path__stop {
+  position: relative;
+  display: grid;
+  gap: var(--space-2);
+}
+
+/* "you" keeps its width when the name of a host is very long. */
+.path__stop:first-child { flex: none; }
+
+.path__stop + .path__stop { margin-left: var(--link); }
+
+/* The line to the stop before */
+.path__stop + .path__stop::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  width: var(--link);
+  border-top: 1px solid var(--line-strong);
+}
+
+/* Hosts of which nobody knows how they are reached: the same distance, but no
+   line. A line always says "connected". */
+.path__stop + .path__stop--apart::before { content: none; }
+
+/* Several hosts hang on a vertical line: their network. On the right side it
+   is only there if it leads on to the next stop. */
+.path__stop:has(.path__host + .path__host) {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--line-strong);
+}
+
+.path__stop:has(.path__host + .path__host):has(+ .path__stop:not(.path__stop--apart)) {
+  padding-right: var(--space-3);
+  border-right: 1px solid var(--line-strong);
+}
+
+.path__host {
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg);
+  font-size: var(--size-small);
+  overflow-wrap: anywhere;
+}
+
+.path__host small {
+  display: block;
+  font-size: var(--size-fine);
+  white-space: nowrap;
+}
+
+.path__host small:not([class]) { color: var(--text-weak); }
+
+/* The host that a person works on */
+.path__host--target { border-color: var(--accent-text); }
+
+/* A host that is not known to run: waiting, starting, start requested */
+.path__host--pending {
+  border-style: dashed;
+  color: var(--text-weak);
+}
+
+/* On a small screen the path runs from top to bottom. */
+@media (width <= 960px) {
+  .path {
+    --link: var(--space-3);
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .path__stop + .path__stop { margin: var(--link) 0 0; }
+
+  .path__stop + .path__stop::before {
+    top: auto;
+    right: auto;
+    bottom: 100%;
+    left: var(--space-5);
+    width: auto;
+    height: var(--link);
+    border-top: 0;
+    border-left: 1px solid var(--line-strong);
+  }
+
+  .path__stop:has(.path__host + .path__host):has(+ .path__stop:not(.path__stop--apart)) {
+    padding-right: 0;
+    border-right: 0;
+  }
+
+  .path__host {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .path__host small { flex: none; }
+}
+
+
+/* Team ====================================================================
+   Name of a team in its color. Needs data-team, see tokens.css.             */
+
+.team { color: var(--team); }
+
+
+/* Dialog ==================================================================
+   A question or a short form above the page. confirmDialog() and formDialog()
+   in static/js/core/ui.js build it. For text that is always the same, write a
+   <dialog> into the page and open it with a button that has data-dialog.    */
+
+.dialog {
+  width: min(480px, 100%);
+  max-width: 100%;
+  max-height: 100dvh;
+  padding: 0;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.dialog::backdrop { background: color-mix(in srgb, var(--bg) 75%, transparent); }
+
+.dialog .panel__body { border-top: 1px solid var(--line); }
+
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+@media (width <= 960px) {
+  .dialog__actions > .button { flex: 1; }
+}
+
+
+/* Notice ==================================================================
+   Answer to what a person just did. notice() in static/js/core/ui.js writes it
+   below the title of the page, with a word in front: done, note or error.   */
+
+.notice {
+  display: flex;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.notice > .prose {
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+
+/* Launch: list with details ================================================
+   A list at the left and the chosen entry in a panel at the right. The names
+   come from the launch page; the groups page uses the same parts. On a small
+   screen only one of the two is visible: add .is-open to show the details.  */
+
+.launch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  align-items: start;
+  gap: var(--space-6);
+}
+
+/* One entry per <li>, each with one .lab button */
+.lab {
+  display: flex;
+  gap: var(--space-4);
+  width: 100%;
+  min-height: var(--target);
+  padding: var(--space-3) var(--space-2);
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lab:hover { background: var(--bg-raised); }
+
+/* Name, and below it one sentence */
+.lab__about {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.lab__about > .prose { display: block; }
+
+/* A short fact at the right: "3 hosts", "4h" */
+.lab__fact {
+  flex: none;
+  width: 9ch;
+}
+
+/* The sign in front of the chosen entry */
+.lab__mark { visibility: hidden; }
+
+/* The chosen entry. Set aria-current="true" on it. */
+.lab[aria-current] { background: var(--bg-active); }
+
+.lab[aria-current] .lab__mark {
+  color: var(--accent-text);
+  font-weight: 600;
+  visibility: visible;
+}
+
+@media (width <= 960px) {
+  .launch { grid-template-columns: minmax(0, 1fr); }
+
+  .launch:not(.is-open) > .launch__detail,
+  .launch.is-open > .launch__list { display: none; }
+
+  /* The details are on a page of their own, so nothing has to be marked. */
+  .lab__mark { display: none; }
+  .lab[aria-current] { background: none; }
+  .lab__fact { width: auto; }
+}
