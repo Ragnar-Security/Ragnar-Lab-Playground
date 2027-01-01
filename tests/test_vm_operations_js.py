@@ -102,8 +102,13 @@ element('admin-group-mode-fields').style.display = 'none';
 element('deployment_group').value = 'homework1';
 
 // An answer is "reject" (the connection dropped), "html" (a proxy's error
-// page), "pending" (nothing yet), or else the portal's JSON.
+// page), "pending" (nothing yet), {after: seconds, answer} (a late one), or
+// else the portal's JSON.
 function respond(answer, signal) {
+  if (answer.after) {
+    return new Promise((resolve) => setTimeout(resolve, answer.after * 1000))
+      .then(() => respond(answer.answer, signal));
+  }
   if (answer === 'reject') return Promise.reject(new TypeError('Load failed'));
   if (answer === 'html') {
     return Promise.resolve({ json: () => Promise.reject(new SyntaxError('Unexpected token <')) });
@@ -316,21 +321,41 @@ TEAM = _card('group', student_name='team1', group_id=7)
 OWN = _card('individual', student_name='alice')
 
 
+CHECKING = 'Connection lost. Checking whether the lab was destroyed...'
+
+
 @pytest.mark.parametrize('drop', NO_ANSWER)
 def test_a_lost_destroy_answer_is_followed_until_the_lab_is_gone(drop):
-    waiting, done = _run(
+    waiting, twice_missed, done = _run(
         [_labs(TEAM), _labs(TEAM), NO_LABS],
         ('click', 'destroy', 0), ('advance', 6), ('snapshot',),
+        ('advance', 10), ('snapshot',),
         ('advance', 600), post=drop)
 
-    assert waiting['cards'][0]['notice'] == (
-        'Connection lost. Checking whether the lab was destroyed...')
+    assert waiting['cards'][0]['notice'] == CHECKING
     assert waiting['cards'][0]['buttons']['destroy']['disabled']
+    assert 'No active labs' not in twice_missed['html']
     assert 'No active labs' in done['html']
+    assert 'The lab <strong>homework1</strong> is no longer listed.' in done['labsNotice']
     assert done['alerts'] == []
     assert len(done['posts']) == 1
-    # First load, two checks, the refresh; nothing after that.
-    assert done['lists'] == 4
+    # First load, one check that lists it, three that do not, the refresh.
+    assert done['lists'] == 6
+
+
+# The server leaves a machine out of /list the first time it misses it.
+def test_one_answer_without_the_lab_does_not_count_as_gone():
+    missed, end = _run(
+        [_labs(TEAM), NO_LABS, _labs(TEAM)],
+        ('click', 'destroy', 0), ('advance', 6), ('snapshot',),
+        ('advance', 250), post='reject')
+
+    assert 'No active labs' not in missed['html']
+    assert missed['cards'][0]['notice'] == CHECKING
+    assert end['cards'][0]['notice'] == (
+        'Connection lost. The lab is still listed, so you can try Destroy again.')
+    assert not end['cards'][0]['buttons']['destroy']['disabled']
+    assert end['labsNotice'] == ''
 
 
 @pytest.mark.parametrize('card', [OWN, TEAM], ids=['individual', 'group'])
@@ -358,7 +383,7 @@ def test_a_list_that_cannot_be_read_never_counts_as_destroyed(answer):
                 ('click', 'destroy', 0), ('advance', 250), post='reject')
 
     assert end['cards'][0]['notice'] == (
-        'Connection lost. Could not check whether the lab was destroyed. '
+        'Connection lost. Could not confirm that the lab was destroyed. '
         'Reload My Labs to see, or try Destroy again.')
     assert not end['cards'][0]['buttons']['destroy']['disabled']
     assert 'homework1' in end['html']
@@ -366,11 +391,12 @@ def test_a_list_that_cannot_be_read_never_counts_as_destroyed(answer):
     assert end['mostListsInFlight'] == 1
 
 
-def test_a_failed_check_is_followed_by_another():
-    end, = _run([_labs(TEAM), 'reject', NO_LABS],
-                ('click', 'destroy', 0), ('advance', 11), post='reject')
+def test_a_failed_check_neither_counts_nor_starts_the_count_again():
+    end, = _run([_labs(TEAM), NO_LABS, 'reject', NO_LABS, 'html', NO_LABS],
+                ('click', 'destroy', 0), ('advance', 26), post='reject')
 
     assert 'No active labs' in end['html']
+    assert 'is no longer listed' in end['labsNotice']
 
 
 # Each of these shares the lab's name; none of them is the lab being destroyed.
@@ -381,22 +407,57 @@ def test_a_failed_check_is_followed_by_another():
 ], ids=['scope', 'group-id', 'student'])
 def test_a_namesake_is_not_mistaken_for_the_destroyed_lab(namesake):
     end, = _run([_labs(TEAM, namesake), _labs(namesake)],
-                ('click', 'destroy', 0), ('advance', 6), post='reject')
+                ('click', 'destroy', 0), ('advance', 16), post='reject')
 
-    # First load, one check, the refresh.
-    assert end['lists'] == 3
+    # First load, three checks, the refresh.
+    assert end['lists'] == 5
     assert end['cards'][0]['notice'] == ''
+    assert not end['cards'][0]['buttons']['destroy']['disabled']
 
 
-# A check left running would reload a list the user has since replaced.
-def test_reloading_the_list_ends_the_check():
-    end, = _run([_labs(TEAM)],
-                ('click', 'destroy', 0), ('advance', 6), ('reload',),
-                ('advance', 600), post='reject')
+# A redrawn card that offered Destroy again could send a second request while
+# the first one may still be running.
+def test_a_pending_check_survives_a_reload_of_the_list():
+    reloaded, end = _run(
+        [_labs(TEAM)],
+        ('click', 'destroy', 0), ('advance', 6), ('reload',), ('snapshot',),
+        ('advance', 600), post='reject')
 
-    # First load, one check, the user's reload.
-    assert end['lists'] == 3
-    assert end['cards'][0]['notice'] == ''
+    assert reloaded['cards'][0]['notice'] == CHECKING
+    assert reloaded['cards'][0]['buttons']['destroy']['disabled']
+    assert end['cards'][0]['notice'] == (
+        'Connection lost. The lab is still listed, so you can try Destroy again.')
+    assert not end['cards'][0]['buttons']['destroy']['disabled']
+
+
+def test_a_reload_without_the_lab_does_not_show_an_empty_list_early():
+    reloaded, end = _run(
+        [_labs(TEAM), NO_LABS],
+        ('click', 'destroy', 0), ('reload',), ('snapshot',),
+        ('advance', 16), post='reject')
+
+    assert 'No active labs' not in reloaded['html']
+    assert CHECKING in reloaded['html']
+    assert 'No active labs' in end['html']
+
+
+def test_one_lab_going_leaves_the_check_of_another_running():
+    end, = _run(
+        [_labs(OWN, TEAM), _labs(TEAM)],
+        ('click', 'destroy', 0), ('click', 'destroy', 1), ('advance', 16),
+        post='reject')
+
+    assert 'is no longer listed' in end['labsNotice']
+    assert [card['notice'] for card in end['cards']] == [CHECKING]
+    assert end['cards'][0]['buttons']['destroy']['disabled']
+
+
+@pytest.mark.parametrize('late', [_labs(TEAM), 'reject'], ids=['result', 'error'])
+def test_an_older_list_answer_does_not_replace_a_newer_one(late):
+    end, = _run([{'after': 10, 'answer': late}, NO_LABS],
+                ('reload',), ('advance', 20))
+
+    assert 'No active labs' in end['html']
 
 
 @pytest.mark.parametrize('kind, label', [('destroy', 'Destroy Lab'), ('extend', 'Extend Time')])

@@ -20,8 +20,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   and the node page no longer wait several minutes either. This also covers a
   Proxmox that accepts connections and never answers.
 - A dropped connection during Destroy, Extend or a lab deployment is no longer
-  shown as a failure. The page says that the connection was lost and checks
-  what happened, without sending the request again.
+  shown as a failure. The page says that the connection was lost, and after
+  Destroy or Extend it reads the lab list again. No request is sent twice.
 - With a Proxmox API token, an outage no longer counts as failed deletes or
   raises "failed to delete" alerts. With a token or a password, the same holds
   for an outage that begins while expired machines are being deleted.
