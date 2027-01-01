@@ -344,22 +344,33 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
     })
-    .catch(error => {
-        showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(error.message)}`, 'error');
+    .catch(() => {
+        // No answer is not a refusal: the server may still be deploying.
+        showMessage('create-result', '<strong>Connection lost.</strong> Your lab may still be starting. Check <strong>My Labs</strong> in a few minutes before you deploy it again.', 'warning');
     });
 });
 
+// List requests can be answered out of order; only the newest one draws.
+let listRequests = 0;
+
 // List VMs - unified My Labs view with inline actions
 function loadVMList() {
-    clearCountdownTimers();
+    const request = ++listRequests;
     showLoading('my-labs-content');
 
     fetch('/list')
     .then(response => response.json())
     .then(data => {
+        if (request !== listRequests) return;
+        clearCountdownTimers();
         if (data.success) {
             const students = data.students;
             if (students.length === 0) {
+                // One empty answer does not show that a lab being checked is gone.
+                if (destroyChecks.size) {
+                    document.getElementById('my-labs-content').innerHTML = `<div class="alert alert-info" role="status">${DESTROY_CHECKING}</div>`;
+                    return;
+                }
                 document.getElementById('my-labs-content').innerHTML = `
                     <div class="text-center py-5">
                         <i class="bi bi-display" style="font-size: 3rem; color: #ccc;"></i>
@@ -452,6 +463,7 @@ function loadVMList() {
 
             document.getElementById('my-labs-content').innerHTML = html;
             startCountdownTimers();
+            showDestroyChecks();
 
             // Attach extend handlers
             document.querySelectorAll('.extend-lab-btn').forEach(btn => {
@@ -480,10 +492,10 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
+                        .catch(() => {
+                            // The list shows whether the server extended the lab.
+                            showLabsNotice('Connection lost while extending. Check the remaining time below.');
+                            setTimeout(loadVMList, LAB_CHECK_INTERVAL_MS);
                         });
                 });
             });
@@ -514,11 +526,7 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
-                        });
+                        .catch(() => checkDestroyed(this.dataset));
                 });
             });
         } else {
@@ -526,6 +534,8 @@ function loadVMList() {
         }
     })
     .catch(error => {
+        if (request !== listRequests) return;
+        clearCountdownTimers();
         showMessage('my-labs-content', '<strong>Error:</strong> ' + escapeHtml(error.message), 'error');
     });
 }
@@ -537,3 +547,122 @@ document.addEventListener('DOMContentLoaded', function() {
         refreshBtn.addEventListener('click', loadVMList);
     }
 });
+
+// ============ LOST CONNECTIONS ============
+
+// The server finishes a request even when the browser drops the connection, so
+// a missing answer says nothing about what happened. Nothing here sends a POST
+// again.
+const LAB_CHECK_INTERVAL_MS = 5000;
+const LAB_CHECK_LIMIT_MS = 3 * 60 * 1000;
+// A check that never answers must not hold the Destroy button for ever.
+const LAB_CHECK_TIMEOUT_MS = 30000;
+// /list leaves a machine out the first time the server misses it, so one
+// answer without the lab does not show that it is gone.
+const LAB_GONE_CHECKS = 3;
+const DESTROY_CHECKING = 'Connection lost. Checking whether the lab was destroyed...';
+
+// The labs whose /destroy got no answer and that are still being checked. Kept
+// apart from the cards, which every loading of the list replaces.
+const destroyChecks = new Set();
+
+// The four values that /destroy names a lab by, as a button's dataset has them.
+function labKey(lab) {
+    return JSON.stringify([lab.group, lab.student, lab.scope, lab.groupId]);
+}
+
+// Whether /list shows the lab `key`: true or false, or null when /list does not
+// say.
+function isLabListed(key) {
+    return fetch('/list', { signal: AbortSignal.timeout?.(LAB_CHECK_TIMEOUT_MS) })
+        .then(response => response.json())
+        .then(data => data.success
+            ? data.students.some(student => student.deployment_groups.some(group => key === labKey({
+                group: group.group_name,
+                student: student.student_name,
+                scope: group.deployment_scope,
+                groupId: String(group.group_id ?? ''),
+            })))
+            : null)
+        .catch(() => null);
+}
+
+// The Destroy buttons now on the page for the lab `key`.
+function destroyButtons(key) {
+    return Array.from(document.querySelectorAll('.destroy-lab-btn'))
+        .filter(button => labKey(button.dataset) === key);
+}
+
+// A note at the top of one lab card. Rendering the list again removes it.
+function showCardNotice(button, type, text) {
+    const body = button.closest('.lab-card').querySelector('.lab-card-body');
+    if (!body.querySelector('.lab-notice')) {
+        body.insertAdjacentHTML('afterbegin', '<div class="lab-notice" role="status"></div>');
+    }
+    const notice = body.querySelector('.lab-notice');
+    notice.className = `lab-notice alert alert-${type} py-2`;
+    notice.textContent = text;
+}
+
+// Holds Destroy on the cards of the labs being checked.
+function showDestroyChecks() {
+    destroyChecks.forEach(key => destroyButtons(key).forEach(button => {
+        button.disabled = true;
+        showCardNotice(button, 'info', DESTROY_CHECKING);
+    }));
+}
+
+// After /destroy got no answer: watch the list until the lab stays out of it.
+function checkDestroyed(lab) {
+    const key = labKey(lab);
+    if (destroyChecks.has(key)) return;
+    destroyChecks.add(key);
+    showDestroyChecks();
+
+    const name = lab.group;
+    const deadline = Date.now() + LAB_CHECK_LIMIT_MS;
+    let misses = 0;
+    const check = () => isLabListed(key).then(listed => {
+        // A failed check says nothing, so it leaves the count as it is.
+        if (listed !== null) misses = listed ? 0 : misses + 1;
+        if (misses === LAB_GONE_CHECKS) {
+            destroyChecks.delete(key);
+            showLabsNotice(`The lab <strong>${escapeHtml(name)}</strong> is no longer listed.`);
+            loadVMList();
+        } else if (Date.now() < deadline) {
+            setTimeout(check, LAB_CHECK_INTERVAL_MS);
+        } else {
+            endDestroyCheck(key, listed);
+        }
+    });
+    setTimeout(check, LAB_CHECK_INTERVAL_MS);
+}
+
+// The limit passed without the lab being seen to go: hand Destroy back.
+function endDestroyCheck(key, listed) {
+    destroyChecks.delete(key);
+    const text = listed
+        ? 'Connection lost. The lab is still listed, so you can try Destroy again.'
+        : 'Connection lost. Could not confirm that the lab was destroyed. Reload My Labs to see, or try Destroy again.';
+    const buttons = destroyButtons(key);
+    buttons.forEach(button => {
+        showCardNotice(button, 'warning', text);
+        button.disabled = false;
+        button.innerHTML = '<i class="bi bi-trash"></i> Destroy';
+    });
+    if (buttons.length === 0) {
+        showLabsNotice(text);
+        loadVMList();
+    }
+}
+
+// A note above My Labs that stays while the list below it is loaded again.
+function showLabsNotice(message) {
+    if (!document.getElementById('my-labs-notice')) {
+        const holder = document.createElement('div');
+        holder.id = 'my-labs-notice';
+        document.getElementById('my-labs-content').before(holder);
+        document.getElementById('refresh-labs').addEventListener('click', () => { holder.innerHTML = ''; });
+    }
+    showMessage('my-labs-notice', message, 'warning');
+}
