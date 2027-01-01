@@ -85,7 +85,11 @@ def _select_deployment(user, action):
             ))
         else:
             query = query.filter(VMRecord.created_by_user_id == user.id)
-        query = query.filter(VMRecord.koth_game_id.is_(None))
+        # An administrator's own copy of a staff-only lab is answered like a
+        # lab that does not exist once the account is no administrator's.
+        query = query.filter(VMRecord.koth_game_id.is_(None),
+                             or_(VMRecord.owner_group_id.isnot(None),
+                                 VMRecord.staff_managed == False))  # noqa: E712
     if deployment_scope == 'individual':
         query = query.filter(VMRecord.owner_group_id.is_(None))
     elif deployment_scope == 'group':

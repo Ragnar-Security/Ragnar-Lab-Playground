@@ -12,6 +12,28 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Added
+
+- An administrator can launch a group lab, staff-only labs included, just for
+  themselves. The launch page asks who the lab is for: a student group or "Just
+  me", which runs it on the administrator's own networks. Students do not see
+  that copy. A copy for a group is for its members, as before. See "Trying a
+  group lab as staff" in `README.md`.
+- `requires_group: true` in the lab catalog, for a group lab that needs several
+  people. It removes "Just me" for that lab. `/create` refuses the lab if the
+  value is not `true` or `false`, or if `group_mode: true` is missing.
+
+### Changed
+
+- `/create` refuses a group lab from an administrator who names neither a group
+  (`group_slug`) nor themselves (`deploy_for=me`) with status 400. Before, the
+  status was 200 with an error.
+- `/create` refuses `group_slug` and `deploy_for` from an account that is not an
+  administrator's, with status 403. Before, it ignored `group_slug` and launched
+  the lab for the account's own group.
+- `/create` refuses a launch when the lab's `group_mode`, `admin_only`,
+  `requires_group` or `koth_mode` changes in the catalog while the request waits.
+
 ### Fixed
 
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
@@ -22,6 +44,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A dropped connection during Destroy, Extend or a lab deployment is no longer
   shown as a failure. The page says that the connection was lost, and after
   Destroy or Extend it reads the lab list again. No request is sent twice.
+- Launching a lab that already runs says so. Before, the page said that machines
+  were created and listed them without a name.
 - With a Proxmox API token, an outage no longer counts as failed deletes or
   raises "failed to delete" alerts. With a token or a password, the same holds
   for an outage that begins while expired machines are being deleted.
@@ -68,6 +92,25 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    (`docs/CLOUD_BACKENDS.md`, "Google Cloud one-time setup", steps 2 and 3).
 4. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
    one. A connected jumpbox needs no run.
+5. Before you add `admin_only: true` to a lab that students could launch, destroy
+   its running copies under All VMs. A copy that already runs is not marked as a
+   staff lab: its owner still sees, extends and destroys it.
+6. Before you remove a person's administrator role, destroy the staff-only labs
+   that they launched with "Just me". The labs are hidden from the account, but
+   the person can reach the machines until they expire.
+
+#### Rollback
+
+Keep the database. **Destroy the staff-only labs that administrators launched
+with "Just me" first.** The previous release shows such a lab to its owner even
+when the account is no longer an administrator's. Let launches in progress
+finish, destroy the machines under All VMs, and continue when this query returns
+no row:
+
+```sql
+SELECT vmid, vm_name, student_name, template_name, expires_at FROM vm_records
+WHERE staff_managed = 1 AND owner_group_id IS NULL AND koth_game_id IS NULL AND destroyed = 0;
+```
 
 ## [2.2.1] - 2026-12-29
 

@@ -50,7 +50,8 @@ class VMRecord(db.Model):
         deployment_id (str): Groups the machines of one launch
         network_slot (int): Per-deployment network slot
         staff_managed (bool): Deployed by staff from an admin_only group;
-            only admins may extend or destroy it
+            only admins may extend or destroy it. Without an owner_group_id
+            it is an administrator's own copy, which only admins see
     """
     
     __tablename__ = 'vm_records'

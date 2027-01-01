@@ -443,6 +443,104 @@ class TestHostileDataRendering:
         self._assert_inert(page)
 
 
+# ============ LAUNCH CHOICE ============
+
+class TestLaunchChoice:
+    """An administrator says who a group-mode lab is for before it launches.
+    The labs, the account's networks and the answer of /create are served
+    here, because the test stack has neither groups nor a lab server."""
+
+    @pytest.fixture(autouse=True)
+    def open_launch_form(self, page: Page, base_url: str):
+        page.goto(base_url)
+        page.fill('#loginUsername', 'admin')
+        page.fill('#loginPassword', 'testadmin123')
+        page.click('button[type="submit"]')
+        page.wait_for_selector('#userName', timeout=10000)
+        self.base_url = base_url
+        self.sent = []
+
+        def create(route):
+            self.sent.append(route.request.post_data)
+            route.fulfill(json={'success': False, 'error': 'answered by the test'})
+
+        page.route('**/create', create)
+        page.route('**/admin/groups', lambda route: route.fulfill(json={'groups': [
+            {'name': 'team-a', 'display_name': 'Team A'}]}))
+        machine = {'name': 'target', 'type': 'gcp', 'machine_type': 'e2-medium',
+                   'memory': None, 'cores': None}
+        page.route('**/templates', lambda route: route.fulfill(json={
+            'success': True, 'deployment_groups': [
+                {'display_name': name, 'template_count': 1, 'templates': [machine], **keys}
+                for name, keys in (
+                    ('Shared', {'group_mode': True, 'self_launch': True}),
+                    ('Team only', {'group_mode': True}), ('Single', {}))]}))
+
+    def _reload(self, page: Page, **networks):
+        account = page.request.get(f'{self.base_url}/auth/me').json()
+        account['user'].update(networks)
+        page.route('**/auth/me', lambda route: route.fulfill(json=account))
+        page.reload()
+        expect(page.locator('#userRole')).to_contain_text('Admin')
+
+    def _choose_lab(self, page: Page, name: str):
+        page.select_option('#deployment_group', value=name)
+
+    def test_nothing_is_chosen_until_the_administrator_chooses(self, page: Page):
+        self._reload(page, entry_vlan_tag=103, internal_vlan_tag=203)
+        self._choose_lab(page, 'Shared')
+        expect(page.locator('#deployment-templates')).to_contain_text(
+            '(Google Cloud, e2-medium)')
+        expect(page.get_by_label('A student group')).not_to_be_checked()
+        expect(page.get_by_label('Just me')).not_to_be_checked()
+
+        page.click('#create-form button[type="submit"]')
+        expect(page.locator('#create-result')).to_contain_text(
+            'Choose who this lab is for: a student group, or just you.')
+        page.get_by_label('A student group').check()
+        page.click('#create-form button[type="submit"]')
+        expect(page.locator('#create-result')).to_contain_text(
+            'Choose the student group this lab is for.')
+        assert self.sent == []
+
+        page.get_by_label('Just me').check()
+        expect(page.locator('#admin_group_slug')).to_be_hidden()
+        page.click('#create-form button[type="submit"]')
+        expect(page.locator('#create-result')).to_contain_text('answered by the test')
+        [form] = self.sent
+        assert re.search(r'name="deploy_for"\s+me\s', form)
+        assert 'group_slug' not in form
+
+    def test_a_choice_does_not_carry_over_to_another_lab(self, page: Page):
+        self._reload(page, entry_vlan_tag=103, internal_vlan_tag=203)
+        self._choose_lab(page, 'Shared')
+        page.get_by_label('Just me').check()
+        self._choose_lab(page, 'Team only')
+        expect(page.get_by_label('Just me')).not_to_be_checked()
+        expect(page.get_by_label('Just me')).to_be_disabled()
+        expect(page.locator('#deploy_for_me_note')).to_have_text(
+            'This lab needs a student group.')
+
+        page.get_by_label('A student group').check()
+        page.select_option('#admin_group_slug', value='team-a')
+        page.click('#create-form button[type="submit"]')
+        expect(page.locator('#create-result')).to_contain_text('answered by the test')
+        [form] = self.sent
+        assert re.search(r'name="deploy_for"\s+group\s', form)
+        assert re.search(r'name="group_slug"\s+team-a\s', form)
+
+        self._choose_lab(page, 'Single')
+        expect(page.locator('#admin-group-mode-fields')).to_be_hidden()
+
+    def test_an_account_without_networks_cannot_choose_just_me(self, page: Page):
+        self._reload(page, entry_vlan_tag=None, internal_vlan_tag=None)
+        self._choose_lab(page, 'Shared')
+        expect(page.get_by_label('Just me')).to_be_disabled()
+        expect(page.locator('#deploy_for_me_note')).to_have_text(
+            'Your account has no lab networks of its own.')
+        expect(page.get_by_label('A student group')).to_be_enabled()
+
+
 # ============ ADMIN-ISSUED RESET LINK ============
 
 class TestAdminResetLink:
