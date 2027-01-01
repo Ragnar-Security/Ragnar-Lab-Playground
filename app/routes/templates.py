@@ -12,9 +12,11 @@ from flask import Blueprint, jsonify
 from .. import deploy_order
 from ..auth import get_authenticated_user
 from ..backends import enabled_backends
+from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
-    load_template_config, get_group_mode, validate_template_config,
+    TemplateConfigError, load_template_config, get_group_mode, needs_student_group,
+    validate_template_config,
 )
 
 # Create templates blueprint
@@ -39,6 +41,29 @@ def _config_notes(config):
     except Exception:
         logger.exception("Deploy order notes failed")
         return []
+
+
+def _group_backends(config, group):
+    """The backends the group may land on, first choice first. The one entry
+    is None while the catalog names no usable one (the admin's config_errors
+    say why)."""
+    order, errors = deploy_order.evaluate(config, group, enabled_backends())
+    if order is not None:
+        return [tier.backend for tier in order.tiers]
+    if errors:
+        return [None]
+    try:
+        return [resolve_group_backend(group)]
+    except TemplateConfigError:
+        return [None]
+
+
+def _machine_specs(template, backends):
+    """What the launch page shows about one machine. `alternatives` holds the
+    later backends of a deploy_order and is absent without any."""
+    first, *others = [{'name': machine_name(template, backend),
+                       **displayed_spec(template, backend)} for backend in backends]
+    return {**first, 'alternatives': others} if others else first
 
 
 @templates_bp.route('/templates', methods=['GET'])
@@ -68,21 +93,20 @@ def get_templates_list():
                     'koth_mode': bool(g.get('koth_mode')),
                     'templates': [
                         {
-                            'name': t.get('name', f'vm{i+1}'),
-                            'type': t.get('type', 'lxc'),
-                            'memory': t.get('memory'),
-                            'cores': t.get('cores'),
-                            'storage': t.get('storage'),
+                            **_machine_specs({'name': f'vm{i+1}', **t}, backends),
                             'connect': t.get('connect')
                         }
                         for i, t in enumerate(g.get('templates', []))
                     ]
                 }
-                for g in enabled_groups
+                for g, backends in ((g, _group_backends(config, g)) for g in enabled_groups)
             ]
         }
         # Only admins can fix the YAML; students keep the unchanged listing.
         if user is not None and user.is_admin:
+            for listed, group in zip(response['deployment_groups'], enabled_groups):
+                if get_group_mode(group) and not needs_student_group(group):
+                    listed['self_launch'] = True
             response['config_errors'] = _config_errors(config)
             notes = _config_notes(config)
             if notes:

@@ -11,7 +11,7 @@ backend_block() raise TemplateConfigError for a selection a caller cannot
 use; validate_group_backends() collects every problem for the admin instead.
 """
 
-from typing import Any, List, Mapping, Sequence
+from typing import Any, List, Mapping, Optional, Sequence
 
 from app.backends.base import BACKEND_AWS, BACKEND_GCP, BACKEND_PROXMOX, KNOWN_BACKENDS
 from app.template_manager import TemplateConfigError
@@ -21,6 +21,8 @@ CLOUD_REQUIRED_KEYS = {
     BACKEND_GCP: ('image', 'machine_type'),
 }
 CLOUD_DEFAULT_DISK_GB = 20
+# The key of a cloud block that names the machine's size.
+MACHINE_TYPE_KEYS = {BACKEND_AWS: 'instance_type', BACKEND_GCP: 'machine_type'}
 
 
 def _group_name(group: Mapping) -> str:
@@ -115,6 +117,26 @@ def backend_block(template: Mapping, backend: str) -> Mapping:
         raise TemplateConfigError(
             f"machine {name!r}: {backend!r} disk_gb must be a positive integer, got {disk_gb!r}")
     return resolved
+
+
+def displayed_spec(template: Mapping, backend: Optional[str]) -> dict:
+    """The type and size of a catalog machine on `backend`, for people to
+    read. A value the catalog does not hold is None: `memory` and `cores`
+    describe the Proxmox machine only, and a cloud machine has the
+    provider's `machine_type` instead. Never raises: a malformed block is the
+    backend check's error, and so is a group without a usable backend (None).
+    """
+    if backend == BACKEND_PROXMOX:
+        nested = template.get(BACKEND_PROXMOX)
+        block = {**template, **nested} if isinstance(nested, Mapping) else template
+        return {'type': block.get('type', 'lxc'),
+                **{key: block.get(key) for key in ('memory', 'cores', 'storage')}}
+    spec = {'type': backend, 'memory': None, 'cores': None, 'storage': None}
+    if backend is not None:
+        block = template.get(backend)
+        spec['machine_type'] = (block.get(MACHINE_TYPE_KEYS[backend])
+                                if isinstance(block, Mapping) else None)
+    return spec
 
 
 def machine_name(template: Mapping, backend: str) -> Any:

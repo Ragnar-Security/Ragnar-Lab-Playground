@@ -54,7 +54,7 @@ from ..utils import sanitize_name
 from ..lab_access import LabAccess
 from ..template_manager import (
     TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
-    load_template_config,
+    launch_policy, load_template_config, needs_student_group, requires_group_errors,
 )
 from ..models import StudentGroup, StudentGroupMember, User
 from ..untracked_survivors import (
@@ -69,6 +69,17 @@ MAX_CONCURRENT_WORKERS = 5
 LAB_NOT_AVAILABLE = 'This lab is not available to you.'
 GROUP_CHANGED = 'Your group changed; reload and try again'
 ACCOUNT_CHANGED = 'Your account changed; reload and try again'
+LAB_CHANGED = "This lab's settings changed; reload the page and try again"
+CHOOSE_WHO_FOR = 'Choose who this lab is for: a student group, or just you.'
+CHOOSE_GROUP = 'Choose the student group this lab is for.'
+CHOOSE_ONE = 'Choose either a student group or just you, not both.'
+NEEDS_GROUP = 'This lab needs a student group, so you cannot launch it just for yourself.'
+CHOICE_IS_STAFF_ONLY = ('Only an administrator can choose who a lab is for. '
+                        'If your role changed, reload the page.')
+NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of its own. '
+                   'Choose a student group, or use an administrator account from the roster.')
+STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
+                     'networks. Ask an administrator to destroy it, or wait until it expires.')
 # template_name prefix of the promptly-expiring records a failed deploy
 # leaves for guests its cleanup could not confirm gone.
 FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
@@ -2001,6 +2012,8 @@ class _DeployTarget:
     uptime_minutes: int
     user_id: int
     load_balancing_config: Optional[dict]
+    # For a student group; False for a group-mode lab an administrator
+    # launches just for themselves.
     group_mode: bool
     staff_managed: bool
     lab_dns: Optional[str]
@@ -2423,6 +2436,38 @@ def _replacement(user, blocking, order, deployment_group_name, confirmation):
     return [record.id for record in blocking], None
 
 
+def _launch_for_self(user, deployment_group, form):
+    """Whether this launch of a group-mode lab is an administrator's own.
+
+    Returns (just for the requester, refusal response or None). An
+    administrator says it with deploy_for=me, or names a student group with
+    group_slug, and is asked when the request says neither: a lab must not
+    land on a default. A student's group is never a choice; /create has
+    already refused a student's request that makes one.
+    """
+    choice = form.get('deploy_for', '').strip()
+    slug = form.get('group_slug', '').strip()
+
+    def refuse(message, status=400):
+        return False, (jsonify({'success': False, 'error': message}), status)
+
+    if not user.is_admin:
+        return False, None
+    if choice not in ('', 'me', 'group'):
+        return refuse(CHOOSE_WHO_FOR)
+    if choice != 'me':
+        if slug:
+            return False, None
+        return refuse(CHOOSE_GROUP if choice else CHOOSE_WHO_FOR)
+    if slug:
+        return refuse(CHOOSE_ONE)
+    if needs_student_group(deployment_group):
+        return refuse(NEEDS_GROUP)
+    if user.entry_vlan_tag is None or user.internal_vlan_tag is None:
+        return refuse(NO_OWN_NETWORKS, 409)
+    return True, None
+
+
 @vm_creation_bp.route('/create', methods=['POST'])
 @login_required
 def create_vm():
@@ -2449,6 +2494,13 @@ def create_vm():
     if not deployment_group_name:
         return jsonify({'success': False, 'error': 'Deployment group required'})
 
+    # A form that an administrator opened may be sent after the role is gone.
+    # Its target must not silently become the account's own group. Refused
+    # before any lab is looked up, so the answer says nothing about labs.
+    if not user.is_admin and any(request.form.get(field, '').strip()
+                                 for field in ('deploy_for', 'group_slug')):
+        return jsonify({'success': False, 'error': CHOICE_IS_STAFF_ONLY}), 403
+
     try:
         # Load deployment group configuration
         config = load_template_config()
@@ -2466,10 +2518,18 @@ def create_vm():
                     f'Deployment group {deployment_group_name} cannot be deployed: '
                     'display names must be unique, ignoring case')})
             return jsonify({'success': False, 'error': f'Deployment group {deployment_group_name} not found'})
-        catalog_errors = admin_only_errors(config, deployment_group)
+        catalog_errors = (admin_only_errors(config, deployment_group)
+                          + requires_group_errors(deployment_group))
         if catalog_errors:
             return jsonify({'success': False, 'error': '; '.join(catalog_errors)})
         staff_managed = deployment_group.get('admin_only') is True
+        group_mode = get_group_mode(deployment_group)
+        if group_mode:
+            for_self, refusal = _launch_for_self(user, deployment_group, request.form)
+            if refusal is not None:
+                return refusal
+            # From here on it is an individual deploy like any other.
+            group_mode = not for_self
 
         # The backend decides which checks apply, so it is resolved before
         # any of them; a group no backend can run is refused with the
@@ -2494,7 +2554,6 @@ def create_vm():
             refusal = lab_network.activation_error()
             if refusal:
                 return jsonify({'success': False, 'error': refusal}), 409
-        group_mode = get_group_mode(deployment_group)
 
         # An individual deploy lands on the requester's own pair. An admin's
         # group deploy lands on the named group's pair, checked below, so a
@@ -2527,10 +2586,7 @@ def create_vm():
                                     'error': "You are not in a student group; group-mode labs are unavailable."})
                 group = db.session.get(StudentGroup, membership.group_id)
             else:
-                slug = request.form.get('group_slug', '').strip()
-                if not slug:
-                    return jsonify({'success': False,
-                                    'error': 'admin deploying a group-mode lab must set group_slug'})
+                slug = request.form['group_slug'].strip()
                 group = StudentGroup.query.filter_by(name=slug).first()
                 if not group:
                     return jsonify({'success': False,
@@ -2587,6 +2643,7 @@ def create_vm():
             replaces, refusal = _locked_deploy_refusal(
                 user_id=user_id, was_admin=was_admin,
                 deployment_group_name=deployment_group_name,
+                policy=launch_policy(deployment_group),
                 group_mode=group_mode, staff_managed=staff_managed,
                 target=(owner_group_id, owning_identifier, entry_vlan,
                         internal_vlan),
@@ -2627,7 +2684,7 @@ def create_vm():
 
 
 def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
-                           group_mode, staff_managed, target, order,
+                           policy, group_mode, staff_managed, target, order,
                            replacement_confirmation):
     """Decide who may deploy what into the target, on rows read now.
 
@@ -2636,8 +2693,9 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     while the request waited. Returns (ids of the records this deployment
     replaces, error response or None to go on); only a lab with a
     deploy_order ever replaces any.
-    `target` is (owner_group_id, owning_identifier, entry_vlan,
-    internal_vlan) as found before the lock.
+    `policy` (launch_policy) and `target`, which is (owner_group_id,
+    owning_identifier, entry_vlan, internal_vlan), are as found before the
+    lock.
     """
     owner_group_id, owning_identifier, entry_vlan, internal_vlan = target
     user = db.session.get(User, user_id)
@@ -2652,8 +2710,12 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     # Access is decided again on the assignments and the catalog as they are
     # now: the lab may have been assigned to others, disabled or removed
     # while the request waited.
-    if LabAccess(user, load_template_config()).resolve(deployment_group_name) is None:
+    current = LabAccess(user, load_template_config()).resolve(deployment_group_name)
+    if current is None:
         return [], (jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403)
+    if launch_policy(current) != policy:
+        # The target and the staff mark were decided by the old settings.
+        return [], (jsonify({'success': False, 'error': LAB_CHANGED}), 409)
 
     # An administrator may hold any number of labs, so only this lab's count.
     refusal = _unsettled_launch_refusal(
@@ -2674,6 +2736,10 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
                      and _record_of_lab(record.template_name, deployment_group_name)]
         if not owned:
             return [], None
+        if not user.is_admin and any(record.staff_managed for record in owned):
+            # Left from when the account was an administrator's. It cannot see
+            # that lab, and nothing new starts beside it on the same networks.
+            return [], (jsonify({'success': False, 'error': STAFF_LAB_RUNNING}), 409)
         replaces, refusal = _replacement(
             user, owned, order, deployment_group_name, replacement_confirmation)
         if replaces or refusal is not None or user.is_admin:

@@ -8,6 +8,7 @@
         "extend_time_minutes": 30,
         "group_mode": true,
         "koth_mode": false,
+        "self_launch": true,
         "template_count": 2,
         "templates": [
           {
@@ -35,6 +36,7 @@
         "extend_time_minutes": 30,
         "group_mode": true,
         "koth_mode": false,
+        "self_launch": true,
         "template_count": 1,
         "templates": [
           {

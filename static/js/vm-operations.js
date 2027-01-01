@@ -9,7 +9,7 @@ const DEFAULT_RDP_PORT = 3389;
 // destination is a real address, the port is valid, and no field can break
 // the line-oriented .rdp file.
 function connectCell(vm) {
-  if (!vm.connect || vm.connect.protocol !== 'rdp') return '<td>SSH via jumpbox</td>';
+  if (!vm.connect || vm.connect.protocol !== 'rdp') return '<td>SSH</td>';
   // A control character in any raw field could add a directive to the
   // line-oriented .rdp file. Check the raw values before any trim or coercion.
   const rawFields = [vm.ip_address, vm.connect.port, vm.connect.username];
@@ -106,6 +106,25 @@ document.addEventListener('click', function(event) {
   if (el && window.bootstrap) bootstrap.Modal.getOrCreateInstance(el).show();
 });
 
+const CLOUD_NAMES = { aws: 'AWS', gcp: 'Google Cloud' };
+
+// A machine's size in words, from the values the portal has: memory and cores
+// on Proxmox, the provider's machine type on a cloud. '' when it has none.
+function machineSize(machine) {
+    const parts = [];
+    if (machine.machine_type) parts.push(machine.machine_type);
+    if (machine.memory) parts.push(`${machine.memory}MB RAM`);
+    if (machine.cores) parts.push(`${machine.cores} core${machine.cores > 1 ? 's' : ''}`);
+    return parts.join(', ');
+}
+
+// Where a machine runs and its size: "QEMU, 2048MB RAM, 1 core" or
+// "Google Cloud, e2-medium".
+function machineDetails(machine) {
+    const type = machine.type ? CLOUD_NAMES[machine.type] || machine.type.toUpperCase() : '';
+    return [type, machineSize(machine)].filter(Boolean).join(', ');
+}
+
 // Load deployment groups
 function loadDeploymentGroups(retryCount = 0) {
     console.log('Loading deployment groups...');
@@ -152,7 +171,13 @@ function loadDeploymentGroups(retryCount = 0) {
                         let templatesHTML = '<strong>VMs to be created:</strong><ul class="mt-1 mb-0">';
                         group.templates.forEach((template, index) => {
                             const vmLabel = template.name || `vm${index + 1}`;
-                            templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code> (${escapeHtml(template.type.toUpperCase())}, ${escapeHtml(template.memory)}MB RAM, ${escapeHtml(template.cores)} core${template.cores > 1 ? 's' : ''})</li>`;
+                            // A lab with a deploy order runs on one of several backends,
+                            // and Proxmox may have its own name for the machine.
+                            const details = [machineDetails(template),
+                                ...(template.alternatives || []).map(other => machineDetails(other)
+                                    + (other.name !== template.name ? `, named ${other.name}` : '')),
+                            ].filter(Boolean).join('; or ');
+                            templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code>${details ? ` (${escapeHtml(details)})` : ''}</li>`;
                         });
                         templatesHTML += '</ul>';
 
@@ -212,21 +237,51 @@ function loadDeploymentGroups(retryCount = 0) {
     });
 }
 
-// Show or hide the admin "deploy on behalf of group" fields based on selected lab.
-// Only renders for admins; for everyone else this is a no-op (the block stays hidden).
+// Why an administrator cannot launch this group lab just for themselves, or ''.
+// The server decides again.
+function selfLaunchObstacle(group) {
+    const user = window.currentUser;
+    if (!group.self_launch) return 'This lab needs a student group.';
+    if (user.entry_vlan_tag == null || user.internal_vlan_tag == null) {
+        return 'Your account has no lab networks of its own.';
+    }
+    return '';
+}
+
+// The administrator's choice on the launch form: 'group', 'me', or '' while
+// nothing is chosen.
+function deployFor() {
+    return ['group', 'me'].find(value => document.getElementById(`deploy_for_${value}`).checked) || '';
+}
+
+function showGroupPicker() {
+    document.getElementById('admin-group-picker').style.display = deployFor() === 'group' ? '' : 'none';
+}
+
+['group', 'me'].forEach(value =>
+    document.getElementById(`deploy_for_${value}`).addEventListener('change', showGroupPicker));
+
+// Ask an administrator who a group-mode lab is for. Every lab starts without
+// an answer: a choice made for one lab must not decide where the next one runs.
+// For everyone else the block stays hidden.
 function toggleAdminGroupModeFields(group) {
     const block = document.getElementById('admin-group-mode-fields');
-    if (!block) return;
+    const slugSelect = document.getElementById('admin_group_slug');
+    const forMe = document.getElementById('deploy_for_me');
+    document.getElementById('deploy_for_group').checked = false;
+    forMe.checked = false;
+    slugSelect.value = '';
+    showGroupPicker();
     const isAdmin = !!(window.currentUser && window.currentUser.is_admin);
-    const needsGroup = !!(group && group.group_mode);
-    if (!isAdmin || !needsGroup) {
+    if (!isAdmin || !group || !group.group_mode) {
         block.style.display = 'none';
-        const slug = document.getElementById('admin_group_slug');
-        if (slug) slug.value = '';
         return;
     }
     block.style.display = '';
-    const slugSelect = document.getElementById('admin_group_slug');
+    const obstacle = selfLaunchObstacle(group);
+    forMe.disabled = obstacle !== '';
+    document.getElementById('deploy_for_me_note').textContent = obstacle
+        || 'It runs under your account, on your own networks. Only administrators see it.';
     if (slugSelect.dataset.populated === 'true') return;
     fetch('/admin/groups')
         .then(r => r.json())
@@ -251,14 +306,15 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         return;
     }
 
-    // For admins deploying a group-mode lab, require a group selection up front.
-    const groupModeFields = document.getElementById('admin-group-mode-fields');
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        const slug = document.getElementById('admin_group_slug').value;
-        if (!slug) {
-            showMessage('create-result', '<strong>Error:</strong> Pick the student group to deploy on behalf of.', 'error');
-            return;
-        }
+    // An administrator says who a group-mode lab is for.
+    const asksWhoFor = document.getElementById('admin-group-mode-fields').style.display !== 'none';
+    const choice = deployFor();
+    const groupSlug = document.getElementById('admin_group_slug').value;
+    if (asksWhoFor && (!choice || (choice === 'group' && !groupSlug))) {
+        showMessage('create-result', `<strong>Error:</strong> ${choice
+            ? 'Choose the student group this lab is for.'
+            : 'Choose who this lab is for: a student group, or just you.'}`, 'error');
+        return;
     }
 
     // Get group details for display
@@ -281,8 +337,9 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
 
     const formData = new FormData();
     formData.append('deployment_group', deploymentGroup);
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        formData.append('group_slug', document.getElementById('admin_group_slug').value);
+    if (asksWhoFor) {
+        formData.append('deploy_for', choice);
+        if (choice === 'group') formData.append('group_slug', groupSlug);
     }
 
     submitDeployment(formData);
@@ -295,7 +352,10 @@ function submitDeployment(formData) {
     })
     .then(response => response.json())
     .then(data => {
-        if (data.success) {
+        if (data.already_deployed) {
+            // The lab runs already; nothing was created.
+            showMessage('create-result', escapeHtml(data.message), 'success');
+        } else if (data.success) {
             let message = `
                 <strong>VM(s) Created Successfully!</strong><br>
                 <small>Deployment Group: <code>${escapeHtml(data.deployment_group)}</code></small><br>
@@ -339,22 +399,33 @@ function submitDeployment(formData) {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
     })
-    .catch(error => {
-        showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(error.message)}`, 'error');
+    .catch(() => {
+        // No answer is not a refusal: the server may still be deploying.
+        showMessage('create-result', '<strong>Connection lost.</strong> Your lab may still be starting. Check <strong>My Labs</strong> in a few minutes before you deploy it again.', 'warning');
     });
 }
 
+// List requests can be answered out of order; only the newest one draws.
+let listRequests = 0;
+
 // List VMs - unified My Labs view with inline actions
 function loadVMList() {
-    clearCountdownTimers();
+    const request = ++listRequests;
     showLoading('my-labs-content');
 
     fetch('/list')
     .then(response => response.json())
     .then(data => {
+        if (request !== listRequests) return;
+        clearCountdownTimers();
         if (data.success) {
             const students = data.students;
             if (students.length === 0) {
+                // One empty answer does not show that a lab being checked is gone.
+                if (destroyChecks.size) {
+                    document.getElementById('my-labs-content').innerHTML = `<div class="alert alert-info" role="status">${DESTROY_CHECKING}</div>`;
+                    return;
+                }
                 document.getElementById('my-labs-content').innerHTML = `
                     <div class="text-center py-5">
                         <i class="bi bi-display" style="font-size: 3rem; color: #ccc;"></i>
@@ -435,11 +506,11 @@ function loadVMList() {
                                     <tr class="${rowClass}">
                                         <td><code>${escapeHtml(vm.name)}</code>${statusBadge}</td>
                                         <td><code>${escapeHtml(vm.vmid)}</code></td>
-                                        <td><span class="badge bg-info">${escapeHtml(vm.type.toUpperCase())}</span></td>
+                                        <td><span class="badge bg-info">${escapeHtml(CLOUD_NAMES[vm.type] || vm.type.toUpperCase())}</span></td>
                                         <td>${escapeHtml(vm.node)}</td>
                                         <td>${ipDisplay}</td>
                                         ${connectCell(vm)}
-                                        <td><small>${escapeHtml(vm.memory)}MB, ${escapeHtml(vm.cores)} core${vm.cores > 1 ? 's' : ''}</small></td>
+                                        <td><small>${escapeHtml(machineSize(vm) || '-')}</small></td>
                                     </tr>`;
                     });
 
@@ -453,6 +524,7 @@ function loadVMList() {
 
             document.getElementById('my-labs-content').innerHTML = html;
             startCountdownTimers();
+            showDestroyChecks();
 
             // Attach extend handlers
             document.querySelectorAll('.extend-lab-btn').forEach(btn => {
@@ -481,10 +553,10 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-clock"></i> Extend Time';
+                        .catch(() => {
+                            // The list shows whether the server extended the lab.
+                            showLabsNotice('Connection lost while extending. Check the remaining time below.');
+                            setTimeout(loadVMList, LAB_CHECK_INTERVAL_MS);
                         });
                 });
             });
@@ -515,11 +587,7 @@ function loadVMList() {
                                 this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
                             }
                         })
-                        .catch(err => {
-                            alert('Error: ' + err.message);
-                            this.disabled = false;
-                            this.innerHTML = '<i class="bi bi-trash"></i> Destroy Lab';
-                        });
+                        .catch(() => checkDestroyed(this.dataset));
                 });
             });
         } else {
@@ -527,6 +595,8 @@ function loadVMList() {
         }
     })
     .catch(error => {
+        if (request !== listRequests) return;
+        clearCountdownTimers();
         showMessage('my-labs-content', '<strong>Error:</strong> ' + escapeHtml(error.message), 'error');
     });
 }
@@ -538,3 +608,122 @@ document.addEventListener('DOMContentLoaded', function() {
         refreshBtn.addEventListener('click', loadVMList);
     }
 });
+
+// ============ LOST CONNECTIONS ============
+
+// The server finishes a request even when the browser drops the connection, so
+// a missing answer says nothing about what happened. Nothing here sends a POST
+// again.
+const LAB_CHECK_INTERVAL_MS = 5000;
+const LAB_CHECK_LIMIT_MS = 3 * 60 * 1000;
+// A check that never answers must not hold the Destroy button for ever.
+const LAB_CHECK_TIMEOUT_MS = 30000;
+// /list leaves a machine out the first time the server misses it, so one
+// answer without the lab does not show that it is gone.
+const LAB_GONE_CHECKS = 3;
+const DESTROY_CHECKING = 'Connection lost. Checking whether the lab was destroyed...';
+
+// The labs whose /destroy got no answer and that are still being checked. Kept
+// apart from the cards, which every loading of the list replaces.
+const destroyChecks = new Set();
+
+// The four values that /destroy names a lab by, as a button's dataset has them.
+function labKey(lab) {
+    return JSON.stringify([lab.group, lab.student, lab.scope, lab.groupId]);
+}
+
+// Whether /list shows the lab `key`: true or false, or null when /list does not
+// say.
+function isLabListed(key) {
+    return fetch('/list', { signal: AbortSignal.timeout?.(LAB_CHECK_TIMEOUT_MS) })
+        .then(response => response.json())
+        .then(data => data.success
+            ? data.students.some(student => student.deployment_groups.some(group => key === labKey({
+                group: group.group_name,
+                student: student.student_name,
+                scope: group.deployment_scope,
+                groupId: String(group.group_id ?? ''),
+            })))
+            : null)
+        .catch(() => null);
+}
+
+// The Destroy buttons now on the page for the lab `key`.
+function destroyButtons(key) {
+    return Array.from(document.querySelectorAll('.destroy-lab-btn'))
+        .filter(button => labKey(button.dataset) === key);
+}
+
+// A note at the top of one lab card. Rendering the list again removes it.
+function showCardNotice(button, type, text) {
+    const body = button.closest('.lab-card').querySelector('.lab-card-body');
+    if (!body.querySelector('.lab-notice')) {
+        body.insertAdjacentHTML('afterbegin', '<div class="lab-notice" role="status"></div>');
+    }
+    const notice = body.querySelector('.lab-notice');
+    notice.className = `lab-notice alert alert-${type} py-2`;
+    notice.textContent = text;
+}
+
+// Holds Destroy on the cards of the labs being checked.
+function showDestroyChecks() {
+    destroyChecks.forEach(key => destroyButtons(key).forEach(button => {
+        button.disabled = true;
+        showCardNotice(button, 'info', DESTROY_CHECKING);
+    }));
+}
+
+// After /destroy got no answer: watch the list until the lab stays out of it.
+function checkDestroyed(lab) {
+    const key = labKey(lab);
+    if (destroyChecks.has(key)) return;
+    destroyChecks.add(key);
+    showDestroyChecks();
+
+    const name = lab.group;
+    const deadline = Date.now() + LAB_CHECK_LIMIT_MS;
+    let misses = 0;
+    const check = () => isLabListed(key).then(listed => {
+        // A failed check says nothing, so it leaves the count as it is.
+        if (listed !== null) misses = listed ? 0 : misses + 1;
+        if (misses === LAB_GONE_CHECKS) {
+            destroyChecks.delete(key);
+            showLabsNotice(`The lab <strong>${escapeHtml(name)}</strong> is no longer listed.`);
+            loadVMList();
+        } else if (Date.now() < deadline) {
+            setTimeout(check, LAB_CHECK_INTERVAL_MS);
+        } else {
+            endDestroyCheck(key, listed);
+        }
+    });
+    setTimeout(check, LAB_CHECK_INTERVAL_MS);
+}
+
+// The limit passed without the lab being seen to go: hand Destroy back.
+function endDestroyCheck(key, listed) {
+    destroyChecks.delete(key);
+    const text = listed
+        ? 'Connection lost. The lab is still listed, so you can try Destroy again.'
+        : 'Connection lost. Could not confirm that the lab was destroyed. Reload My Labs to see, or try Destroy again.';
+    const buttons = destroyButtons(key);
+    buttons.forEach(button => {
+        showCardNotice(button, 'warning', text);
+        button.disabled = false;
+        button.innerHTML = '<i class="bi bi-trash"></i> Destroy';
+    });
+    if (buttons.length === 0) {
+        showLabsNotice(text);
+        loadVMList();
+    }
+}
+
+// A note above My Labs that stays while the list below it is loaded again.
+function showLabsNotice(message) {
+    if (!document.getElementById('my-labs-notice')) {
+        const holder = document.createElement('div');
+        holder.id = 'my-labs-notice';
+        document.getElementById('my-labs-content').before(holder);
+        document.getElementById('refresh-labs').addEventListener('click', () => { holder.innerHTML = ''; });
+    }
+    showMessage('my-labs-notice', message, 'warning');
+}

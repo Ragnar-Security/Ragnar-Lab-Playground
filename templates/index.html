@@ -91,13 +91,25 @@
                                         <div id="deployment-templates" class="mt-2"></div>
                                     </div>
                                 </div>
-                                <div id="admin-group-mode-fields" class="mb-3" style="display: none;">
-                                    <label for="admin_group_slug" class="form-label">Deploy on behalf of student group</label>
-                                    <select class="form-control" id="admin_group_slug" name="group_slug">
-                                        <option value="">-- Select a student group --</option>
-                                    </select>
-                                    <small class="form-text text-muted">Required for shared (group-mode) labs. Pick the team this deployment belongs to.</small>
-                                </div>
+                                <fieldset id="admin-group-mode-fields" class="mb-3" style="display: none;">
+                                    <legend class="form-label fs-6">Who is this lab for?</legend>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="deploy_for" id="deploy_for_group" value="group">
+                                        <label class="form-check-label" for="deploy_for_group">A student group</label>
+                                        <small class="form-text text-muted d-block">It runs on the group's networks, and its members see it in My Labs.</small>
+                                    </div>
+                                    <div id="admin-group-picker" class="ms-4 my-2" style="display: none;">
+                                        <label for="admin_group_slug" class="form-label">Student group</label>
+                                        <select class="form-control" id="admin_group_slug" name="group_slug">
+                                            <option value="">-- Select a student group --</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="radio" name="deploy_for" id="deploy_for_me" value="me">
+                                        <label class="form-check-label" for="deploy_for_me">Just me</label>
+                                        <small class="form-text text-muted d-block" id="deploy_for_me_note"></small>
+                                    </div>
+                                </fieldset>
                                 <button type="submit" class="btn btn-primary">
                                     <i class="bi bi-plus-circle"></i> Create VM(s)
                                 </button>

@@ -441,17 +441,49 @@ Admins can disable a student account via `PUT /admin/students/<id>` with `{"disa
 
 ### Student groups and group labs
 
-A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab on a group's behalf by naming its slug (`group_slug`). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
+A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab for a student group, or for themselves (see "Trying a group lab as staff"). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
+
+#### Trying a group lab as staff ("Just me")
+
+When an admin selects a group-mode lab on the launch page, the page asks who it
+is for. Nothing is preselected, and `/create` refuses a request that does not
+say.
+
+| Choice | `/create` | Where it runs | Who sees it |
+|---|---|---|---|
+| A student group | `group_slug=<slug>` | the group's networks | the group's members and admins |
+| Just me | `deploy_for=me` | the admin's own networks | admins |
+
+"Just me" is an ordinary individual lab: machines are named
+`student-<login>-<machine>`, it counts against every capacity limit, it expires
+and can be extended like any lab, and launching it again while it runs changes
+nothing. A group's copy of the same lab is not affected.
+
+- The admin's account needs its own lab networks. The bootstrap admin has none
+  (`docs/AUTHENTICATION.md`, "Lab networks").
+- On your own networks your VPN also reaches the lab's internal machines. On
+  Proxmox, the members of a group reach those only through the entry host; on a
+  cloud they reach them directly.
+- A lab that needs several people sets `requires_group: true`. "Just me" is then
+  not available, and neither is it for a KOTH arena with `group_mode: true`.
+- A student cannot use this: `/create` answers 403 to any request from a
+  student that names a group or sends `deploy_for`.
+- Destroy a person's staff-only labs before you remove their admin role. Their
+  own copy is hidden from the account at once, but the person can reach its
+  machines over the VPN until an admin destroys it or it expires. A group lab
+  that is not staff-only stays with the account as its own lab.
 
 #### Staff-only labs (`admin_only`)
 
 A group-mode lab with `admin_only: true` is deployed by staff, never by
 students. Students do not see it on the launch page, and a direct `/create`
 for it answers 403 "This lab is not available to you." An admin deploys it
-from the launch page by choosing the student group; its machines land on
-that group's networks, as a group lab would.
+from the launch page, either for a student group, whose networks its machines
+land on as a group lab's would, or with "Just me" on the admin's own networks.
+Students do not see an admin's own copy.
 
-**What members see.** The group's members see the deployment on their
+**What members see.** A copy that staff launch for a group is meant for its
+members: they see it and reach its entry host. They see the deployment on their
 dashboard, with its machines and time remaining, marked "Managed by staff".
 Extend and Destroy are not offered, and the server answers 403 "This lab is
 managed by staff." to anyone but an admin. Students outside the group do
@@ -463,13 +495,18 @@ run one live copy of a given staff-only lab per group.
 record carries `staff_managed`, set when staff deploy it and never changed.
 Renaming the group in `templates.yaml`, removing `admin_only` or deleting
 the group leaves live deployments protected until an admin destroys them or
-they expire. The catalog key only decides who can see and deploy the lab.
+they expire. The catalog key only decides who can see and deploy the lab. The
+reverse holds too: a lab that already runs when you add `admin_only` keeps its
+owner, who still sees, extends and destroys it. Destroy the running copies
+before you make a lab staff-only.
 
 **Name rules.** The catalog check (the admin's template listing, and
 `/create`) refuses:
 - a value that is not `true` or `false` (`admin_only: "yes"`, or an empty
   `admin_only:`); until it is fixed, the group is treated as staff-only;
-- `admin_only: true` without `group_mode: true` (literally `true`);
+- `admin_only: true` without `group_mode: true` (literally `true`). A group-mode
+  launch always says where the lab lands; an individual lab would land on the
+  networks of whoever launched it;
 - `admin_only` together with `koth_mode` (a KOTH game shows its lab and
   boxes to every player; KOTH also refuses such a group);
 - a `/` in the display name;

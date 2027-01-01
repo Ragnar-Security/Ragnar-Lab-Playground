@@ -280,7 +280,7 @@ real capacity until then).
 ## Notes
 
 - **Ports in the UI.** The VM list renders connection details only for templates with an RDP
-  `connect:` block; everything else shows "SSH via jumpbox". Put non-standard ports in the group
+  `connect:` block; everything else shows "SSH". Put non-standard ports in the group
   `description`.
 - **Destroy deletes the row.** Destroying a normal (non-KOTH) VM removes its database row rather than
   marking it destroyed, so it disappears from the instance entirely.
