@@ -6,11 +6,12 @@ rule that is about access to a lab.
 
 Students read only the sentences below. The raw error, the places that had no
 room and the login of whoever started a job are for administrators. A lab that
-may run in several places tells a student nothing about the place.
+may run in several places reads the same for a student in each of them: see
+_same_in_every_place().
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import List, Optional
 
@@ -19,7 +20,8 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased, selectinload
 
 from .lab_access import LabAccess
-from .lab_jobs import DESTROY, DONE, FAILED, LAUNCH, REASONS, RUNNING, SKIPPED, UNCONFIRMED
+from .lab_jobs import (
+    DESTROY, DONE, FAILED, LAUNCH, REASONS, RUNNING, SKIPPED, UNCONFIRMED, WAITING, jobs_of_app)
 from .lab_places import router_region
 from .lab_topology import path_of
 from .models import LabJob, StudentGroup, StudentGroupMember, User, _iso_local, db
@@ -43,8 +45,10 @@ STEPS = {
     'delete': 'delete {host}',
     'release': 'remove the network',
 }
-# The steps that only some places have
-_TELL_THE_PLACE = ('network', 'release')
+# The steps that only clouds have
+_OF_A_CLOUD = ('network', 'release')
+# The steps of a start in the order of start_after, which only Proxmox has
+_OF_AN_ORDER = ('create_all', 'start', 'ready')
 # The steps that leave everything as it was
 _CHANGE_NOTHING = ('check', 'reserve')
 
@@ -60,6 +64,7 @@ class SeenJob:
     job: LabJob
     group: Optional[str]
     starter: str
+    seconds: float = 0.0
 
 
 def _query(user, *, everyone):
@@ -87,7 +92,9 @@ def _hides_its_lab(job: LabJob) -> bool:
 
 
 def _seen(user, rows) -> List[SeenJob]:
-    found = [SeenJob(*row) for row in rows]
+    rows = list(rows)
+    seconds = jobs_of_app().seconds_of([row[0] for row in rows])
+    found = [SeenJob(*row, seconds=seconds[row[0].id]) for row in rows]
     if user.is_admin or not any(_hides_its_lab(seen.job) for seen in found):
         return found
     try:
@@ -128,6 +135,77 @@ def may_dismiss(user, job: LabJob) -> bool:
     return job.state == FAILED and job.created_by_user_id == user.id and job.dismissed_at is None
 
 
+# ---- A lab that may run in several places ------------------------------------
+
+@dataclass
+class _Told:
+    """A step as it is told."""
+    code: str
+    host: Optional[str]
+    state: str
+    reason: Optional[str]
+    began_after: Optional[float]
+
+
+def _reason_everywhere(reason):
+    # Only Proxmox waits until a machine answers.
+    return 'not_started' if reason == 'not_ready' else reason
+
+
+def _started_in_order(steps, name) -> _Told:
+    """What the steps of an ordered start mean for the one machine `name`: it is
+    created and started, as everywhere else."""
+    first = steps[0]
+    own = [first] + [step for step in steps[1:] if step.host == name]
+    failed = next((step for step in own if step.state == FAILED), None)
+    states = {step.state for step in own}
+    if failed is not None:
+        state = FAILED
+    elif states == {DONE} or first.state in (WAITING, SKIPPED):
+        state = first.state
+    else:
+        state = SKIPPED if SKIPPED in states else RUNNING
+    return _Told('create', name, state, failed and _reason_everywhere(failed.reason),
+                 first.began_after if state not in (WAITING, SKIPPED) else None)
+
+
+def _same_in_every_place(job, machines):
+    """(steps, machines) of a job as a student reads them, whose lab may run in
+    several places: names, networks and steps that are the same wherever it does,
+    or else the place could be told from them."""
+    names, told_machines = {}, []
+    for machine in machines:
+        told = machine['told']
+        for name in told['names']:
+            names.setdefault(name, told['name'])
+        told_machines.append({**machine, **told})
+    # The name a machine has now counts more than one it has elsewhere.
+    names.update({machine['name']: machine['told']['name'] for machine in machines})
+
+    told_steps, in_order = [], []
+    for step in job.steps:
+        if step.code in _OF_A_CLOUD:
+            continue
+        if step.code not in _OF_AN_ORDER:
+            # A step of a destroy has the number of a record here, not a name.
+            host = names.get(step.host, step.host) if job.kind == LAUNCH else step.host
+            told_steps.append(_Told(step.code, host, step.state, _reason_everywhere(step.reason),
+                                    step.began_after))
+            continue
+        if step.code == 'create_all':
+            in_order = [step for step in job.steps if step.code in _OF_AN_ORDER]
+            told_steps += [replace(_started_in_order(in_order, machine['name']),
+                                   host=machine['told']['name']) for machine in machines]
+    if job.kind == LAUNCH:
+        busy = {step.host for step in told_steps if step.code == 'create' and step.state == RUNNING}
+        for machine in told_machines:
+            if machine['state'] == 'up':
+                machine['state'] = 'started'
+            elif machine['state'] == WAITING and machine['name'] in busy:
+                machine['state'] = 'starting'
+    return told_steps, told_machines
+
+
 # ---- In which words ----------------------------------------------------------
 
 def _machine_of(step, machines):
@@ -146,18 +224,18 @@ def _step_text(step, machines):
     return STEPS[step.code].format(host=host, machines=count_machines(len(machines)))
 
 
-def _why(job):
+def _why(code, steps):
     """The reason of a job as a part of a sentence, with the host it is about."""
-    reason = REASONS[job.reason]
+    reason = REASONS[code]
     if reason.startswith('it '):
-        host = next((step.host for step in job.steps
-                     if step.state == FAILED and step.reason == job.reason and step.host),
+        host = next((step.host for step in steps
+                     if step.state == FAILED and step.reason == code and step.host),
                     'a machine')
         return f'{host} {reason[3:]}'
     return reason
 
 
-def _launch_message(job, can_retry):
+def _launch_message(job, reason, steps, can_retry):
     lab = job.lab_name
     if job.state == UNCONFIRMED:
         if job.reason == 'restarted':
@@ -166,13 +244,13 @@ def _launch_message(job, can_retry):
         if job.reason == 'not_recorded':
             return (f'{lab} was created, but the portal does not know yet whether it was saved. '
                     'It finds out by itself.')
-        return (f'{lab} did not start: {_why(job)}. The portal finds out what was created and '
-                'removes it.')
+        return (f'{lab} did not start: {_why(reason, steps)}. The portal finds out what was '
+                'created and removes it.')
     if job.reason == 'not_begun':
         return 'The portal could not start this; nothing was changed. You can try again.'
     if job.reason == 'cleared':
         return 'Staff checked this launch and closed it. You can launch again.'
-    message = f'{lab} did not start: {_why(job)}.'
+    message = f'{lab} did not start: {_why(reason, steps)}.'
     if job.reason == 'old_lab_back':
         return message
     if any(step.reason == 'left' for step in job.steps):
@@ -183,9 +261,10 @@ def _launch_message(job, can_retry):
     return f'{message} Nothing is left running' + (', so you can try again.' if can_retry else '.')
 
 
-def _destroy_message(job, machines):
+def _destroy_message(job):
     if job.reason == 'not_begun':
         return 'The portal could not start this; nothing was changed. You can try again.'
+    why = _why(job.reason, job.steps)
     steps = [step for step in job.steps if step.code == 'delete']
     left = [step for step in steps if step.state in (FAILED, SKIPPED)]
     is_bulk = job.launch_key is None
@@ -193,12 +272,12 @@ def _destroy_message(job, machines):
         what = f'{len(left)} of {count_machines(len(steps))}' if is_bulk else job.lab_name
         is_one = not is_bulk or len(left) == 1
         return (f"The portal could not confirm that {what} {'is' if is_one else 'are'} gone: "
-                f"{_why(job)}. {'It is' if is_one else 'They are'} still listed.")
+                f"{why}. {'It is' if is_one else 'They are'} still listed.")
     if is_bulk:
         return (f"{len(left)} of {count_machines(len(steps))} "
                 f"{'was' if len(left) == 1 else 'were'} not removed.")
     removed = 'not removed' if len(left) == len(steps) else 'not removed completely'
-    return f'{job.lab_name} was {removed}: {_why(job)}.'
+    return f'{job.lab_name} was {removed}: {why}.'
 
 
 def _retry(job, user):
@@ -224,31 +303,28 @@ def _hosts(job, machines):
 
 def job_json(seen: SeenJob, user) -> dict:
     job, staff = seen.job, bool(user.is_admin)
-    machines = json.loads(job.machines)
-    hides_place = not staff and any('common' in machine for machine in machines)
-    steps = [step for step in job.steps
-             if not (hides_place and step.code in _TELL_THE_PLACE)]
+    steps, machines, reason = job.steps, json.loads(job.machines), job.reason
+    hides_place = not staff and any('told' in machine for machine in machines)
+    if hides_place:
+        steps, machines = _same_in_every_place(job, machines)
+        reason = _reason_everywhere(reason)
     retry = _retry(job, user)
-    ends = job.finished_at or datetime.now()
-    began = [step.began_after for step in job.steps if step.began_after is not None]
     path = []
     if not (job.kind == DESTROY and job.launch_key is None):
         path = path_of(
-            [{**machine, 'networks': machine['common'] if hides_place else machine['networks']}
-             for machine in machines],
+            machines,
             router=None if hides_place or job.backend is None else router_region(job.backend),
             vpn_mode=current_app.config['VPN_MODE'])
     message = None
     if job.state in (FAILED, UNCONFIRMED):
-        message = (_launch_message(job, retry is not None) if job.kind == LAUNCH
-                   else _destroy_message(job, machines))
+        message = (_launch_message(job, reason, steps, retry is not None) if job.kind == LAUNCH
+                   else _destroy_message(job))
     answer = {
         'id': job.id, 'kind': job.kind, 'state': job.state, 'lab': job.lab_name,
         'group': seen.group,
         'launch': job.launch_key if job.kind == DESTROY or job.recorded_at is not None else None,
         'started_at': _iso_local(job.created_at),
-        # Never before the last step, whatever became of the clock.
-        'seconds': int(max([(ends - job.created_at).total_seconds(), 0, *began])),
+        'seconds': int(seen.seconds),
         'path': path, 'hosts': _hosts(job, machines),
         'steps': [{'text': _step_text(step, machines), 'state': step.state,
                    'at': None if step.began_after is None else int(step.began_after),

@@ -14,12 +14,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import create_app, db
 from app import production_policy
 from app.config import is_production
-from app.models import User, StudentWhitelist, VMRecord
+from app.models import LabJob, LabJobStep, User, StudentWhitelist, VMRecord
 from app.vlan_allocator import (
     VlanPoolExhausted, check_vlan_layout_record, user_pair_for_index, vlan_layout,
 )
 from app.template_manager import TemplateConfigError
-from sqlalchemy import inspect, text
+from sqlalchemy import UniqueConstraint, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -29,6 +29,16 @@ class AdminConfigurationError(RuntimeError):
 
 class SchemaOutOfDate(RuntimeError):
     """The database lacks columns or tables that this version reads."""
+
+
+def _columns_of(model):
+    return tuple(model.__table__.columns.keys())
+
+
+def _indexes_of(model):
+    table = model.__table__
+    unique = [found.name for found in table.constraints if isinstance(found, UniqueConstraint)]
+    return tuple(sorted(unique + [index.name for index in table.indexes]))
 
 
 # What a migration adds to tables of an earlier release, newest last. Every
@@ -46,8 +56,13 @@ MIGRATIONS = (
         'vm_records': ('deploy_tier', 'replaced_at'),
         'backend_health': (), 'deploy_order_events': (), 'launch_claims': ()}),
     ('migrate_add_lab_jobs.py', {
-        'vm_records': ('networks', 'address_hidden'), 'lab_jobs': (), 'lab_job_steps': ()}),
+        'vm_records': ('networks', 'address_hidden'),
+        'lab_jobs': _columns_of(LabJob), 'lab_job_steps': _columns_of(LabJobStep)}),
 )
+# Without one of these, requests work but mean something else: the same launch
+# could be made twice.
+INDEXES = {'migrate_add_lab_jobs.py': {
+    'lab_jobs': _indexes_of(LabJob), 'lab_job_steps': _indexes_of(LabJobStep)}}
 
 
 def database_error_classes(error):
@@ -150,6 +165,11 @@ def init_database():
                 raise
 
 
+def _index_names(inspector, table):
+    found = inspector.get_indexes(table) + inspector.get_unique_constraints(table)
+    return {index['name'] for index in found}
+
+
 def verify_schema():
     """Compare the database with MIGRATIONS and say what is missing.
 
@@ -163,6 +183,9 @@ def verify_schema():
         missing = [f'the {table} table' for table in needed if table not in columns]
         missing += [f'{table}.{name}' for table, names in needed.items() if table in columns
                     for name in names if name not in columns[table]]
+        missing += [f'the index {name} of {table}'
+                    for table, names in INDEXES.get(migration, {}).items() if table in columns
+                    for name in names if name not in _index_names(inspector, table)]
         if missing:
             problems.append(
                 f"{', '.join(missing)}\n   Run migration: docker compose run --rm "

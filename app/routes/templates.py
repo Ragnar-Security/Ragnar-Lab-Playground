@@ -4,8 +4,8 @@ Template and deployment group configuration routes.
 Which groups each user sees is decided by LabAccess (app/lab_access.py), the
 same rule /create enforces: a student is never offered a lab /create refuses,
 and /create never deploys a lab hidden from them here. A lab that may run in
-several places tells a student neither the places nor the sizes, which differ
-between them.
+several places tells a student neither the places nor what differs between them:
+sizes, and where the catalog says so names, networks and logins.
 """
 
 import logging
@@ -17,7 +17,7 @@ from ..backends import enabled_backends
 from ..backends.base import BACKEND_PROXMOX
 from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
-from ..lab_places import router_region, runs_on
+from ..lab_places import logins_differ, router_region, runs_on, same_everywhere
 from ..lab_start import login_of
 from ..lab_topology import common_networks, path_of
 from ..template_manager import (
@@ -64,13 +64,11 @@ def _group_backends(config, group):
         return None, [None]
 
 
-def _machine_specs(template, backends, *, hides_place):
+def _machine_specs(template, backends):
     """What the launch page shows about one machine. `alternatives` holds the
     later backends of a deploy_order and is absent without any."""
     first, *others = [{'name': machine_name(template, backend),
                        **displayed_spec(template, backend)} for backend in backends]
-    if hides_place:
-        return {'name': first['name'], **displayed_spec({}, None)}
     return {**first, 'alternatives': others} if others else first
 
 
@@ -82,12 +80,24 @@ def _offered(config, group, *, for_staff):
     templates = [{'name': f'vm{i+1}', **t} for i, t in enumerate(group.get('templates', []))]
     blocks = [lab_order.machine_block(t) if backends[0] == BACKEND_PROXMOX else t
               for t in templates]
+    hides_place = order is not None and not for_staff
+    connects, login = [template.get('connect') for template in templates], login_of(blocks)
     hosts = []
-    for template, block in zip(templates, blocks):
-        networks = common_networks(template, backends) if backends[0] else None
-        hosts.append({'name': machine_name(template, backends[0]),
-                      'networks': list(networks) if networks else None,
-                      'entry': bool(block.get('entry_point'))})
+    if hides_place:
+        hosts = [same_everywhere(template, backends) for template in templates]
+        specs = [{'name': host['name'], **displayed_spec({}, None)} for host in hosts]
+        differ = [logins_differ(template, backends) for template in templates]
+        connects = [None if differs else block.get('connect')
+                    for differs, block in zip(differ, blocks)]
+        login = None if any(differ) else login_of(
+            [{**block, 'entry_point': host['entry']} for block, host in zip(blocks, hosts)])
+    else:
+        specs = [_machine_specs(template, backends) for template in templates]
+        for template, block in zip(templates, blocks):
+            networks = common_networks(template, backends) if backends[0] else None
+            hosts.append({'name': machine_name(template, backends[0]),
+                          'networks': list(networks) if networks else None,
+                          'entry': bool(block.get('entry_point'))})
     listed = {
         'display_name': group.get('display_name'),
         'description': group.get('description', ''),
@@ -96,15 +106,12 @@ def _offered(config, group, *, for_staff):
         'extend_time_minutes': group.get('extend_time_minutes', 1440),
         'group_mode': get_group_mode(group),
         'koth_mode': bool(group.get('koth_mode')),
-        'templates': [
-            {**_machine_specs(template, backends,
-                              hides_place=order is not None and not for_staff),
-             'connect': template.get('connect')} for template in templates],
+        'templates': [{**spec, 'connect': connect} for spec, connect in zip(specs, connects)],
         'hosts': hosts,
         'path': path_of(hosts, router=router_region(place) if place else None,
                         vpn_mode=current_app.config['VPN_MODE']),
         'runs_on': runs_on(place) if place else None,
-        'login': login_of(blocks),
+        'login': login,
     }
     # Only administrators get what is about the others.
     if for_staff:

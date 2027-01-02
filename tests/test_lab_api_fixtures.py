@@ -215,7 +215,9 @@ def test_a_job_agrees_with_itself(name):
         assert job['kind'] == 'launch' and job['state'] in ('running', 'done')
         assert [host['name'] for host in job['hosts']] == _names_on(job['path'], job['hosts'])
     if job['kind'] == 'launch':
-        assert (job['launch'] is not None) is (job['state'] == 'done')
+        # Known from the moment the lab is recorded, just before the end.
+        assert job['launch'] is not None if job['state'] == 'done' else (
+            job['launch'] is None or (job['state'], states[-1]) == ('running', 'running'))
 
 
 def _names_on(path, hosts):

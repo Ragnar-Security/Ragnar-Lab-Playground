@@ -18,15 +18,16 @@ from typing import Iterable, List, Mapping, Optional, Sequence
 
 from flask import current_app
 from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import joinedload
 
 from . import backend_health, deploy_order, lab_order, proxmox_service, tasks
 from .backends import enabled_backends
 from .backends.base import BACKEND_PROXMOX
 from .backends.template_spec import machine_name
 from .lab_jobs import Step
-from .lab_places import router_region, runs_on
+from .lab_places import router_region, runs_on, same_everywhere
 from .lab_start import connection_of, start_for
-from .lab_topology import common_networks, path_of, record_networks
+from .lab_topology import path_of, record_networks
 from .models import LaunchClaim, StudentGroupMember, VMRecord, _iso_local, db
 from .template_manager import get_deployment_group_by_name, load_template_config
 
@@ -57,15 +58,18 @@ def _marker():
 
 
 def lab_and_host(record):
-    """(lab, machine) of a record, also of what a failed launch left."""
+    """(lab, machine) of a record, also of what a failed launch left. Records
+    from before the machine was a part of it have no better name for it: the
+    one at the provider says whose it is and where."""
     lab, _, host = (record.template_name or '').removeprefix(_marker()).partition('/')
-    return lab, host or record.vm_name
+    return lab, host or 'machine'
 
 
 # ---- Which labs --------------------------------------------------------------
 
 def _records(user, *, everyone) -> List[VMRecord]:
-    query = VMRecord.query.filter(VMRecord.destroyed.is_(False)).order_by(VMRecord.id)
+    query = (VMRecord.query.filter(VMRecord.destroyed.is_(False)).order_by(VMRecord.id)
+             .options(joinedload(VMRecord.owner_group)))
     if everyone:
         return query.all()
     groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user.id)
@@ -86,14 +90,17 @@ def labs_for(user, *, everyone: bool) -> List[dict]:
     other person's labs and the numbers that staff work with."""
     from .routes.vm_listing import game_managed_vm_ids
     records = _records(user, everyone=everyone)
-    seen = _observe(records)
     until_game_ends = game_managed_vm_ids(records)
+    unreachable, down = backend_health.unreachable_backends(), backend_health.backends_down()
+    # Everything is read. A provider can take its time to answer, and no
+    # connection to the database may wait for it.
+    db.session.close()
+    seen = _observe(records, unreachable)
     launches = {}
     for record in records:
         if record.id in seen:
             launches.setdefault(launch_key(record), []).append(record)
     catalog = load_template_config() if launches else {}
-    down = backend_health.backends_down()
     return [_lab(key, members, seen, user, catalog, down, everyone=everyone,
                  in_game=any(record.id in until_game_ends for record in members))
             for key, members in launches.items()]
@@ -101,7 +108,7 @@ def labs_for(user, *, everyone: bool) -> List[dict]:
 
 # ---- Asking the backends -----------------------------------------------------
 
-def _observe(records) -> dict:
+def _observe(records, unreachable) -> dict:
     """{record id: (state, addresses, whether its whole backend is silent)} of
     every machine that is there, or may be."""
     from .routes.admin import _send_config_issue_webhook
@@ -109,7 +116,7 @@ def _observe(records) -> dict:
     from .routes.vm_listing import _RenderBackends
     seen, gone = {}, []
     with ExitStack() as sessions:
-        ask = _RenderBackends(sessions, backend_health.unreachable_backends())
+        ask = _RenderBackends(sessions, unreachable)
         answers = [(record, *ask.observe(record)) for record in records]
         for record, backend, state, status, addresses, diagnostic in answers:
             is_gone = note_vm_state(record.node, record.vmid, state)
@@ -128,7 +135,7 @@ def _observe(records) -> dict:
             elif state == VM_UNKNOWN:
                 word = 'unknown'
             else:
-                word = 'up' if _runs(backend, record, status) else 'off'
+                word = _power(backend, record, status)
             seen[record.id] = (word, _with_memory(record, word, addresses), backend is None)
     for record_id, vmid, node, backend in gone:
         try:
@@ -153,17 +160,23 @@ def _with_memory(record, word, addresses) -> List[str]:
     return addresses
 
 
-def _runs(backend, record, status) -> bool:
-    """Whether the machine is switched on. For Proxmox `status` only says that it
-    exists; the inventory that this was read from knows more."""
-    if record.backend == BACKEND_PROXMOX and hasattr(backend, 'connect'):
+# What the providers call a machine that is switched off, or is being. Any other
+# word but "running" does not say: one that is still being started, for example.
+_OFF = ('stopped', 'stopping', 'shutting-down', 'terminated', 'suspended', 'suspending')
+
+
+def _power(backend, record, status) -> str:
+    """'up', 'off', or 'unknown' unless the provider says one of the two. For
+    Proxmox `status` only says that the machine exists; the inventory that this
+    was read from knows more."""
+    if record.backend == BACKEND_PROXMOX:
         try:
             entry = proxmox_service.get_cluster_vm_index(backend.connect()).get(record.vmid)
-            status = (entry or {}).get('status') or status
+            status = (entry or {}).get('status')
         except Exception as error:
             logger.warning('Whether VM %s is switched on is not known: %s', record.vmid, error)
-    # Clouds: a machine that is being started counts as running without an address.
-    return str(status).lower() in ('running', 'starting', 'pending', 'provisioning', 'staging')
+            status = None
+    return 'up' if status == 'running' else 'off' if status in _OFF else 'unknown'
 
 
 def _main_address(record, addresses) -> Optional[str]:
@@ -185,12 +198,13 @@ def _main_address(record, addresses) -> Optional[str]:
 
 # ---- One lab -----------------------------------------------------------------
 
-def _machine_in(group: Optional[Mapping], name: str, backend: str) -> Optional[Mapping]:
-    """The catalog entry of a machine, as its backend uses it."""
-    for template in (group or {}).get('templates') or []:
-        if name in (machine_name(template, backend), template.get('name')):
-            return lab_order.machine_block(template) if backend == BACKEND_PROXMOX else template
-    return None
+def _template_of(group: Optional[Mapping], name: str, backend: str) -> Optional[Mapping]:
+    """The catalog entry of a machine, by the name it has on its backend, or else
+    by the one it has in the catalog."""
+    templates = (group or {}).get('templates') or []
+    return next(
+        (template for template in templates if machine_name(template, backend) == name),
+        next((template for template in templates if template.get('name') == name), None))
 
 
 def hides_address(template: Mapping) -> bool:
@@ -203,28 +217,30 @@ def hides_address(template: Mapping) -> bool:
 
 def address_is_hidden(record, catalog) -> bool:
     """Whether only staff may read the whole address of this machine, for every
-    answer that holds one. Not for the machines of a game."""
-    if record.address_hidden is not None:
-        return record.address_hidden
+    answer that holds one: because it was hidden at launch, or is now. Not for
+    the machines of a game."""
+    if record.address_hidden:
+        return True
     lab, host = lab_and_host(record)
-    group = get_deployment_group_by_name(catalog, lab) or {}
-    return any(hides_address(template) for template in group.get('templates') or []
-               if host in (machine_name(template, record.backend), template.get('name')))
+    template = _template_of(get_deployment_group_by_name(catalog, lab), host, record.backend)
+    return template is not None and hides_address(template)
 
 
-def _common_networks_of(catalog, group: Optional[Mapping], host: str) -> Optional[Sequence[str]]:
-    """What a student may know about the networks of a machine whose lab can run
-    in several places."""
+def _places_of(catalog, group: Optional[Mapping]) -> List[str]:
+    """Where a lab with a deploy_order may run; nowhere if that is not known."""
     order = deploy_order.evaluate(catalog, group, enabled_backends())[0] if group else None
-    for template in group['templates'] if order is not None else ():
-        places = [tier.backend for tier in order.tiers]
-        if host in [machine_name(template, backend) for backend in places]:
-            return common_networks(template, places)
-    return None
+    return [tier.backend for tier in order.tiers] if order is not None else []
+
+
+def _told(template: Optional[Mapping], places: Sequence[str], host: str) -> dict:
+    """What a student reads about a machine whose lab can run in several places."""
+    if template is None or not places:
+        return {'name': host, 'networks': None, 'entry': False}
+    return same_everywhere(template, places)
 
 
 def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
-    from .routes.utils import mask_ip_address, user_can_modify_vm
+    from .routes.utils import mask_ip_address, may_modify_if_visible
     first, backend = records[0], records[0].backend
     name, _host = lab_and_host(first)
     group = get_deployment_group_by_name(catalog, name)
@@ -232,24 +248,31 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
     is_replaced = any(record.replaced_at is not None for record in records)
     # Students of such a lab are not told where it runs.
     hides_place = not user.is_admin and first.deploy_tier is not None
+    places = _places_of(catalog, group) if hides_place else []
     hosts = []
     for record in records:
         host = lab_and_host(record)[1]
-        template = _machine_in(group, host, record.backend)
+        template = _template_of(group, host, record.backend)
+        if hides_place:
+            facts = _told(template, places, host)
+        else:
+            networks = record_networks(record)
+            facts = {'name': host, 'networks': list(networks) if networks else None,
+                     'entry': bool(record.is_entry_point)}
+        # Its login is needed to use it, and so is told in any case.
+        block = (lab_order.machine_block(template)
+                 if template is not None and record.backend == BACKEND_PROXMOX else template)
         state, addresses, _silent = seen[record.id]
         address = _main_address(record, addresses) if state in ('up', 'unknown') else None
         masked = bool(address and not user.is_admin and address_is_hidden(record, catalog))
         if masked:
             address = mask_ip_address(address)
-        networks = (_common_networks_of(catalog, group, host) if hides_place
-                    else record_networks(record))
         hosts.append({
-            'name': host, 'networks': list(networks) if networks else None,
-            'entry': bool(record.is_entry_point),
+            **facts,
             'state': 'no_address' if state == 'up' and address is None else state,
             'address': address, 'masked': masked, 'through': None,
-            'connect': connection_of(template),
-            'start': start_for(template, address, masked=masked),
+            'connect': connection_of(block),
+            'start': start_for(block, address, masked=masked),
             **({'staff': {'record_id': record.id, 'vmid': record.vmid, 'node': record.node,
                           'tier': record.deploy_tier}} if everyone else {})})
     if backend == BACKEND_PROXMOX and first.owner_group_id is not None and not hides_place:
@@ -262,7 +285,7 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
 
     left = min(int((record.expires_at - datetime.now()).total_seconds()) for record in records)
     may_change = (not in_game and not is_replaced
-                  and all(user_can_modify_vm(user, record) for record in records))
+                  and all(may_modify_if_visible(user, record) for record in records))
     lab = {
         'launch': key, 'name': name,
         'group': first.owner_group.display_name if first.owner_group is not None else None,
@@ -330,6 +353,7 @@ def plan_destroy(records, *, is_bulk: bool):
     machines = []
     for record in records:
         lab, host = lab_and_host(record)
+        group = get_deployment_group_by_name(catalog, lab)
         networks = record_networks(record)
         machine = {'name': host, 'record_id': record.id, 'vmid': record.vmid,
                    'networks': list(networks) if networks else None,
@@ -337,9 +361,8 @@ def plan_destroy(records, *, is_bulk: bool):
         if is_bulk:
             machine.update(lab=lab, owner=_owner(record))
         elif record.deploy_tier is not None:
-            common = _common_networks_of(
-                catalog, get_deployment_group_by_name(catalog, lab), host)
-            machine['common'] = list(common) if common else None
+            machine['told'] = {**_told(_template_of(group, host, record.backend),
+                                       _places_of(catalog, group), host), 'names': [host]}
         machines.append(machine)
     steps = [Step('delete', str(record.id)) for record in records]
     if not is_bulk and records[0].backend != BACKEND_PROXMOX:

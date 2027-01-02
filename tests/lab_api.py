@@ -23,11 +23,15 @@ Rules that a shape cannot say:
   true for hosts whose `network` is null.
 - `networks` of a lab with a deploy_order are, for students, those a machine has
   in every place the lab may run in, and null if the places differ: they would
-  tell the place. Staff get the networks of a lab that runs as they are.
+  tell the place. Staff get the networks of a lab that runs as they are. The
+  same holds for names, `entry`, the steps of a job and, before the launch, the
+  login: students read what is the same in every place, or nothing.
 - `hosts` of a job has the state of each machine while a launch runs and when
   it is done. It is empty for a destroy, for a launch that found its lab there
   already, and for one that ended otherwise: its machines are being removed, so
   none of these words would be true.
+- `launch` of a job that launches is there as soon as the lab is recorded, which
+  is a moment before the job ends: until then its `state` is "running".
 - `request_key` of a job tells a page whose launch got no answer that this is the
   job of its own request. Sending the request again gives the same job.
 - `at` of a step is when it began, in seconds since the job did. `seconds` of the
@@ -35,6 +39,8 @@ Rules that a shape cannot say:
 - `state` of a lab: "up" if every machine runs, "partly" if some do, "off" if
   none does, "unknown" if nothing is known of any, "being_removed" for what a
   failed launch left behind. A machine without an address runs.
+- `state` of a host is "up" only if its provider says that it runs. While one is
+  still being started, or if the provider does not say, it is "unknown".
 - `connect` are facts about the login; `start` is the first command, if there
   are enough facts for one. A `protocol` of "none" says that a machine has no
   login, null that nobody said.

@@ -28,6 +28,30 @@ pytestmark = pytest.mark.skipif(
 NOW = datetime(2027, 1, 1, 10, 0)
 # Of vm_records
 NEW_COLUMNS = ('networks', 'address_hidden')
+# The tables of jobs as they were first made
+EARLIER_TABLES = (
+    ("lab_jobs",
+     "id VARCHAR(32) NOT NULL PRIMARY KEY, kind VARCHAR(16) NOT NULL, "
+     "state VARCHAR(16) NOT NULL, lab_name VARCHAR(255) NOT NULL, "
+     "launch_key VARCHAR(64) NULL, backend VARCHAR(32) NULL, "
+     "created_by_user_id INT NOT NULL, owner_group_id INT NULL, "
+     "owner_name VARCHAR(255) NOT NULL, staff_only BOOL NOT NULL DEFAULT 0, "
+     "policy VARCHAR(16) NULL, machines MEDIUMTEXT NOT NULL, choice VARCHAR(8) NULL, "
+     "runner VARCHAR(32) NOT NULL, recorded_at DATETIME NULL, reason VARCHAR(40) NULL, "
+     "detail TEXT NULL, created_at DATETIME NOT NULL, finished_at DATETIME NULL, "
+     "dismissed_at DATETIME NULL, INDEX ix_lab_jobs_launch_key (launch_key), "
+     "INDEX ix_lab_jobs_created_by_user_id (created_by_user_id), "
+     "INDEX ix_lab_jobs_owner_group_id (owner_group_id), "
+     "INDEX ix_lab_jobs_created_at (created_at), "
+     "FOREIGN KEY (created_by_user_id) REFERENCES users (id) ON DELETE CASCADE, "
+     "FOREIGN KEY (owner_group_id) REFERENCES student_groups (id) ON DELETE CASCADE"),
+    ("lab_job_steps",
+     "id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, job_id VARCHAR(32) NOT NULL, "
+     "position INT NOT NULL, code VARCHAR(32) NOT NULL, host VARCHAR(255) NULL, "
+     "state VARCHAR(16) NOT NULL, reason VARCHAR(40) NULL, began_after FLOAT NULL, "
+     "ended_after FLOAT NULL, UNIQUE INDEX uq_lab_job_steps_position (job_id, position), "
+     "FOREIGN KEY (job_id) REFERENCES lab_jobs (id) ON DELETE CASCADE"),
+)
 
 
 SCRIPTS = Path(__file__).parents[1] / 'scripts'
@@ -192,6 +216,41 @@ def test_mysql_the_new_image_started_before_the_migration(engine, capsys):
     out = capsys.readouterr().out
     assert all(f'Added vm_records.{column}' in out for column in NEW_COLUMNS)
     assert 'Added table' not in out
+
+
+# Catches a table that is taken for complete because it is there: an earlier state
+# of this release made lab_jobs without all of its columns.
+@pytest.mark.parametrize('lacks', ['everything new', 'the index', 'a column'])
+def test_mysql_a_table_that_lacks_something_gets_it(engine, mysql_url, lacks):  # noqa: F811
+    from app import create_app
+    from app.models import db
+    from scripts.init_db import verify_schema
+
+    fresh = _schema(engine)
+    with engine.begin() as conn:
+        if lacks == 'everything new':
+            conn.execute(text('DROP TABLE lab_job_steps'))
+            conn.execute(text('DROP TABLE lab_jobs'))
+            for table, ddl in EARLIER_TABLES:
+                conn.execute(text(f'CREATE TABLE {table} ({ddl})'))
+        elif lacks == 'the index':
+            # Its foreign key has an index of its own.
+            conn.execute(text('ALTER TABLE lab_jobs DROP INDEX uq_lab_jobs_request'))
+        else:
+            conn.execute(text('ALTER TABLE lab_jobs DROP COLUMN begun_at'))
+    _add_people(engine)
+    _add_job(engine, 'a-old', user=2)
+    app = create_app(testing=True, test_config={'SQLALCHEMY_DATABASE_URI': mysql_url})
+    with app.app_context():
+        named = verify_schema()
+        for name in {'everything new': ('request_key', 'begun_at', 'ran_for', 'uq_lab_jobs_request'),
+                     'the index': ('uq_lab_jobs_request',), 'a column': ('begun_at',)}[lacks]:
+            assert name in named
+        _migrate(engine)
+        assert _schema(engine) == fresh
+        assert not verify_schema()
+        db.engine.dispose()
+    assert _jobs(engine) == ['a-old']
 
 
 def test_mysql_migration_changes_nothing_on_a_fresh_database(engine, capsys):

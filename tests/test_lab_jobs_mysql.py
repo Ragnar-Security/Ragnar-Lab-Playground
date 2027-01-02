@@ -6,13 +6,15 @@ allowed to create and drop databases. Each test works in its own database.
 
 import os
 import threading
+from contextlib import contextmanager
 
+import pymysql
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app import create_app, lab_jobs
-from app.lab_jobs import Ended, NewJob, SameRequest, Step
-from app.models import LabJob, LabJobStep, User, db
+from app import coordination, create_app, lab_jobs
+from app.lab_jobs import Ended, NewJob, NotStored, SameRequest, Step
+from app.models import LabJob, LabJobStep, LaunchClaim, User, VMIDReservation, db
 from tests.test_vm_lab_network_migration_mysql import mysql_url  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -105,14 +107,14 @@ def test_mysql_recovery_waits_for_a_commit_that_is_still_written(app, monkeypatc
     with app.app_context():
         db.session.add(LabJob(
             id='j' * 32, kind='launch', state='running', lab_name='Pivot Lab', launch_key='d' * 32,
-            created_by_user_id=1, owner_name='student01', machines='[]', runner='another one'))
+            created_by_user_id=1, owner_name='student01', machines='[]', runner='another one',
+            begun_at=0))
         db.session.commit()
 
     def commit():
         with app.app_context():
             jobs._live.clear()
-            progress = lab_jobs.Progress(jobs, 'j' * 32, kind='launch', created_at=None, lines=[],
-                                         machines=[])
+            progress = lab_jobs.Progress(jobs, 'j' * 32, kind='launch', lines=[], machines=[])
             progress.stage_recorded(db.session)
             committing.set()
             assert go_on.wait(20)
@@ -151,3 +153,90 @@ def test_mysql_the_key_of_a_request_is_compared_exactly(app):
             owner_name='student01', machines='[]', runner='r', request_key=KEY))
         with pytest.raises(IntegrityError):
             db.session.commit()
+
+
+# Catches an error so long that MySQL refuses it again and again, with the job
+# running for ever.
+def test_mysql_an_error_of_any_length_is_stored(app):
+    def work(progress):
+        for _ in range(20):
+            progress.note('\u20ac' * 30_000)
+        return Ended('failed', 'error', '\ud800 first ' + '\u20ac' * 70_000)
+    with app.app_context():
+        job = db.session.get(LabJob, app.extensions['lab_jobs'].start(_new(1), work))
+        assert job.state == 'failed' and 10_000 < len(job.detail.encode()) < 65_536
+
+
+@contextmanager
+def _next_process(app, monkeypatch):
+    spawn = app.extensions['lab_job_spawn']
+    with monkeypatch.context() as patch:
+        patch.setattr(lab_jobs, 'RUNNER', 'the next one')
+        lab_jobs.init_app(app, testing=False)
+        app.extensions['lab_job_spawn'] = spawn
+        yield app.extensions['lab_jobs']
+
+
+# Catches a destroy that runs after a restart although whoever asked for it was
+# told that it could not be started.
+def test_mysql_a_destroy_whose_answer_got_lost_never_runs(app, monkeypatch):
+    jobs = app.extensions['lab_jobs']
+
+    def destroy(progress):
+        pytest.fail('it ran')
+    with app.app_context():
+        commit, lost = db.engine.dialect.do_commit, []
+
+        def lose(connection):
+            commit(connection)
+            if not lost:
+                lost.append(1)
+                raise pymysql.err.OperationalError(2013, 'Lost connection to MySQL server')
+        monkeypatch.setattr(db.engine.dialect, 'do_commit', lose)
+        with pytest.raises(NotStored):
+            jobs.start(_new(1, kind='destroy', launch_key='d' * 32, machines=[
+                {'name': 'host0', 'record_id': 1, 'vmid': 101}], steps=[Step('delete', '1')]),
+                destroy)
+        assert lost and LabJob.query.one().state == 'running'
+        jobs.engine().dispose()
+        db.session.rollback()
+        with _next_process(app, monkeypatch) as jobs:
+            jobs.destroy_work = lambda job: destroy
+            jobs.take_over()
+            assert jobs.recovered
+            job = LabJob.query.one()
+            assert (job.state, job.reason) == ('failed', 'not_begun')
+
+
+# Catches a launch that staff close while it works: the sign-in of the request
+# has read the database before the launch took its numbers.
+def test_mysql_closing_a_launch_sees_what_began_after_the_sign_in(app, monkeypatch):
+    from app.routes import labs
+    signed_in = labs.get_authenticated_user
+
+    def then_a_launch_begins():
+        user = signed_in()
+        assert user.login_id == 'student01'
+        # So that this transaction has its picture of every table.
+        assert VMIDReservation.query.count() == 0
+        with db.engine.begin() as conn:
+            conn.execute(VMIDReservation.__table__.insert().values(
+                vmid=101, reservation_id='d' * 32, expires_at=coordination.lease_clock() + 900))
+        with db.engine.begin() as conn:
+            conn.execute(LaunchClaim.__table__.insert().values(
+                vmid=101, backend='proxmox', deployment_id='d' * 32, request_id='r',
+                student_name='student02', template_name='Pivot Lab/web',
+                entry='{"vmid": 101, "backend": "proxmox", "student_name": "student02", '
+                      '"template_name": "Pivot Lab/web"}', sent_at=0))
+        return user
+    monkeypatch.setattr(labs, 'get_authenticated_user', then_a_launch_begins)
+    with app.app_context():
+        User.query.filter_by(id=1).update({'is_admin': True})
+        db.session.commit()
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session.update(user_id=1, session_version=1)
+    answer = client.post(f"/admin/unsettled/{'d' * 32}/clear")
+    with app.app_context():
+        assert LaunchClaim.query.count() == 1
+    assert answer.status_code == 409

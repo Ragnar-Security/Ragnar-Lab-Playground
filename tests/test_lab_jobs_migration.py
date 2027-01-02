@@ -8,13 +8,15 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from tests.test_vm_lab_network_migration import FakeSchemaConnection, FakeSchemaEngine
+from tests.test_vm_lab_network_migration import (
+    FakeSchemaConnection, FakeSchemaEngine, _Scalar)
 
 SCRIPT = Path(__file__).parents[1] / 'scripts' / 'migrate_add_lab_jobs.py'
 
 
 class _Connection(FakeSchemaConnection):
-    """Also keeps how long a change may wait for a table."""
+    """Also keeps how long a change may wait for a table, and knows what the
+    tables that were created have."""
 
     lock_wait = None
 
@@ -25,6 +27,10 @@ class _Connection(FakeSchemaConnection):
             return None
         if 'information_schema' not in str(statement):
             assert self.lock_wait is not None and self.lock_wait <= 10, statement
+        elif params['table_name'] in self.tables and len(params) == 2:
+            name = params.get('column_name') or params['index_name']
+            return _Scalar(int(re.search(
+                rf'(?:^|, |INDEX ){name} ', self.tables[params['table_name']]) is not None))
         return super().execute(statement, params)
 
 
@@ -60,12 +66,15 @@ def test_migration_is_idempotent_and_additive():
 # Catches the script and the models naming different columns.
 def test_migration_creates_the_tables_the_models_describe():
     from app.models import LabJob, LabJobStep
-    tables = dict(load_migration().TABLES)
+    from scripts.init_db import INDEXES
+    tables = {table: (dict(columns), {name for name, _kind, _of in indexes})
+              for table, columns, indexes, _keys in load_migration().TABLES}
     for model in (LabJob, LabJobStep):
-        ddl = tables[model.__tablename__]
+        columns, indexes = tables[model.__tablename__]
+        assert list(columns) == list(model.__table__.columns.keys())
         for column in model.__table__.columns:
-            definition = re.search(rf'(?:^|, ){column.name} ([^,]+)', ddl).group(1)
-            assert ('NOT NULL' in definition) is not column.nullable, column.name
+            assert ('NOT NULL' in columns[column.name]) is not column.nullable, column.name
+        assert indexes == set(INDEXES[SCRIPT.name][model.__tablename__])
 
 
 @pytest.mark.parametrize('damage, named', [
@@ -73,6 +82,9 @@ def test_migration_creates_the_tables_the_models_describe():
     ('ALTER TABLE vm_records DROP COLUMN address_hidden', 'vm_records.address_hidden'),
     ('DROP TABLE lab_jobs', 'the lab_jobs table'),
     ('DROP TABLE lab_job_steps', 'the lab_job_steps table'),
+    ('ALTER TABLE lab_jobs DROP COLUMN ran_for', 'lab_jobs.ran_for'),
+    ('ALTER TABLE lab_job_steps DROP COLUMN reason', 'lab_job_steps.reason'),
+    ('DROP INDEX ix_lab_jobs_launch_key', 'the index ix_lab_jobs_launch_key of lab_jobs'),
 ])
 def test_startup_names_what_is_missing_and_the_migration(app, capsys, damage, named):
     from app.models import db

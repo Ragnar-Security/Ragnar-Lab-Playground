@@ -5,19 +5,21 @@ The pages ask these routes again and again, and nothing in the answers may be
 kept: they depend on who asks and on what that person may see now.
 """
 
-import logging
+import json
+from contextlib import ExitStack
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request
+from sqlalchemy import select
 
 from .. import coordination, lab_jobs, lab_job_view, lab_view
 from ..alert_outbox import enqueue_alert
 from ..auth import admin_required, get_authenticated_user, login_required
 from ..models import LaunchClaim, VMIDReservation, db
+from ..proxmox_service import vm_lifecycle_lock
 from ..template_manager import TemplateConfigError
 
 labs_bp = Blueprint('labs', __name__)
-logger = logging.getLogger(__name__)
 
 ENTRY_GONE = 'This entry is already gone.'
 STILL_WORKED_ON = 'This launch is still being worked on. Try again when it has ended.'
@@ -83,6 +85,49 @@ def dismiss_job(job_id):
     return jsonify({'success': True})
 
 
+class StillWorkedOn(RuntimeError):
+    """The deployment may still create machines."""
+
+
+def _clear_claims(deployment_id, also):
+    """Staff say that a launch has left no machine: drop its claims, and do
+    `also(connection, entries)` in the same commit. Returns the entries of the
+    claims, none if recovery has settled the launch meanwhile. Raises
+    StillWorkedOn."""
+    with ExitStack() as locks:
+        try:
+            with db.engine.connect() as conn:
+                vmids = conn.execute(select(LaunchClaim.vmid).where(
+                    LaunchClaim.deployment_id == deployment_id)).scalars().all()
+            # Nothing may be read on a snapshot from before these locks, under
+            # which recovery decides about each machine.
+            db.session.rollback()
+            for vmid in sorted(vmids):
+                locks.enter_context(vm_lifecycle_lock(vmid))
+            claims = [db.session.get(LaunchClaim, vmid, with_for_update=True)
+                      for vmid in sorted(vmids)]
+            claims = [claim for claim in claims
+                      if claim is not None and claim.deployment_id == deployment_id]
+            # A launch has its lease before its first claim, so a look that
+            # begins now sees the lease of every claim found above.
+            with db.engine.connect() as conn:
+                is_held = conn.execute(select(VMIDReservation.vmid).where(
+                    VMIDReservation.reservation_id == deployment_id,
+                    VMIDReservation.expires_at > coordination.lease_clock())).first() is not None
+            if is_held:
+                raise StillWorkedOn(deployment_id)
+            entries = [json.loads(claim.entry) for claim in claims]
+            for claim in claims:
+                db.session.delete(claim)
+            if entries:
+                also(db.session.connection(), entries)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+    return entries
+
+
 @labs_bp.route('/admin/unsettled/<deployment_id>/clear', methods=['POST'])
 @login_required
 @admin_required
@@ -90,34 +135,25 @@ def dismiss_job(job_id):
 def clear_unsettled(deployment_id):
     """An administrator has looked and says that a launch has left no machine:
     the portal stops looking, and the owner can launch again."""
-    user = get_authenticated_user()
-    login = user.login_id
-    # As launch_claims reads them: the lease before the claims, because a
-    # launch holds its lease until its records are committed.
-    is_held = VMIDReservation.query.filter(
-        VMIDReservation.reservation_id == deployment_id,
-        VMIDReservation.expires_at > coordination.lease_clock()).first() is not None
-    if is_held or lab_jobs.jobs_of_app().works_on(deployment_id):
-        return jsonify({'success': False, 'error': STILL_WORKED_ON}), 409
-    try:
-        claims = LaunchClaim.query.filter_by(deployment_id=deployment_id).with_for_update().all()
-        if not claims:
-            db.session.rollback()
-            return jsonify({'success': False, 'error': ALREADY_SETTLED}), 404
-        machines = ', '.join(f'{claim.vmid} on {claim.backend}' for claim in claims)
-        owner, lab = claims[0].student_name, claims[0].template_name
-        for claim in claims:
-            db.session.delete(claim)
-        lab_jobs.close_cleared(db.session.connection(), deployment_id)
+    login = get_authenticated_user().login_id
+
+    def close(conn, entries):
+        machines = ', '.join(f"{entry['vmid']} on {entry['backend']}" for entry in entries)
+        owner, lab = entries[0]['student_name'], entries[0]['template_name']
+        lab_jobs.close_cleared(conn, deployment_id)
         enqueue_alert(
             alert_type='launch_cleared', severity='warning',
             title='An unsettled launch was closed by hand',
             message=(f'{login} closed a launch of {owner} ({lab}) that nobody could confirm: VM '
                      f'{machines}. The portal does not look for these machines any more.'),
             details={'deployment_id': deployment_id, 'closed_by': login})
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        logger.exception('The launch %s could not be closed', deployment_id)
-        raise
+
+    try:
+        if lab_jobs.jobs_of_app().works_on(deployment_id):
+            raise StillWorkedOn(deployment_id)
+        cleared = _clear_claims(deployment_id, close)
+    except StillWorkedOn:
+        return jsonify({'success': False, 'error': STILL_WORKED_ON}), 409
+    if not cleared:
+        return jsonify({'success': False, 'error': ALREADY_SETTLED}), 404
     return jsonify({'success': True})

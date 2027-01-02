@@ -2,12 +2,14 @@
 
 import copy
 import importlib
+from datetime import datetime
 
 import pytest
+from sqlalchemy import event
 
 from app import backend_health, proxmox_service
 from app.backends.base import BackendUnreachable
-from app.models import BackendHealth, VMRecord, db
+from app.models import BackendHealth, LaunchClaim, VMRecord, db
 from app.routes import utils
 from tests.lab_api import LAB, STAFF_LAB, cases, check
 from tests.lab_portal import LONG_LOGIN, portal, soon  # noqa: F401
@@ -121,7 +123,9 @@ def test_a_host_stays_hidden_when_proxmox_gives_it_another_name(portal, monkeypa
 # Catches an address that staff show to everybody by renaming or removing a lab
 # that still runs, and a rule that holds for one of the answers only.
 @pytest.mark.parametrize('stored, in_catalog, is_hidden', [
-    (True, None, True), (True, False, True), (False, True, False), (False, None, False),
+    (True, None, True), (True, False, True), (False, None, False), (False, False, False),
+    # Hiding the address in the catalog works for labs that run already.
+    (False, True, True),
     # From before this was recorded: the catalog decides.
     (None, True, True), (None, False, False), (None, None, False)])
 def test_what_was_hidden_at_launch_stays_hidden(portal, monkeypatch, stored, in_catalog, is_hidden):
@@ -146,6 +150,37 @@ def test_what_a_failed_launch_left_hides_its_address_too(portal):
     portal.add_lab({**LABS['masked'], 'state': 'being_removed'})
     text = portal.client('student').get('/api/vms/9001').get_data(as_text=True)
     assert '10.201.4.xxx' in text and '10.201.4.77' not in text
+
+
+# Catches "up" for a machine that nobody has seen running, and "off" for one that
+# is being started.
+@pytest.mark.parametrize('status, state', [
+    ('pending', 'unknown'), ('staging', 'unknown'), ('starting', 'unknown'), ('running', 'up'),
+    ('stopping', 'off'), ('stopped', 'off')])
+def test_a_machine_in_a_cloud_is_up_when_it_runs(portal, monkeypatch, status, state):
+    portal.add_lab(LABS['recon'])
+    monkeypatch.setattr(portal.clouds['gcp'], 'status', lambda ref: status)
+    [lab] = portal.get('student', '/api/labs')['labs']
+    assert [host['state'] for host in lab['hosts']] == [state]
+    assert lab['state'] == state
+
+
+@pytest.mark.parametrize('index', ['fails', 'lacks the state'])
+def test_a_machine_whose_power_is_not_known_is_not_called_up(portal, monkeypatch, index):
+    portal.add_lab(LABS['ends_soon'])
+    read, asked = proxmox_service.get_cluster_vm_index, []
+
+    def later_silent(*arguments, **values):
+        found = read(*arguments, **values)
+        if index == 'fails':
+            asked.append(1)
+            if len(asked) > 1:
+                raise ConnectionError('no answer')
+            return found
+        return {vmid: {**entry, 'status': None} for vmid, entry in found.items()}
+    monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', later_silent)
+    [lab] = portal.get('student', '/api/labs')['labs']
+    assert lab['hosts'][0]['state'] == 'unknown' and lab['state'] == 'unknown'
 
 
 def test_a_host_on_both_networks_is_reached_at_the_outer_one(portal):
@@ -177,6 +212,40 @@ def test_a_place_that_stops_answering_is_asked_once(portal, monkeypatch):
     [lab] = portal.get('student', '/api/labs')['labs']
     assert {host['state'] for host in lab['hosts']} == {'unknown'}
     assert portal.run(lambda: VMRecord.query.count()) == 2
+
+
+# Every open page asks again and again. One more machine must not mean one more
+# query, and no connection to the database may wait for a provider.
+def test_labs_need_the_same_queries_for_many_machines(portal, monkeypatch):
+    status, is_open = portal.clouds['aws'].status, []
+
+    def look(ref):
+        is_open.append(db.session().in_transaction())
+        return status(ref)
+    monkeypatch.setattr(portal.clouds['aws'], 'status', look)
+
+    def queries():
+        statements = []
+        with portal.app.app_context():
+            engine = db.engine
+
+        def count(_conn, _cursor, statement, *_rest):
+            statements.append(statement)
+        event.listen(engine, 'before_cursor_execute', count)
+        try:
+            portal.get('student', '/api/labs')
+        finally:
+            event.remove(engine, 'before_cursor_execute', count)
+        return statements
+    lab = LABS['cloud_two_networks']
+    one_host = {**lab, 'hosts': lab['hosts'][:1]}
+    portal.add_lab(one_host, owner='team-1')
+    one = queries()
+    for number in range(2, 6):
+        portal.add_lab({**lab, 'launch': str(number) * 32}, owner='team-1', first_id=10 * number)
+    many = queries()
+    assert len(many) == len(one), many
+    assert len(is_open) == 10 and not any(is_open)
 
 
 # Catches a record deleted after one look, and one that is kept for ever.
@@ -225,5 +294,7 @@ def test_launches_that_are_not_settled_are_as_the_examples_say(portal):
         example = examples[launch['deployment']]
         assert {key: launch[key] for key in ('place', 'owner', 'lab')} == {
             key: example[key] for key in ('place', 'owner', 'lab')}
-        assert [machine['vmid'] for machine in launch['machines']] == [
-            machine['vmid'] for machine in example['machines']]
+        assert launch['machines'] == example['machines']
+        sent_at = portal.run(lambda: LaunchClaim.query.filter_by(
+            deployment_id=launch['deployment']).first().sent_at)
+        assert abs(datetime.fromisoformat(launch['since']).timestamp() - sent_at) < 1

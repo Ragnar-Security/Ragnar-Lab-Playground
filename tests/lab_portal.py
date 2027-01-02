@@ -6,6 +6,8 @@ for tests that compare what it answers with tests/fixtures/lab_api.
 
 import copy
 import importlib
+import json
+import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -131,7 +133,12 @@ class Portal:
                     vmid=vmid, backend=backend, deployment_id=deployment_id,
                     request_id=f'{deployment_id}-{vmid}', student_name=owner,
                     template_name=f'failed-deploy-leftover/{lab}/machine',
-                    entry='{"node": "node1"}', sent_at=datetime.now().timestamp()))
+                    entry=json.dumps({
+                        'vmid': vmid, 'vm_name': f'student-{owner}-machine', 'vm_type': 'qemu',
+                        'node': 'node1', 'backend': backend, 'deployment_id': deployment_id,
+                        'student_name': owner,
+                        'template_name': f'failed-deploy-leftover/{lab}/machine'}),
+                    sent_at=datetime.now().timestamp()))
             db.session.commit()
 
     def settle_claims(self, deployment_id):
@@ -149,8 +156,14 @@ class Portal:
         with self.app.app_context():
             return function()
 
-    def job(self, job_id):
+    def write(self):
+        """What the writer does all the time: no thread does it in a test."""
+        self.run(self.jobs.write_changes)
+
+    def job(self, job_id, *, write=True):
         """The stored row, with its steps."""
+        if write:
+            self.write()
         with self.app.app_context():
             job = db.session.get(LabJob, job_id)
             if job is not None:
@@ -158,10 +171,25 @@ class Portal:
                 db.session.expunge_all()
             return job
 
-    def seen(self, login, job_id, *, scope='mine'):
+    def seen(self, login, job_id, *, scope='mine', write=True):
         """The job as this person reads it, None if it is not in the list."""
+        if write:
+            self.write()
         answer = self.get(login, f'/api/jobs?scope={scope}')
         return next((job for job in answer['jobs'] if job['id'] == job_id), None)
+
+    def lose_answers(self, monkeypatch, number=1):
+        """The next commits are stored, but their answers never arrive."""
+        with self.app.app_context():
+            dialect = db.engine.dialect
+        commit, lost = dialect.do_commit, []
+
+        def lose(connection):
+            commit(connection)
+            if len(lost) < number:
+                lost.append(1)
+                raise sqlite3.OperationalError('the server has gone away')
+        monkeypatch.setattr(dialect, 'do_commit', lose)
 
     def restart(self, monkeypatch):
         """Another process starts, which knows nothing of the jobs of this one."""

@@ -4,12 +4,13 @@ lock outlives a job, and a database that is away holds nothing up."""
 import json
 import threading
 import time
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import event
 from sqlalchemy.exc import OperationalError
 
-from app import lab_job_view, lab_jobs
+from app import coordination, lab_job_view, lab_jobs
 from app.backends.base import (
     AdmissionRefused, BackendUnreachable, CapacityExhausted, InventoryUnavailable,
     PlacementUndecided)
@@ -29,7 +30,7 @@ class Clock:
     def __init__(self, monkeypatch):
         self.now = 0.0
         monkeypatch.setattr(lab_jobs.Progress, 'now', lambda progress: self.now)
-        monkeypatch.setattr(lab_jobs, '_elapsed', lambda job: self.now)
+        monkeypatch.setattr(lab_jobs, '_elapsed', lambda *_about: self.now)
 
 
 @pytest.fixture
@@ -89,6 +90,10 @@ LAUNCHES = {
     'running_group': ('Team Lab', 31, [*begin(1), *creating(2, TEAM)], None,
                       {'starter': 'student02', 'group': 'team-1'}),
     'running_cleanup': ('Pivot Lab', 143, [*CREATED_PIVOT, (140, 'cleanup')], None, {}),
+    'running_recorded': ('Pivot Lab', 96, [
+        *begin(1), *creating(2, PIVOT), (70, 'done', 'create', ('attacker', 'web01')),
+        (93, 'not_seen', 'create', ('files',)), (96, 'begin', 'record'), (96, 'recorded')],
+        None, {}),
     'done': ('Pivot Lab', 97, [
         *begin(1), *creating(2, PIVOT), (70, 'done', 'create', ('attacker', 'web01')),
         (93, 'not_seen', 'create', ('files',)), (96, 'begin', 'record')], 'recorded', {}),
@@ -100,8 +105,8 @@ LAUNCHES = {
     'failed': ('Pivot Lab', 151, [*CREATED_PIVOT, (140, 'cleanup'), (150, 'done', 'cleanup')],
                Ended('failed', 'unreachable', GONE), {}),
     'failed_left': ('Pivot Lab', 271, [
-        *CREATED_PIVOT, (140, 'cleanup'), (270, 'fail', 'cleanup', (None,), 'left')],
-        Ended('failed', 'unreachable', GONE), {}),
+        *CREATED_PIVOT, (140, 'cleanup'), (270, 'done', 'cleanup')],
+        Ended('failed', 'unreachable', GONE), {'left': True}),
     'failed_not_ready': ('Small Domain', 645, [
         *DOMAIN, (630, 'fail', 'ready', ('dc01',), 'not_ready'), (631, 'cleanup'),
         (644, 'done', 'cleanup')], Ended('failed', 'not_ready', GONE), {}),
@@ -188,7 +193,9 @@ def test_every_example_is_produced():
 def _say(progress, calls, clock):
     for at, call, *rest in calls:
         clock.now = float(at)
-        if call in ('begin', 'done', 'fail', 'not_seen'):
+        if call == 'recorded':
+            recorded(progress)
+        elif call in ('begin', 'done', 'fail', 'not_seen'):
             code, hosts, *reason = (*rest, (None,)) if len(rest) == 1 else rest
             for host in hosts:
                 if call == 'not_seen':
@@ -219,6 +226,8 @@ def test_a_launch_reads_like_its_example(portal, clock, name):
     seen = []
     if options.get('claimed'):
         portal.claim(DEPLOYMENT, 9101)
+    if options.get('left'):
+        portal.add_lab({**LABS['ends_soon'], 'launch': DEPLOYMENT, 'state': 'being_removed'})
 
     def work(progress):
         _say(progress, calls, clock)
@@ -227,7 +236,7 @@ def test_a_launch_reads_like_its_example(portal, clock, name):
         return recorded(progress) if end == 'recorded' else end or Ended('failed', 'error')
 
     job_id = portal.launch(lab, work, request_key=example['request_key'] or 'f' * 32, **{
-        key: value for key, value in options.items() if key != 'claimed'})
+        key: value for key, value in options.items() if key not in ('claimed', 'left')})
     job = seen[0] if end is None else portal.seen(login, job_id, scope=scope)
     if end == 'recorded':
         assert job['launch'] == DEPLOYMENT
@@ -308,6 +317,63 @@ def test_a_destroy_is_not_done_while_a_record_is_there(portal):
     numbers = portal.add_lab(LABS['up'])
     job = portal.job(portal.destroy(numbers, lambda progress: Ended('done')))
     assert job.state == 'unconfirmed'
+
+
+# Catches "nothing is left running" while a machine is still there, and a cleanup
+# that is called done although nobody knows what the launch created.
+@pytest.mark.parametrize('cleaned', [True, False])
+@pytest.mark.parametrize('there', ['leftover', 'claim', None])
+def test_what_is_said_to_be_left_is_what_is_left(portal, cleaned, there):
+    def work(progress):
+        _runs_quietly(progress)
+        progress.fail('create', 'attacker', 'unreachable')
+        if there == 'claim':
+            portal.claim(DEPLOYMENT, 9101)
+        elif there:
+            portal.add_lab({**LABS['ends_soon'], 'launch': DEPLOYMENT, 'state': 'being_removed'})
+        if cleaned:
+            progress.cleanup()
+            progress.done('cleanup')
+        return Ended('failed', 'unreachable')
+    job = portal.seen('student', portal.launch('Pivot Lab', work))
+    cleanup = [(step['state'], step['reason']) for step in job['steps']
+               if step['text'] == 'remove what was created']
+    if there is None:
+        assert 'Nothing is left running' in job['message']
+        assert cleanup == [('done', None)] * cleaned
+    else:
+        assert 'left running' not in job['message']
+        assert all(state == 'failed' for state, _reason in cleanup)
+        assert job['state'] == ('unconfirmed' if there == 'claim' else 'failed')
+    if there == 'leftover':
+        assert 'could not be removed yet' in job['message'] and len(cleanup) == 1
+
+
+# Catches a network that is called removed because the machines are.
+@pytest.mark.parametrize('settled_later', [True, False])
+def test_records_that_are_gone_say_nothing_about_the_network(portal, settled_later):
+    numbers = portal.add_lab(LABS['cloud_two_networks'])
+
+    def work(progress):
+        for number in numbers:
+            progress.fail('delete', str(number), 'unreachable')
+        progress.fail('release', reason='unreachable')
+        if not settled_later:
+            portal.remove(*numbers)
+        return Ended('unconfirmed', 'unreachable')
+    job_id = portal.destroy(numbers, work)
+    if settled_later:
+        assert portal.job(job_id).state == 'unconfirmed'
+        portal.remove(numbers[0])
+        portal.run(portal.jobs.settle)
+        # Each machine for itself.
+        assert [step.state for step in portal.job(job_id).steps] == ['done', 'failed', 'failed']
+        portal.remove(numbers[1])
+        portal.run(portal.jobs.settle)
+    job = portal.job(job_id)
+    assert job.state == 'done'
+    assert [(step.code, step.state) for step in job.steps] == [
+        ('delete', 'done'), ('delete', 'done'), ('release', 'failed')]
 
 
 @pytest.mark.parametrize('work', [
@@ -462,35 +528,74 @@ def test_the_steps_can_be_read_while_the_work_goes_on(portal, threads):
     assert portal.seen('student', job_id)['state'] == 'failed'
 
 
-# Catches a create that waits until another one's step is written.
-def test_a_step_does_not_wait_for_a_write_that_hangs(portal, threads, monkeypatch):
-    store, hangs, go_on = lab_jobs._store, threading.Event(), threading.Event()
+# Catches work that waits until its step is written, or that of another job.
+def test_no_step_waits_for_a_database_that_hangs(portal, threads, monkeypatch):
+    store, hangs, go_on, took = lab_jobs._store, threading.Event(), threading.Event(), []
 
-    def slow(conn, job, lines, **values):
-        if threading.current_thread() is not threading.main_thread() and not go_on.is_set():
-            hangs.set()
-            assert go_on.wait(20)
-        store(conn, job, lines, **values)
+    def slow(*arguments, **values):
+        hangs.set()
+        assert go_on.wait(20)
+        store(*arguments, **values)
 
     def work(progress):
         monkeypatch.setattr(lab_jobs, '_store', slow)
-        writer = threading.Thread(target=progress.begin, args=('create', 'attacker'), daemon=True)
-        writer.start()
-        assert hangs.wait(20)
-        began = time.monotonic()
-        progress.begin('create', 'web01')
-        took.append(time.monotonic() - began)
+        writer = threading.Thread(target=portal.write, daemon=True)
+        for host in ('attacker', 'web01'):
+            began = time.monotonic()
+            progress.begin('create', host)
+            took.append(time.monotonic() - began)
+            if host == 'attacker':
+                writer.start()
+                assert hangs.wait(20)
         go_on.set()
         writer.join(20)
-        seen.append(portal.job(progress.job_id))
+        states.append([step.state for step in portal.job(progress.job_id).steps
+                       if step.code == 'create'])
         return Ended('failed', 'error')
-    took, seen = [], []
+    states = []
+    # The hang must end even if the work waits for it.
+    threading.Timer(3, go_on.set).start()
     portal.launch('Pivot Lab', work)
     threads[0].join(30)
-    assert took[0] < 1
-    # The writer went round once more, for the step that came meanwhile.
-    assert [step.state for step in seen[0].steps if step.code == 'create'] == [
-        'running', 'running', 'waiting']
+    assert max(took) < 1
+    # What came while the writer was busy is stored by its next round.
+    assert states == [['running', 'running', 'waiting']]
+
+
+# Catches steps that nobody writes, and a writer that one failure ends.
+def test_the_writer_stores_what_has_changed(portal, monkeypatch):
+    written, slept = [], []
+
+    def write_changes():
+        written.append(1)
+        if len(written) == 1:
+            raise ConnectionError('away')
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            raise SystemExit()
+    monkeypatch.setattr(portal.jobs, 'write_changes', write_changes)
+    monkeypatch.setattr(lab_jobs.time, 'sleep', sleep)
+    monkeypatch.setattr(lab_jobs, 'RETRY_SECONDS', 0.01)
+    with pytest.raises(SystemExit):
+        portal.jobs.keep_writing()
+    assert len(written) == 2
+
+
+# Catches a job that says "running" for ever because its writer was killed.
+def test_a_writer_that_was_killed_is_followed_by_the_next(portal, monkeypatch):
+    def work(progress):
+        with monkeypatch.context() as patch:
+            def kill(*_arguments, **_values):
+                raise SystemExit()
+            patch.setattr(lab_jobs, '_store', kill)
+            progress.begin('reserve')
+            with pytest.raises(SystemExit):
+                progress.write()
+        assert portal.job(progress.job_id).steps[1].state == 'running'
+        return Ended('failed', 'no_place')
+    assert portal.job(portal.launch('Pivot Lab', work)).state == 'failed'
 
 
 @pytest.fixture
@@ -506,15 +611,15 @@ def database(portal):
     return Database
 
 
-def test_steps_that_could_not_be_written_come_with_the_next(portal, database, monkeypatch):
+def test_steps_that_could_not_be_written_come_with_the_next(portal, database):
     def work(progress):
         database.away = True
         progress.begin('reserve')
         progress.done('reserve')
+        portal.write()
         database.away = False
-        assert portal.seen('student', progress.job_id)['steps'][0]['state'] == 'running'
-        monkeypatch.setattr(lab_jobs, 'RETRY_SECONDS', 0)
-        progress._next_try = 0
+        stored = portal.seen('student', progress.job_id, write=False)
+        assert stored['steps'][0]['state'] == 'running'
         progress.begin('create', 'attacker')
         states = [step['state'] for step in portal.seen('student', progress.job_id)['steps']]
         assert states == ['done', 'done', 'running', 'waiting', 'waiting', 'waiting']
@@ -528,12 +633,11 @@ def test_an_end_that_could_not_be_written_is_written_later(portal, database):
         return Ended('failed', 'no_place')
     job_id = portal.launch('Pivot Lab', work)
     database.away = False
-    assert portal.job(job_id).state == 'running'
+    assert portal.job(job_id, write=False).state == 'running'
     # Its owner is not kept waiting for the database.
     assert portal.jobs.running_job('launch', owner_name='student') is None
     portal.run(portal.jobs.settle)
-    assert portal.job(job_id).state == 'running'
-    portal.run(portal.jobs.write_changes)
+    assert portal.job(job_id, write=False).state == 'running'
     assert portal.job(job_id).reason == 'no_place'
 
 
@@ -634,6 +738,38 @@ def test_every_code_has_its_words():
     steps = set(lab_job_view.STEPS)
     assert {'check', 'clear', 'reserve', 'network', 'create', 'create_all', 'start', 'ready',
             'record', 'cleanup', 'recheck', 'delete', 'release'} == steps
+
+
+# ---- Clocks that are set ------------------------------------------------------
+
+def _set_clocks(monkeypatch, **difference):
+    """Every clock of this computer but the one that counts from its start."""
+    class Shifted(datetime):
+        @classmethod
+        def now(cls, *zone):
+            return datetime.now(*zone) + timedelta(**difference)
+    for module in (lab_jobs, lab_job_view):
+        monkeypatch.setattr(module, 'datetime', Shifted)
+    moved = time.time() + timedelta(**difference).total_seconds()
+    monkeypatch.setattr(coordination, 'lease_clock', lambda: moved)
+
+
+# Catches a result that is too old to be listed the moment it is there, and a job
+# that ran for an hour because the clock was set.
+@pytest.mark.parametrize('hours', [1, -1])
+def test_a_clock_that_is_set_while_a_job_runs(portal, monkeypatch, hours):
+    seconds = []
+
+    def work(progress):
+        _set_clocks(monkeypatch, hours=hours)
+        seconds.append(portal.seen('student', progress.job_id)['seconds'])
+        return recorded(progress)
+    job_id = portal.launch('Pivot Lab', work)
+    job = portal.seen('student', job_id)
+    assert job['state'] == 'done'
+    assert 0 <= seconds[0] < 30 and 0 <= job['seconds'] < 30
+    stored = portal.job(job_id)
+    assert stored.finished_at >= stored.created_at
 
 
 # ---- Who sees what -----------------------------------------------------------

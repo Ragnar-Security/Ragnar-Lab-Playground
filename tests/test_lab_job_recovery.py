@@ -1,15 +1,18 @@
 """What becomes of a job when the process that worked on it is gone, when nobody
 could say how it ended, or when it never began."""
 
+import threading
+
 import pytest
 
 from app import coordination, lab_jobs, launch_claims
-from app.lab_jobs import Ended
+from app.backends.base import LAUNCH_FOUND, ManagedResource
+from app.lab_jobs import Ended, NotStored
 from app.models import AlertOutbox, LabJob, LaunchClaim, VMIDReservation, VMRecord, db
 from tests.lab_api import JOB, STAFF_JOB, cases, check
-from tests.lab_portal import portal, recorded, soon  # noqa: F401
+from tests.lab_portal import portal, recorded  # noqa: F401
 from tests.test_lab_jobs import (  # noqa: F401
-    DEPLOYMENT, EXAMPLES, LABS, PIVOT, _like, begin, clock, creating, _say)
+    DEPLOYMENT, EXAMPLES, LABS, PIVOT, _like, _set_clocks, begin, clock, creating, database, _say)
 
 DESKTOP = ('desktop',)
 
@@ -25,6 +28,7 @@ def _die(portal, monkeypatch, lab, calls, clock, *, before=None, **options):
     def work(progress):
         ids.append(progress.job_id)
         _say(progress, calls, clock)
+        progress.write()
         if before is not None:
             before(progress)
         raise Killed()
@@ -170,7 +174,7 @@ def test_the_supervisor_asks_until_it_knows(portal, monkeypatch):
     monkeypatch.setattr(lab_jobs.time, 'sleep', sleep)
     with pytest.raises(Killed):
         portal.jobs.supervise()
-    assert waited == [1, 2, lab_jobs.RETRY_SECONDS]
+    assert waited == [1, 2, lab_jobs.SETTLE_SECONDS]
 
 
 # ---- Destroys ----------------------------------------------------------------
@@ -179,6 +183,7 @@ def _dead_destroy(portal, monkeypatch, numbers, *removed, **options):
     def work(progress):
         for number in removed:
             progress.begin('delete', str(number))
+            progress.write()
             portal.remove(number)
         raise Killed()
     with monkeypatch.context() as patch:
@@ -214,6 +219,61 @@ def test_a_destroy_goes_on_with_the_same_list(portal, monkeypatch):
     assert portal.jobs.running_job('destroy', launch_key=LABS['up']['launch']) is None
 
 
+# Catches jobs that say "running" for ever, and a lab that two work on, because no
+# thread could start for what the last process left.
+def test_a_recovery_that_cannot_start_its_thread_is_tried_again(portal, monkeypatch):
+    numbers = portal.add_lab(LABS['ends_soon'])
+    job_id = _dead_destroy(portal, monkeypatch, numbers)
+    spawn = portal.app.extensions['lab_job_spawn']
+
+    def work(progress):
+        portal.remove(*numbers)
+        return Ended('done')
+
+    def refuse(target):
+        raise RuntimeError("can't start new thread")
+    portal.jobs.destroy_work = lambda job: work
+    portal.app.extensions['lab_job_spawn'] = refuse
+    for _again in range(2):
+        with pytest.raises(RuntimeError):
+            portal.run(portal.jobs.take_over)
+        assert not portal.jobs.recovered
+    portal.app.extensions['lab_job_spawn'] = spawn
+    _take_over(portal)
+    assert portal.job(job_id).state == 'done'
+
+
+# Catches a step that ends before it began because the clock was set back while
+# the portal was down.
+def test_a_clock_that_is_set_back_between_two_processes(portal, monkeypatch):
+    def old(progress):
+        progress._began -= 50
+        progress.begin('reserve')
+        progress.done('reserve')
+        progress.deployment(DEPLOYMENT, 'proxmox')
+        progress.begin('create', 'desktop')
+        progress.write()
+        portal.claim(DEPLOYMENT, 9101)
+        raise Killed()
+    with monkeypatch.context() as patch:
+        patch.setattr(lab_jobs.Progress, 'close', lambda progress, ended: None)
+        patch.setattr(lab_jobs.LabJobs, '_store_end_of', lambda jobs, progress: None)
+        with pytest.raises(Killed):
+            portal.launch('Windows Desktop', old)
+    [job_id] = portal.run(lambda: [job.id for job in LabJob.query])
+    portal.restart(monkeypatch)
+    _set_clocks(monkeypatch, hours=-1)
+    _take_over(portal)
+    portal.settle_claims(DEPLOYMENT)
+    portal.run(portal.jobs.settle)
+    job = portal.job(job_id)
+    assert job.state == 'failed' and job.finished_at >= job.created_at
+    for step in job.steps:
+        if step.began_after is not None:
+            assert step.ended_after >= step.began_after
+    assert portal.seen('student', job_id)['seconds'] >= 50
+
+
 def test_a_destroy_nobody_could_confirm_ends_with_its_last_record(portal):
     numbers = portal.add_lab(LABS['ends_soon'])
 
@@ -234,25 +294,58 @@ def test_a_destroy_nobody_could_confirm_ends_with_its_last_record(portal):
 
 # ---- Jobs that never began, and launches that staff close --------------------
 
-def test_a_job_without_a_thread_never_began(portal, clock):
+# The insert is stored, but its answer gets lost: whoever asked was told that
+# nothing was started.
+def test_a_job_that_was_stored_all_the_same_never_began(portal, monkeypatch):
     example = EXAMPLES['failed_not_begun']['job']
-    job_id = portal.launch('Windows Desktop', lambda progress: Ended('failed', 'error'),
-                           request_key=example['request_key'])
-    clock.now = 60.0
-    with portal.app.app_context():
-        job = db.session.get(LabJob, job_id)
-        job.state, job.reason, job.finished_at = 'running', None, None
-        for step in job.steps:
-            step.state, step.began_after, step.ended_after, step.reason = (
-                ('running', 0, None, None) if step.code == 'check' else ('waiting',) + (None,) * 3)
-        db.session.commit()
+    portal.lose_answers(monkeypatch)
+    with pytest.raises(NotStored):
+        portal.launch('Windows Desktop', lambda progress: pytest.fail('it ran'),
+                      request_key=example['request_key'])
     portal.run(portal.jobs.settle)
-    assert portal.job(job_id).state == 'running'  # It may just have been stored.
-    with portal.app.app_context():
-        LabJob.query.update({'created_at': soon(seconds=-61)})
-        db.session.commit()
-    portal.run(portal.jobs.settle)
+    [job_id] = portal.run(lambda: [job.id for job in LabJob.query])
     _like(portal.seen('student', job_id), example, JOB)
+
+
+# Catches a lab that is destroyed by the next process although the person was
+# told that the destroy could not be started.
+@pytest.mark.parametrize('restarts', [True, False])
+def test_a_refused_destroy_never_runs(portal, monkeypatch, restarts):
+    numbers = portal.add_lab(LABS['up'])
+    before = portal.destroy(numbers, lambda progress: Ended('unconfirmed', 'unreachable'))
+    portal.lose_answers(monkeypatch)
+
+    def destroy(*_about):
+        pytest.fail('it ran')
+    with pytest.raises(NotStored):
+        portal.destroy(numbers, destroy)
+    if restarts:
+        portal.restart(monkeypatch)
+        portal.jobs.destroy_work = lambda job: destroy
+        _take_over(portal)
+    portal.write()
+    portal.run(portal.jobs.settle)
+    jobs = portal.run(lambda: {job.id: (job.state, job.reason) for job in LabJob.query})
+    # The one it was to follow is still looked after.
+    assert jobs.pop(before)[0] == 'unconfirmed'
+    assert list(jobs.values()) == [('failed', 'not_begun')]
+    shown = portal.get('student', '/api/jobs')['jobs']
+    assert len(shown) == 2 and any('nothing was changed' in job['message'] for job in shown)
+
+
+# Catches work of which the next process would not know that it has begun.
+def test_work_that_cannot_be_marked_as_begun_does_not_begin(portal, database):
+    def spawn(target):
+        database.away = True
+        target()
+        database.away = False
+    portal.app.extensions['lab_job_spawn'] = spawn
+    given_back = []
+    job_id = portal.launch('Pivot Lab', lambda progress: pytest.fail('it ran'),
+                           release=[lambda: given_back.append(1)])
+    assert given_back == [1]
+    job = portal.seen('student', job_id)
+    assert job['state'] == 'failed' and 'nothing was changed' in job['message']
 
 
 def _unconfirmed(portal, clock, example):
@@ -305,6 +398,37 @@ def test_a_launch_in_progress_cannot_be_closed(portal, by):
                                        expires_at=coordination.lease_clock() + 900))
         db.session.commit()
     refused()
+
+
+# Catches a machine that recovery found while staff closed its launch: it must be
+# the business of one of the two.
+def test_closing_a_launch_while_recovery_looks_at_it(portal, monkeypatch):
+    portal.claim(DEPLOYMENT, 9101, backend='aws')
+    looks, go_on, answers = threading.Event(), threading.Event(), []
+
+    def found(ref, _request_id):
+        looks.set()
+        assert go_on.wait(20)
+        return LAUNCH_FOUND, ManagedResource('aws', 'instance', 'i-1', 'x', vmid=9101,
+                                             location='us-east-1a', deployment_id=DEPLOYMENT)
+    monkeypatch.setattr(portal.clouds['aws'], 'trace_launch', found, raising=False)
+
+    def close():
+        answers.append(portal.client('staff').post(
+            f'/admin/unsettled/{DEPLOYMENT}/clear').status_code)
+    recovery = threading.Thread(target=portal.run, args=(launch_claims.reconcile,))
+    recovery.start()
+    assert looks.wait(20)
+    staff = threading.Thread(target=close)
+    staff.start()
+    staff.join(2)
+    go_on.set()
+    for thread in (recovery, staff):
+        thread.join(20)
+        assert not thread.is_alive()
+    found_ones = portal.run(lambda: VMRecord.query.filter_by(vmid=9101).count())
+    assert (answers, found_ones) in (([200], 0), ([404], 1))
+    assert portal.run(lambda: LaunchClaim.query.count()) == 0
 
 
 def test_a_closed_launch_that_was_recorded_after_all_stays_done(portal):
