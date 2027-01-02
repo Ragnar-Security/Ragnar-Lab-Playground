@@ -426,21 +426,5 @@ class TestAdminDashboard(unittest.TestCase):
         updated = db.session.get(VMRecord, vms[0].id)
         self.assertEqual(updated.expires_at, original_expiry + timedelta(minutes=1440))
 
-    def test_bulk_assign_invalid_user_ids(self):
-        """POST /admin/assignments/bulk with non-existent user_ids should return 400"""
-        self.login_as('admin', 'adminpass')
-        response = self.client.post('/admin/assignments/bulk',
-            data=json.dumps({
-                'user_ids': [99999, 99998],
-                'deployment_group_names': ['homework1']
-            }),
-            content_type='application/json')
-
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertFalse(data['success'])
-        self.assertIn('invalid', data['error'].lower())
-
-
 if __name__ == '__main__':
     unittest.main()

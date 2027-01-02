@@ -41,7 +41,7 @@ ALL_JOBS = ('staff_running', 'staff_unconfirmed', 'staff_bulk_running', 'staff_f
 UNSETTLED = ('after_restart', 'not_provable', 'hostile_name')
 
 # These pages have examples of their own, which scenarios/ brings.
-OTHER_PAGES = re.compile(r'/people|/groups|/settings|/preview/.*')
+OTHER_PAGES = re.compile(r'/people|/groups|/access|/settings|/preview/.*')
 LISTS = ('jobs', 'labs', 'templates', 'unsettled')
 
 

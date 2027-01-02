@@ -31,7 +31,9 @@ NODE_ADMISSION = 'node_admission'
 VMID_ALLOCATOR = 'vmid_allocator'
 # Serializes every attempt limiter: sign-in and registration as well as reset.
 PASSWORD_RESET_LIMITER = 'password_reset_limiter'
-LOCK_ROWS = (NODE_ADMISSION, VMID_ALLOCATOR, PASSWORD_RESET_LIMITER)
+# Held while the whole list of one lab's assignments is compared and replaced.
+LAB_ASSIGNMENTS = 'lab_assignments'
+LOCK_ROWS = (NODE_ADMISSION, VMID_ALLOCATOR, PASSWORD_RESET_LIMITER, LAB_ASSIGNMENTS)
 
 _STATE = CoordinationState.__table__
 _LEASE_TABLES = (NodeMemoryReservation.__table__, VMIDReservation.__table__)

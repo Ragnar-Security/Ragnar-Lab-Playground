@@ -1,17 +1,21 @@
-"""People, groups and settings in a browser: what staff can do there, what
-happens when the portal refuses or does not answer, and that names from others
-stay text."""
+"""The staff pages in a browser: what staff can do there, what happens when the
+portal refuses or does not answer, and that names from others stay text.
+
+The portal cannot answer /api/jobs and /api/labs yet; the tests serve the
+examples of tests/fixtures/lab_api for them."""
 
 import json
 import re
+from datetime import datetime, timedelta
 
 import pytest
 from playwright.sync_api import Page, expect
 
-from app.models import StudentGroup, StudentGroupMember, User, db
+from app.models import StudentGroup, StudentGroupMember, StudentLabAssignment, User, VMRecord, db
 from tests.integration.live_portal import (  # noqa: F401  (fixtures)
     STUDENT, Portal, no_test_stack, page_errors, portal,
 )
+from tests.lab_api import case
 
 IMG_PAYLOAD = '<img src=x onerror=window.__xss=1>'
 SVG_PAYLOAD = '"><svg onload=window.__xss=1>'
@@ -663,3 +667,579 @@ def test_a_page_that_cannot_load_offers_to_try_again(page: Page, portal: Portal)
     expect(page.locator('#people')).to_contain_text('The portal did not answer.')
     page.get_by_role('button', name='Try again').click()
     expect(page.locator('#people')).to_contain_text(STUDENT[0])
+
+
+# ---- Machines ----------------------------------------------------------------
+
+JOBS_ALL = re.compile(r'/api/jobs\?scope=all')
+LABS = re.compile(r'/api/labs\?')
+
+
+def _two_labs(portal: Portal):
+    """Machines 1, 2 and 3 of student01, and 13 of student02; returns the facts
+    about them that GET /api/labs has."""
+    up, masked = case('labs', 'all_up')['lab'], case('labs', 'all_masked')['lab']
+    up['staff']['owner'], masked['staff']['owner'] = 'student01', 'student02'
+    masked['hosts'] = [host for host in masked['hosts'] if host['staff']['record_id'] == 13]
+    for lab in (up, masked):
+        for host in lab['hosts']:
+            portal.machine(host['staff']['record_id'], lab['staff']['owner'],
+                           f"{lab['name']}/{host['name']}")
+    return [up, masked]
+
+
+def _under_way(page: Page, labs=(), jobs=(), unsettled=()):
+    """Answers what the portal cannot yet. The test may change the returned
+    lists; the page asks for them again."""
+    state = {'jobs': list(jobs), 'unsettled': list(unsettled)}
+    page.route(LABS, lambda route: route.fulfill(json={'success': True, 'labs': list(labs)}))
+    page.route(JOBS_ALL, lambda route: route.fulfill(json={'success': True, **state}))
+    return state
+
+
+def _machine_row(page: Page, record_id: int):
+    return page.locator(f'#machines tr[data-key="{record_id}"]')
+
+
+def _tick(page: Page, record_id: int):
+    page.locator(f'#machines [data-select="{record_id}"]').check()
+
+
+def _reload_lists(page: Page):
+    """As when somebody comes back to the tab."""
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def _remove(portal: Portal, record_id: int):
+    with portal.app.app_context():
+        record = db.session.get(VMRecord, record_id)
+        record.destroyed, record.destroyed_at = True, datetime.now()
+        db.session.commit()
+
+
+def _sent_ids(page: Page):
+    """Answers destroys, and collects the ids of each."""
+    sent = []
+
+    def answer(route):
+        sent.append(json.loads(route.request.post_data)['vm_ids'])
+        route.fulfill(status=202, json=case('answers', 'bulk_destroy_accepted')['answer'])
+
+    page.route('**/admin/bulk-destroy', answer)
+    return sent
+
+
+def test_machines_are_listed_at_once_and_completed_when_the_labs_arrive(page: Page, portal: Portal):
+    labs = _two_labs(portal)
+    held = []
+    page.route(LABS, lambda route: held.append(route))
+    page.route(JOBS_ALL, lambda route: route.fulfill(
+        json={'success': True, 'jobs': [], 'unsettled': []}))
+    _open(page, portal, '/machines')
+    expect(_machine_row(page, 1)).to_contain_text('student01')
+    expect(page.locator('#machines-counts')).to_have_text('4 machines, 2 owners')
+    expect(_machine_row(page, 1)).not_to_contain_text('10.101.4.12')
+
+    held[0].fulfill(json={'success': True, 'labs': labs})
+    expect(_machine_row(page, 1)).to_contain_text('10.101.4.12')
+    expect(page.locator('#machines-counts')).to_have_text('4 up, 2 owners')
+
+
+def test_the_machine_list_can_be_filtered(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    _open(page, portal, '/machines')
+    expect(page.locator('#machines tbody tr')).to_have_count(4)
+    page.keyboard.press('/')
+    page.keyboard.type('owner:student02 lab:small')
+    expect(page.locator('#machines tbody tr')).to_have_count(1)
+    page.get_by_role('searchbox').fill('nothing at all')
+    expect(page.locator('#machines')).to_contain_text('No machine matches this filter.')
+
+
+def test_two_machines_of_two_owners_are_destroyed_with_their_ids_only(page: Page, portal: Portal):
+    state = _under_way(page, _two_labs(portal))
+    sent = _sent_ids(page)
+    _open(page, portal, '/machines')
+    expect(_machine_row(page, 13)).to_contain_text('student02')
+    _tick(page, 1)
+    _tick(page, 13)
+    expect(page.locator('#selected-count')).to_have_text('2 selected')
+
+    page.get_by_role('button', name='Destroy', exact=True).click()
+    expect(_dialog(page).get_by_role('heading')).to_have_text('Destroy 2 machines?')
+    expect(_dialog(page)).to_contain_text('2 machines of 2 owners')
+    expect(_dialog(page)).to_contain_text('attacker of student01')
+    expect(_dialog(page)).to_contain_text('attacker of student02')
+    assert not sent
+    state['jobs'] = [case('jobs', 'staff_bulk_running')['job']]
+    _dialog(page).get_by_role('button', name='Destroy').click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(page.locator('#machine-jobs')).to_contain_text('3 machines')
+    assert [sorted(ids) for ids in sent] == [[1, 13]]
+    expect(page.locator('#selected-actions')).to_be_hidden()
+
+
+# Catches a tick that stays on a row and so moves to another machine, and a
+# machine that is gone but still counted.
+def test_a_tick_stays_with_its_machine(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    sent = _sent_ids(page)
+    _open(page, portal, '/machines')
+    _tick(page, 2)
+    _tick(page, 13)
+    _remove(portal, 13)
+    portal.machine(20, 'student00')   # newer, so it stands first now
+    _reload_lists(page)
+
+    expect(_machine_row(page, 20)).to_be_visible()
+    expect(page.locator('#selected-count')).to_have_text('1 selected')
+    expect(page.locator('#machines input:checked')).to_have_count(1)
+    expect(page.locator('#machines [data-select="2"]')).to_be_checked()
+    page.get_by_role('button', name='Destroy', exact=True).click()
+    _dialog(page).get_by_role('button', name='Destroy').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    assert sent == [[2]]
+
+
+def test_a_filter_that_hides_a_ticked_machine_unticks_it(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    _open(page, portal, '/machines')
+    page.get_by_label('select all shown').check()
+    expect(page.locator('#selected-count')).to_have_text('4 selected')
+    page.get_by_role('searchbox').fill('owner:student02')
+    expect(page.locator('#selected-count')).to_have_text('1 selected')
+    page.get_by_role('searchbox').fill('')
+    expect(page.locator('#machines input:checked')).to_have_count(1)
+
+
+def test_a_confirmation_is_about_the_machine_it_was_opened_for(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    sent = _sent_ids(page)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name='destroy attacker of student01').click()
+    expect(_dialog(page)).to_contain_text('attacker of student01')
+    _remove(portal, 1)
+    portal.machine(20, 'student00')
+    _reload_lists(page)
+    expect(_machine_row(page, 20)).to_be_attached()
+    _dialog(page).get_by_role('button', name='Destroy').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    assert sent == [[1]]
+
+
+def _expiry(portal: Portal, record_id: int):
+    with portal.app.app_context():
+        return db.session.get(VMRecord, record_id).expires_at
+
+
+def test_extending_adds_a_day(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    _open(page, portal, '/machines')
+    before = _expiry(portal, 1), _expiry(portal, 2)
+    page.get_by_role('button', name='extend attacker of student01').click()
+    expect(_dialog(page).get_by_role('heading')).to_have_text('Extend 1 machine by 24 hours?')
+    _dialog(page).get_by_role('button', name='Extend').click()
+    expect(_notice(page)).to_contain_text('Extended 1 machine by 24 hours.')
+    assert (_expiry(portal, 1), _expiry(portal, 2)) == (before[0] + timedelta(days=1), before[1])
+
+
+# Extending twice adds two days, so a lost answer must not lead to a second send.
+def test_a_lost_answer_to_extend_is_not_repeated(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    sent = _requests(page, 'POST', '/admin/bulk-extend')
+    page.route('**/admin/bulk-extend', _lose_answer)
+    _open(page, portal, '/machines')
+    before = _expiry(portal, 1)
+    page.get_by_role('button', name='extend attacker of student01').click()
+    _dialog(page).get_by_role('button', name='Extend').click()
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
+    expect(_dialog(page).get_by_role('button', name='Extend')).to_be_disabled()
+    _dialog(page).get_by_role('button', name='Close').click()
+    expect(_notice(page)).to_contain_text('The portal did not confirm your request.')
+    assert len(sent) == 1 and _expiry(portal, 1) == before + timedelta(days=1)
+
+
+# A later end may be somebody else's doing: it says nothing about a request that
+# never arrived.
+def test_a_later_end_is_not_taken_for_an_answer(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+
+    def lost_on_the_way(route):
+        with portal.app.app_context():
+            db.session.get(VMRecord, 1).expires_at += timedelta(days=1)
+            db.session.commit()
+        route.fulfill(status=504, body='Gateway Time-out')
+
+    page.route('**/admin/bulk-extend', lost_on_the_way)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name='extend attacker of student01').click()
+    _dialog(page).get_by_role('button', name='Extend').click()
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
+    _dialog(page).get_by_role('button', name='Close').click()
+    expect(_notice(page)).not_to_contain_text('Extended')
+
+
+def test_removed_machines_are_listed_without_actions(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    _remove(portal, 13)
+    _open(page, portal, '/machines')
+    page.get_by_label('removed').check()
+    expect(page.locator('#machines tbody tr')).to_have_count(1)
+    expect(_machine_row(page, 13)).to_contain_text('student02')
+    expect(page.locator('#machines button, #machines input')).to_have_count(0)
+    expect(page.locator('#selection')).to_be_hidden()
+
+
+def test_a_job_can_be_hidden_started_again_and_reported(page: Page, portal: Portal):
+    job = case('jobs', 'staff_failed')['job']
+    state = _under_way(page, jobs=[job])
+    sent = []
+
+    def dismiss(route):
+        sent.append('dismiss')
+        state['jobs'] = []
+        route.fulfill(json={'success': True})
+
+    def create(route):
+        sent.append(route.request.post_data)
+        route.fulfill(status=202, json=case('answers', 'launch_accepted_staff')['answer'])
+
+    page.route('**/api/jobs/*/dismiss', dismiss)
+    page.route('**/create', create)
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    _open(page, portal, '/machines')
+    jobs = page.locator('#machine-jobs')
+    expect(jobs).to_contain_text(job['staff']['detail'])
+
+    jobs.get_by_role('button', name=f"copy report of {job['lab']}").click()
+    expect(jobs.get_by_role('button', name=f"copy report of {job['lab']}")).to_have_text('copied')
+    assert job['id'] in page.evaluate('navigator.clipboard.readText()')
+
+    jobs.get_by_role('button', name=f"Try again: {job['lab']}").click()
+    expect(jobs.get_by_role('button', name=f"Hide: {job['lab']}")).to_be_enabled()
+    for name, value in job['retry'].items():
+        assert f'name="{name}"\r\n\r\n{value}' in sent[0]
+
+    jobs.get_by_role('button', name=f"Hide: {job['lab']}").click()
+    expect(jobs).to_be_empty()
+    assert sent[1] == 'dismiss'
+
+
+# Catches a list that still shows machines after their destroy has ended.
+def test_the_list_is_loaded_again_when_a_job_ends(page: Page, portal: Portal):
+    state = _under_way(page, _two_labs(portal), jobs=[case('jobs', 'staff_bulk_running')['job']])
+    _open(page, portal, '/machines')
+    expect(_machine_row(page, 13)).to_be_visible()
+    _remove(portal, 13)
+    state['jobs'] = [case('jobs', 'staff_bulk_done')['job']]
+    expect(_machine_row(page, 13)).to_have_count(0, timeout=8000)
+    expect(page.locator('#machine-jobs')).to_be_empty()
+
+
+def test_clearing_an_unsettled_launch_asks_first_and_names_place_and_number(page: Page, portal: Portal):
+    launch = case('unsettled', 'not_provable')['unsettled']
+    state = _under_way(page, unsettled=[launch])
+    sent = []
+
+    def clear(route):
+        sent.append(route.request.url)
+        state['unsettled'] = []
+        route.fulfill(json={'success': True})
+
+    page.route('**/admin/unsettled/*/clear', clear)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
+    expect(_dialog(page)).to_contain_text(
+        f"Check at Proxmox that no machine with number 9107 on {launch['machines'][0]['node']} exists.")
+    _dialog(page).get_by_role('button', name='Cancel').click()
+    assert not sent
+
+    page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
+    _dialog(page).get_by_role('button', name='Clear').click()
+    expect(_notice(page)).to_contain_text(f"{launch['owner']} can launch again")
+    expect(page.locator('#machine-jobs')).to_be_empty()
+    assert sent[0].endswith(f"/admin/unsettled/{launch['deployment']}/clear")
+
+
+def test_a_launch_that_somebody_else_has_cleared_leaves_the_list(page: Page, portal: Portal):
+    launch = case('unsettled', 'not_provable')['unsettled']
+    state = _under_way(page, unsettled=[launch])
+
+    def already_gone(route):
+        state['unsettled'] = []
+        route.fulfill(status=404, json={'success': False, 'error': 'There is no such launch.'})
+
+    page.route('**/admin/unsettled/*/clear', already_gone)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
+    _dialog(page).get_by_role('button', name='Clear').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_notice(page)).to_contain_text('settled meanwhile')
+    expect(page.locator('#machine-jobs')).to_be_empty()
+
+
+# The list of jobs may fail right after the portal has taken the request on.
+def test_an_accepted_destroy_is_shown_when_the_jobs_cannot_be_read(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    accepted = case('answers', 'bulk_destroy_accepted')['answer']
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name='destroy attacker of student01').click()
+    page.route(JOBS_ALL, lambda route: route.fulfill(status=500, body='broken'))
+    page.route('**/admin/bulk-destroy', lambda route: route.fulfill(status=202, json=accepted))
+    _dialog(page).get_by_role('button', name='Destroy').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(page.locator('#machine-jobs')).to_contain_text(accepted['job']['lab'])
+    expect(page.locator('#machines-problem')).to_contain_text('What is under way could not be loaded.')
+
+
+def test_the_machines_page_shows_names_as_text(page: Page, portal: Portal):
+    portal.machine(1, IMG_PAYLOAD, f'{SVG_PAYLOAD}/{IMG_PAYLOAD}')
+    job = case('jobs', 'staff_failed')['job']
+    job['lab'], job['staff']['detail'] = IMG_PAYLOAD, SVG_PAYLOAD
+    launch = case('unsettled', 'not_provable')['unsettled']
+    launch['lab'], launch['owner'], launch['last_look'] = IMG_PAYLOAD, SVG_PAYLOAD, IMG_PAYLOAD
+    _under_way(page, jobs=[job], unsettled=[launch])
+    _open(page, portal, '/machines')
+    expect(page.locator('#machines')).to_contain_text(IMG_PAYLOAD)
+    expect(page.locator('#machines')).to_contain_text(SVG_PAYLOAD)
+    expect(page.locator('#machine-jobs')).to_contain_text(SVG_PAYLOAD)
+    page.get_by_role('button', name=re.compile('^destroy ')).click()
+    expect(_dialog(page)).to_contain_text(SVG_PAYLOAD)
+    _assert_inert(page)
+
+
+def test_a_list_that_cannot_be_completed_says_so(page: Page, portal: Portal):
+    _two_labs(portal)
+    page.route(LABS, lambda route: route.abort())
+    page.route(JOBS_ALL, lambda route: route.abort())
+    _open(page, portal, '/machines')
+    expect(_machine_row(page, 1)).to_contain_text('student01')
+    expect(page.locator('#machines-problem')).to_contain_text('Addresses, states and times could not be loaded.')
+    expect(page.locator('#machines-problem')).to_contain_text('What is under way could not be loaded.')
+
+
+# ---- Access ------------------------------------------------------------------
+
+def _offer(page: Page, *labs):
+    page.route('**/templates', lambda route: route.fulfill(json={'success': True, 'deployment_groups': [
+        {'display_name': name, 'group_mode': False, 'koth_mode': False, 'admin_only': False}
+        for name in labs]}))
+
+
+def _chosen(portal: Portal, lab: str):
+    with portal.app.app_context():
+        return sorted(one.user.login_id for one in
+                      StudentLabAssignment.query.filter_by(deployment_group_name=lab))
+
+
+def _choose(portal: Portal, lab: str, *logins):
+    with portal.app.app_context():
+        for login in logins:
+            user = User.query.filter_by(login_id=login).one()
+            db.session.add(StudentLabAssignment(user_id=user.id, deployment_group_name=lab))
+        db.session.commit()
+
+
+def _change(page: Page, lab: str):
+    page.get_by_role('button', name=f'change {lab}').click()
+
+
+def _save(page: Page):
+    _dialog(page).get_by_role('button', name='Save').click()
+
+
+def _lab_row(page: Page, lab: str):
+    return page.locator('#access tbody tr').filter(
+        has=page.get_by_role('button', name=f'change {lab}', exact=True))
+
+
+def test_staff_open_a_lab_to_chosen_people(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test')
+    _offer(page, 'Pivot', 'Recon')
+    _open(page, portal, '/access')
+    expect(_lab_row(page, 'Pivot')).to_contain_text('everyone')
+    _change(page, 'Pivot')
+    expect(_dialog(page).get_by_label('Sam Sample')).to_be_hidden()
+    _dialog(page).get_by_label('chosen people').check()
+    expect(_dialog(page)).to_contain_text('Everyone else stops seeing this lab. Running labs stay.')
+
+    find = _dialog(page).get_by_role('searchbox', name='find a person')
+    find.fill('robin')
+    expect(_dialog(page).get_by_label('Sam Sample')).to_be_hidden()
+    find.press('Enter')
+    expect(page.get_by_role('dialog')).to_have_count(1)
+    _dialog(page).get_by_label('Robin Test').check()
+    _save(page)
+
+    expect(_notice(page)).to_contain_text('Saved who can launch Pivot.')
+    expect(_lab_row(page, 'Pivot')).to_contain_text('Robin Test')
+    expect(page.get_by_role('button', name='change Pivot')).to_be_focused()
+    assert _chosen(portal, 'Pivot') == ['student02'] and _chosen(portal, 'Recon') == []
+
+
+# Two people at two screens: the second must not build on a list that is gone,
+# or the lab could end up open to everyone without anybody having asked for it.
+def test_a_change_made_from_an_old_list_saves_nothing_and_shows_the_new_one(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test')
+    portal.account('student03', 'student-pass-3', full_name='Kim Placeholder')
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _choose(portal, 'Pivot', 'student03')
+    _dialog(page).get_by_label('Sam Sample').uncheck()
+    _dialog(page).get_by_label('Robin Test').check()
+    _save(page)
+
+    expect(_dialog(page)).to_contain_text('Somebody else has changed this meanwhile.')
+    expect(_dialog(page).get_by_label('Kim Placeholder')).to_be_checked()
+    expect(_dialog(page).get_by_label('Robin Test')).not_to_be_checked()
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student03']
+
+    _dialog(page).get_by_label('Robin Test').check()
+    _save(page)
+    expect(_notice(page)).to_contain_text('Saved who can launch Pivot.')
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student02', 'student03']
+
+
+def test_a_refused_change_saves_nothing(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test', disabled=True)
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('Sam Sample').uncheck()
+    _dialog(page).get_by_label('Robin Test').check()
+    expect(_dialog(page)).to_contain_text('student02, disabled')
+    _save(page)
+    expect(_dialog(page).get_by_role('alert')).to_have_text('Unknown or disabled accounts: student02')
+    assert _chosen(portal, 'Pivot') == [STUDENT[0]]
+
+
+def test_choosing_nobody_is_refused(page: Page, portal: Portal):
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('Sam Sample').uncheck()
+    _save(page)
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('Choose at least one person')
+    assert _chosen(portal, 'Pivot') == [STUDENT[0]]
+
+
+def test_opening_a_lab_to_everyone_is_asked_again(page: Page, portal: Portal):
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('everyone').check()
+    _save(page)
+    expect(_dialog(page)).to_contain_text('Everyone can launch Pivot again. The list of 1 chosen person is removed.')
+    _dialog(page).get_by_role('button', name='Cancel').click()
+    assert _chosen(portal, 'Pivot') == [STUDENT[0]]
+
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('everyone').check()
+    _save(page)
+    _dialog(page).get_by_role('button', name='Open to everyone').click()
+    expect(_lab_row(page, 'Pivot')).to_contain_text('everyone')
+    assert _chosen(portal, 'Pivot') == []
+
+
+def test_a_lab_that_somebody_was_added_to_is_not_opened(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test')
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('everyone').check()
+    _save(page)
+    expect(_dialog(page)).to_contain_text('The list of 1 chosen person is removed.')
+    _choose(portal, 'Pivot', 'student02')
+    _dialog(page).get_by_role('button', name='Open to everyone').click()
+
+    expect(_dialog(page)).to_contain_text('Somebody else has changed this meanwhile.')
+    expect(_dialog(page).get_by_label('Robin Test')).to_be_checked()
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student02']
+
+
+def test_a_lab_for_staff_only_loses_its_assignments_without_a_promise(page: Page, portal: Portal):
+    _choose(portal, 'Secret', STUDENT[0])
+    page.route('**/templates', lambda route: route.fulfill(json={'success': True, 'deployment_groups': [
+        {'display_name': 'Secret', 'group_mode': False, 'koth_mode': False, 'admin_only': True}]}))
+    _open(page, portal, '/access')
+    _change(page, 'Secret')
+    _dialog(page).get_by_label('none', exact=True).check()
+    _save(page)
+    expect(_dialog(page)).to_contain_text('Secret stays for staff only.')
+    _dialog(page).get_by_role('button', name='Remove saved assignments').click()
+    expect(_notice(page)).to_contain_text('Saved the assignments of Secret.')
+    assert _chosen(portal, 'Secret') == []
+
+
+def test_a_lost_answer_about_access_is_checked(page: Page, portal: Portal):
+    _offer(page, 'Pivot')
+    sent = _requests(page, 'PUT', '/admin/assignments/lab')
+    page.route('**/admin/assignments/lab', _lose_answer)
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('chosen people').check()
+    _dialog(page).get_by_label('Sam Sample').check()
+    _save(page)
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_lab_row(page, 'Pivot')).to_contain_text('Sam Sample')
+    assert len(sent) == 1
+
+
+def test_the_access_page_shows_names_as_text(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name=SVG_PAYLOAD)
+    _choose(portal, IMG_PAYLOAD, 'student02')
+    _offer(page, IMG_PAYLOAD)
+    _open(page, portal, '/access')
+    expect(page.locator('#access')).to_contain_text(IMG_PAYLOAD)
+    expect(page.locator('#access')).to_contain_text(SVG_PAYLOAD)
+    page.get_by_role('button', name=re.compile('^change ')).click()
+    expect(_dialog(page)).to_contain_text(IMG_PAYLOAD)
+    expect(_dialog(page)).to_contain_text(SVG_PAYLOAD)
+    _assert_inert(page)
+
+
+# ---- Where labs run ----------------------------------------------------------
+
+def _order_answer(**values):
+    return {'success': True, 'orders': [], 'nodes': None, 'backends': [], 'catalog_errors': [],
+            'catalog_notes': [], 'days': 7, 'counts': [], 'live': [], 'unsettled': [], 'events': [],
+            **values}
+
+
+def test_where_labs_run_is_absent_without_a_deploy_order(page: Page, portal: Portal):
+    _open(page, portal, '/settings')
+    expect(page.locator('#catalog')).not_to_contain_text('Loading.')
+    expect(page.get_by_role('heading', name='Where labs run')).to_have_count(0)
+
+
+def test_where_labs_run_shows_the_order_and_leads_to_the_machines(page: Page, portal: Portal):
+    _serve(page, '**/admin/deploy-order', _order_answer(
+        orders=[{'name': IMG_PAYLOAD, 'on_unavailable': 'next', 'tiers': [
+            {'tier': 1, 'backend': 'Proxmox', 'state': 'up',
+             'uses': [{'unit': 'machines', 'used': 3, 'limit': 10}]}]}],
+        unsettled=[{'vmid': 9001, 'backend': 'proxmox', 'owner': 'student01', 'lab': 'Lab/vm',
+                    'since': '2027-01-01T08:00:00-05:00'}]))
+    _open(page, portal, '/settings')
+    panel = page.locator('#deploy-order')
+    expect(panel).to_contain_text('3 of 10 machines')
+    expect(panel).to_contain_text(IMG_PAYLOAD)
+    _assert_inert(page)
+    panel.get_by_role('link', name='See the machines page').click()
+    expect(page).to_have_url(f'{portal.url}/machines')
+
+
+def test_an_order_that_cannot_be_read_says_why(page: Page, portal: Portal):
+    page.route('**/admin/deploy-order', lambda route: route.fulfill(
+        status=503, json={'success': False, 'error': 'The lab catalog cannot be read.'}), times=1)
+    _open(page, portal, '/settings')
+    panel = page.locator('#deploy-order')
+    expect(panel).to_contain_text('The lab catalog cannot be read.')
+    panel.get_by_role('button', name='Try again').click()
+    expect(page.get_by_role('heading', name='Where labs run')).to_have_count(0)

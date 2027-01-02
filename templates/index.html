@@ -43,9 +43,6 @@
                     <button class="list-group-item list-group-item-action" data-tab="my-labs">
                         <i class="bi bi-display"></i> My Labs
                     </button>
-                    <button class="list-group-item list-group-item-action" data-tab="assignments" id="assignments-tab" style="display: none;">
-                        <i class="bi bi-person-check"></i> Assignments
-                    </button>
                     <button class="list-group-item list-group-item-action" data-tab="admin-students" id="admin-students-tab" style="display: none;">
                         <i class="bi bi-people"></i> Students
                     </button>
@@ -176,57 +173,6 @@
                             <div class="text-center">
                                 <div class="spinner-border text-primary" role="status">
                                     <span class="visually-hidden">Loading...</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Assignments Tab (Admin Only) -->
-                <div id="assignments-tab-content" class="tab-content d-none">
-                    <div class="card shadow-sm">
-                        <div class="card-header bg-primary text-white">
-                            <h5 class="mb-0"><i class="bi bi-person-check"></i> Lab Assignments (Admin Only)</h5>
-                        </div>
-                        <div class="card-body">
-                            <p class="text-secondary mb-4" style="font-size: 0.85rem;">All labs are visible by default. Assigning students to a lab restricts it to only those students.</p>
-
-                            <!-- Assign Form -->
-                            <div class="assign-form-grid mb-2">
-                                <div>
-                                    <label for="assign_group" class="form-label">Deployment Group</label>
-                                    <select class="form-control" id="assign_group">
-                                        <option value="">-- Select group --</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label for="assign_students" class="form-label">Students</label>
-                                    <select class="form-control" id="assign_students" multiple size="4">
-                                    </select>
-                                    <small class="form-text text-muted">Ctrl/Cmd + click for multiple</small>
-                                </div>
-                            </div>
-                            <button class="btn btn-primary w-100 mb-4" id="assign-btn">
-                                <i class="bi bi-plus-circle"></i> Assign Selected Students
-                            </button>
-
-                            <!-- Current Assignments -->
-                            <div class="d-flex justify-content-between align-items-center mb-3" style="border-top: 1px solid var(--border-color); padding-top: 1.25rem;">
-                                <h6 class="mb-0" style="color: var(--text-primary);">Current Assignments</h6>
-                                <div class="d-flex align-items-center gap-2">
-                                    <select class="form-control form-control-sm" id="filter_group" style="width: 220px;">
-                                        <option value="">All groups</option>
-                                    </select>
-                                    <button class="btn btn-sm btn-outline-danger" id="clear-assignments-btn" style="display: none; white-space: nowrap;">
-                                        <i class="bi bi-trash"></i> Clear Group
-                                    </button>
-                                </div>
-                            </div>
-                            <div id="assignments-table-container">
-                                <div class="text-center py-3">
-                                    <div class="spinner-border text-primary" role="status">
-                                        <span class="visually-hidden">Loading...</span>
-                                    </div>
                                 </div>
                             </div>
                         </div>

@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import db, VMRecord, User, StudentLabAssignment, _iso_local
 from .. import deploy_order_view, password_reset_links
-from .. import proxmox_service, tasks, vm_provisioning
+from .. import coordination, proxmox_service, tasks, vm_provisioning
 from ..template_manager import TemplateConfigError, load_template_config
 from ..backends import backend_for
 from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
@@ -222,128 +222,84 @@ def list_assignments():
     })
 
 
-@admin_bp.route('/admin/assignments', methods=['POST'])
+def _refused(error, status=400, **more):
+    return jsonify({'success': False, 'error': error, **more}), status
+
+
+def _is_list_of_text(value):
+    return isinstance(value, list) and all(isinstance(one, str) for one in value)
+
+
+@admin_bp.route('/admin/assignments/lab', methods=['PUT'])
 @login_required
 @admin_required
-def create_assignment():
+def replace_lab_assignments():
+    """Replace who is assigned to one lab, in one step.
+
+    Takes JSON:
+
+    - lab                the display name, exactly as the catalog has it. A lab
+                         with an assignment is open to the assigned only
+    - expected           the logins that the caller saw assigned
+    - assigned           the logins that shall be assigned
+    - open_to_everyone   true, and only with an empty `assigned`: a lab nobody
+                         is assigned to is open to every student
+
+    Nothing changes if the list is not `expected` any more (409, with the list
+    as it is), if a new login is unknown or disabled (400, naming them), or if
+    anything fails. Who stays assigned keeps the date.
+
+    This is the only route that writes assignments, so that every change passes
+    these checks.
     """
-    Assign a single student to a deployment group. Once any student is assigned
-    to a group, that group becomes restricted -- only assigned students can see it
-    in the /templates endpoint. Returns 409 if the assignment already exists.
-    """
-    if request.is_json:
-        user_id = request.json.get('user_id')
-        deployment_group_name = request.json.get('deployment_group_name', '').strip()
-    else:
-        user_id = request.form.get('user_id', type=int)
-        deployment_group_name = request.form.get('deployment_group_name', '').strip()
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    lab, expected, assigned = data.get('lab'), data.get('expected'), data.get('assigned')
+    if not (isinstance(lab, str) and lab
+            and _is_list_of_text(expected) and _is_list_of_text(assigned)):
+        return _refused('lab, expected and assigned are required')
+    is_opening = data.get('open_to_everyone') is True
+    if not assigned and not is_opening:
+        return _refused('An empty list opens the lab to everyone. '
+                        'Send open_to_everyone to mean that.')
+    if assigned and is_opening:
+        return _refused('open_to_everyone goes with an empty list')
 
-    if not user_id or not deployment_group_name:
-        return jsonify({'success': False, 'error': 'user_id and deployment_group_name are required'}), 400
+    actor_id = get_authenticated_user().id
+    # One change at a time in all workers, also for a lab without a row to lock.
+    with coordination.session_locked(coordination.LAB_ASSIGNMENTS):
+        # MySQL ignores case when it compares names: the query only narrows
+        # the rows down, and Python decides which are this lab's.
+        rows = (StudentLabAssignment.query.filter_by(deployment_group_name=lab)
+                .with_for_update().all())
+        present = {row.user.login_id: row for row in rows if row.deployment_group_name == lab}
+        if set(present) != set(expected):
+            return _refused('Somebody has changed this list meanwhile.', 409,
+                            assigned=sorted(present))
 
-    user = db.session.get(User, user_id)
-    if not user:
-        return jsonify({'success': False, 'error': 'User not found'}), 404
+        wanted = set(assigned)
+        added = wanted - present.keys()
+        users = {user.login_id: user for user in User.query.filter(User.login_id.in_(added))}
+        # Who is assigned already may stay, disabled or not.
+        unusable = sorted(login for login in added
+                          if login not in users or users[login].disabled)
+        if unusable:
+            return _refused(f'Unknown or disabled accounts: {", ".join(unusable)}')
+        # MySQL's unique key ignores case, so nobody can have both of two such names.
+        others = {row.user_id for row in rows if row.deployment_group_name != lab}
+        taken = sorted(login for login in added if users[login].id in others)
+        if taken:
+            return _refused(f'{", ".join(taken)}: conflicts with another lab name in the database')
 
-    existing = StudentLabAssignment.query.filter_by(
-        user_id=user_id, deployment_group_name=deployment_group_name
-    ).first()
-    if existing:
-        return jsonify({'success': False, 'error': 'Assignment already exists'}), 409
+        for login, row in present.items():
+            if login not in wanted:
+                db.session.delete(row)
+        for login in added:
+            db.session.add(StudentLabAssignment(
+                user_id=users[login].id, deployment_group_name=lab, assigned_by=actor_id))
+        db.session.commit()
 
-    assignment = StudentLabAssignment(
-        user_id=user_id,
-        deployment_group_name=deployment_group_name,
-        assigned_by=get_authenticated_user().id
-    )
-    db.session.add(assignment)
-    db.session.commit()
-
-    return jsonify({'success': True, 'assignment': assignment.to_dict()}), 201
-
-
-@admin_bp.route('/admin/assignments/<int:assignment_id>', methods=['DELETE'])
-@login_required
-@admin_required
-def delete_assignment(assignment_id):
-    """Remove a specific lab assignment by its primary key. If this was the last assignment
-    for the group, the group becomes unrestricted (visible to all students) again."""
-    assignment = db.session.get(StudentLabAssignment, assignment_id)
-    if not assignment:
-        return jsonify({'success': False, 'error': 'Assignment not found'}), 404
-
-    db.session.delete(assignment)
-    db.session.commit()
-    return jsonify({'success': True, 'message': 'Assignment removed'})
-
-
-@admin_bp.route('/admin/assignments/bulk', methods=['POST'])
-@login_required
-@admin_required
-def bulk_assign():
-    """Bulk assign multiple students to multiple deployment groups.
-    Accepts JSON with 'user_ids' and 'deployment_group_names' arrays.
-    Creates the cartesian product of assignments, skipping any that already exist."""
-    data = request.get_json() if request.is_json else {}
-    user_ids = data.get('user_ids', [])
-    deployment_group_names = data.get('deployment_group_names', [])
-
-    if not user_ids or not deployment_group_names:
-        return jsonify({'success': False, 'error': 'user_ids and deployment_group_names are required'}), 400
-
-    # Validate all user_ids exist
-    existing_users = {u.id for u in User.query.filter(User.id.in_(user_ids)).all()}
-    invalid_ids = [uid for uid in user_ids if uid not in existing_users]
-    if invalid_ids:
-        return jsonify({'success': False, 'error': f'Invalid user IDs: {invalid_ids}'}), 400
-
-    created = 0
-    skipped = 0
-    for uid in user_ids:
-        for group_name in deployment_group_names:
-            existing = StudentLabAssignment.query.filter_by(
-                user_id=uid, deployment_group_name=group_name
-            ).first()
-            if existing:
-                skipped += 1
-                continue
-            assignment = StudentLabAssignment(
-                user_id=uid,
-                deployment_group_name=group_name,
-                assigned_by=get_authenticated_user().id
-            )
-            db.session.add(assignment)
-            created += 1
-
-    db.session.commit()
-    return jsonify({
-        'success': True,
-        'created': created,
-        'skipped': skipped,
-        'message': f'Created {created} assignments, skipped {skipped} duplicates'
-    })
-
-
-@admin_bp.route('/admin/assignments/clear', methods=['POST'])
-@login_required
-@admin_required
-def clear_assignments():
-    """Remove all assignments for a deployment group, making it unrestricted (visible to all students)."""
-    deployment_group_name = (request.json.get('deployment_group_name') if request.is_json else request.form.get('deployment_group_name', '').strip())
-
-    if not deployment_group_name:
-        return jsonify({'success': False, 'error': 'deployment_group_name is required'}), 400
-
-    count = StudentLabAssignment.query.filter_by(
-        deployment_group_name=deployment_group_name
-    ).delete()
-    db.session.commit()
-
-    return jsonify({
-        'success': True,
-        'deleted': count,
-        'message': f'Removed {count} assignments for {deployment_group_name}'
-    })
+    return jsonify({'success': True, 'assigned': sorted(wanted)})
 
 
 @admin_bp.route('/admin/vms', methods=['GET'])

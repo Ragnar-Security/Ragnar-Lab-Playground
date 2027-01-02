@@ -343,9 +343,8 @@ class StudentLabAssignment(db.Model):
       - Admins always bypass this filter entirely.
 
     This means adding the first assignment for a group is a breaking change for
-    all other students -- they will lose visibility of that group. Use
-    bulk_assign to assign all intended students at once, or clear_assignments
-    to remove restrictions.
+    all other students -- they will lose visibility of that group. The whole
+    list of one lab is written at once, by PUT /admin/assignments/lab.
 
     The unique constraint (user_id, deployment_group_name) prevents duplicate
     assignments. deployment_group_name matches the display_name field in
