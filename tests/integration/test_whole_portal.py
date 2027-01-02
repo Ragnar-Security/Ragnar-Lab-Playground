@@ -174,6 +174,26 @@ def _panel(page, name):
     return page.locator('#labs .panel').filter(has=page.get_by_role('heading', name=name, exact=True))
 
 
+class Text:
+    """The terminal of a lab, in every window that somebody has open. Whatever was
+    read once has to stay the beginning of everything that is read later."""
+
+    def __init__(self, lab):
+        self.lab, self.lines = lab, []
+
+    def read(self, page, until):
+        """Wait for a line with the text `until`, and return all lines."""
+        found = _panel(page, self.lab).locator('.terminal__line')
+        expect(found.filter(has_text=until).last).to_be_visible(timeout=2 * SOON)
+        text = found.evaluate_all('(lines) => lines.map((line) => line.textContent)')
+        # Without what the page itself says about its connection: only this window has that.
+        text = [line for line in text if not line.startswith(' ')]
+        shorter, longer = sorted((self.lines, text), key=len)
+        assert longer[:len(shorter)] == shorter
+        self.lines = max(self.lines, text, key=len)
+        return text
+
+
 def _launch(page, portal, lab):
     page.goto(f'{portal.url}/launch#lab={lab.replace(" ", "+")}')
     page.reload()
@@ -193,25 +213,31 @@ def _expect_running(page, lab):
         re.compile(r'^\s*10\.\d+\.\d+\.\d+'), timeout=SOON)
 
 
+def _expect_destroyed(page, lab):
+    expect(_panel(page, lab).locator('.panel__head')).to_contain_text('destroyed', timeout=2 * SOON)
+    expect(_panel(page, lab).locator('table')).to_have_count(0)
+
+
 # Catches a machine that nobody knows of, an owner who can never launch again, and
 # a page that calls something failed while nobody knows.
 def test_a_portal_that_dies_during_a_launch(page: Page, portal: WholePortal, proxmox: ProxmoxServer):
     portal.sign_in(page, STUDENT)
+    text = Text('Pivot Lab')
     with proxmox.hold('clone') as wait_for_request:
         _launch(page, portal, 'Pivot Lab')
         expect(page).to_have_url(f'{portal.url}/labs')
-        expect(_panel(page, 'Pivot Lab')).to_contain_text('create attacker and start it')
+        text.read(page, '[ .. ]  create attacker and start it')
         wait_for_request()
         portal.kill()
         expect(page.locator('#labs .warn', has_text='connection')).to_be_visible(timeout=SOON)
         expect(_panel(page, 'Pivot Lab')).to_contain_text('last seen')
+        text.read(page, '[wait]')
         expect(page.locator('#labs')).not_to_contain_text(re.compile('fail|did not start', re.I))
 
         portal.start()
         panel = _panel(page, 'Pivot Lab')
         expect(panel).to_contain_text('not confirmed', timeout=SOON)
-        expect(panel).to_contain_text('The portal restarted while Pivot Lab was being created.')
-        expect(panel).to_contain_text('You can launch again when this is settled')
+        text.read(page, '[ ?? ]  The portal restarted while Pivot Lab was being created.')
         # Until then the person cannot launch anything.
         other = page.context.new_page()
         _launch(other, portal, 'Pivot Lab')
@@ -221,7 +247,9 @@ def test_a_portal_that_dies_during_a_launch(page: Page, portal: WholePortal, pro
     # Only now does the server create the machines that the dead portal asked for.
     # A page on which nothing runs asks every 30 seconds.
     expect(panel).to_contain_text('did not start', timeout=2 * SOON)
-    expect(panel).to_contain_text('Nothing is left running')
+    text.read(page, 'Nothing is left running')
+    page.reload()
+    assert text.read(page, 'Nothing is left running')[-1].endswith('so you can try again.')
     assert proxmox.machines() == []
 
     page.get_by_role('button', name='Try again').click()
@@ -240,9 +268,49 @@ def test_a_portal_that_dies_during_a_destroy(page: Page, portal: WholePortal, pr
         portal.kill()
         portal.start()
         expect(_panel(page, 'Pivot Lab')).to_contain_text('destroying', timeout=SOON)
-    expect(page.locator('#notice')).to_contain_text('Pivot Lab is gone.', timeout=SOON)
-    expect(page.get_by_text('You have no labs.')).to_be_visible()
+    _expect_destroyed(page, 'Pivot Lab')
     assert proxmox.machines() == []
+
+
+# The whole life of a lab. Catches a text that begins again with an extension, a
+# destroy, a reload, another window or another process of the portal.
+def test_the_text_of_a_lab_from_its_launch_to_its_end(page: Page, second_page: Page, portal: WholePortal,
+                                                      proxmox: ProxmoxServer):
+    portal.sign_in(page, STUDENT)
+    text = Text('Pivot Lab')
+    with proxmox.hold('clone') as wait_for_request:
+        _launch(page, portal, 'Pivot Lab')
+        wait_for_request()
+        text.read(page, '[ .. ]  create attacker and start it')
+        page.reload()
+        text.read(page, '[ .. ]  create attacker and start it')
+    _expect_running(page, 'Pivot Lab')
+    text.read(page, 'attacker has 10.')
+    page.get_by_role('button', name='Extend Pivot Lab').click()
+    text.read(page, 'extended by 30 minutes, runs until')
+
+    portal.kill()
+    portal.start()
+    portal.sign_in(second_page, STUDENT)
+    second_page.goto(f'{portal.url}/labs')
+    text.read(second_page, 'extended by 30 minutes')
+    with proxmox.hold('DELETE') as wait_for_request:
+        _destroy(second_page, 'Pivot Lab')
+        wait_for_request()
+        text.read(second_page, '[ .. ]  delete')
+        portal.kill()
+        portal.start()
+    _expect_destroyed(second_page, 'Pivot Lab')
+    text.read(second_page, 'Pivot Lab is gone')
+    page.reload()
+    assert text.read(page, 'Pivot Lab is gone') == text.lines
+    assert [line.partition(' $ ')[2] for line in text.lines if ' $ ' in line] == [
+        'launch Pivot Lab', 'extend Pivot Lab', 'destroy Pivot Lab']
+
+    page.get_by_role('button', name='Hide Pivot Lab').click()
+    expect(page.get_by_text('You have no labs.')).to_be_visible()
+    second_page.reload()
+    expect(second_page.get_by_text('You have no labs.')).to_be_visible()
 
 
 def test_two_people_and_one_lab_of_their_group(page: Page, second_page: Page, portal: WholePortal,
@@ -265,9 +333,14 @@ def test_two_people_and_one_lab_of_their_group(page: Page, second_page: Page, po
         _expect_running(window, 'Team Lab')
 
     _destroy(second_page, 'Team Lab')
-    expect(second_page.locator('#notice')).to_contain_text('Team Lab is gone.', timeout=SOON)
+    _expect_destroyed(second_page, 'Team Lab')
     # This window was not told. It asks by itself every 30 seconds.
-    expect(_panel(page, 'Team Lab')).to_have_count(0, timeout=SOON + 10_000)
+    _expect_destroyed(page, 'Team Lab')
+    # Each of them reads the own login only.
+    for window, prompts in ((page, ['student01 $ launch', 'someone $ destroy']),
+                            (second_page, ['someone $ launch', 'student02 $ destroy'])):
+        text = Text('Team Lab').read(window, 'Team Lab is gone')
+        assert [line[7:] for line in text if ' $ ' in line] == [f'{prompt} Team Lab' for prompt in prompts]
     assert proxmox.machines() == []
 
 
@@ -322,6 +395,6 @@ def test_the_whole_way_on_a_phone(browser, portal: WholePortal, proxmox: Proxmox
     assert fits()
     page.get_by_role('button', name='Destroy Pivot Lab').tap()
     page.get_by_role('dialog').get_by_role('button', name='Destroy').tap()
-    expect(page.get_by_text('You have no labs.')).to_be_visible(timeout=SOON)
+    _expect_destroyed(page, 'Pivot Lab')
     assert fits() and proxmox.machines() == []
     context.close()
