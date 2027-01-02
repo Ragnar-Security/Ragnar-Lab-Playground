@@ -83,8 +83,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         db.session.add_all([other, StudentGroupMember(
             group_id=other_group.id, user_id=self.outsider.id)])
         box_ids = []
-        for vmid, name, ip in [(401, 'own-box', '10.0.0.41'),
-                               (402, 'other-box', '10.0.0.42')]:
+        # Addresses of VLAN 150, an entry VLAN of the default layout
+        self.game.entry_vlan_tag = 150
+        for vmid, name, ip in [(401, 'own-box', '10.150.0.41'),
+                               (402, 'other-box', '10.150.0.42')]:
             vm = VMRecord(vmid=vmid, vm_name=name, vm_type='qemu', node='pve',
                           template_name=f'arena/{name}', student_name='arena',
                           koth_game_id=self.game.id, ip_address=ip,
@@ -149,10 +151,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self.assertNotIn(b'Other bonus', red_frames)
         self.assertNotIn(b'event: claim', visitor_frames)
         self.assertNotIn(b'event: flag', visitor_frames)
-        self.assertNotIn(b'10.0.0.42', visitor_frames)
+        self.assertNotIn(b'10.150.0.42', visitor_frames)
         self.assertIn(b'other-box', staff_frames)
         self.assertIn(b'Other bonus', staff_frames)
-        self.assertIn(b'10.0.0.42', staff_frames)
+        self.assertIn(b'10.150.0.42', staff_frames)
 
         state = red.get('/koth/api/state').json
         self.assertEqual(set(state['scores']), {str(team_id)})
@@ -195,10 +197,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()['team']['submission_token'], 'tok-3.2')
 
-    def test_my_team_404_for_non_member(self):
+    def test_my_team_is_empty_for_a_non_member(self):
         self._login(self.outsider)
         r = self.client.get('/koth/api/my-team')
-        self.assertEqual(r.status_code, 404)
+        self.assertEqual((r.status_code, r.get_json()), (200, {'team': None}))
 
     def test_no_active_game_returns_204(self):
         self.game.status = 'ended'

@@ -232,8 +232,8 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     Credentials, never from a tracked file. `docs/CLOUD_BACKENDS.md` is the
     operator runbook.
 15. **One-shot tools run beside the live server.** `create_app()` runs KOTH
-    boot recovery (a `deploying` game reverts to `draft`, an active game's
-    scorer starts) unless called with `start_background_tasks=False`.
+    boot recovery (an active game's scorer starts) unless called with
+    `start_background_tasks=False`.
     One-shot tools must pass `start_background_tasks=False`.
 
 ### Changing the roster between semesters

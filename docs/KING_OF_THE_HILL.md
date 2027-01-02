@@ -91,32 +91,32 @@ A KOTH deploy also reads the `protected_vlans` table, which `scripts/migrate_add
 
 ### 3. Create a game
 
-Open `/admin/koth` (or click "King of the Hill" in the admin sidebar) and fill
-in the **CREATE NEW GAME** form:
+Open `/admin/koth` (**Manage game** on the King of the Hill page) and fill in the
+**New game** form. It is there as long as there is no game:
 
 | Field | Notes |
 |---|---|
 | **Name** | Free-form label (e.g., "Final Showdown"). |
-| **Deployment group** | Auto-populated from `koth_mode: true` groups in `templates.yaml`. |
-| **Entry VLAN** | Integer 2–4094, different from the internal VLAN. Validated against all User/StudentGroup/active-KothGame VLANs, and refused while it is a protected VLAN (see "Network reachability"). |
+| **Lab** | One of the `koth_mode: true` deployment groups in `templates.yaml`. |
+| **External VLAN** | The entry VLAN. Integer 2–4094, different from the internal VLAN. Validated against all User/StudentGroup/active-KothGame VLANs, and refused while it is a protected VLAN (see "Network reachability"). |
 | **Internal VLAN** | Same range and validation. To deploy, it must be recorded as protected. |
-| **Duration** | Optional minutes, blank = unlimited. Editable later (`duration_minutes`, `extend_minutes`), until about 15 minutes after the game's end time. |
-| **Participating teams** | Checkboxes over your existing `StudentGroup`s. Each gets an auto-assigned color from the palette (24 names, which is also the cap on teams per game). |
+| **Minutes** | Optional duration, blank = unlimited. Editable later (`duration_minutes`, `extend_minutes`), until about 15 minutes after the game's end time. |
+| **Teams** | Check boxes over your existing `StudentGroup`s. Each gets an auto-assigned color from the palette (24 names, which is also the cap on teams per game). |
 
-Submitting creates a **draft** game. Each team's submission token is
-displayed once on creation — copy them and share with each team's captain (or
-let students grab their own from `/koth` after deploy).
+**Create draft** creates a **draft** game. The **Teams** panel shows or copies
+each team's submission token at any time; students find their own on `/koth`
+once the game runs.
 
 Only one game at a time can be `active`. Attempting to create a second active
 game returns a 409 from the API.
 
 ### 4. Deploy
 
-Click **DEPLOY** on the current-game card. The system will:
+Click **Deploy** in the panel of the game. The system will:
 
 1. Refuse the deploy with HTTP 409 unless the game's internal VLAN is recorded as protected, its entry VLAN is not, and the jumpbox protection has current verification (see "Network reachability"). Then set `KothGame.status='deploying'` and commit immediately, so the admin
-   page (and any other open tab) flips to the cyan **DEPLOYMENT IN
-   PROGRESS** panel.
+   page (and any other open tab) says **deploying**. It asks every 3 seconds
+   and only says **running** once the portal does.
 2. Call `deploy_bundle()` in `app/routes/vm_creation.py` — the same
    parallel-clone orchestration the regular `/create` endpoint uses. This
    gives KOTH per-template load-balanced node selection (templates with
@@ -126,9 +126,7 @@ Click **DEPLOY** on the current-game card. The system will:
 4. Populate `KothBox` rows with the cloned VM IDs, IPs, and service
    definitions (post-processed from `deploy_bundle`'s returned
    `VMRecord` list via `_materialize_koth_boxes`).
-5. Compute a deterministic circular layout for the network map (positions
-   persist across page reloads and across redeploys).
-6. Set the game `status='active'`, `is_active=True`, and start the
+5. Set the game `status='active'`, `is_active=True`, and start the
    APScheduler-backed scoring loop.
 
 If a clone or scorer startup fails, the portal attempts to clean up the
@@ -144,12 +142,15 @@ leftovers are eligible for cleanup even while the game is active.
 
 ### 5. Add flags (optional)
 
-Once the game is active, the **FLAGS** card appears. Add per-game flags:
+The **Flags** panel is there from the draft on. Add per-game flags:
 
 - **Name** — admin-readable label (e.g., "Root flag on DC").
 - **Value** — the exact string students must submit. Stored plaintext so you
   can edit/inspect after creation.
 - **Points** — float; awarded once per team per flag.
+- **Host** — the host the flag belongs to, or any. The hosts can be chosen after the first deploy.
+
+Values are hidden until you press **show**, and so are the tokens of the teams, because the page may be on a projector.
 
 A team can score each flag once. Flags may contain non-ASCII characters.
 The API retains `submission_count_limit` for compatibility: omit it or
@@ -159,26 +160,29 @@ once per team.
 
 ### 6. Live controls
 
-The current-game card has three checkboxes (live-toggled, no reload needed):
+The panel of a running game has three switches, which take effect at once:
 
-- **Pause other deployments** — non-admin `/create` calls return 409 ("Deployments paused: KOTH game in progress."). Admins still bypass.
-- **Show scoreboard** — when off, players see only their own team's score, without a rank. Spectators see no scores, and players and spectators do not receive other teams' flag events. Admins retain the full feed.
-- **Show network map** — when off, players see only boxes currently owned by their own team and their team's claim events. Spectators see neither. Direct VM access follows the same restriction. Flag events also stay team-private when the map is hidden. Admins retain the full feed.
+- **Pause all other launches until the game ends** — non-admin `/create` calls return 409 ("Deployments paused: KOTH game in progress."). Admins still bypass.
+- **Show the scoreboard to players** — when off, players see only their own team's score, without a rank. Spectators see no scores, and players and spectators do not receive other teams' flag events. Admins retain the full feed.
+- **Show the hosts to players** — when on, every signed-in viewer sees the name of each host, the ending of its address, who holds it and which hosts lead to the next network. When off, players see only boxes currently owned by their own team and their team's claim events. Spectators see neither. Direct VM access follows the same restriction. Flag events also stay team-private when the map is hidden. Admins retain the full feed.
 
-The card also has a **claim mode** selector (`BOTH`, `BEACON`, `FILE`) with its **claim port** (1024–65535, default 31337), and a scan-interval field (1–3600 s); the cooldown, scores and exponent are further fields. Each is a `PATCH /koth/api/games/<id>` field (the API also takes `duration_minutes` and `extend_minutes`); the scorer reads the claim mode from the game on every tick, so a change applies on the next one.
+The **Scoring** panel has how often the hosts are checked (1–3600 s), what teams claim a host with (`claim_mode`: `both`, `beacon`, `file`) and the port of the listener (`claim_port`, 1024–65535, default 31337); the API also takes the cooldown, scores and exponent. Each is a `PATCH /koth/api/games/<id>` field (the API also takes `duration_minutes` and `extend_minutes`); the scorer reads the claim mode from the game on every tick, so a change applies on the next one.
 
 And action buttons:
 
-- **REDEPLOY** — clones replacements only after Proxmox confirms the old machines are gone. If any remain, inventory cannot be read, or an earlier failed deploy of the game is still being cleaned up, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears, and box positions persist when template names match.
-- **REFRESH IPS** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
-- **END GAME** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
-- **FORCE RESET (STUCK?)** — shown while a game is `deploying`: puts it back to `draft` and destroys partial VMs (`force-reset`). Use it only when a deploy is genuinely stuck.
+- **add minutes** — extends the game; a game without a limit gets one.
+- **Redeploy** — clones replacements only after Proxmox confirms the old machines are gone. If any remain, inventory cannot be read, or an earlier failed deploy of the game is still being cleaned up, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears.
+- **Refresh addresses** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
+- **End game** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
+- **Force reset** — shown while a game is `deploying`: destroys what the deploy has left and puts the game back to `draft` (`force-reset`). It is for a deploy or redeploy that was cut off, for example by a restart of the portal; the page then says **deploy cut off**. Teams, tokens, flags and scores stay, players see that the game has ended, and it no longer pauses other launches. While a deploy is still working, the portal refuses with HTTP 409 "This game is still being deployed." If it cannot confirm that every machine is gone, or a launch may still leave one, the game stays as it is, and the answer names what is left; solve that and reset it again.
+
+While a redeploy runs, no page shows a host, who held it or an address: all of that is over as soon as it starts.
 
 `POST /koth/api/games/<id>/cleanup-vms` (API only) destroys any VM of the game that is still alive without ending it, to recover from a partial deploy.
 
 ### 7. Token rotation
 
-If a team's submission token leaks, click **ROTATE TOKEN** in the team table.
+If a team's submission token leaks, click **new token** in the **Teams** panel.
 The old token is no longer matched by the claim poller — any box still
 holding the old token in its claim file becomes a no-op until rewritten
 with the new token.
@@ -194,16 +198,16 @@ owned a box but the scorer could not read their token (for example a box whose g
 
 ## Student guide
 
-### 1. Open the scoreboard
+### 1. Open the game
 
-Visit `/koth` (or click the **KOTH** link in the navbar). You'll see:
+Open **koth** in the navigation. You'll see:
 
-- **SCOREBOARD** — ranked teams with live score, color swatch, and an amber flash when scores update.
-- **NETWORK MAP** — Cytoscape graph of all boxes, colored by current owner. Pulse-flashes when ownership flips.
-- **EVENT LOG** — recent claim/flag events.
-- **MY TEAM** — only shown if you're a member of a participating `StudentGroup`. Displays your team color, your submission token, the claim commands for whichever `claim_mode` the game is running, and a SUBMIT FLAG form.
+- **The map** — the networks from the outside to the inside: internet, external, internal. Each host stands in its outermost network with the ending of its address and the team that holds it; "leads to internal" marks a host that is on the next network too. An address the instructor keeps secret (`mask_ip: true`) says "address hidden". Hosts whose networks the portal does not know stand apart.
+- **Score** — the teams in order, yours marked with "you".
+- **Your team** — the form to submit a flag, your token, and a command per way of claiming a host. The copy button puts your token into the command.
+- **Events** — claims and flags since you opened the page.
 
-The page connects to a Server-Sent Events stream and updates without manual reload. The status indicator reads **LIVE** when connected. Each `scan` event carries the state visible to you under the game's scoreboard and map settings.
+The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails, it says **reconnecting** and asks every 20 seconds.
 
 ### 2. Claim a box (after rooting it)
 
@@ -246,8 +250,9 @@ echo 'YOUR-TEAM-TOKEN' > /koth/claim
 echo YOUR-TEAM-TOKEN > C:\koth\claim
 ```
 
-The exact path per box is shown in the admin's box list as `claim_file_path`
-(set per template via `koth_claim_file:` in `templates.yaml`). This survives
+Hosts can have different files (`koth_claim_file:` per template in
+`templates.yaml`). The page shows the right command for every host that you can
+see, and the usual files for the others. This survives
 losing your shell — the file stays until someone overwrites it — but it needs
 a working QEMU guest agent, and it costs the server one Proxmox API call per
 box per tick.
@@ -261,8 +266,7 @@ teams a way back in when their listener dies.
 
 ---
 
-Within one tick the scoreboard reflects your claim and the network map node
-recolors. The 30-second per-box claim cooldown still applies (configurable per
+Within one tick the map and the score reflect your claim. The 30-second per-box claim cooldown still applies (configurable per
 game), so a script that rewrites the claim every tick can't ping-pong ownership.
 
 What happens with what the server reads:
@@ -289,15 +293,15 @@ transports are pull-from-server.
 
 Flags are admin-defined strings that grant **one-time bonus points per team**. Submit them from the player website.
 
-On the player page's MY TEAM panel, paste your flag value into the SUBMIT FLAG form and click submit. Inline status:
+Paste the value into **submit a flag** in the **Your team** panel. The answer stands below the field:
 
-- `✓ +N (flag_name)` — accepted, points credited.
-- `✗ Not a valid flag` — value didn't match any flag in the active game.
-- `⚠ Already submitted by your team` — that flag's bonus is already burned.
+- "Accepted: flag name, +N." — points credited.
+- "This is not a flag of this game." — the value didn't match any flag in the active game.
+- "Your team has already submitted this flag." — that flag's bonus is already burned.
 
 The server endpoint is `POST /koth/api/flags/submit` (session-authenticated; team identity comes from your `StudentGroupMember` row, not from a token).
 
-Admins can add flags via the admin UI either one-at-a-time (form) or in bulk via the **UPLOAD FLAGS YAML** button. Both paths work in **draft** state too, so the flag set can be prepped before deploying. YAML format:
+Admins can add flags on the **Manage game** page one at a time with **Add flag** or in bulk with **Upload YAML**. Both paths work in **draft** state too, so the flag set can be prepped before deploying. YAML format:
 
 ```yaml
 - name: "Root flag — DC"
@@ -384,9 +388,10 @@ plus two of probes even when every box is unreachable — about 5.5 s against
 the 12 s default interval. SQL is flat in team count: the scoreboard reads
 `KothTeam.score` plus one grouped flag-bonus query.
 
-SSE is one `json.dumps` per tick regardless of how many tabs are open — the
-frame is built once and handed to every subscriber — and each `scan` carries
-the complete state so no client ever polls `/koth/api/state` during a game.
+SSE is one `json.dumps` per tick and per audience (staff, players, and one per
+team while something is hidden) regardless of how many tabs are open — and each
+`scan` carries the complete state so no client ever polls `/koth/api/state`
+during a game.
 Each open stream checks its session and its game every
 `KOTH_STREAM_REVALIDATE_SEC`, from a random phase, rather than on every frame:
 at 90 open tabs the per-frame check drove MySQL to 97 connections every tick,
@@ -415,11 +420,47 @@ clears (because the boxes have new IPs). `KothScoreSnapshot` and
 `KothClaimEvent` rows are append-only and never touched by redeploy. The
 only way to wipe state is **End game → Create new game**.
 
+### What viewers can read
+
+Players and spectators can read the raw answers, so the portal leaves out what
+they may not know instead of hiding it on the page. `/koth/api/state` and every
+`scan` event go through the same function (`state_view()` in
+`app/koth_scorer.py`), with the same rules for the same viewer. They hold:
+
+- the game's name, status, end time, round, check interval, claim mode and port, and the two switches;
+- the teams (name and color) and the scores, or only the own team's score while the scoreboard is hidden;
+- per visible host: name, holder, networks, one address per network, and the claim file when files count;
+- the networks those hosts are on, with their subnet.
+
+While the hosts are hidden, a team gets only the hosts it holds, each on its
+outermost network with an address, and no subnet: nothing says which of them
+leads inside. VLAN tags, services and their state, scoring values and the
+numbers of groups and machines are only in the admin API.
+
+The addresses of a machine with `mask_ip: true` are for staff only, also when a
+team holds it. `app/koth_addresses.py` decides that for the state, the stream
+and `/api/vms/<vmid>`, from the catalog file as it is at that moment: a change
+counts at once, without a redeploy. A machine is looked up under the `name` of
+its catalog entry, not under the name of its clone. While the file cannot be
+read, does not have the entry, or has a broken `proxmox` block in it, the
+addresses count as hidden.
+
+Which networks a host is on comes from the record of its machine, never from an
+address. Its addresses are matched to those networks by the game's VLANs, so
+VLANs outside `VLAN_BANDS` have no addresses on the map.
+
+An open stream follows its viewer: when the portal changes a membership, a role,
+an account or a team's token, every stream looks its viewer up again before its
+next frame (`app/access_changes.py`). It sends `event: team`, without data, when
+the viewer's team or its token is another one, and the page then asks for it.
+What another process changes, such as an import script, counts within
+`KOTH_STREAM_REVALIDATE_SEC`.
+
 ### Anonymous students
 
 Logged-out users hitting `/koth` get redirected to login. Signed-in users
 who aren't on a participating team can view the public scoreboard and map
-when enabled, but have no "MY TEAM" panel or submission token.
+when enabled, but have no flag form or submission token.
 
 ---
 
@@ -448,10 +489,10 @@ Admin (session + admin):
 | GET | `/koth/api/games/current` | The latest non-ended game with teams, tokens, flags and boxes (admin view, includes drafts) |
 | POST | `/koth/api/games/<id>/deploy` | Clone VMs, activate game, start scheduler |
 | POST | `/koth/api/games/<id>/redeploy` | Re-clone VMs after confirmed teardown, preserve scores; returns 409 with blockers if teardown cannot be confirmed |
-| POST | `/koth/api/games/<id>/end` | End game, stop scheduler |
+| POST | `/koth/api/games/<id>/end` | End game, stop scheduler; refused for a draft, which is deleted instead |
 | POST | `/koth/api/games/<id>/cleanup-vms` | Destroy any still-alive VM of the game without ending it |
 | POST | `/koth/api/games/<id>/refresh-ips` | Re-read each box's addresses from the guest agent |
-| POST | `/koth/api/games/<id>/force-reset` | Put a game stuck in `deploying` back to `draft` and clean up partial VMs |
+| POST | `/koth/api/games/<id>/force-reset` | Put a game stuck in `deploying` back to `draft` and clean up partial VMs; 409 while the deploy is alive, and with `blockers` while a VM is not confirmed gone |
 | DELETE | `/koth/api/games/<id>` | Delete ended game (only if VMs destroyed) |
 | POST | `/koth/api/games/<id>/flags` | Add a single flag (allowed in draft/deploying/active; rejected on ended) |
 | POST | `/koth/api/games/<id>/flags/upload` | Bulk-add flags from YAML (`Content-Type: application/x-yaml` with the YAML body, or JSON `{yaml: "..."}`). Atomic. |
@@ -466,10 +507,10 @@ Players (session):
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/koth` | Player scoreboard + map page |
-| GET | `/koth/api/state` | Bootstrap state (game, teams, scores, boxes, hide flags) |
-| GET | `/koth/api/my-team` | Calling user's team + submission token (if member) |
+| GET | `/koth/api/state` | The state as this viewer may see it (see "What viewers can read"); 204 without a game |
+| GET | `/koth/api/my-team` | Calling user's team + submission token; `{"team": null}` for everyone else |
 | POST | `/koth/api/flags/submit` | `{"value": "<flag string>"}` — submit a flag; the session determines your team |
-| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `game_ended`; hidden data is filtered per viewer |
+| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `team`, `game_ended`; hidden data is filtered per viewer |
 
 There are no token-authed callback endpoints. Box claims are server-pulled, over a TCP beacon read or the Proxmox guest agent (see "Claim a box" above), never pushed by the box.
 
@@ -484,22 +525,23 @@ There are no token-authed callback endpoints. Box claims are server-pulled, over
 | `app/template_manager.py` | `get_koth_groups()`, `get_koth_services()`, `get_koth_claim_file()` |
 | `app/vlan_allocator.py` | KOTH VLAN-collision check (active games reserve their tags) |
 | `app/network_protection.py` | The recorded protected VLANs; `deployment_refusal()` and `reuse_refusal()` gate create and deploy |
-| `app/koth_layout.py` | Deterministic circular network-map layout |
+| `app/koth_layout.py` | Stored box positions; only the map of earlier releases uses them |
 | `app/koth_scoring.py` | Pure scoring math (`compute_team_deltas`) |
 | `app/koth_scanner.py` | TCP service probe (`probe_port`, `probe_many`) and claim-beacon read (`probe_beacon`, `probe_beacons`) |
+| `app/koth_addresses.py` | Which machines players may see the addresses of (`mask_ip`) |
+| `app/access_changes.py` | Counts changes of memberships, roles, accounts and tokens, so that open streams notice them |
 | `app/koth_events.py` | SSE pub/sub: frames serialized once per publish, bounded per-subscriber buffer, `scan` snapshots coalesce |
 | `app/concurrency.py` | `map_concurrent()` — bounded fan-out that works under gevent and plain threads. Workers must not touch the DB session. |
-| `app/koth_scorer.py` | Scoring tick (`run_tick`), claim capture (`_poll_claims`, `_apply_claim`), shared state payload (`build_state_payload`, `latest_scores`), APScheduler lifecycle |
+| `app/koth_scorer.py` | Scoring tick (`run_tick`), claim capture (`_poll_claims`, `_apply_claim`), shared state payload (`build_state_payload`, `latest_scores`), what each viewer gets of it (`Audience`, `state_view`), APScheduler lifecycle |
 | `app/routes/utils.py` | `_read_guest_file()` helper that calls Proxmox guest agent `file-read` |
 | `app/routes/koth.py` | Blueprint root |
 | `app/routes/koth_admin.py` | Admin endpoints (CRUD, deploy/redeploy, flag add + bulk YAML upload, tokens). `deploy()` and `redeploy()` are thin wrappers around `deploy_bundle()` plus KothBox materialization. |
 | `app/routes/koth_player.py` | Player endpoints (state, my-team, **flag submit**, SSE stream) |
 | `app/routes/vm_creation.py` | Hosts `deploy_bundle()` — the shared parallel-clone orchestration KOTH and `/create` both use. |
-| `templates/koth.html` | Player page (brutalist tactical readout) |
-| `templates/koth_admin.html` | Admin page |
-| `templates/base.html` | Shared Jinja layout |
-| `static/css/koth.css` | Player + admin theme (JetBrains Mono, charcoal + amber, scanline overlay) |
-| `static/js/koth-player.js` | Scoreboard, map, SSE handler |
-| `static/js/koth-admin.js` | Game lifecycle UI |
+| `templates/pages/koth.html`, `templates/pages/koth_manage.html` | Player page and **Manage game** |
+| `static/css/pages/koth.css` | The map, and the few rules only these pages need |
+| `static/js/pages/koth.js`, `static/js/pages/koth_manage.js` | Requests, the stream and events of the two pages |
+| `static/js/views/koth_map.js` | The map: any number of networks, drawn from the state |
+| `static/js/views/koth.js`, `static/js/views/koth_manage.js` | The other markup of the two pages |
 | `scripts/migrate_*koth*.py`, `scripts/migrate_add_protected_vlans.py` | Schema migrations ("Apply the schema migrations") |
-| `tests/test_koth_*.py` | Unit tests |
+| `tests/test_koth_*.py`, `tests/integration/test_game_pages.py` | Unit tests, and the pages in a browser |
