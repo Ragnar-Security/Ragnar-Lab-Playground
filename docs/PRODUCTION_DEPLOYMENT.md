@@ -1073,13 +1073,9 @@ docker compose stop vm-automation
 git fetch origin
 git merge --ff-only origin/main
 docker compose build vm-automation
-(
-  set -e
-  for migration in migrate_add_deploy_order.py migrate_add_lab_jobs.py; do
-    docker compose run --rm -T vm-automation python scripts/$migration
-  done
-  echo "migrations: ok"
-)
+docker compose run --rm -T vm-automation python scripts/migrate_add_deploy_order.py \
+  && docker compose run --rm -T vm-automation python scripts/migrate_add_lab_jobs.py \
+  && echo "migrations: ok"                  # go on only after this line
 docker compose run --rm -T vm-automation python -c \
   'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
 
