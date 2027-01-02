@@ -10,7 +10,7 @@ import pytest
 from app.lab_jobs import Ended
 from app.models import (
     StudentGroup, StudentGroupMember, StudentLabAssignment, User, VMRecord, db)
-from tests.lab_api import JOB, LAB, OFFER, cases, check
+from tests.lab_api import JOB, LAB, OFFER, TERMINAL, cases, check
 from tests.lab_portal import portal, recorded  # noqa: F401
 
 LABS = {name: example['lab'] for name, example in cases('labs').items()}
@@ -31,7 +31,8 @@ def _only_known_keys(answer):
 
 
 JSON_ROUTES = {
-    '/api/jobs': lambda answer: check(answer, {'success': {True}, 'jobs': [JOB]}),
+    '/api/jobs': lambda answer: check(answer, {
+        'success': {True}, 'jobs': [JOB], 'terminals': [TERMINAL]}),
     '/api/labs': lambda answer: check(answer, {'success': {True}, 'labs': [LAB]}),
     '/api/vms': _only_known_keys,
     '/templates': lambda answer: check(answer, OFFER),

@@ -5,9 +5,11 @@ vm_records gains networks, which networks a machine has a card on,
 address_hidden, whether only staff see its whole address, and catalog_name, what
 the catalog called it at launch. All are nullable: existing rows and the previous
 release's inserts mean "not known".
-lab_jobs holds each launch and destroy and lab_job_steps its steps. The
-previous release ignores both tables, and their rows go with the account or
-the group they belong to, so it can still delete those.
+lab_jobs holds each launch and destroy and lab_job_steps its steps.
+lab_terminals holds one box per lab, lab_terminal_lines the text that people read
+in it and lab_terminal_hides who has hidden it. The previous release ignores
+these tables, and their rows go with the account or the group they belong to, so
+it can still delete those.
 
 Every change is a statement of its own that MySQL commits at once. A run that
 was interrupted is finished by the next one. Each column and each index is
@@ -50,14 +52,58 @@ COLUMNS = (
     ("catalog_name", "VARCHAR(255) NULL"),
 )
 # (table, columns, indexes, foreign keys). In this order: the steps refer to the
-# jobs.
+# jobs, the lines to the terminals.
 TABLES = (
+    ("lab_terminals", (
+        ("id", "VARCHAR(64) NOT NULL PRIMARY KEY"),
+        ("lab_name", "VARCHAR(255) NOT NULL"),
+        ("launch_key", "VARCHAR(64) NULL"),
+        ("created_by_user_id", "INT NULL"),
+        ("owner_group_id", "INT NULL"),
+        ("owner_name", "VARCHAR(255) NOT NULL"),
+        ("staff_only", "BOOL NOT NULL DEFAULT 0"),
+        ("created_at", "DATETIME NOT NULL"),
+        ("ended_at", "DATETIME NULL"),
+        ("line_count", "INT NOT NULL DEFAULT 0"),
+    ), (
+        ("ix_lab_terminals_launch_key", "INDEX", "(launch_key)"),
+        ("ix_lab_terminals_created_by_user_id", "INDEX", "(created_by_user_id)"),
+        ("ix_lab_terminals_owner_group_id", "INDEX", "(owner_group_id)"),
+    ), (
+        "FOREIGN KEY (created_by_user_id) REFERENCES users (id) ON DELETE CASCADE",
+        "FOREIGN KEY (owner_group_id) REFERENCES student_groups (id) ON DELETE CASCADE",
+    )),
+    ("lab_terminal_lines", (
+        ("terminal_id", "VARCHAR(64) NOT NULL"),
+        ("n", "INT NOT NULL"),
+        ("audience", "VARCHAR(8) NULL"),
+        ("kind", "VARCHAR(8) NOT NULL"),
+        ("text", "TEXT NOT NULL"),
+        ("action_at", "DATETIME NOT NULL"),
+        ("after", "FLOAT NOT NULL"),
+        ("until", "DATETIME NULL"),
+        ("user_id", "INT NULL"),
+        ("job_id", "VARCHAR(32) NULL"),
+        ("step", "VARCHAR(300) NULL"),
+    ), (), (
+        "PRIMARY KEY (terminal_id, n)",
+        "FOREIGN KEY (terminal_id) REFERENCES lab_terminals (id) ON DELETE CASCADE",
+    )),
+    ("lab_terminal_hides", (
+        ("terminal_id", "VARCHAR(64) NOT NULL"),
+        ("user_id", "INT NOT NULL"),
+    ), (), (
+        "PRIMARY KEY (terminal_id, user_id)",
+        "FOREIGN KEY (terminal_id) REFERENCES lab_terminals (id) ON DELETE CASCADE",
+        "FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE",
+    )),
     ("lab_jobs", (
         ("id", "VARCHAR(32) NOT NULL PRIMARY KEY"),
         ("kind", "VARCHAR(16) NOT NULL"),
         ("state", "VARCHAR(16) NOT NULL"),
         ("lab_name", "VARCHAR(255) NOT NULL"),
         ("launch_key", "VARCHAR(64) NULL"),
+        ("terminal_id", "VARCHAR(64) NOT NULL DEFAULT ''"),
         ("backend", "VARCHAR(32) NULL"),
         ("created_by_user_id", "INT NOT NULL"),
         ("owner_group_id", "INT NULL"),
@@ -74,11 +120,11 @@ TABLES = (
         ("created_at", "DATETIME NOT NULL"),
         ("finished_at", "DATETIME NULL"),
         ("ran_for", "FLOAT NULL"),
-        ("dismissed_at", "DATETIME NULL"),
         ("request_key", "VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL"),
     ), (
         ("uq_lab_jobs_request", "UNIQUE INDEX", "(created_by_user_id, request_key)"),
         ("ix_lab_jobs_launch_key", "INDEX", "(launch_key)"),
+        ("ix_lab_jobs_terminal_id", "INDEX", "(terminal_id)"),
         ("ix_lab_jobs_created_by_user_id", "INDEX", "(created_by_user_id)"),
         ("ix_lab_jobs_owner_group_id", "INDEX", "(owner_group_id)"),
         ("ix_lab_jobs_created_at", "INDEX", "(created_at)"),

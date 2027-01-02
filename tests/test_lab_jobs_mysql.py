@@ -9,20 +9,24 @@ import os
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime
 
 import pymysql
 import pytest
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app import coordination, create_app, lab_jobs
+from app import coordination, create_app, lab_jobs, lab_terminal
 from app.config import MYSQL_LIMITS, ProductionConfig
 from app.lab_jobs import Ended, NewJob, NotStored, SameRequest, Step
-from app.models import LabJob, LabJobStep, LaunchClaim, User, VMIDReservation, db
+from app.models import (
+    LabJob, LabJobStep, LabTerminal, LabTerminalLine, LaunchClaim, User, VMIDReservation, db)
 from tests.test_deploy_order_deploy import (  # noqa: F401
     config, deploy, lose_commit_answer, world,
 )
 from tests.test_lab_job_routes import (
     destroy_dies_half_way, retry_answers_for_the_first_try, sent_delete_outlives_the_process,
+    terminal_outlives_the_process,
 )
 from tests.test_proxmox_launch_claims import site  # noqa: F401
 from tests.test_vm_lab_network_migration_mysql import mysql_url  # noqa: F401
@@ -32,6 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason='KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)')
 
 PEOPLE = 40
+NOW = datetime(2027, 1, 1, 10, 0)
 KEY = 'abcdef0123456789' * 2
 
 
@@ -319,12 +324,17 @@ def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noq
     def follow(client, response):
         answer = response.get_json()
         assert response.status_code in (200, 202) and answer['success'], answer
-        until = time.monotonic() + 90
+        until, lines = time.monotonic() + 90, []
         while time.monotonic() < until:
             listed = client.get('/api/jobs').get_json()
+            # What the page has read is the beginning of what it reads now.
+            [box] = listed['terminals']
+            assert box['lines'][:len(lines)] == lines
+            lines = box['lines']
             [job] = [job for job in listed['jobs'] if job['id'] == answer['job']['id']]
             if job['state'] != 'running':
                 assert job['state'] == 'done', job
+                assert box['id'] == job['terminal'] and box['ended'] is (job['kind'] == 'destroy')
                 return client.get('/api/labs').get_json()['labs']
             time.sleep(0.2)
         raise AssertionError('the job did not end')
@@ -384,3 +394,85 @@ def test_mysql_a_sent_delete_outlives_the_process(world, monkeypatch):  # noqa: 
 @pytest.mark.parametrize('restarts', [False, True])
 def test_mysql_a_retry_answers_for_the_first_try(world, monkeypatch, restarts):  # noqa: F811
     retry_answers_for_the_first_try(world, monkeypatch, restarts)
+
+
+# Catches lines that become visible in another order than that of their numbers:
+# a page would see one appear in the middle of what it has read.
+def test_mysql_everybody_who_writes_into_a_terminal_appends(app):
+    with app.app_context():
+        db.session.add(LabTerminal(id='b', lab_name='Pivot Lab', owner_name='student01',
+                                   created_by_user_id=1, created_at=NOW))
+        db.session.commit()
+    problems, writing, read = [], threading.Event(), []
+    writing.set()
+
+    def write(writer):
+        try:
+            with app.app_context():
+                for number in range(15):
+                    with db.engine.begin() as conn:
+                        # A snapshot from before the others have written
+                        conn.execute(select(LabTerminal.line_count)).scalar()
+                        time.sleep(0.01 * (writer % 3))
+                        lab_terminal._append(conn, 'b', NOW, [
+                            lab_terminal.Line('ok', f'{writer} {number} {part}', 0.0, 'end')
+                            for part in range(2)])
+                        time.sleep(0.01)
+        except Exception as error:
+            problems.append(repr(error))
+
+    def watch():
+        try:
+            while writing.is_set():
+                with app.app_context():
+                    rows = db.session.execute(select(LabTerminalLine.n, LabTerminalLine.text)
+                                              .order_by(LabTerminalLine.n)).all()
+                assert rows[:len(read)] == read
+                assert [row.n for row in rows] == list(range(1, len(rows) + 1))
+                read[:] = rows
+        except Exception as error:
+            problems.append(repr(error))
+    reader = threading.Thread(target=watch)
+    writers = [threading.Thread(target=write, args=(number,)) for number in range(6)]
+    for thread in (reader, *writers):
+        thread.start()
+    for thread in writers:
+        thread.join(60)
+    writing.clear()
+    reader.join(20)
+    assert problems == [] and len(read) >= 2
+    with app.app_context():
+        assert db.session.execute(select(LabTerminal.line_count)).scalar() == 180
+        assert LabTerminalLine.query.count() == 180
+
+
+# Two requests that find a lab from before there were terminals
+def test_mysql_two_at_once_make_one_box(app):
+    together, problems = threading.Barrier(2), []
+
+    def write():
+        try:
+            with app.app_context(), db.engine.begin() as conn:
+                conn.execute(select(LabTerminal.id)).all()
+                together.wait(20)
+                box = lab_terminal._box_of(
+                    conn, 'd' * 32, lab_name='Pivot Lab', owner_name='student01', staff_only=False,
+                    owner_group_id=None, created_by_user_id=1, created_at=NOW)
+                lab_terminal._append(conn, box, NOW, [lab_terminal.Line('ok', 'x', 0.0, 'end')])
+        except Exception as error:
+            problems.append(repr(error))
+    threads = [threading.Thread(target=write) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert problems == []
+    with app.app_context():
+        assert [box.line_count for box in LabTerminal.query] == [2]
+
+
+# The text goes on where the last process left it.
+def test_mysql_a_restart_in_the_middle_leaves_the_text_as_it_was(site, monkeypatch):  # noqa: F811
+    client = terminal_outlives_the_process(site, monkeypatch)
+    [box] = client.get('/api/jobs').get_json()['terminals']
+    assert box['ended'] and box['lines'][-1]['text'] == 'Lab is gone'

@@ -568,6 +568,34 @@ def test_a_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F811
     destroy_dies_half_way(site, monkeypatch)
 
 
+def terminal_outlives_the_process(site, monkeypatch):  # noqa: F811
+    add_lab(site, count=2)
+    client = site.user('s')
+
+    def lines():
+        [box] = client.get('/api/jobs').get_json()['terminals']
+        return box['lines']
+    deploy(client)
+    launched = lines()
+    assert launched[0]['text'] == 'launch Lab' and launched[-1]['text'] == 'Lab runs'
+    site.cluster.happens['deleted'] = Killed()
+    destroy(client, 'Lab')
+    half_way = lines()
+    jobs = next_process(site.app, monkeypatch)
+    assert lines() == half_way
+    with site.app.app_context():
+        jobs.take_over()
+    done = lines()
+    assert half_way[:len(launched)] == launched and done[:len(half_way)] == half_way
+    assert [line['text'] for line in done[len(launched):]] == [
+        'destroy Lab', 'deleted lab0', 'deleted lab1', 'Lab is gone']
+    return client
+
+
+def test_the_terminal_goes_on_after_a_restart(site, monkeypatch):  # noqa: F811
+    terminal_outlives_the_process(site, monkeypatch)
+
+
 def test_a_bulk_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F811
     add_lab(site)
     deploy(site.user('a'))

@@ -10,7 +10,7 @@ import logging
 from .. import backend_health, lab_destroy, lab_job_view, lab_jobs
 from ..backends import backend_for
 from ..backends.base import BackendUnreachable, DestroyPolicy, VMRef
-from ..lab_view import records_of_launch
+from ..lab_view import records_of_launch, tell_extension
 from ..models import MachineIdentity, db, User, _iso_local
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
@@ -132,7 +132,7 @@ def _extend_launch(user, launch):
     # survives) or waits until the destroy finished (and finds no row),
     # never in between.
     extended_count = 0
-    new_expiration = None
+    new_expiration, is_told = None, False
 
     # Capture identities first: each rollback below expires the loaded
     # objects, and touching one whose row was retired would raise.
@@ -157,6 +157,10 @@ def _extend_launch(user, launch):
 
             new_expiration = vm_record.expires_at + timedelta(minutes=extend_minutes)
             vm_record.expires_at = new_expiration
+            if machine == targets[-1]:
+                # Only now the whole lab runs longer.
+                tell_extension(vm_record, user_id, extend_minutes)
+                is_told = True
             ref = VMRef.from_record(vm_record)
             # The database's naive-local expires_at is canonical: the
             # expiry daemon decides from it, so it commits first and the
@@ -175,6 +179,13 @@ def _extend_launch(user, launch):
                 # extension stands and only provider updates that landed
                 # are counted.
                 logger.warning(f"Warning: Could not update the expiry of VM {vmid} on {ref.backend}: {e}")
+
+    left = [] if new_expiration is None or is_told else records_of_launch(
+        db.session.get(User, user_id), launch)
+    if left:
+        # The last machine has gone meanwhile.
+        tell_extension(left[0], user_id, extend_minutes)
+        db.session.commit()
 
     if new_expiration is None:
         return jsonify({

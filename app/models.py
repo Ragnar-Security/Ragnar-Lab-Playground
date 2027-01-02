@@ -1050,6 +1050,76 @@ class LaunchClaim(db.Model):
     unseen_since = db.Column(db.Double, nullable=True)
 
 
+class LabTerminal(db.Model):
+    """The box on the pages that holds everything that happened to one lab: its
+    launch, every extension and its destroy. See app/lab_terminal.py.
+
+    Like a job it goes with the account or the group it belongs to.
+    """
+
+    __tablename__ = 'lab_terminals'
+
+    # The id of the job that began it. For a lab that was launched before there
+    # were terminals, the key of its launch.
+    id = db.Column(db.String(64), primary_key=True)
+    lab_name = db.Column(db.String(255), nullable=False)
+    # The launch whose lab this is about, from the commit of its records on. NULL
+    # until then, and for machines of several labs.
+    launch_key = db.Column(db.String(64), nullable=True, index=True)
+    # Whose lab it is: as in lab_jobs, but never somebody of staff who only
+    # destroys it. NULL if the record of the lab does not say.
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'),
+                                   nullable=True, index=True)
+    owner_group_id = db.Column(db.Integer,
+                               db.ForeignKey('student_groups.id', ondelete='CASCADE'),
+                               nullable=True, index=True)
+    owner_name = db.Column(db.String(255), nullable=False)
+    staff_only = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
+    created_at = db.Column(db.DateTime, nullable=False)
+    # When the lab was gone, or its launch had failed
+    ended_at = db.Column(db.DateTime, nullable=True)
+    # How many lines it has. Read with a lock by everybody who adds one, so that
+    # lines become visible in the order of their numbers.
+    line_count = db.Column(db.Integer, nullable=False, default=0, server_default='0')
+
+
+class LabTerminalLine(db.Model):
+    """A line of a LabTerminal. Never changed: people have read it."""
+
+    __tablename__ = 'lab_terminal_lines'
+
+    terminal_id = db.Column(db.String(64), db.ForeignKey('lab_terminals.id', ondelete='CASCADE'),
+                            primary_key=True)
+    n = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    # staff | students; NULL: for both
+    audience = db.Column(db.String(8), nullable=True)
+    # prompt | begin | ok | fail | unclear | note
+    kind = db.Column(db.String(8), nullable=False)
+    text = db.Column(db.Text, nullable=False)
+    # When the launch, extension or destroy began that this line belongs to, and
+    # how many seconds after that it happened
+    action_at = db.Column(db.DateTime, nullable=False)
+    after = db.Column(db.Float, nullable=False)
+    # When the lab ends, as far as this line says so
+    until = db.Column(db.DateTime, nullable=True)
+    # Who asked for it, in a prompt. No foreign key: a line stays when they go.
+    user_id = db.Column(db.Integer, nullable=True)
+    # What it is about, to know what has been told. The job may be deleted first.
+    job_id = db.Column(db.String(32), nullable=True)
+    step = db.Column(db.String(300), nullable=True)
+
+
+class LabTerminalHide(db.Model):
+    """Somebody has hidden a LabTerminal that had ended."""
+
+    __tablename__ = 'lab_terminal_hides'
+
+    terminal_id = db.Column(db.String(64), db.ForeignKey('lab_terminals.id', ondelete='CASCADE'),
+                            primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'),
+                        primary_key=True, autoincrement=False)
+
+
 class LabJob(db.Model):
     """A launch or a destroy that the server carries out, for people to follow.
 
@@ -1072,6 +1142,9 @@ class LabJob(db.Model):
     # or 'record-<id>' for a record without one. NULL when the machines belong
     # to several launches.
     launch_key = db.Column(db.String(64), nullable=True, index=True)
+    # The LabTerminal that tells of it
+    terminal_id = db.Column(db.String(64), nullable=False, default='', server_default='',
+                            index=True)
     backend = db.Column(db.String(32), nullable=True)
     created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'),
                                    nullable=False, index=True)
@@ -1109,7 +1182,6 @@ class LabJob(db.Model):
     # How many seconds it ran. Not the time between the two above, because a
     # clock can be set.
     ran_for = db.Column(db.Float, nullable=True)
-    dismissed_at = db.Column(db.DateTime, nullable=True)
     # Made by the page for each launch somebody asks for, so that the same
     # request sent twice finds the first one's job. Compared exactly.
     request_key = db.Column(db.String(32).with_variant(

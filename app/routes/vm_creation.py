@@ -2759,6 +2759,7 @@ def create_vm():
                 machines=plan.machines(place), steps=plan.steps(backend_names[0]), plan=plan,
                 backend=place, staff_only=staff_managed, request_key=request_key,
                 choice=_choice_in(request.form) if get_group_mode(deployment_group) else None,
+                is_replacement=bool(replaces),
             ), work, release=[lambda: _release_vm_names(names), deploy_lock.release])
             is_handed_over = True
         except lab_jobs.SameRequest:

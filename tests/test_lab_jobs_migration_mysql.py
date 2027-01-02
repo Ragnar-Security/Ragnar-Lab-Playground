@@ -28,6 +28,9 @@ pytestmark = pytest.mark.skipif(
 NOW = datetime(2027, 1, 1, 10, 0)
 # Of vm_records
 NEW_COLUMNS = ('networks', 'address_hidden', 'catalog_name')
+# In the order in which they can be dropped
+NEW_TABLES = ('lab_job_steps', 'lab_jobs', 'lab_terminal_hides', 'lab_terminal_lines',
+              'lab_terminals')
 # The tables of jobs as they were first made
 EARLIER_TABLES = (
     ("lab_jobs",
@@ -39,7 +42,7 @@ EARLIER_TABLES = (
      "policy VARCHAR(16) NULL, machines MEDIUMTEXT NOT NULL, choice VARCHAR(8) NULL, "
      "runner VARCHAR(32) NOT NULL, recorded_at DATETIME NULL, reason VARCHAR(40) NULL, "
      "detail TEXT NULL, created_at DATETIME NOT NULL, finished_at DATETIME NULL, "
-     "dismissed_at DATETIME NULL, INDEX ix_lab_jobs_launch_key (launch_key), "
+     "INDEX ix_lab_jobs_launch_key (launch_key), "
      "INDEX ix_lab_jobs_created_by_user_id (created_by_user_id), "
      "INDEX ix_lab_jobs_owner_group_id (owner_group_id), "
      "INDEX ix_lab_jobs_created_at (created_at), "
@@ -81,15 +84,15 @@ def engine(mysql_url):  # noqa: F811
 
 def _back_to_the_previous_release(engine):
     with engine.begin() as conn:
-        conn.execute(text('DROP TABLE lab_job_steps'))
-        conn.execute(text('DROP TABLE lab_jobs'))
+        for table in NEW_TABLES:
+            conn.execute(text(f'DROP TABLE {table}'))
         for column in NEW_COLUMNS:
             conn.execute(text(f'ALTER TABLE vm_records DROP COLUMN {column}'))
 
 
 def _schema(engine):
     """Everything the migration is about, as MySQL describes it."""
-    ours = "TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('lab_jobs', 'lab_job_steps')"
+    ours = f"TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN {NEW_TABLES}"
     queries = (
         "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA "
         f"FROM information_schema.COLUMNS WHERE {ours} "
@@ -101,7 +104,7 @@ def _schema(engine):
         "FROM information_schema.KEY_COLUMN_USAGE k "
         "JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
         "ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME "
-        "WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME IN ('lab_jobs', 'lab_job_steps')",
+        f"WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME IN {NEW_TABLES}",
     )
     with engine.connect() as conn:
         return [sorted(map(tuple, conn.execute(text(query)))) for query in queries]
@@ -179,7 +182,7 @@ def test_mysql_upgrade_with_live_labs_and_back_to_the_previous_release(engine):
 
 # Catches a half-done migration that the next run cannot finish, or that stops
 # the release that still serves while it is half done.
-@pytest.mark.parametrize('done', [1, 2, 3, 4])
+@pytest.mark.parametrize('done', range(1, 8))
 def test_mysql_an_interrupted_run_is_finished_by_the_next(engine, done):
     fresh = _schema(engine)
     _back_to_the_previous_release(engine)
@@ -390,8 +393,8 @@ def test_mysql_the_scripts_as_an_operator_runs_them(engine, mysql_url):  # noqa:
     # The refused start has made the new tables. Without them it is the order of
     # the upgrade instructions.
     with engine.begin() as conn:
-        conn.execute(text('DROP TABLE lab_job_steps'))
-        conn.execute(text('DROP TABLE lab_jobs'))
+        for table in NEW_TABLES:
+            conn.execute(text(f'DROP TABLE {table}'))
     for script in ('migrate_add_lab_jobs.py', 'init_db.py', 'migrate_add_lab_jobs.py', 'init_db.py',
                    'list_unsettled.py'):
         done = run(script)
