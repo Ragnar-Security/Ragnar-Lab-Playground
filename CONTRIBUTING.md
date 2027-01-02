@@ -65,7 +65,9 @@ uv run python -m pytest -q \
 
 Use **Merge when ready** to put your PR in the merge queue. The queue tests
 your PR on top of `main` and the PRs ahead of it. If your PR has a merge
-conflict, it leaves the queue and you need to update it by hand.
+conflict, it leaves the queue and you need to update it by hand. GitHub
+refuses to merge into `main` while a review comment on the pull request is
+unresolved.
 
 CI starts on every pull request to `main`, every merge queue check request,
 and every push to `main` or `features/*`. When every changed file is prose,
