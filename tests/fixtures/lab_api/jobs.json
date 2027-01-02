@@ -428,6 +428,48 @@
       "request_key": "ad688556df7cca2918ee9bc58930e1e0"
     }
   },
+  "running_recorded": {
+    "shows": "The lab is recorded, so the job names its launch already, a moment before it ends. The lab is in the list of labs by now.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "a400537ddde939044951752db4ffbc8d",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 96,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "started"},
+        {"name": "web01", "state": "started"},
+        {"name": "files", "state": "start_requested"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "running", "at": 96, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "request_key": "096ec003f66ed2c9645adb8a282f89c7"
+    }
+  },
   "done": {
     "shows": "The lab is recorded, so the job names its launch.",
     "viewer": "student",
@@ -827,7 +869,7 @@
       "group": null,
       "launch": null,
       "started_at": "2027-01-01T10:00:00-05:00",
-      "seconds": 60,
+      "seconds": 0,
       "path": [
         {"kind": "you", "note": "vpn"},
         {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
@@ -1068,6 +1110,45 @@
           "state": "done",
           "at": 44,
           "reason": "still in use or not answering; the portal removes it later"
+        }
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "request_key": null
+    }
+  },
+  "destroy_done_unclear": {
+    "shows": "The machine is gone. Nobody knows what became of the network, which the portal does not hide.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "f0a4c1d7be5948a3b1c26d7e8f90a1b2",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "Active Recon",
+      "group": null,
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 52,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete recon-target", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "remove the network",
+          "state": "unknown",
+          "at": 44,
+          "reason": "the portal does not know whether this was finished"
         }
       ],
       "message": null,

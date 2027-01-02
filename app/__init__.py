@@ -127,6 +127,9 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
     from . import csrf
     csrf.init_app(app)
 
+    from . import lab_jobs
+    lab_jobs.init_app(app, testing=testing)
+
     # Register blueprints
     from .routes import api
     from .auth import auth

@@ -153,6 +153,7 @@ def test_every_reason_has_an_example():
             'could not be removed yet; the portal keeps trying',
             'still in use or not answering; the portal removes it later',
             'not the one that was launched, so it was left alone',
+            'the portal does not know whether this was finished',
             'an error the portal did not expect'):
         assert sentence in told, sentence
 
@@ -207,7 +208,7 @@ def test_a_job_agrees_with_itself(name):
     for step in job['steps']:
         assert (step['at'] is None) is (step['state'] in ('waiting', 'skipped'))
         assert step['at'] is None or step['at'] <= job['seconds']
-        assert step['state'] != 'failed' or step['reason']
+        assert step['state'] not in ('failed', 'unknown') or step['reason']
     # Trying again makes no sense while an earlier try is not settled.
     assert job['retry'] is None or (job['kind'], job['state']) == ('launch', 'failed')
     assert not job['can_dismiss'] or job['state'] == 'failed'
@@ -215,7 +216,9 @@ def test_a_job_agrees_with_itself(name):
         assert job['kind'] == 'launch' and job['state'] in ('running', 'done')
         assert [host['name'] for host in job['hosts']] == _names_on(job['path'], job['hosts'])
     if job['kind'] == 'launch':
-        assert (job['launch'] is not None) is (job['state'] == 'done')
+        # Known from the moment the lab is recorded, just before the end.
+        assert job['launch'] is not None if job['state'] == 'done' else (
+            job['launch'] is None or (job['state'], states[-1]) == ('running', 'running'))
 
 
 def _names_on(path, hosts):
@@ -336,8 +339,12 @@ def offered(app, monkeypatch):
     from app.models import StudentGroup, StudentGroupMember, User, db
 
     monkeypatch.setattr(template_manager, 'TEMPLATES_FILE', str(CATALOG))
-    monkeypatch.setattr(importlib.import_module('app.config'), 'ENABLED_BACKENDS',
-                        ('proxmox', 'aws', 'gcp'))
+    for name, value in (('ENABLED_BACKENDS', ('proxmox', 'aws', 'gcp')),
+                        ('AWS_REGION', 'us-east-1'), ('AWS_ROUTER_INSTANCE_ID', ''),
+                        ('GCP_REGION', 'us-east1'), ('GCP_ROUTER_INSTANCE', 'router'),
+                        ('VPN_MODE', 'headscale')):
+        monkeypatch.setattr(importlib.import_module('app.config'), name, value)
+    monkeypatch.setitem(app.config, 'VPN_MODE', 'headscale')
 
     def answer(viewer):
         with app.app_context():
@@ -356,31 +363,28 @@ def offered(app, monkeypatch):
     return answer
 
 
-# The examples keep what the portal says today. What they add to it comes from
-# the same functions that the portal uses.
 @pytest.mark.parametrize('viewer', ['student', 'staff'])
 def test_the_offer_is_what_the_portal_says_about_the_catalog(offered, viewer):
-    example = case('templates', viewer)['answer']
-    today = offered(viewer)
-    catalog = _catalog()
-    assert example.get('config_errors') == today.get('config_errors')
-    assert [lab['display_name'] for lab in example['deployment_groups']] == [
-        lab['display_name'] for lab in today['deployment_groups']]
-    for lab, before in zip(example['deployment_groups'], today['deployment_groups']):
-        group = catalog[lab['display_name']]
-        ordered = 'deploy_order' in group
-        for key, value in before.items():
-            if key == 'templates' and ordered and viewer == 'student':
-                # Neither the places nor the sizes, which differ between them.
-                value = [{'name': machine['name'], 'connect': machine['connect'], 'type': None,
-                          'memory': None, 'cores': None, 'storage': None} for machine in value]
-            assert lab[key] == value, (lab['display_name'], key)
-        if lab['display_name'] == 'Broken Lab':
-            assert lab['runs_on'] is None and {host['networks'] and 1 for host in lab['hosts']} == {None}
-        else:
-            backends = ([tier['backend'] for tier in group['deploy_order']] if ordered
-                        else [group.get('backend', 'proxmox')])
-            assert [host['networks'] and tuple(host['networks']) for host in lab['hosts']] == [
-                common_networks(machine, backends) for machine in group['templates']]
-            assert lab['runs_on'] is None if ordered else lab['runs_on']['kind'] == backends[0]
-        assert lab['path'] == _drawn_from(lab['hosts'], lab['path'])
+    answer = offered(viewer)
+    check(answer, STAFF_OFFER if viewer == 'staff' else OFFER)
+    assert answer == case('templates', viewer)['answer']
+
+
+def test_nobody_reads_the_catalog_without_signing_in(app):
+    answer = app.test_client().get('/templates')
+    refusal = case('refusals', 'signed_out')
+    assert (answer.status_code, answer.get_json()) == (refusal['status'], refusal['answer'])
+
+
+# Catches the sizes of the first place, which tell a student that it is the first
+# one, when the other places do not fit the lab.
+def test_an_order_with_one_place_left_says_as_little(offered, monkeypatch):
+    monkeypatch.setattr(importlib.import_module('app.config'), 'VPN_MODE', 'external')
+    from app.routes import templates
+    catalog = {'deploy_order': [{'backend': 'proxmox'}, {'backend': 'aws'}],
+               'deployment_groups': [_catalog()['Linux Basics'] | {'display_name': 'One Place'}]}
+    del catalog['deployment_groups'][0]['deploy_order']
+    monkeypatch.setattr(templates, 'load_template_config', lambda: catalog)
+    [lab] = offered('student')['deployment_groups']
+    assert lab['runs_on'] is None and lab['templates'][0]['type'] is None
+    assert lab['templates'][0]['memory'] is None

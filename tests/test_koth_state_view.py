@@ -625,7 +625,7 @@ def test_old_hosts_are_gone_as_soon_as_a_redeploy_starts(arena, hosts):
     def look(where):
         seen[where] = {viewer: (_next_scan(streams[viewer]), arena.state(viewer)) for viewer in VIEWERS}
         # web01 belongs to red.
-        assert arena.clients['red'].get('/api/vms/4401').status_code == 403
+        assert arena.clients['red'].get('/api/vms/4401').status_code == 404
 
     def teardown(game_id, blockers):
         look('teardown')
