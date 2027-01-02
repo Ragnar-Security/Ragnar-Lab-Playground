@@ -220,6 +220,41 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_purge_refuses_while_something_is_under_way[running]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_purge_refuses_while_something_is_under_way[unconfirmed]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_purge_refuses_while_something_is_under_way[claim]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_table_in_use_ends_the_run_and_blocks_nobody[vm_records]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_table_in_use_ends_the_run_and_blocks_nobody[users]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_table_that_cannot_change_instantly_is_left_alone"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_the_scripts_as_an_operator_runs_them"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_sign_in_mysql.py::test_only_the_stored_spelling_reaches_an_account"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 

@@ -8,9 +8,30 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from tests.test_vm_lab_network_migration import FakeSchemaEngine
+from tests.test_vm_lab_network_migration import FakeSchemaConnection, FakeSchemaEngine
 
 SCRIPT = Path(__file__).parents[1] / 'scripts' / 'migrate_add_lab_jobs.py'
+
+
+class _Connection(FakeSchemaConnection):
+    """Also keeps how long a change may wait for a table."""
+
+    lock_wait = None
+
+    def execute(self, statement, params=None):
+        found = re.fullmatch(r'SET SESSION lock_wait_timeout = (\d+)', str(statement))
+        if found:
+            self.lock_wait = int(found.group(1))
+            return None
+        if 'information_schema' not in str(statement):
+            assert self.lock_wait is not None and self.lock_wait <= 10, statement
+        return super().execute(statement, params)
+
+
+def _engine():
+    engine = FakeSchemaEngine()
+    engine.connection = _Connection()
+    return engine
 
 
 def load_migration():
@@ -20,16 +41,17 @@ def load_migration():
     return module
 
 
-# Catches a second run re-issuing DDL, or a column the previous release's
-# inserts cannot satisfy.
+# Catches a second run re-issuing DDL, a column the previous release's inserts
+# cannot satisfy, or a change that copies or blocks a table in use.
 def test_migration_is_idempotent_and_additive():
     module = load_migration()
-    engine = FakeSchemaEngine()
+    engine = _engine()
     module.run_migration(engine=engine)
     first = list(engine.connection.statements)
     module.run_migration(engine=engine)
     assert engine.connection.statements == first
-    assert engine.connection.columns == {'networks': 'VARCHAR(255) NULL'}
+    assert engine.connection.columns == {
+        'networks': 'VARCHAR(255) NULL, ALGORITHM=INSTANT'}
     # The steps refer to the jobs, which have to be there first.
     assert list(engine.connection.tables) == ['lab_jobs', 'lab_job_steps']
 
@@ -46,7 +68,7 @@ def test_migration_creates_the_tables_the_models_describe():
 
 
 @pytest.mark.parametrize('damage, named', [
-    ('ALTER TABLE vm_records DROP COLUMN networks', 'networks'),
+    ('ALTER TABLE vm_records DROP COLUMN networks', 'vm_records.networks'),
     ('DROP TABLE lab_jobs', 'the lab_jobs table'),
     ('DROP TABLE lab_job_steps', 'the lab_job_steps table'),
 ])
@@ -55,14 +77,54 @@ def test_startup_names_what_is_missing_and_the_migration(app, capsys, damage, na
     from scripts.init_db import verify_schema
 
     with app.app_context():
-        verify_schema()
+        assert not verify_schema()
         assert 'migrate_add_lab_jobs.py' not in capsys.readouterr().out
         with db.engine.begin() as conn:
             conn.execute(text(damage))
-        verify_schema()
-    out = capsys.readouterr().out
-    assert f'lab job schema missing {named}\n' in out
-    assert 'python scripts/migrate_add_lab_jobs.py' in out
+        message = verify_schema()
+    assert f' - {named}\n' in message
+    assert 'python scripts/migrate_add_lab_jobs.py' in message
+    assert message in capsys.readouterr().out
+
+
+# Catches a portal that starts, calls itself healthy and then fails on every
+# request, and one that waits 30 seconds for a column to appear.
+def test_the_portal_does_not_start_without_a_column_it_reads(app, monkeypatch):
+    from app.models import User, db
+    from scripts import init_db
+
+    monkeypatch.setattr(init_db, 'create_app', lambda **_: app)
+    monkeypatch.setattr(init_db.time, 'sleep', lambda _seconds: pytest.fail('it tried again'))
+    monkeypatch.setattr(init_db, 'import_student_whitelist', lambda: None)
+    monkeypatch.setenv('ADMIN_PASSWORD', 'operator-supplied-strong-password')
+    with app.app_context(), db.engine.begin() as conn:
+        conn.execute(text('ALTER TABLE vm_records DROP COLUMN networks'))
+        conn.execute(text('ALTER TABLE vm_records DROP COLUMN deploy_tier'))
+    with pytest.raises(init_db.SchemaOutOfDate) as refused:
+        init_db.init_database()
+    order = [str(refused.value).index(name) for name in (
+        'migrate_add_deploy_order.py', 'migrate_add_lab_jobs.py')]
+    assert order == sorted(order)
+    with app.app_context():
+        assert User.query.count() == 0
+
+    with app.app_context(), db.engine.begin() as conn:
+        conn.execute(text('ALTER TABLE vm_records ADD COLUMN networks VARCHAR(255)'))
+        conn.execute(text('ALTER TABLE vm_records ADD COLUMN deploy_tier SMALLINT'))
+    init_db.init_database()
+    with app.app_context():
+        assert User.query.count() == 1
+
+
+# Catches a list of needed columns that the models have left behind.
+def test_what_startup_looks_for_exists_in_the_models(app):
+    from app.models import db
+    from scripts.init_db import MIGRATIONS
+
+    for migration, needed in MIGRATIONS:
+        assert (SCRIPT.parent / migration).exists()
+        for table, columns in needed.items():
+            assert set(columns) <= set(db.metadata.tables[table].columns.keys())
 
 
 # Catches a job that loses the order of its work, or leaves its steps behind.

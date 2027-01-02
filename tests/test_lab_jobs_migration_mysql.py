@@ -7,9 +7,13 @@ allowed to create and drop databases. Each test works in its own database.
 
 import importlib.util
 import os
+import subprocess
+import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pymysql
 import pytest
 from sqlalchemy import create_engine, event, insert, text
 from sqlalchemy.engine import make_url
@@ -24,12 +28,19 @@ pytestmark = pytest.mark.skipif(
 NOW = datetime(2027, 1, 1, 10, 0)
 
 
-def _migrate(engine):
-    path = Path(__file__).parents[1] / 'scripts' / 'migrate_add_lab_jobs.py'
+SCRIPTS = Path(__file__).parents[1] / 'scripts'
+
+
+def _migration():
+    path = SCRIPTS / 'migrate_add_lab_jobs.py'
     spec = importlib.util.spec_from_file_location('migrate_add_lab_jobs', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    module.run_migration(engine=engine)
+    return module
+
+
+def _migrate(engine):
+    _migration().run_migration(engine=engine)
 
 
 @pytest.fixture
@@ -95,13 +106,13 @@ def _add_people(engine):
                 "VALUES (:id, :name, :name, :now)"), {'id': group_id, 'name': name, 'now': NOW})
 
 
-def _add_job(engine, job_id, *, user, group=None):
+def _add_job(engine, job_id, *, user, group=None, state='done'):
     with engine.begin() as conn:
         conn.execute(text(
             "INSERT INTO lab_jobs (id, kind, state, lab_name, created_by_user_id, owner_group_id, "
-            "owner_name, machines, runner, created_at) VALUES (:id, 'launch', 'running', "
+            "owner_name, machines, runner, created_at) VALUES (:id, 'launch', :state, "
             "'Pivot Lab', :user, :group, 'x', '[]', 'r', :now)"),
-            {'id': job_id, 'user': user, 'group': group, 'now': NOW})
+            {'id': job_id, 'user': user, 'group': group, 'state': state, 'now': NOW})
         conn.execute(text(
             "INSERT INTO lab_job_steps (job_id, position, code, state) "
             "VALUES (:id, 10, 'check', 'running')"), {'id': job_id})
@@ -210,3 +221,107 @@ def test_mysql_a_purge_leaves_no_job_behind(engine, mysql_url):  # noqa: F811
     assert _jobs(engine) == []
     with engine.connect() as conn:
         assert conn.execute(text('SELECT login_id FROM users')).scalars().all() == ['staff01']
+
+
+# Catches a purge that deletes what leads to machines nobody has settled yet.
+@pytest.mark.parametrize('under_way', ['running', 'unconfirmed', 'claim'])
+def test_mysql_a_purge_refuses_while_something_is_under_way(engine, mysql_url, under_way):  # noqa: F811
+    _add_people(engine)
+    _add_job(engine, 'a-ended', user=2)
+    if under_way == 'claim':
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO launch_claims (vmid, backend, deployment_id, request_id, student_name, "
+                "template_name, entry, sent_at) VALUES (100, 'proxmox', 'd', 'r', 's', 't', '{}', 0)"))
+    else:
+        _add_job(engine, 'b-under-way', user=1, state=under_way)
+    with pytest.raises(pymysql.err.IntegrityError, match='PURGE REFUSED, nothing was changed'):
+        _run_like_the_mysql_client(make_url(mysql_url))
+    with engine.begin() as conn:
+        assert conn.execute(text('SELECT COUNT(*) FROM users')).scalar() == 3
+        assert conn.execute(text('SELECT COUNT(*) FROM lab_jobs')).scalar() >= 1
+        conn.execute(text("UPDATE lab_jobs SET state = 'failed'"))
+        conn.execute(text('DELETE FROM launch_claims'))
+    _run_like_the_mysql_client(make_url(mysql_url))
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT COUNT(*) FROM users')).scalar() == 1
+
+
+# Catches a migration that waits for a transaction as long as MySQL allows, which
+# is a year, with every other request of the portal waiting behind it.
+@pytest.mark.parametrize('table', ['vm_records', 'users'])
+def test_mysql_a_table_in_use_ends_the_run_and_blocks_nobody(engine, mysql_url, table):  # noqa: F811
+    fresh = _schema(engine)
+    _back_to_the_previous_release(engine)
+    _insert_like_the_previous_release(engine, 100)
+    other = create_engine(mysql_url)
+    migration = _migration()
+    migration.LOCK_WAIT_SECONDS = 2
+    try:
+        with other.connect() as busy:
+            # A request that has read the table and now waits for a server.
+            busy.execute(text(f'SELECT COUNT(*) FROM {table}'))
+            began = time.monotonic()
+            with pytest.raises(migration.CannotRunNow, match='Run this migration again'):
+                migration.run_migration(engine=engine)
+            assert time.monotonic() - began < 10
+            # The portal goes on, and so does the previous release.
+            _insert_like_the_previous_release(other, 101)
+            busy.rollback()
+        migration.run_migration(engine=engine)
+        assert _schema(engine) == fresh
+    finally:
+        other.dispose()
+
+
+# Catches a change that quietly copies the table instead.
+def test_mysql_a_table_that_cannot_change_instantly_is_left_alone(engine):
+    fresh = _schema(engine)
+    _back_to_the_previous_release(engine)
+    with engine.begin() as conn:
+        conn.execute(text('ALTER TABLE vm_records ROW_FORMAT=COMPRESSED'))
+    before = _schema(engine)
+    migration = _migration()
+    with pytest.raises(migration.CannotRunNow) as refused:
+        migration.run_migration(engine=engine)
+    assert _schema(engine) == before
+    # The statement it names is the one to run by hand.
+    [by_hand] = [line.strip() for line in str(refused.value).splitlines() if 'ALTER TABLE' in line]
+    with engine.begin() as conn:
+        conn.execute(text(by_hand.rstrip(';')))
+    _migrate(engine)
+    assert _schema(engine) == fresh
+
+
+# The documented order: the migration first, in a container of the new image that
+# does not start the portal. And what somebody sees who forgets it.
+def test_mysql_the_scripts_as_an_operator_runs_them(engine, mysql_url):  # noqa: F811
+    url = make_url(mysql_url)
+    environment = {
+        **os.environ, 'MYSQL_USER': url.username, 'MYSQL_PASSWORD': url.password,
+        'MYSQL_HOST': f'{url.host}:{url.port or 3306}', 'MYSQL_DATABASE': url.database,
+        'DATABASE_URL': mysql_url, 'FLASK_ENV': 'development', 'PYTHON_DOTENV_DISABLED': 'true',
+        'PROXMOX_HOST': 'unused', 'PROXMOX_PASSWORD': 'unused', 'ADMIN_PASSWORD': 'only-for-this-test',
+        'PYTHONIOENCODING': 'utf-8'}
+
+    def run(script):
+        return subprocess.run([sys.executable, str(SCRIPTS / script)], env=environment,
+                              capture_output=True, text=True, encoding='utf-8', timeout=60)
+
+    _back_to_the_previous_release(engine)
+    _insert_like_the_previous_release(engine, 100)
+    forgotten = run('init_db.py')
+    assert forgotten.returncode == 1, forgotten.stderr
+    assert 'python scripts/migrate_add_lab_jobs.py' in forgotten.stdout
+    assert 'Traceback' not in forgotten.stderr
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT COUNT(*) FROM users')).scalar() == 0
+
+    # The refused start has made the new tables. Without them it is the order of
+    # the upgrade instructions.
+    with engine.begin() as conn:
+        conn.execute(text('DROP TABLE lab_job_steps'))
+        conn.execute(text('DROP TABLE lab_jobs'))
+    for script in ('migrate_add_lab_jobs.py', 'init_db.py', 'migrate_add_lab_jobs.py', 'init_db.py'):
+        done = run(script)
+        assert done.returncode == 0, done.stdout + done.stderr
