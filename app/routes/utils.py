@@ -423,8 +423,9 @@ def user_can_view_vm(user, vm):
                         StudentGroupMember.user_id == user.id).first())
         if team is None:
             return False
+        # While the arena is being deployed, its pages show no machine either.
         game = db.session.get(KothGame, vm.koth_game_id)
-        return game is not None and (game.show_network_map or
+        return game is not None and game.status == 'active' and (game.show_network_map or
             db.session.query(KothBox.id).filter_by(
                 game_id=game.id, vm_record_id=vm.id, owner_team_id=team.id).first() is not None)
     if vm.owner_group_id is not None:

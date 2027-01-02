@@ -203,18 +203,18 @@ def _status(app, game_id):
 
 
 # Catches the safety check failing for the wrong reason: the server path must
-# still revert a stuck deploy and resume scoring.
-def test_server_start_up_still_recovers_koth(app, production_db):
+# still resume scoring. A deploy it has lost waits for the reset by staff.
+def test_server_start_up_still_resumes_scoring(app, production_db):
     from app import create_app
 
     game_id, started = production_db
     create_app()
-    assert _status(app, game_id) == "draft"
+    assert _status(app, game_id) == "deploying"
     assert len(started) == 1
 
 
-# Catches an export (even a dry run) during a KOTH deploy reverting the live
-# game to draft or starting a second scorer.
+# Catches an export (even a dry run) during a KOTH deploy changing the game or
+# starting a second scorer.
 def test_export_leaves_a_deploying_game_and_the_scorer_alone(app, production_db, capsys):
     game_id, started = production_db
     assert export_network_slots.main() == 0

@@ -694,8 +694,7 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User
-# start_background_tasks=False: no KOTH boot recovery or second scorer beside
-# the live server.
+# start_background_tasks=False: no second KOTH scorer beside the live server.
 app = create_app(start_background_tasks=False)
 with app.app_context():
     admin = User.query.filter_by(is_admin=True, disabled=False).first()

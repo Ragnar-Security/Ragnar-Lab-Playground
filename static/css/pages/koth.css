@@ -1,0 +1,212 @@
+/* ==========================================================================
+   King of the Hill: the network map, and the few rules that /koth and
+   /admin/koth need beyond components.css.
+   ========================================================================== */
+
+
+/* Page ====================================================================
+   The map over the whole width, and below it events at the left and the score
+   and the own team at the right. Score and team come first in the markup: on
+   a phone they stand above the events, which can be many.                   */
+
+.koth {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 400px;
+  align-items: start;
+  gap: var(--space-5);
+  margin-top: var(--space-5);
+}
+
+.koth__side {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+/* An empty list has no height of its own. */
+.koth .log:empty { display: none; }
+
+/* Name of the game, connection and clock beside the title of the page */
+.koth-head {
+  gap: var(--space-2) var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+/* A claim command is long and breaks, so its button stays at the top. */
+.claim { align-items: start; }
+
+
+/* Map =====================================================================
+   One .zone per network, from the outside to the inside, and the hosts on it.
+   On a wide screen each network is a vertical line, a host hangs on the line
+   of its network, and a .host--bridge also reaches the next one. Where the
+   zones stand below each other, "leads to" says the same in words.
+
+   The rules are for zones below each other; the wide screen comes last.
+   .map--tall keeps them that way when there are too many for one row.       */
+
+.map {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.zone + .zone {
+  padding-top: var(--space-4);
+  border-top: 2px solid var(--line-strong);
+}
+
+.zone__name {
+  margin-bottom: var(--space-2);
+  color: var(--text-soft);
+  font-size: var(--size-body);
+  overflow-wrap: anywhere;
+}
+
+.zone__name small {
+  margin-left: var(--space-2);
+  color: var(--text-weak);
+  font-size: var(--size-fine);
+  font-weight: 400;
+}
+
+.zone__hosts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(8.5rem, 100%), 1fr));
+  gap: var(--space-2);
+}
+
+
+/* Host ====================================================================
+   The frame has the color of the team that holds the host (data-team, see
+   tokens.css), and the name of the team stands in it.                       */
+
+.host {
+  position: relative;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--team, var(--line-strong));
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow-wrap: anywhere;
+}
+
+/* Nobody holds it */
+.host--free { border-style: dashed; }
+
+.host__address {
+  color: var(--text-weak);
+  font-size: var(--size-small);
+}
+
+.host__team {
+  margin-top: var(--space-1);
+  color: var(--team, var(--text-weak));
+  font-weight: 500;
+}
+
+.host__leads {
+  color: var(--text-soft);
+  font-size: var(--size-small);
+}
+
+
+@media (width > 960px) {
+  .map:not(.map--tall) {
+    --rail: 28px;  /* from a host to the line of a network */
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: calc(2 * var(--rail));
+    padding: var(--space-5) var(--space-5) var(--space-6);
+  }
+
+  .map:not(.map--tall) .zone {
+    position: relative;
+    padding: 0;
+    border: 0;
+  }
+
+  /* The address of a network has a line of its own, and zones without one keep
+     it free, so that all hosts start at the same height. */
+  .map:not(.map--tall) .zone__name { min-height: 2.75rem; }
+
+  .map:not(.map--tall) .zone__name small {
+    display: block;
+    margin: 0;
+  }
+
+  .map:not(.map--tall) .zone__hosts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  /* The network */
+  .map:not(.map--tall) .zone--network::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 calc(-1 * var(--rail));
+    border-left: 2px solid var(--line-strong);
+  }
+
+  /* The short lines from a host to its own network and to the next one. They
+     start at the outer edge of its frame. */
+  .map:not(.map--tall) .zone--network .host::before,
+  .map:not(.map--tall) .host--bridge::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    width: var(--rail);
+    border-top: 2px solid var(--line-strong);
+  }
+
+  .map:not(.map--tall) .zone--network .host::before { right: 100%; }
+  .map:not(.map--tall) .host--bridge::after { left: 100%; }
+
+  /* Without a zone for the internet, the first line stands inside the frame. */
+  .map:not(.map--tall) .zone--network:first-child { margin-left: var(--rail); }
+}
+
+@media (width <= 960px) {
+  .extend { flex-grow: 1; }
+
+  .koth { grid-template-columns: minmax(0, 1fr); }
+
+  .koth__side {
+    grid-row: auto;
+    grid-column: auto;
+  }
+}
+
+
+/* Manage page ============================================================= */
+
+/* Minutes to add, beside the buttons of the game */
+.extend > .field > input { width: 5ch; }
+
+/* Fields of a form side by side: three in a row, where there is room */
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+/* The teams to choose for a new game, in as many columns as fit */
+.teams {
+  min-width: 0;
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.teams > .label { padding: 0; }
+.teams .check { padding-inline: 0; }
+.team-choice {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+}
+
+/* An example file */
+.sample {
+  margin: var(--space-3) 0 0;
+  font: 400 var(--size-small)/1.55 var(--mono);
+  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}

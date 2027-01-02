@@ -64,6 +64,15 @@ PAGES = {
     'labs-all': ('/labs?case=all', 'student', 200),
     'labs-unusual': ('/labs?case=no_address,partly,broken,unreachable,unknown', 'student', 200),
     'labs-all-staff': ('/labs?case=all', LONG_LOGIN, 200),
+    # The game in the database, and the examples of scenarios/game.py
+    'koth': ('/koth', LONG_LOGIN, 200),
+    'koth-manage': ('/admin/koth', LONG_LOGIN, 200),
+    **{f'koth-{name}': (f'/koth?game={name}', LONG_LOGIN, 200) for name in (
+        'none', 'one-network', 'two-networks', 'four-networks', 'six-networks', 'two-teams',
+        'three-teams', 'twelve-teams', 'hidden', 'hidden-own-host', 'watching', 'redeploying',
+        'no-limit', 'ends-soon', 'unknown-networks')},
+    **{f'koth-manage-{name}': (f'/admin/koth?game={name}', LONG_LOGIN, 200) for name in (
+        'none', 'draft', 'deploying', 'cut-off', 'running', 'no-flags', 'two-teams', 'twelve-teams')},
     # For people who are not signed in.
     **{name: (f'/preview/{name}', None, 200) for name in ('signin', 'register', 'reset-password')},
 }
