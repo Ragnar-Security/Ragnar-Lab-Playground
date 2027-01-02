@@ -31,6 +31,8 @@ def test_the_page_ends_up_as_the_markup_says(run):
         html`<p class="b">two<b>!</b></p><ul><li data-key="3">3</li> <li data-key="1">one</li></ul> end`,
         html`<ul><li data-key="1">1</li></ul><p>three</p>`,
         html`<ul><li data-key="2">2</li> <li data-key="1">1</li> <li data-key="3">3</li></ul>`,
+        html`<p data-key="1">one</p><p data-key="1">the same key</p>`,
+        html`<p data-key="1">one</p><p data-key="1">the same key again</p>`,
         html``,
       ];
       return wanted.filter((markup) => {

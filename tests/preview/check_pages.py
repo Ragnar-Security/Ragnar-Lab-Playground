@@ -59,8 +59,10 @@ PAGES = {
         ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),
         ('choice', 'Team+Lab', LONG_LOGIN),
         ('long-name', 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789', 'student'))},
-    # Every example of a job and of a lab
+    # Every example of a job and of a lab. A lab that a job is destroying is not shown
+    # itself, so the unusual ones also have a page without jobs.
     'labs-all': ('/labs?case=all', 'student', 200),
+    'labs-unusual': ('/labs?case=no_address,partly,broken,unreachable,unknown', 'student', 200),
     'labs-all-staff': ('/labs?case=all', LONG_LOGIN, 200),
 }
 

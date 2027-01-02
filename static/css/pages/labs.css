@@ -16,6 +16,9 @@
 /* Buttons of a desktop, below its first command */
 .host__rdp { margin-top: var(--space-2); }
 
+/* With very large text, a button breaks its words instead of leaving the row. */
+.host__rdp > .button { flex: 0 1 auto; }
+
 /* What is known about a login stands on the line of the address. */
 .host__login { margin-top: 0; }
 

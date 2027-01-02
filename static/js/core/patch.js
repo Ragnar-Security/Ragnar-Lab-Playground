@@ -56,11 +56,12 @@ function removeAndNext(node) {
 
 function patchChildren(parent, wanted) {
   const keys = new Set([...wanted.children].map(keyOf));
-  const keyed = new Map();
+  /* By key a list, in case that two elements have the same one after all */
+  const keyed = new Map([...keys].map((key) => [key, []]));
   for (const child of [...parent.children]) {
     const key = keyOf(child);
     if (key === null) continue;
-    if (keys.has(key)) keyed.set(key, child);
+    if (keys.has(key)) keyed.get(key).push(child);
     else child.remove();
   }
 
@@ -68,7 +69,7 @@ function patchChildren(parent, wanted) {
   for (const next of [...wanted.childNodes]) {
     const key = keyOf(next);
     const isSamePlace = place && keyOf(place) === null && place.nodeName === next.nodeName;
-    const old = key === null ? isSamePlace && place : keyed.get(key);
+    const old = key === null ? isSamePlace && place : keyed.get(key).shift();
     if (old && old.nodeName === next.nodeName) {
       /* What is in the way goes, because an element that moves loses the
        * focus. Only when two keys change their order does one have to move. */

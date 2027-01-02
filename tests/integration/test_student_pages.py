@@ -280,6 +280,18 @@ def test_changes_on_another_device_show_up(page: Page, portal: Portal):
     expect(_panel(page, 'Windows Desktop')).not_to_contain_text('ends soon')
 
 
+# Catches a launch that leaves the page without a word.
+def test_a_launch_that_is_settled_after_all_is_reported(page: Page, portal: Portal):
+    portal.jobs = [_job('unconfirmed_not_recorded')]
+    portal.open('/labs')
+    expect(_panel(page, 'Pivot Lab')).to_contain_text('not confirmed')
+    portal.jobs = [_job('done', id=_job('unconfirmed_not_recorded')['id'])]
+    portal.labs = [_lab('up')]
+    portal.wait(31)
+    expect(page.locator('#notice')).to_contain_text('Pivot Lab is in your list')
+    expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
+
+
 def test_an_old_answer_that_arrives_late_is_ignored(page: Page, portal: Portal):
     portal.labs = [_lab('up')]
     portal.open('/labs')
@@ -484,7 +496,10 @@ class TestLaunchChoice:
 def test_the_whole_flow_by_keyboard(page: Page, portal: Portal):
     lab = _lab('recon')
     portal.answers['/create'] = _accept_launch(portal, _job('running_cloud'))
-    portal.answers['/destroy'] = (202, {'success': True, 'job': _job('destroy_running_cloud', launch=lab['launch'])})
+    destroying = _job('destroy_running_cloud', launch=lab['launch'])
+    portal.answers['/destroy'] = lambda route: (
+        setattr(portal, 'jobs', [destroying]),
+        route.fulfill(status=202, json={'success': True, 'job': destroying}))
     portal.open('/launch')
     expect(_launch(page)).to_be_visible()
     page.keyboard.press('/')

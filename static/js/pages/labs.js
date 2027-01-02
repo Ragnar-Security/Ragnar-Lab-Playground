@@ -42,8 +42,8 @@ let labs = null;  // the last answer of GET /api/labs
 /* What went wrong with the last question, by its name; null if nothing did */
 const problems = { jobs: null, labs: null };
 
-/* Jobs that this page has seen running, or that the address names */
-const watched = new Set();
+/* The state in which this page has last seen each job */
+const lastStates = new Map();
 
 /* Jobs that are done, until the labs are loaded again */
 const ending = new Set();
@@ -124,27 +124,26 @@ function repeat(name, path, { timeout, take, pause }) {
   return { ask, stop };
 }
 
-function takeJobs(answer) {
-  jobs = answer.jobs.map(withSteadyTime);
+function takeJobs(newJobs) {
+  jobs = newJobs;
   for (const job of jobs) {
-    if (job.state === 'running') {
-      watched.add(job.id);
-    } else if (watched.delete(job.id)) {
-      /* It has ended while the page was open. */
-      if (job.state === 'done') {
-        ending.add(job.id);
-        notice(doneSentence(job));
-      } else if (job.message) {
-        announce(job.message);
-      }
-      askForLabs.ask();
+    const before = lastStates.get(job.id);
+    lastStates.set(job.id, job.state);
+    if (before === undefined || before === job.state) continue;
+    /* It has ended, or it is clear now how it has ended. */
+    if (job.state === 'done') {
+      ending.add(job.id);
+      notice(doneSentence(job));
+    } else if (job.message) {
+      announce(job.message);
     }
+    askForLabs.ask();
   }
   settleChecks('jobs');
 }
 
-function takeLabs(answer) {
-  labs = answer.labs.map(withSteadyEnd);
+function takeLabs(newLabs) {
+  labs = newLabs;
   ending.clear();
   showLabSummary(labs);
   settleChecks('labs');
@@ -152,7 +151,7 @@ function takeLabs(answer) {
 
 const askForJobs = repeat('jobs', '/api/jobs', {
   timeout: 10_000,
-  take: takeJobs,
+  take: (answer) => takeJobs(answer.jobs.map(withSteadyTime)),
   pause() {
     if (checks.size) return WHILE_RUNNING;
     const running = (jobs ?? []).filter((job) => job.state === 'running');
@@ -163,7 +162,7 @@ const askForJobs = repeat('jobs', '/api/jobs', {
 });
 
 const askForLabs = repeat('labs', '/api/labs', {
-  take: takeLabs,
+  take: (answer) => takeLabs(answer.labs.map(withSteadyEnd)),
   pause() {
     if (checks.size) return WHILE_RUNNING;
     const isWaiting = problems.labs
@@ -279,10 +278,11 @@ async function send(change, request) {
   }
 }
 
-/* The portal has begun: show the job at once, and then follow it. */
+/* The portal has begun: show the job at once, and then follow it. It may have
+ * ended already. */
 function follow(job) {
-  watched.add(job.id);
-  takeJobs({ jobs: [job, ...(jobs ?? []).filter((one) => one.id !== job.id)] });
+  lastStates.set(job.id, 'running');
+  takeJobs([withSteadyTime(job), ...(jobs ?? []).filter((one) => one.id !== job.id)]);
   draw();
   askForJobs.ask();
   const heading = document.getElementById(`job-${job.id}`);
@@ -382,7 +382,7 @@ document.addEventListener('visibilitychange', () => {
  * this page says so once, and not again after a reload. */
 const startedJob = new URLSearchParams(window.location.hash.slice(1)).get('job');
 if (startedJob) {
-  watched.add(startedJob);
+  lastStates.set(startedJob, 'running');
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 }
 
