@@ -118,6 +118,17 @@ def test_a_table_names_every_value_and_escapes_it():
     assert 'class="soft only-wide" data-label="place"' in markup
 
 
+# patch() keeps an element for the key it had, so a ticked box or the focus
+# stays with its row when rows come and go.
+def test_rows_of_a_table_can_carry_a_key():
+    call = """return String(ui.table({ label: 'l', rows: [{ id: 7 }, { id: input.name }], %s
+                                       columns: [{ head: 'h', cell: (row) => 'x' }] }))"""
+    markup = _run(call % 'rowKey: (row) => row.id,', name=HOSTILE)
+    assert '<tr role="row" class="" data-key="7">' in markup
+    assert f'data-key="{ESCAPED}"' in markup
+    assert 'data-key' not in _run(call % '', name=HOSTILE)
+
+
 def test_a_table_without_rows_says_so():
     assert _run("return String(ui.table({ label: 'labs', columns: [], rows: [], empty: 'No labs.' }))"
                 ) == '<p class="panel__body prose">No labs.</p>'

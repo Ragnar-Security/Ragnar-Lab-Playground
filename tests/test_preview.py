@@ -203,7 +203,8 @@ def test_a_replacement_needs_the_confirmation_of_its_offer():
     ('student', '/api/labs', '/labs?case=no-such-example', 404),
     ('staff', '/preview/cases', '/', 200),
     # The page brings its own example of that name.
-    ('staff', '/templates', '/settings?case=no-such-example', 200)])
+    ('staff', '/templates', '/settings?case=no-such-example', 200),
+    ('staff', '/templates', '/access?case=no-such-example', 200)])
 def test_who_gets_an_answer(login, path, asking, status):
     assert _visit((login, 'GET', path, asking))[0][0] == status
 

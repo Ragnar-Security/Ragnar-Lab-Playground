@@ -59,101 +59,6 @@ document.getElementById('test-alerts-form').addEventListener('submit', function(
     });
 });
 
-// ---- Lab Assignments ----
-
-function loadAssignmentFormData() {
-    // Load students
-    fetch('/admin/students')
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                const sel = document.getElementById('assign_students');
-                if (sel) {
-                    sel.innerHTML = data.students
-                        .filter(s => !s.is_admin)
-                        .map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.login_id)}${s.full_name ? ' (' + escapeHtml(s.full_name) + ')' : ''}</option>`)
-                        .join('');
-                }
-            }
-        })
-        .catch(err => console.error('Error loading students:', err));
-
-    // Load deployment groups for the assign dropdown
-    fetch('/templates')
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) {
-                const options = data.deployment_groups
-                    .map(g => `<option value="${escapeHtml(g.display_name)}">${escapeHtml(g.display_name)}</option>`)
-                    .join('');
-                const assignGroup = document.getElementById('assign_group');
-                if (assignGroup) assignGroup.innerHTML = '<option value="">-- Select group --</option>' + options;
-                const filterGroup = document.getElementById('filter_group');
-                if (filterGroup) filterGroup.innerHTML = '<option value="">-- All groups --</option>' + options;
-                const randomGroups = document.getElementById('random_assign_groups');
-                if (randomGroups) randomGroups.innerHTML = options;
-            }
-        })
-        .catch(err => console.error('Error loading groups:', err));
-}
-
-function loadAssignments() {
-    const filterGroup = document.getElementById('filter_group');
-    const group = filterGroup ? filterGroup.value : '';
-    const url = group ? `/admin/assignments?group=${encodeURIComponent(group)}` : '/admin/assignments';
-
-    fetch(url)
-        .then(r => r.json())
-        .then(data => {
-            const container = document.getElementById('assignments-table-container');
-            if (!data.success || !data.assignments.length) {
-                container.innerHTML = '<p class="text-muted">No assignments found.</p>';
-                const clearBtn = document.getElementById('clear-assignments-btn');
-                if (clearBtn) clearBtn.style.display = 'none';
-                return;
-            }
-            let html = `<table class="table table-hover">
-                <thead><tr>
-                    <th>Student</th><th>Name</th><th>Deployment Group</th><th>Assigned At</th><th>Action</th>
-                </tr></thead><tbody>`;
-            data.assignments.forEach(a => {
-                const date = new Date(a.assigned_at).toLocaleString();
-                html += `<tr>
-                    <td>${escapeHtml(a.user_login_id || 'N/A')}</td>
-                    <td>${escapeHtml(a.user_full_name || '')}</td>
-                    <td>${escapeHtml(a.deployment_group_name)}</td>
-                    <td>${escapeHtml(date)}</td>
-                    <td><button class="btn btn-sm btn-outline-danger js-delete-assignment" data-id="${escapeHtml(a.id)}"><i class="bi bi-trash"></i></button></td>
-                </tr>`;
-            });
-            html += '</tbody></table>';
-            container.innerHTML = html;
-            container.querySelectorAll('.js-delete-assignment').forEach(btn =>
-                btn.addEventListener('click', () => deleteAssignment(btn.dataset.id)));
-
-            // Show clear button if filtered
-            const clearBtn = document.getElementById('clear-assignments-btn');
-            if (clearBtn) {
-                clearBtn.style.display = group ? 'inline-block' : 'none';
-            }
-        })
-        .catch(err => {
-            document.getElementById('assignments-table-container').innerHTML =
-                `<p class="text-danger">Error loading assignments: ${escapeHtml(err.message)}</p>`;
-        });
-}
-
-function deleteAssignment(id) {
-    if (!confirm('Remove this assignment?')) return;
-    fetch(`/admin/assignments/${id}`, { method: 'DELETE' })
-        .then(r => r.json())
-        .then(data => {
-            if (data.success) loadAssignments();
-            else alert('Error: ' + (data.error || 'Unknown error'));
-        })
-        .catch(err => alert('Error: ' + err.message));
-}
-
 // ---- Student Management ----
 
 function loadStudentManagement() {
@@ -401,64 +306,6 @@ function getSelectedVmIds() {
 // ---- Admin DOMContentLoaded handlers ----
 
 document.addEventListener('DOMContentLoaded', function() {
-    // Assign button handler
-    const assignBtn = document.getElementById('assign-btn');
-    if (assignBtn) {
-        assignBtn.addEventListener('click', function() {
-            const group = document.getElementById('assign_group').value;
-            const studentSelect = document.getElementById('assign_students');
-            const selectedStudents = Array.from(studentSelect.selectedOptions).map(o => parseInt(o.value));
-
-            if (!group) { alert('Please select a deployment group'); return; }
-            if (!selectedStudents.length) { alert('Please select at least one student'); return; }
-
-            fetch('/admin/assignments/bulk', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ user_ids: selectedStudents, deployment_group_names: [group] })
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) {
-                    showMessage('assignments-table-container',
-                        `<strong>Success:</strong> ${escapeHtml(data.message)}`, 'success');
-                    setTimeout(loadAssignments, 1500);
-                } else {
-                    alert('Error: ' + (data.error || 'Unknown error'));
-                }
-            })
-            .catch(err => alert('Error: ' + err.message));
-        });
-    }
-
-    // Filter change handler
-    const filterGroup = document.getElementById('filter_group');
-    if (filterGroup) {
-        filterGroup.addEventListener('change', loadAssignments);
-    }
-
-    // Clear all button
-    const clearBtn = document.getElementById('clear-assignments-btn');
-    if (clearBtn) {
-        clearBtn.addEventListener('click', function() {
-            const group = document.getElementById('filter_group').value;
-            if (!group) return;
-            if (!confirm(`Clear ALL assignments for "${group}"?`)) return;
-
-            fetch('/admin/assignments/clear', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ deployment_group_name: group })
-            })
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) loadAssignments();
-                else alert('Error: ' + (data.error || 'Unknown error'));
-            })
-            .catch(err => alert('Error: ' + err.message));
-        });
-    }
-
     // Student search input handler
     const studentSearch = document.getElementById('student-search');
     if (studentSearch) {
@@ -508,28 +355,6 @@ document.addEventListener('DOMContentLoaded', function() {
             .then(r => r.json())
             .then(data => { if (data.success) loadAdminVMs(); else alert('Error: ' + (data.error || 'Unknown error')); })
             .catch(err => alert('Error: ' + err.message));
-        });
-    }
-
-    // Random assign button
-    const randomBtn = document.getElementById('random-assign-btn');
-    if (randomBtn) {
-        randomBtn.addEventListener('click', function() {
-            const groupSelect = document.getElementById('random_assign_groups');
-            const groups = Array.from(groupSelect.selectedOptions).map(o => o.value);
-            if (groups.length < 2) { alert('Select at least 2 groups'); return; }
-            fetch('/admin/students').then(r => r.json()).then(data => {
-                if (!data.success) return;
-                const students = data.students.filter(s => !s.is_admin);
-                if (!confirm('Randomly assign ' + students.length + ' students across ' + groups.length + ' groups?')) return;
-                const clearPromises = groups.map(g => fetch('/admin/assignments/clear', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({deployment_group_name: g}) }));
-                Promise.all(clearPromises).then(() => {
-                    const shuffled = students.sort(() => Math.random() - 0.5);
-                    const byGroup = {};
-                    shuffled.forEach((s, i) => { const g = groups[i % groups.length]; if (!byGroup[g]) byGroup[g] = []; byGroup[g].push(s.id); });
-                    return Promise.all(Object.entries(byGroup).map(([group, userIds]) => fetch('/admin/assignments/bulk', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({user_ids: userIds, deployment_group_names: [group]}) })));
-                }).then(() => { alert('Random assignment complete!'); loadAssignments(); });
-            });
         });
     }
 });

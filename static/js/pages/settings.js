@@ -1,11 +1,36 @@
-/* Page /settings: send test alerts, and show what is wrong with the lab catalog.
- * The markup comes from views/settings.js. */
+/* Page /settings: where labs run, test alerts, and what is wrong with the lab
+ * catalog. The markup comes from views/deploy_order.js and views/settings.js. */
 
 import { get, post } from '../core/api.js';
 import { html, render } from '../core/dom.js';
 import { announce } from '../core/ui.js';
+import { deployOrderView } from '../views/deploy_order.js';
 import { loadError } from '../views/load_error.js';
 import { alertResults, catalogView } from '../views/settings.js';
+
+
+/* Where labs run ========================================================== */
+
+const order = document.getElementById('deploy-order');
+
+/* The panel is only there for a site that has a deploy_order. */
+async function loadOrder() {
+  try {
+    render(order, deployOrderView(await get('/admin/deploy-order')) ?? html``);
+  } catch (error) {
+    render(order, html`
+      <section class="panel" aria-labelledby="order-title">
+        <div class="panel__head"><h2 id="order-title">Where labs run</h2></div>
+        ${loadError(error.message)}
+      </section>`);
+  }
+}
+
+order.addEventListener('click', (event) => {
+  if (event.target.closest('[data-action="retry"]')) loadOrder();
+});
+
+loadOrder();
 
 
 /* Test alerts ============================================================= */

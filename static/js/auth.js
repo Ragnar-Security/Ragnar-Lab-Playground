@@ -17,10 +17,6 @@ function loadUserInfo() {
                     if (testAlertsTab) {
                         testAlertsTab.style.display = 'block';
                     }
-                    const assignmentsTab = document.getElementById('assignments-tab');
-                    if (assignmentsTab) {
-                        assignmentsTab.style.display = 'block';
-                    }
                     const studentsTab = document.getElementById('admin-students-tab');
                     if (studentsTab) studentsTab.style.display = 'block';
                     const vmsTab = document.getElementById('admin-vms-tab');

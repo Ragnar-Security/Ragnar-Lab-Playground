@@ -398,26 +398,6 @@ a:hover { color: #ff2a45; }
 }
 
 /* ============================================
-   Assign Form Grid
-   ============================================ */
-.assign-form-grid {
-    display: grid;
-    grid-template-columns: 1fr 1.5fr;
-    gap: 1rem;
-    align-items: start;
-}
-
-.assign-form-grid .form-control[multiple] {
-    min-height: 100px;
-}
-
-@media (max-width: 768px) {
-    .assign-form-grid {
-        grid-template-columns: 1fr;
-    }
-}
-
-/* ============================================
    Tables
    ============================================ */
 .table {

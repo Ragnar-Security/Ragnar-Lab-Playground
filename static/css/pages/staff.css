@@ -1,7 +1,59 @@
 /* ==========================================================================
-   Staff pages: the few rules that /people, /groups and /settings need beyond
-   components.css.
+   Staff pages: the few rules that /machines, /people, /groups, /access and
+   /settings need beyond components.css.
    ========================================================================== */
+
+
+/* Check box in a cell or a list ==========================================
+   .check--cell: a check box that is part of a table cell or a short list, so
+   it has no padding of its own. */
+
+.check--cell {
+  display: inline-flex;
+  padding: 0;
+  font: inherit;
+}
+
+.check--cell:hover { background: none; }
+
+
+/* Machines ================================================================
+   What is under way stands above the list; without it, it takes no room.    */
+
+.under-way:not(:empty) { margin-bottom: var(--space-5); }
+
+.show {
+  max-width: 20rem;
+  margin-bottom: var(--space-4);
+}
+
+.show > .label { margin-top: 0; }
+
+/* "select all", the count and what can be done with the ticked machines */
+.selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  padding-inline: var(--space-4);
+}
+
+
+/* Access ==================================================================
+   The list of people in the "change" dialog scrolls by itself.              */
+
+.people {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+
+/* Where labs run ==========================================================
+   The panel is written into a place of its own, so the distance to the next
+   panel is set here.                                                        */
+
+.order > .panel { margin-bottom: var(--space-5); }
 
 
 /* Messages ================================================================
