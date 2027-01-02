@@ -88,7 +88,13 @@ ADMIN_USERS=jsmith,mjones,taname
 2. System automatically grants admin privileges if their login ID is in `ADMIN_USERS`
 3. Existing users can be promoted to admin by adding them to `ADMIN_USERS` and restarting the container
 
-**Lab networks.** An account gets its own pair of lab networks from its roster row when it registers. The bootstrap admin has no roster row and therefore no networks: it can launch group labs for a student group, but no lab for itself. To try labs on your own networks, register a roster account and make it an admin.
+**Lab networks.** An account gets its own pair of lab networks from its roster row when it registers. The bootstrap admin has no roster row and therefore no networks: it can launch group labs for a student group, but no lab for itself. To try labs on your own networks, register a roster account and make it an admin. Such an account keeps its pair when a later roster comes in, and the new roster's students are numbered around it.
+
+If `/create` answers that the roster gives your lab networks to a student, a roster imported with release 2.3.0 or earlier handed out the same pair twice. Until it is corrected, that student cannot register either. Take the networks away from the admin account; it can then launch labs for student groups only:
+
+```sql
+UPDATE users SET entry_vlan_tag = NULL, internal_vlan_tag = NULL WHERE login_id = '<admin-login>';
+```
 
 **Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it in My Labs and under All VMs and can destroy it. While it runs, the account cannot launch an individual lab of its own.
 

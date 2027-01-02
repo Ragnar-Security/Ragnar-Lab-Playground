@@ -17,7 +17,7 @@ import importlib
 from contextlib import contextmanager
 from datetime import datetime
 import logging
-from typing import List, Literal, Optional, Tuple
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from sqlalchemy import func, insert, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -98,6 +98,32 @@ def user_pair_for_index(index: int) -> Tuple[int, int]:
         raise VlanPoolExhausted(
             f"Student index {index} is past the per-student pool of {layout.roster_max}")
     return layout.entry.first + index, layout.internal.first + index
+
+
+def account_vlans() -> Tuple[Dict[str, Tuple[int, int]], Set[int]]:
+    """({login: pair}, every held tag) of the registered accounts.
+
+    An administrator's account outlives the roster it came from and keeps its
+    pair, so numbering a roster must neither give that pair to somebody else
+    nor give the same login a second one.
+    """
+    pairs, held = {}, set()
+    for login, entry, internal in db.session.query(
+            User.login_id, User.entry_vlan_tag, User.internal_vlan_tag):
+        held.update(tag for tag in (entry, internal) if tag is not None)
+        if entry is not None and internal is not None:
+            pairs[login.lower()] = (entry, internal)
+    return pairs, held
+
+
+def next_student_pair(index: int, held: Set[int]) -> Tuple[Tuple[int, int], int]:
+    """(pair, the index after it): the first pair from `index` on that no tag
+    in `held` touches. Raises VlanPoolExhausted past the last one."""
+    while True:
+        pair = user_pair_for_index(index)
+        index += 1
+        if held.isdisjoint(pair):
+            return pair, index
 
 
 def validate_vlan_free(tag: int, exclude_group_id: Optional[int] = None) -> None:

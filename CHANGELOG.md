@@ -12,6 +12,31 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Fixed
+
+- A new roster no longer gives a student the lab networks of an administrator
+  whose account stays from an earlier term. That student could not register,
+  and the Headscale policy let them into the administrator's labs. The roster
+  seed and `import_students.py` now number students around every registered
+  account, and `term_changeover.sh` refuses, before it changes anything, a
+  roster that does not fit beside them.
+- `/create` refuses an administrator's own lab, with status 409, while the
+  roster gives the administrator's networks to a student.
+
+### Upgrade notes
+
+1. If you ran a term changeover or imported a roster with an earlier release,
+   check that no administrator shares a network with a student. This query must
+   return no row. If it returns one, see "Lab networks" in
+   `docs/AUTHENTICATION.md`.
+
+   ```sql
+   SELECT u.login_id AS account, w.login_id AS student
+   FROM users u JOIN student_whitelist w ON w.login_id <> u.login_id
+   WHERE (w.entry_vlan_tag = u.entry_vlan_tag OR w.internal_vlan_tag = u.internal_vlan_tag)
+     AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
+   ```
+
 ## [2.3.0] - 2027-01-02
 
 Administrators can try a group lab on their own, staff-only labs included. The

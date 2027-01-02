@@ -39,12 +39,11 @@ SENTINEL_KEY = 'hskey-SENTINEL-0123456789abcdef'
 def test_a_failed_whitelist_seed_never_shows_the_keys(app, tmp_path, monkeypatch, capsys, caplog):
     import logging
     import traceback
-    from scripts import init_db
     path = tmp_path / 'r.csv'
     path.write_text('SIS User ID,SIS Login ID,Student,headscale_key\n'
                     f'9000,s000,Student 0,{SENTINEL_KEY}\n9001,s001,Student 1,{SENTINEL_KEY}-2\n')
     # Two students on one pair: the unique VLAN columns refuse the insert.
-    monkeypatch.setattr(init_db, 'user_pair_for_index', lambda k: (100, 200))
+    monkeypatch.setattr('app.vlan_allocator.user_pair_for_index', lambda k: (100, 200))
     caplog.set_level(logging.DEBUG)
     with app.app_context():
         with pytest.raises(RuntimeError) as raised:
@@ -99,6 +98,58 @@ def _row(model, login, entry, internal):
     if model is User:
         row.set_password('x')
     return row
+
+
+def _pairs(model=StudentWhitelist):
+    return {row.login_id: (row.entry_vlan_tag, row.internal_vlan_tag)
+            for row in model.query.all()}
+
+
+# Catches a term changeover giving a new student the networks of an
+# administrator who stays: the student could reach their labs over the VPN,
+# and the student's own registration failed on the unique VLAN columns.
+def test_a_new_roster_leaves_out_the_networks_of_accounts_that_stay(app, tmp_path):
+    with app.app_context():
+        db.session.add_all([_row(User, 'keeper', 101, 201), _row(User, 's003', 100, 200),
+                            _row(User, 'operator', None, None)])
+        db.session.commit()
+        import_student_whitelist(_roster(tmp_path / 'r.csv', 4))
+        assert _pairs() == {'s000': (102, 202), 's001': (103, 203), 's002': (104, 204),
+                            's003': (100, 200)}  # An account on the roster keeps its own.
+    for number in (0, 1):
+        answer = app.test_client().post('/auth/register', json={
+            'login_id': f's{number:03d}', 'sis_user_id': str(9000 + number),
+            'password': 'Correct-Horse-9'}).get_json()
+        assert answer['success'] is True, answer
+    with app.app_context():
+        assert _pairs(User)['s001'] == (103, 203)
+
+
+# Catches the last students of a full roster getting no networks, or those of
+# an account that stays, instead of a refusal.
+def test_a_roster_that_fits_only_without_the_accounts_that_stay_is_refused(app, tmp_path):
+    with app.app_context():
+        db.session.add(_row(User, 'keeper', 150, 250))
+        db.session.commit()
+        with pytest.raises(ValueError, match='1 pair.* held by other accounts'):
+            import_student_whitelist(_roster(tmp_path / 'r.csv', 100))
+        db.session.rollback()
+        assert StudentWhitelist.query.count() == 0
+        import_student_whitelist(_roster(tmp_path / 'r.csv', 99))
+        assert StudentWhitelist.query.count() == 99
+
+
+def test_import_students_leaves_out_the_networks_of_other_accounts(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
+    _seed_whitelist(app, 2)  # 100/200 and 101/201
+    with app.app_context():
+        db.session.add_all([_row(User, 'keeper', 102, 202), _row(User, 's501', 110, 210)])
+        db.session.commit()
+    import_students.import_students_from_csv(_roster(tmp_path / 'three.csv', 3, start=500))
+    with app.app_context():
+        pairs = _pairs()
+        assert (pairs['s500'], pairs['s501'], pairs['s502']) == (
+            (103, 203), (110, 210), (111, 211))
 
 
 ASSIGNERS = [(StudentWhitelist, 'assign_vlans_to_whitelist'), (User, 'assign_vlans_to_users')]

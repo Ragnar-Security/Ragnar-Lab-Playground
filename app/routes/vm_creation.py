@@ -18,7 +18,7 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
@@ -47,7 +47,7 @@ from ..template_manager import (
     admin_only_errors, ambiguous_display_names, get_group_mode,
     launch_policy, load_template_config, needs_student_group, requires_group_errors,
 )
-from ..models import StudentGroup, StudentGroupMember, User
+from ..models import StudentGroup, StudentGroupMember, StudentWhitelist, User
 from ..untracked_survivors import (
     pending_survivors, record_untracked_survivors, track_survivor,
 )
@@ -71,6 +71,8 @@ NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of 
                    'Choose a student group, or use an administrator account from the roster.')
 STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
+NETWORKS_OF_ANOTHER = ('The roster gives your lab networks to a student, who could reach this lab. '
+                       'Choose a student group, or have your account\'s networks changed.')
 # template_name prefix of the promptly-expiring records a failed deploy
 # leaves for guests its cleanup could not confirm gone.
 FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
@@ -2311,6 +2313,19 @@ def create_vm():
         return jsonify({'success': False, 'error': str(e)})
 
 
+def _roster_gives_away(user):
+    """True when a student who has not registered yet is to get one of the
+    networks of `user`. A registered student's account holds their networks,
+    and no two accounts hold the same."""
+    tags = (user.entry_vlan_tag, user.internal_vlan_tag)
+    return db.session.query(StudentWhitelist.id).filter(
+        StudentWhitelist.login_id != user.login_id,
+        or_(StudentWhitelist.entry_vlan_tag.in_(tags),
+            StudentWhitelist.internal_vlan_tag.in_(tags)),
+        ~select(User.id).where(User.login_id == StudentWhitelist.login_id).exists(),
+    ).first() is not None
+
+
 def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
                            policy, group_mode, staff_managed, target):
     """Decide who may deploy what into the target, on rows read now.
@@ -2343,6 +2358,8 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         return jsonify({'success': False, 'error': LAB_CHANGED}), 409
 
     if not group_mode:
+        if user.is_admin and _roster_gives_away(user):
+            return jsonify({'success': False, 'error': NETWORKS_OF_ANOTHER}), 409
         if not user.is_admin:
             existing = VMRecord.query.filter_by(
                 created_by_user_id=user.id, destroyed=False,

@@ -528,6 +528,30 @@ with open(sys.argv[4], "w", encoding="utf-8") as out:
 print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact else len(expected),
                           int(exact), int(identity_same), stale])))'
 
+# An administrator keeps the account and its VLAN pair through the purge, and
+# the seed (scripts/init_db.py) leaves that pair out. Refuses a roster that
+# does not fit beside them, which the restarted portal could not seed.
+# stdin: login, entry and internal VLAN of each administrator.
+ROOM_CHECK_PY='import sys
+sys.path.insert(0, sys.argv[1])
+from scripts.build_students_merged import vlan_layout
+layout = vlan_layout(sys.argv[2])
+with open(sys.argv[3], encoding="utf-8") as handle:
+    students = set(handle.read().split())
+taken, own = set(), 0
+for line in sys.stdin.read().splitlines():
+    if not line:
+        continue
+    login, entry, internal = line.split("\t")
+    own += bool(entry and internal and login.lower() in students)
+    taken.update(int(tag) - band.first for tag, band in
+                 ((entry, layout.entry), (internal, layout.internal)) if tag)
+free = layout.roster_max - sum(1 for index in taken if 0 <= index < layout.roster_max)
+if len(students) - own > free:
+    raise SystemExit("%d students need a VLAN pair, but administrators hold %d of the %d pairs, "
+                     "so only %d are free" % (len(students) - own, layout.roster_max - free,
+                                              layout.roster_max, free))'
+
 # A missing host key is the usual first failure on a new machine. BatchMode
 # turns it into "Host key verification failed", which does not say what to do.
 # Name the host and say how to trust its key safely: the SSH channel carries
@@ -975,6 +999,14 @@ require_no_student_deployment_activity() {
     [[ -z "$action" ]] || die "Refusing to purge. ${action}Re-run when clear (docs/TERM_CHANGEOVER.md). $outcome"
 }
 
+require_room_for_roster() {
+    local rows
+    rows="$(portal_mysql "SELECT login_id, COALESCE(entry_vlan_tag, ''), COALESCE(internal_vlan_tag, '') FROM users WHERE is_admin=1 ORDER BY login_id;")" \
+        || die "Could not read the administrators' VLAN pairs. Nothing was changed."
+    printf '%s\n' "$rows" | "$PYTHON" -c "$ROOM_CHECK_PY" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/logins" \
+        || die "The roster does not fit beside the administrators (above). Nothing was changed."
+}
+
 file_hash_local() {
     "$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
 }
@@ -1293,6 +1325,7 @@ if ((APPLY == 1)); then
     if ((IDENTITIES_SAME == 0)); then
         printf '[preflight] Live student machines and deployments in progress\n'
         require_no_student_deployment_activity "Nothing was changed."
+        require_room_for_roster
     fi
     printf '[preflight] Paths the stages write\n'
     prepare_apply_paths
@@ -1395,6 +1428,7 @@ read_db_summary
 printf '\n[3/4] Production database\n'
 if ((APPLY == 0)); then
     report_student_deployment_activity "Nothing was changed."
+    ((IDENTITIES_SAME == 1)) || require_room_for_roster
 fi
 if ((PENDING_KEYS == 0 && IDENTITIES_SAME == 0)); then
     printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"

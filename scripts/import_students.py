@@ -21,7 +21,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app
 from app.models import db, StudentWhitelist, User
-from app.vlan_allocator import VlanPoolExhausted, user_pair_for_index, vlan_layout
+from app.vlan_allocator import (
+    VlanPoolExhausted, account_vlans, next_student_pair, vlan_layout,
+)
 from scripts.init_db import database_error_classes, discard_failed_session
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -86,6 +88,7 @@ def _import_rows(csv_path, verbose):
     updated_count = 0
     skipped_count = 0
     disabled_logins = set()
+    own, held = account_vlans()
 
     with _open_roster(csv_path) as csvfile:
         reader = csv.DictReader(csvfile)
@@ -162,17 +165,22 @@ def _import_rows(csv_path, verbose):
                     skipped_count += 1
                 continue
 
-            # Number the student after the highest entry tag in the whitelist
-            max_entry_vlan = db.session.query(db.func.max(StudentWhitelist.entry_vlan_tag)).scalar()
-            index = 0 if max_entry_vlan is None else max_entry_vlan - vlan_layout().entry.first + 1
-            try:
-                entry_vlan, internal_vlan = user_pair_for_index(index)
-            except VlanPoolExhausted:
-                db.session.rollback()
-                sys.exit(
-                    f"Error: the per-student VLAN pool is full after {imported_count} "
-                    f"new students; nothing from this file was imported"
-                )
+            # A registered account keeps its own pair. Every other student is
+            # numbered after the highest entry tag in the whitelist, leaving
+            # out the pairs that accounts hold.
+            if login_id in own:
+                entry_vlan, internal_vlan = own[login_id]
+            else:
+                max_entry_vlan = db.session.query(db.func.max(StudentWhitelist.entry_vlan_tag)).scalar()
+                index = 0 if max_entry_vlan is None else max_entry_vlan - vlan_layout().entry.first + 1
+                try:
+                    (entry_vlan, internal_vlan), _next = next_student_pair(index, held)
+                except VlanPoolExhausted:
+                    db.session.rollback()
+                    sys.exit(
+                        f"Error: the per-student VLAN pool is full after {imported_count} "
+                        f"new students; nothing from this file was imported"
+                    )
 
             # Get headscale key if available
             headscale_key = row.get('headscale_key', '').strip() if has_headscale else None

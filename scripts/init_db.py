@@ -16,7 +16,8 @@ from app import production_policy
 from app.config import is_production
 from app.models import User, StudentWhitelist, VMRecord
 from app.vlan_allocator import (
-    VlanPoolExhausted, check_vlan_layout_record, user_pair_for_index, vlan_layout,
+    VlanPoolExhausted, account_vlans, check_vlan_layout_record, next_student_pair,
+    vlan_layout,
 )
 from app.template_manager import TemplateConfigError
 from sqlalchemy import inspect
@@ -303,8 +304,10 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
     Without `csv_path`, look in ./data/ for local use or /app/data/ for Docker.
 
     Students are numbered in file order with the per-student pairs of
-    VLAN_BANDS (entry.first+k / internal.first+k). A file with more students
-    than the entry band holds raises ValueError before any row is added.
+    VLAN_BANDS (entry.first+k / internal.first+k). A registered account on the
+    roster keeps its own pair, and the pair of one that is not (an
+    administrator from an earlier term) is left out. A file with more students
+    than pairs remain raises ValueError before any row is added.
     """
     import csv
 
@@ -340,14 +343,21 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
             seen.add(login_id)
             new_rows.append((login_id, row))
 
+    own, held = account_vlans()
     pairs = []
+    index = 0
     try:
-        for k in range(len(new_rows)):
-            pairs.append(user_pair_for_index(k))
+        for login_id, _row in new_rows:
+            pair = own.get(login_id)
+            if pair is None:
+                pair, index = next_student_pair(index, held)
+            pairs.append(pair)
     except VlanPoolExhausted:
+        others = len(own.keys() - seen)
         raise ValueError(
             f"{csv_path} has {len(new_rows)} students; the per-student VLAN pool "
             f"holds {vlan_layout().roster_max}"
+            + (f", {others} pair(s) of them held by other accounts" if others else "")
         ) from None
 
     for (login_id, row), (entry_vlan, internal_vlan) in zip(new_rows, pairs):
@@ -385,7 +395,9 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
     print(f"✓ Imported {len(new_rows)} students into whitelist from {csv_path} "
           f"({with_keys} with a headscale key)")
     if pairs:
-        print(f"  VLAN range: entry {pairs[0][0]}-{pairs[-1][0]}, internal {pairs[0][1]}-{pairs[-1][1]}")
+        entries, internals = zip(*pairs)
+        print(f"  VLAN range: entry {min(entries)}-{max(entries)}, "
+              f"internal {min(internals)}-{max(internals)}")
 
 
 

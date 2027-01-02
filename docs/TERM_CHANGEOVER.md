@@ -59,6 +59,8 @@ cd ~/lab-playground
    `VLAN_BANDS` has tags (100 by default), because each student gets one VLAN
    pair; the script reads `VLAN_BANDS` from `scripts/site.env` (which must
    match the portal's `.env`) and refuses a larger roster before changing anything.
+   An administrator whose account came from an earlier roster keeps the account and its
+   pair, so each of them leaves room for one student less. The script counts them too.
 8. After a seed,
    `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`
    must print `ok`.

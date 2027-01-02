@@ -12,10 +12,11 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import update
 
-from app.models import StudentGroupMember, User, VMRecord, db
+from app.models import StudentGroupMember, StudentWhitelist, User, VMRecord, db
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
-    LAB_CHANGED, NEEDS_GROUP, NO_OWN_NETWORKS, STAFF_LAB_RUNNING,
+    LAB_CHANGED, NEEDS_GROUP, NETWORKS_OF_ANOTHER, NO_OWN_NETWORKS,
+    STAFF_LAB_RUNNING,
 )
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
@@ -465,3 +466,31 @@ def test_a_role_lost_before_the_launch_starts_nothing(portal, monkeypatch):  # n
     assert _launch(portal, 'Ordinary Lab') == (
         409, {'success': False, 'error': ACCOUNT_CHANGED})
     assert portal.clones() == []
+
+
+# --- whose networks they are ---------------------------------------------------------------
+
+# Catches a staff lab starting on networks that the roster gives to a student,
+# who can reach them over the VPN.
+@pytest.mark.parametrize('pair', [(103, 250), (150, 203)], ids=['entry', 'internal'])
+@pytest.mark.parametrize('lab', ['Staff Lab', 'Solo Lab'])
+def test_networks_that_belong_to_a_student_take_no_lab(portal, pair, lab):  # noqa: F811
+    with portal.app.app_context():
+        db.session.add(StudentWhitelist(
+            login_id='newcomer', entry_vlan_tag=pair[0], internal_vlan_tag=pair[1]))
+        db.session.commit()
+
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    assert _launch(portal, lab, **form) == (
+        409, {'success': False, 'error': NETWORKS_OF_ANOTHER})
+    assert portal.clones() == []
+    assert _launch(portal, group_slug='team-a')[1]['success'] is True
+
+
+def test_the_own_roster_row_is_no_conflict(portal):  # noqa: F811
+    with portal.app.app_context():
+        db.session.add(StudentWhitelist(
+            login_id='admin', entry_vlan_tag=103, internal_vlan_tag=203))
+        db.session.commit()
+
+    assert _launch(portal)[1]['success'] is True

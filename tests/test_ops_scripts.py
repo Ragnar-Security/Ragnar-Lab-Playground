@@ -1524,6 +1524,8 @@ elif "DELETE FROM" in sql:
     set_flag("purged")
 elif "COALESCE(headscale_key, '') FROM users" in sql:
     out("")
+elif "FROM users WHERE is_admin=1 ORDER BY" in sql:
+    out(os.environ.get("ADMIN_ROWS", ""))
 elif "SELECT login_id, sis_user_id" in sql:
     event("WHITELIST READ")
     out("student1\\t1001\\tfake-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
@@ -1870,6 +1872,33 @@ def test_term_changeover_refuses_a_roster_larger_than_the_vlan_pool(tmp_path):
     log = Path(env["EVENT_LOG"])
     events = log.read_text().splitlines() if log.exists() else []
     assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(events)
+
+
+# Catches a roster that fits only without the administrators who keep their
+# networks reaching the purge: the restarted portal could not seed it.
+@pytest.mark.parametrize("admins, problem", [
+    ("staff-one\t150\t250\n", None),
+    ("staff-one\t150\t250\nstaff-two\t151\t251\noperator\t\t\n",
+     "99 students need a VLAN pair, but administrators hold 2 of the 100 pairs, so only 98 are free"),
+    # An administrator on the roster keeps one pair, not two.
+    ("staff-one\t150\t250\nstudent7\t151\t251\n", None),
+])
+def test_term_changeover_counts_the_pairs_administrators_keep(tmp_path, admins, problem):
+    repo, env, _, roster = _term_rig(tmp_path)
+    logins = [f"student{i}" for i in range(99)]
+    roster.write_text("SIS User ID,SIS Login ID\n"
+                      + "".join(f"{1000 + i},{login}\n" for i, login in enumerate(logins)))
+    env.update(ADMIN_ROWS=admins, INVENTORY=_inventory(
+        [(1, "keep-user")] + [(i + 2, login) for i, login in enumerate(logins)],
+        {login: [] for login in logins}))
+    for mode in ([], ["--apply"]) if problem else ([],):
+        result = subprocess.run(
+            ["bash", str(repo / "scripts" / "term_changeover.sh"), *mode, str(roster)],
+            env=env, capture_output=True, text=True, timeout=60)
+        assert (result.returncode != 0) == (problem is not None), result.stdout + result.stderr
+        if problem:
+            assert problem in result.stderr and "Nothing was changed." in result.stderr
+            assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(_events(env))
 
 
 # Catches site.env overwriting the operator's exported policy paths, so the
