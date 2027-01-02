@@ -45,7 +45,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Multi-machine labs:
   - A failed-deploy survivor line that the portal cannot read keeps its fixed
     address. No lab can use that address until an operator has checked the guest
-    and deleted the line.
+    and deleted the line. If not even the address can be read, every lab with
+    fixed addresses waits for that, and only those.
   - `address`, `start_after` and `ready` inside an `aws:` or `gcp:` block are
     refused. Before, they were ignored.
   - A lab with `start_after` and a machine without a name can be launched.
@@ -81,7 +82,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
    and delete the lines of those that are gone. A fixed address in that file is
-   no longer given to a lab.
+   no longer given to a lab, and a cut-off line stops every lab with fixed
+   addresses ("Failed-deploy survivors" in `docs/PRODUCTION_DEPLOYMENT.md`).
 3. If you use a jumpbox, run the new `jumpbox_configure.sh` without `--apply`. It
    says "dnsmasq is not running" if the service has stopped.
 

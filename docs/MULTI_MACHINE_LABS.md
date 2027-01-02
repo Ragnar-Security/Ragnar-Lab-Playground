@@ -292,8 +292,13 @@ destroy it first`). An address held for cleanup returns `A machine from an
 earlier failed deploy is still being cleaned up; try again in a few minutes`.
 If a survivor line that the portal cannot read names the address, the answer is
 `A machine from an earlier failed deploy may still use <address>; an
-administrator must check it first`: see "Failed-deploy survivors" in
-`docs/PRODUCTION_DEPLOYMENT.md`.
+administrator must check it first`. If not even the address can be read from
+the line, every lab with fixed addresses is refused: `A failed deploy left a
+machine whose record cannot be read, so it may use any fixed address and no lab
+with fixed addresses can start. An administrator must check the lines in the
+.corrupt file beside the failed-deploy survivor file and delete those of
+machines that are gone`. Labs without fixed addresses are not affected. See
+"Failed-deploy survivors" in `docs/PRODUCTION_DEPLOYMENT.md`.
 If the survivor files cannot be read, the portal refuses rather than risk
 reusing an address. These refusals occur before any new reservation or clone.
 

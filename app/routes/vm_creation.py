@@ -1394,6 +1394,10 @@ LAB_ADDRESS_CLEANUP = ('A machine from an earlier failed deploy is still being c
 
 LAB_ADDRESS_UNRESOLVED = ('A machine from an earlier failed deploy may still use {address}; '
                           'an administrator must check it first')
+LAB_ADDRESS_UNREADABLE = ('A failed deploy left a machine whose record cannot be read, so it may use any '
+                          'fixed address and no lab with fixed addresses can start. An administrator '
+                          'must check the lines in the .corrupt file beside the failed-deploy survivor '
+                          'file and delete those of machines that are gone')
 LAB_ADDRESS_UNKNOWN = ('The failed-deploy survivor files cannot be read, so this lab\'s '
                        'addresses cannot be checked; nothing was changed')
 LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
@@ -1423,12 +1427,14 @@ def _lab_address_refusal(addresses):
         return None
     try:
         pending = pending_survivors()
-        unresolved = unparsed_lab_addresses() & addresses
+        unparsed, unknown = unparsed_lab_addresses()
     except OSError:
         logger.exception("Could not read the failed-deploy survivor files")
         return LAB_ADDRESS_UNKNOWN
-    if unresolved:
-        return LAB_ADDRESS_UNRESOLVED.format(address=min(unresolved))
+    if unparsed & addresses:
+        return LAB_ADDRESS_UNRESOLVED.format(address=min(unparsed & addresses))
+    if unknown:
+        return LAB_ADDRESS_UNREADABLE
     table = VMRecord.__table__
     with db.engine.connect() as connection:
         held = connection.execute(

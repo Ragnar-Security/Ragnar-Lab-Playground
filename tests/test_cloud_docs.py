@@ -220,6 +220,7 @@ def test_multi_machine_doc_names_every_key_and_refusal():
         vm_creation.LAB_ADDRESS_TAKEN.format(address="<address>"),
         vm_creation.LAB_ADDRESS_CLEANUP,
         vm_creation.LAB_ADDRESS_UNRESOLVED.format(address="<address>"),
+        vm_creation.LAB_ADDRESS_UNREADABLE,
     }
     assert not {message for message in required if message.casefold() not in refusals}
 

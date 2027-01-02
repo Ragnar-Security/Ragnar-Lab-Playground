@@ -1041,7 +1041,10 @@ then deletes the file. If the database is still down, the file is left for
 the next pass. A line that cannot be parsed is logged and moved to
 `data/untracked-survivors.jsonl.corrupt`. Check each of those guests in
 Proxmox by hand, and delete its line once the guest is gone. Until then no lab
-can use the fixed address (`lab_address`) that the line names. A log line saying the guests are `UNTRACKED` means the
+can use the fixed address (`lab_address`) that the line names, and no lab with
+fixed addresses can start at all if a cut-off line may have named one. To find
+the guest of a cut-off line, compare the guests in Proxmox with the live records
+under All VMs; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 

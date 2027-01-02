@@ -45,7 +45,7 @@ _file_lock = threading.Lock()
 
 _OPTIONAL_INTS = ('created_by_user_id', 'owner_group_id', 'koth_game_id',
                   'memory', 'cores', 'storage', 'network_slot')
-_LAB_ADDRESS = re.compile(rb'"lab_address"\s*:\s*"([^"]+)"')
+_LAB_ADDRESS = re.compile(rb'"lab_address"\s*:\s*"([0-9.]+)"')
 _OPTIONAL_TEXTS = ('provider_id', 'deployment_id', 'lab_address')
 _REFERENCES = (('created_by_user_id', User), ('owner_group_id', StudentGroup),
                ('koth_game_id', KothGame))
@@ -245,19 +245,20 @@ def pending_survivors():
 
 
 def unparsed_lab_addresses():
-    """The fixed lab addresses named by lines that do not parse, both the
-    pending ones and those recovery set aside in `.corrupt`.
+    """(addresses, unknown) from the lines that do not parse, both the pending
+    ones and those recovery set aside in `.corrupt`: the fixed lab addresses
+    they name, and whether any may hold one that cannot be read from it.
 
     Nothing tracks or destroys those guests, so each may hold its address
-    until an operator has checked it and removed its line. Read as text: a
-    torn line is not JSON. Raises OSError when a file cannot be read.
+    until an operator has checked it and removed its line. Raises OSError when
+    a file cannot be read.
     """
     path = untracked_survivors_file()
     # `.corrupt` last: recovery writes a line there before it removes it here.
     names = (path + '.importing', path, path + '.corrupt')
     if not any(os.path.exists(name) for name in names):
-        return set()
-    addresses = set()
+        return set(), False
+    addresses, unknown = set(), False
     with _appending(path):
         for name in names:
             try:
@@ -265,13 +266,31 @@ def unparsed_lab_addresses():
                     lines = handle.read().splitlines()
             except FileNotFoundError:
                 continue
-            for line in lines:
+            for line in filter(bytes.strip, lines):
                 try:
                     _parse(line)
                 except ValueError:
-                    addresses.update(match.decode('ascii', 'replace')
-                                     for match in _LAB_ADDRESS.findall(line))
-    return addresses
+                    named, readable = _named_addresses(line)
+                    addresses.update(named)
+                    unknown = unknown or not readable
+    return addresses, unknown
+
+
+def _named_addresses(line):
+    """(addresses, whether these are all) of a line that does not parse."""
+    try:
+        entry = json.loads(line)
+    except (ValueError, UnicodeDecodeError):
+        entry = None
+    if isinstance(entry, dict):
+        address = entry.get('lab_address')
+        if address is None:
+            return [], True  # That guest had no fixed address.
+        return ([address], True) if isinstance(address, str) else ([], False)
+    # A torn line. The next entry may have been appended to what is left of the
+    # first, so there must be one address for each.
+    named = [match.decode() for match in _LAB_ADDRESS.findall(line)]
+    return named, 0 < line.count(b'{') <= len(named)
 
 
 @contextmanager
