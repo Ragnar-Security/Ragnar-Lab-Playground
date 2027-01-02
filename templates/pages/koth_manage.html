@@ -1,0 +1,50 @@
+{# Page /admin/koth: staff create, run and end a game.
+   static/js/pages/koth_manage.js fills it. There is at most one game, so the
+   page shows either that game or the form for a new one. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button %}
+
+{% block title %}Manage game{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/koth.css') }}">{% endblock %}
+
+{% block actions %}
+<div class="actions"><a class="button" href="/koth">Player view</a></div>
+{% endblock %}
+
+{% block content %}
+{# Until the first answer, and when there is none #}
+<div id="game-loading"><p class="weak">Loading.</p></div>
+
+<div id="game" hidden>
+  <section class="panel" id="game-panel" aria-label="Game"></section>
+
+  <section class="panel" id="scoring" aria-labelledby="scoring-title">
+    <div class="panel__head"><h2 id="scoring-title">Scoring</h2></div>
+    <form class="panel__body" data-form="scoring" autocomplete="off"></form>
+  </section>
+
+  <section class="panel" aria-labelledby="flags-title">
+    <div class="panel__head">
+      <h2 id="flags-title">Flags</h2>
+      <div class="actions">
+        {{ button('Upload YAML', data_action='upload-flags', aria_haspopup='dialog') }}
+        {{ button('Add flag', data_action='add-flag', aria_haspopup='dialog') }}
+      </div>
+    </div>
+    <div id="flags"></div>
+  </section>
+
+  <section class="panel" aria-labelledby="teams-title">
+    <div class="panel__head"><h2 id="teams-title">Teams</h2></div>
+    <div id="teams"></div>
+  </section>
+</div>
+
+<section class="panel" id="new-game" aria-labelledby="new-game-title" hidden>
+  <div class="panel__head"><h2 id="new-game-title">New game</h2></div>
+  <form class="panel__body" data-form="new-game" autocomplete="off"></form>
+</section>
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/koth_manage.js') }}"></script>{% endblock %}

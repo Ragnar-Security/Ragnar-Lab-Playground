@@ -52,10 +52,9 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
             before the database is initialized, e.g. a per-test
             SQLALCHEMY_DATABASE_URI. Flask-SQLAlchemy builds the engine in
             init_app, so setting the URI afterwards has no effect.
-        start_background_tasks: If False, skip the server's KOTH boot
-            recovery and scorer resume. One-shot tools (the network-slot
-            export) run beside a live server and must not revert its
-            in-flight deploy to draft or start a second scorer.
+        start_background_tasks: If False, do not resume the KOTH scorer.
+            One-shot tools (the network-slot export) run beside a live
+            server and must not start a second one.
         check_vlan_layout: If False, skip the startup VLAN layout checks;
             only scripts/accept_vlan_layout.py, which exists to resolve
             what they refuse, passes it.
@@ -157,27 +156,24 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
     
     # Database tables are managed externally (e.g., with migrations)
 
-    # KOTH boot recovery + scheduler resume.
+    # KOTH scheduler resume.
     if start_background_tasks and not app.config.get('TESTING'):
         with app.app_context():
             try:
-                from .models import db as _db, KothGame
-                # Any game stuck in 'deploying' (Flask crashed mid-deploy)
-                # gets reverted to 'draft' so the admin can retry.
-                stuck = KothGame.query.filter_by(status='deploying').all()
-                if stuck:
-                    for g in stuck:
-                        app.logger.warning(
-                            "KOTH game %d (%r) was stuck in 'deploying' on boot; "
-                            "reverting to 'draft'", g.id, g.name)
-                        g.status = 'draft'
-                    _db.session.commit()
+                from .models import KothGame
+                # A game still 'deploying' lost its deploy with the last
+                # process. It stays that way: its machines have to be cleaned
+                # up first, which is what Force reset on its page does.
+                for g in KothGame.query.filter_by(status='deploying'):
+                    app.logger.warning(
+                        "KOTH game %d (%r) was being deployed when the portal "
+                        "stopped; reset it on /admin/koth", g.id, g.name)
                 # Resume the scoring loop if a game is currently active.
                 if KothGame.query.filter_by(is_active=True).first():
                     from . import koth_scorer
                     koth_scorer.start_scheduler(app)
             except Exception as e:
                 app.logger.warning(
-                    "Could not run KOTH boot recovery: %s", e)
+                    "Could not resume the KOTH scorer: %s", e)
 
     return app

@@ -24,16 +24,18 @@ import logging
 import threading
 import time
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Tuple
 
+from . import lab_topology
 from .config import KOTH_SNAPSHOT_INTERVAL_SEC
 from .koth_events import event_bus
 from .koth_scanner import (
     DEFAULT_CONCURRENCY, probe_beacon, probe_beacons, probe_many, probe_port,
 )
 from .koth_scoring import compute_team_deltas
+from .lab_network import lab_address
 from .models import (
-    db, KothGame, KothBox, KothTeam, KothScoreSnapshot, KothClaimEvent, VMRecord,
+    db, KothGame, KothBox, KothTeam, KothScoreSnapshot, KothClaimEvent, VMRecord, _iso_local,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,10 @@ _BACKOFF_MAX_SEC = 300.0
 # reports an IP would otherwise trigger that sweep on every single tick.
 _last_ip_refresh: Dict[int, float] = {}
 _IP_REFRESH_MIN_INTERVAL_SEC = 60.0
+
+# Goes up when the boxes of the game are taken down for a redeploy. A state from
+# before shows boxes that are gone, so it is not sent any more.
+_arena = 0
 
 
 # --- helpers --------------------------------------------------------------
@@ -370,6 +376,7 @@ def run_tick(game_id: int) -> None:
         return
 
     started = time.monotonic()
+    arena = _arena
     boxes = KothBox.query.filter_by(game_id=game.id).all()
     boxes = _maybe_refresh_ips(game, boxes)
 
@@ -406,8 +413,38 @@ def run_tick(game_id: int) -> None:
 
     elapsed = time.monotonic() - started
     _record_tick_duration(elapsed, game)
-    event_bus.publish('scan', build_state_payload(game, teams, boxes),
-                      coalesce_key='scan')
+    # The probes take seconds, and a redeploy does not wait for them.
+    if arena == _arena:
+        _publish_scan(game, teams, boxes)
+
+
+def _publish_scan(game: KothGame, teams, boxes) -> None:
+    event_bus.publish('scan', build_state_payload(game, teams, boxes), coalesce_key='scan')
+
+
+def publish_state(game_id: int) -> None:
+    """Send open pages the state of the running game as it is now, without
+    waiting for a tick: there is none while the boxes are being deployed.
+    Never raises, because what has changed is already stored."""
+    try:
+        game = db.session.get(KothGame, game_id)
+        if game is not None and game.is_active:
+            _publish_scan(game, KothTeam.query.filter_by(game_id=game_id).all(),
+                          KothBox.query.filter_by(game_id=game_id).all())
+    except Exception:
+        logger.exception("KOTH game %d: its state could not be published", game_id)
+        db.session.rollback()
+
+
+def retire_arena() -> None:
+    """The boxes of the game are going: no state from before is sent any more."""
+    global _arena
+    _arena += 1
+
+
+def is_retired(payload: dict) -> bool:
+    """Whether a payload of build_state_payload() shows boxes that are gone."""
+    return payload['arena'] != _arena
 
 
 # --- tick timing (admin diagnostics) --------------------------------------
@@ -430,41 +467,149 @@ def tick_stats() -> dict:
 
 
 # --- shared state payload -------------------------------------------------
-def build_state_payload(game: KothGame, teams, boxes, *, include_scores=True) -> dict:
-    """Build the scan once; the state and stream routes apply access policy."""
-    # The arena's catalog name is left out: the player page never shows it,
-    # and a hidden lab's name is not given to students. Admins read it from
-    # the KoTH admin API.
-    game_view = game.to_dict()
-    del game_view['deployment_group_name']
+class Audience(NamedTuple):
+    """Everything that decides what a viewer may read. Viewers who get the same
+    view have equal audiences, so a view is made once for all of them."""
+    is_staff: bool
+    team_id: Optional[int]
+    show_scoreboard: bool
+    show_network_map: bool
+
+    @classmethod
+    def of(cls, is_staff, team_id, show_scoreboard, show_network_map):
+        sees_everything = is_staff or (show_scoreboard and show_network_map)
+        return cls(bool(is_staff), None if sees_everything else team_id,
+                   bool(show_scoreboard), bool(show_network_map))
+
+    @property
+    def sees_all_scores(self):
+        return self.is_staff or self.show_scoreboard
+
+    @property
+    def sees_all_boxes(self):
+        return self.is_staff or self.show_network_map
+
+
+def build_state_payload(game: KothGame, teams, boxes) -> dict:
+    """The state of a game, before anything is taken out of it. It names every
+    box and every address, so it never leaves the portal: state_view() makes
+    what a viewer gets, for the state request and for the stream alike.
+
+    Boxes are left out while they are being deployed, and when their machine is
+    gone: who held them and where they were is over."""
+    prefixes = _network_prefixes(game)
+    records = _box_records(boxes)
+    has_claim_files = game.claim_mode in ('file', 'both')
+    shown = [] if game.status != 'active' else [
+        box for box in sorted(boxes, key=lambda box: box.id)
+        if box.vm_record_id not in records or not records[box.vm_record_id].destroyed]
+    networks = {box.id: _networks_of(records.get(box.vm_record_id)) for box in shown}
     return {
-        'game': game_view,
-        'teams': [t.to_dict() for t in teams],
-        'scores': latest_scores(game.id, teams=teams) if include_scores else {},
-        'boxes': [b.to_dict() for b in boxes],
-        'hidden': {'scoreboard': False, 'network_map': False},
+        'arena': _arena,
+        'lab': game.deployment_group_name,
+        'game': {
+            'id': game.id, 'name': game.name, 'status': game.status,
+            'ends_at': _iso_local(game.ends_at),
+            'scoring_iteration': game.scoring_iteration,
+            'scan_interval_sec': game.scan_interval_sec,
+            'claim_mode': game.claim_mode, 'claim_port': game.claim_port,
+        },
+        'teams': [{'id': t.id, 'color': t.color, 'display_name': t.display_name}
+                  for t in sorted(teams, key=lambda team: team.id)],
+        'scores': latest_scores(game.id, teams=teams),
+        'networks': [{'key': key, 'name': lab_topology.LABELS[key],
+                      'subnet': f'{prefix}.0/24' if prefix else None}
+                     for key, prefix in prefixes.items()],
+        'boxes': [{
+            'id': b.id, 'machine': b.name, 'name': b.display_name or b.name,
+            'owner_team_id': b.owner_team_id,
+            'networks': networks[b.id],
+            'addresses': _addresses(b.ips or [], networks[b.id], prefixes),
+            'claim_path': b.claim_file_path if has_claim_files else None,
+        } for b in shown],
     }
 
 
-def state_view(payload, team_id, show_scores, show_map):
-    """Keep team-private data even when the public scoreboard or map is hidden."""
-    if show_scores and show_map:
-        return payload
-    game = payload['game']
-    boxes = payload['boxes']
-    scores = payload['scores']
-    if not show_map:
-        game = {k: v for k, v in game.items() if k not in ('entry_vlan_tag', 'internal_vlan_tag')}
-        game['show_network_map'] = False
-        boxes = ([b for b in boxes if b['owner_team_id'] == team_id]
-                 if team_id is not None else [])
-    if not show_scores:
-        if show_map:
-            game = dict(game)
-        game['show_scoreboard'] = False
-        scores = {key: score for key, score in scores.items() if str(key) == str(team_id)}
-    return {**payload, 'game': game, 'boxes': boxes, 'scores': scores,
-            'hidden': {'scoreboard': not show_scores, 'network_map': not show_map}}
+def state_view(payload: dict, audience: Audience, open_machines: FrozenSet[str]) -> dict:
+    """What this audience gets of a payload of build_state_payload().
+    `open_machines` is what koth_addresses.open_machines() says now, not when
+    the payload was made: a frame can wait for a slow reader."""
+    boxes = [_box_view(box, audience, open_machines) for box in payload['boxes']
+             if audience.sees_all_boxes or (audience.team_id is not None
+                                            and box['owner_team_id'] == audience.team_id)]
+    # A network is only named when a box in this view is on it.
+    used = {key for box in boxes for key in box['networks'] or ()}
+    return {
+        'game': {**payload['game'],
+                 'show_scoreboard': audience.show_scoreboard,
+                 'show_network_map': audience.show_network_map},
+        'teams': payload['teams'],
+        # The keys are numbers here and text in a frame of the stream.
+        'scores': {key: score for key, score in payload['scores'].items()
+                   if audience.sees_all_scores or str(key) == str(audience.team_id)},
+        'networks': [network if audience.sees_all_boxes else {**network, 'subnet': None}
+                     for network in payload['networks'] if network['key'] in used],
+        'boxes': boxes,
+        'hidden': {'scoreboard': not audience.sees_all_scores,
+                   'network_map': not audience.sees_all_boxes},
+    }
+
+
+def _box_view(box, audience, open_machines):
+    masked = not audience.is_staff and box['machine'] not in open_machines
+    addresses = {} if masked else box['addresses']
+    networks = box['networks']
+    if networks is not None and not audience.sees_all_boxes:
+        # While the boxes are hidden, nothing says which of them lead inside. A
+        # team's own box stands in its outermost network, and only once it has
+        # an address there.
+        networks = [key for key in networks if key in addresses][:1]
+    return {
+        'id': box['id'], 'name': box['name'], 'owner_team_id': box['owner_team_id'],
+        'networks': networks, 'addresses': addresses, 'masked': masked,
+        'claim_path': box['claim_path'],
+    }
+
+
+def _network_prefixes(game: KothGame) -> Dict[str, Optional[str]]:
+    """The networks of a game from the outside to the inside, each with the first
+    three numbers of its addresses, or None for a VLAN that the portal's VLAN
+    layout gives no addresses. A game with more networks names them here."""
+    prefixes = {}
+    for key, tag in (('entry', game.entry_vlan_tag), ('internal', game.internal_vlan_tag)):
+        try:
+            prefixes[key] = lab_address(tag, 0).rpartition('.')[0]
+        except ValueError:
+            prefixes[key] = None
+    return prefixes
+
+
+def _addresses(ips, networks, prefixes) -> Dict[str, str]:
+    """A box's first address on each network it is on. Others, for example of a
+    container bridge inside the box, are of no use to anybody else and are left
+    out. An address never says that a box is on a network: if its networks are
+    not known, its first address in the game stands under 'unknown'."""
+    found = {key: next((ip for ip in ips if ip and ip.rpartition('.')[0] == prefix), None)
+             for key, prefix in prefixes.items()}
+    if networks is None:
+        found = {'unknown': next(filter(None, found.values()), None)}
+    else:
+        found = {key: found[key] for key in networks}
+    return {key: address for key, address in found.items() if address}
+
+
+def _box_records(boxes) -> dict:
+    """{id: the VM record of a box}, with one query for all of them."""
+    record_ids = [b.vm_record_id for b in boxes if b.vm_record_id is not None]
+    rows = (db.session.query(VMRecord.id, VMRecord.networks, VMRecord.destroyed)
+            .filter(VMRecord.id.in_(record_ids)).all())
+    return {row.id: row for row in rows}
+
+
+def _networks_of(record) -> Optional[List[str]]:
+    """The networks a machine is on, None if they are not known."""
+    networks = lab_topology.record_networks(record) if record is not None else None
+    return list(networks) if networks else None
 
 
 def latest_scores(game_id: int, *, teams=None) -> dict:
