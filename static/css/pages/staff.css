@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Staff pages: the few rules that /machines, /people, /groups, /access and
+   Staff pages: the few rules that /all-labs, /people, /groups, /access and
    /settings need beyond components.css.
    ========================================================================== */
 
@@ -17,8 +17,11 @@
 .check--cell:hover { background: none; }
 
 
-/* Machines ================================================================
-   What is under way stands above the list; without it, it takes no room.    */
+/* All active labs =========================================================
+   One sentence close to the heading. What is under way stands above the list;
+   without it, it takes no room.                                             */
+
+.intro { margin: calc(-1 * var(--space-4)) 0 var(--space-5); }
 
 .under-way:not(:empty) { margin-bottom: var(--space-5); }
 

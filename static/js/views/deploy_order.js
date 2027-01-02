@@ -77,7 +77,7 @@ function unsettledLine(count) {
   /* The link has a line of its own, so that it does not break in the middle. */
   return html`<div class="panel__foot">
     <p class="prose">The outcome of the launch is not known for ${machines}.</p>
-    <p><a class="link" href="/machines">See the machines page</a></p></div>`;
+    <p><a class="link" href="/all-labs">See all labs</a></p></div>`;
 }
 
 /** The whole panel, or null if the site has no deploy_order and there is

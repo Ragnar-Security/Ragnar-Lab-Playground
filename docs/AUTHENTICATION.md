@@ -98,7 +98,7 @@ If `/create` answers that the roster gives your lab networks to another person t
    SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
    ```
 
-2. Destroy every individual lab of the account on the machines page. This query must return 0:
+2. Destroy every individual lab of the account on the **all labs** page. This query must return 0:
 
    ```sql
    SELECT COUNT(*) FROM vm_records v JOIN users u ON u.id = v.created_by_user_id
@@ -115,7 +115,7 @@ If `/create` answers that the roster gives your lab networks to another person t
 5. If the site uses Headscale, run `scripts/apply_headscale_policy.sh --apply`, then run it again without `--apply`: it must report `nothing to do`.
 6. Allow launches again.
 
-**Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it on the machines page and can destroy it. While it runs, the account cannot launch an individual lab of its own.
+**Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it on the **all labs** page and can destroy it. While it runs, the account cannot launch an individual lab of its own.
 
 ### 3. Database Initialization
 

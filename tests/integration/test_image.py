@@ -11,7 +11,7 @@ from playwright.sync_api import Page, expect
 STAFF = ('admin', 'testadmin123')
 STUDENT = ('teststudent', 'student-pass-123')
 OF_EVERYONE = ('launch', 'labs', 'vpn', 'koth')
-OF_STAFF = ('machines', 'people', 'groups', 'access', 'settings')
+OF_STAFF = ('all labs', 'people', 'groups', 'access', 'settings')
 
 
 def _sign_in(page: Page, base_url: str, account):
@@ -44,8 +44,8 @@ def test_staff_find_the_accounts_of_the_start_script(page: Page, base_url: str):
     page.goto(f'{base_url}/people')
     for login, _password in (STAFF, STUDENT):
         expect(page.get_by_role('button', name=f'manage {login}', exact=True)).to_be_visible()
-    page.goto(f'{base_url}/machines')
-    expect(page.get_by_text('No machines are running.')).to_be_visible()
+    page.goto(f'{base_url}/all-labs')
+    expect(page.get_by_text('There are no lab machines now.')).to_be_visible()
     assert page.request.get(f'{base_url}/admin/assignments').json()['success'] is True
 
 

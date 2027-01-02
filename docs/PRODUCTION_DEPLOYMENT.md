@@ -566,7 +566,7 @@ leave the portal running until it has settled that; 2: the database could not be
 read, so nothing is known. Neither 1 nor 2 allows the change. It only reads.
 
 A launch that is not confirmed is settled by the portal itself, usually within
-half an hour; staff clear one that cannot be on the machines page
+half an hour; staff clear one that cannot be on the **all labs** page
 (`docs/CLOUD_BACKENDS.md`, "A launch nobody confirmed"). A game that stays
 "being deployed" after the portal was restarted is not being worked on: press
 "Force reset" on its page.
@@ -1199,7 +1199,7 @@ Login with the admin credentials and verify:
 - [ ] **my labs** loads
 - [ ] A test lab launches and reaches **up**
 - [ ] It can be destroyed
-- [ ] The staff pages (machines, people, settings) load, and settings shows no catalog errors
+- [ ] The staff pages (all labs, people, settings) load, and settings shows no catalog errors
 - [ ] Background expiration checker is running
 
 ### 3. Database Verification
@@ -1265,7 +1265,7 @@ Proxmox by hand, and delete its line once the guest is gone. Until then no lab
 can use the fixed address (`lab_address`) that the line names, and no lab with
 fixed addresses can start at all if a cut-off line may have named one. To find
 the guest of a cut-off line, compare the guests in Proxmox with the live records
-on the machines page; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
+on the **all labs** page; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 

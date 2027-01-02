@@ -1,5 +1,5 @@
 """Preview data for the staff pages (people, groups, access, settings) and the
-account pages (sign in, register, reset password). /machines shows what
+account pages (sign in, register, reset password). /all-labs shows what
 seed.py and the examples bring.
 
 Sign in as "staff". On these pages, ?case= in the address shows what seeded data

@@ -51,9 +51,9 @@ LONG_LOGIN = 'first.middle.last-name-that-goes-on@students.example.edu'
 # Name for --pages: address, account, expected status.
 PAGES = {
     'components': ('/components?' + urlencode({'login': LONG_LOGIN}), None, 200),
-    'error': ('/machines', 'student', 403),
+    'error': ('/all-labs', 'student', 403),
     **{name: (f'/{name}', LONG_LOGIN, 200) for name in (
-        'launch', 'labs', 'vpn', 'machines', 'people', 'groups', 'access', 'settings')},
+        'launch', 'labs', 'vpn', 'all-labs', 'people', 'groups', 'access', 'settings')},
     # On a small screen, the details of a lab are only there with its name in the address.
     **{f'launch-{name}': (f'/launch?case=all#lab={lab}', login, 200) for name, lab, login in (
         ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),
@@ -62,7 +62,7 @@ PAGES = {
     # What the portal itself answers, with the labs in the database
     'labs-student': ('/labs', 'student', 200),
     'settings-errors': ('/settings?case=errors', LONG_LOGIN, 200),
-    'machines-examples': ('/machines?case=all', LONG_LOGIN, 200),
+    'all-labs-examples': ('/all-labs?case=all', LONG_LOGIN, 200),
     # Every example of a job and of a lab. A lab that a job is destroying is not shown
     # itself, so the unusual ones also have a page without jobs.
     'labs-all': ('/labs?case=all', 'student', 200),

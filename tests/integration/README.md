@@ -49,7 +49,7 @@ The tests wait for `/auth/health` at that address before they start.
 | `test_image.py` | The image as `docker-compose.test.yml` starts it: sign-in, the pages of each role, and what is refused |
 | `test_account_pages.py` | Sign-in and sign-out, registration, password reset and reset links |
 | `test_student_pages.py` | Launch, My labs and VPN: states, lost answers, keyboard |
-| `test_staff_pages.py` | Machines, people, groups, access and settings |
+| `test_staff_pages.py` | All labs, people, groups, access and settings |
 | `test_game_pages.py` | The player page and the page that runs a game |
 | `test_patch.py` | Updating a page in place without losing focus |
 | `test_policy.py` | The content security policy: what it stops, and that fonts, clipboard and links still work |

@@ -118,7 +118,7 @@ All of these must hold before continuing:
 - The maintenance window is approved, and the staging acceptance test
   (`docs/STAGING.md`, section 7) has a recorded pass at the release you are
   deploying.
-- The term is over. The **machines** page shows no live machine, and the
+- The term is over. The **all labs** page shows no live machine, and the
   cluster holds no production portal guest. On a Proxmox node (VMIDs and
   guests are read cluster-wide from `/cluster/resources`, never from one
   node's `qm list`):

@@ -346,7 +346,7 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
   `pveum role list` before creating the roles.
 - `Sys.Audit` on the node and `VM.Audit` on each VMID also let the portal settle a launch whose
   answer was lost. Without one of them it deletes nothing, and the launch stays under **Not settled**
-  on the machines page, with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+  on the **all labs** page, with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
   Without `VM.Audit` on a VMID the portal also keeps the record of a machine that is gone.
 - **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
   destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
@@ -823,7 +823,7 @@ the instances in the cloud account (the inventory query in "Teardown" of
 9. **Restored guest.** Repeat step 6, but while the connection is blocked, back
    up the old guest, delete it and restore it at the same VMID in Proxmox.
    After the rule is removed the restored guest keeps running, and one "Check VM
-   ... by hand" alert arrives. Destroy it on the machines page.
+   ... by hand" alert arrives. Destroy it on the **all labs** page.
 10. **Rollback gate.** During step 6, run the query in "Turn it off or roll back"
    of `docs/CLOUD_BACKENDS.md`: it lists the replaced lab, and returns no row
    once that has been removed.

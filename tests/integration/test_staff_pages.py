@@ -669,7 +669,7 @@ def test_a_page_that_cannot_load_offers_to_try_again(page: Page, portal: Portal)
     expect(page.locator('#people')).to_contain_text(STUDENT[0])
 
 
-# ---- Machines ----------------------------------------------------------------
+# ---- All labs -----------------------------------------------------------------
 
 JOBS_ALL = re.compile(r'/api/jobs\?scope=all')
 LABS = re.compile(r'/api/labs\?')
@@ -735,7 +735,7 @@ def test_machines_are_listed_at_once_and_completed_when_the_labs_arrive(page: Pa
     page.route(LABS, lambda route: held.append(route))
     page.route(JOBS_ALL, lambda route: route.fulfill(
         json={'success': True, 'jobs': [], 'unsettled': []}))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(_machine_row(page, 1)).to_contain_text('student01')
     expect(page.locator('#machines-counts')).to_have_text('4 machines, 2 owners')
     expect(_machine_row(page, 1)).not_to_contain_text('10.101.4.12')
@@ -747,7 +747,7 @@ def test_machines_are_listed_at_once_and_completed_when_the_labs_arrive(page: Pa
 
 def test_the_machine_list_can_be_filtered(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(page.locator('#machines tbody tr')).to_have_count(4)
     page.keyboard.press('/')
     page.keyboard.type('owner:student02 lab:small')
@@ -759,7 +759,7 @@ def test_the_machine_list_can_be_filtered(page: Page, portal: Portal):
 def test_two_machines_of_two_owners_are_destroyed_with_their_ids_only(page: Page, portal: Portal):
     state = _under_way(page, _two_labs(portal))
     sent = _sent_ids(page)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(_machine_row(page, 13)).to_contain_text('student02')
     _tick(page, 1)
     _tick(page, 13)
@@ -785,7 +785,7 @@ def test_two_machines_of_two_owners_are_destroyed_with_their_ids_only(page: Page
 def test_a_tick_stays_with_its_machine(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     sent = _sent_ids(page)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     _tick(page, 2)
     _tick(page, 13)
     _remove(portal, 13)
@@ -804,7 +804,7 @@ def test_a_tick_stays_with_its_machine(page: Page, portal: Portal):
 
 def test_a_filter_that_hides_a_ticked_machine_unticks_it(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_label('select all shown').check()
     expect(page.locator('#selected-count')).to_have_text('4 selected')
     page.get_by_role('searchbox').fill('owner:student02')
@@ -816,7 +816,7 @@ def test_a_filter_that_hides_a_ticked_machine_unticks_it(page: Page, portal: Por
 def test_a_confirmation_is_about_the_machine_it_was_opened_for(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     sent = _sent_ids(page)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_role('button', name='destroy attacker of student01').click()
     expect(_dialog(page)).to_contain_text('attacker of student01')
     _remove(portal, 1)
@@ -841,7 +841,7 @@ def _replace(portal: Portal, record_id: int):
 @pytest.mark.parametrize('action', ['destroy', 'extend'])
 def test_a_machine_that_has_taken_the_row_of_another_is_left_alone(page: Page, portal: Portal, action):
     _under_way(page, _two_labs(portal))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     _tick(page, 1)
     _tick(page, 2)
     page.locator('#selected-actions').get_by_role('button', name=action.title()).click()
@@ -864,7 +864,7 @@ def _expiry(portal: Portal, record_id: int):
 
 def test_extending_adds_a_day(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     before = _expiry(portal, 1), _expiry(portal, 2)
     page.get_by_role('button', name='extend attacker of student01').click()
     expect(_dialog(page).get_by_role('heading')).to_have_text('Extend 1 machine by 24 hours?')
@@ -878,7 +878,7 @@ def test_a_lost_answer_to_extend_is_not_repeated(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     sent = _requests(page, 'POST', '/admin/bulk-extend')
     page.route('**/admin/bulk-extend', _lose_answer)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     before = _expiry(portal, 1)
     page.get_by_role('button', name='extend attacker of student01').click()
     _dialog(page).get_by_role('button', name='Extend').click()
@@ -901,7 +901,7 @@ def test_a_later_end_is_not_taken_for_an_answer(page: Page, portal: Portal):
         route.fulfill(status=504, body='Gateway Time-out')
 
     page.route('**/admin/bulk-extend', lost_on_the_way)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_role('button', name='extend attacker of student01').click()
     _dialog(page).get_by_role('button', name='Extend').click()
     expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
@@ -909,11 +909,11 @@ def test_a_later_end_is_not_taken_for_an_answer(page: Page, portal: Portal):
     expect(_notice(page)).not_to_contain_text('Extended')
 
 
-def test_removed_machines_are_listed_without_actions(page: Page, portal: Portal):
+def test_deleted_machines_are_listed_without_actions(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     _remove(portal, 13)
-    _open(page, portal, '/machines')
-    page.get_by_label('removed').check()
+    _open(page, portal, '/all-labs')
+    page.get_by_label('deleted').check()
     expect(page.locator('#machines tbody tr')).to_have_count(1)
     expect(_machine_row(page, 13)).to_contain_text('student02')
     expect(page.locator('#machines button, #machines input')).to_have_count(0)
@@ -937,7 +937,7 @@ def test_a_job_can_be_hidden_started_again_and_reported(page: Page, portal: Port
     page.route('**/api/jobs/*/dismiss', dismiss)
     page.route('**/create', create)
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     jobs = page.locator('#machine-jobs')
     expect(jobs).to_contain_text(job['staff']['detail'])
 
@@ -958,7 +958,7 @@ def test_a_job_can_be_hidden_started_again_and_reported(page: Page, portal: Port
 # Catches a list that still shows machines after their destroy has ended.
 def test_the_list_is_loaded_again_when_a_job_ends(page: Page, portal: Portal):
     state = _under_way(page, _two_labs(portal), jobs=[case('jobs', 'staff_bulk_running')['job']])
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(_machine_row(page, 13)).to_be_visible()
     _remove(portal, 13)
     state['jobs'] = [case('jobs', 'staff_bulk_done')['job']]
@@ -977,7 +977,7 @@ def test_clearing_an_unsettled_launch_asks_first_and_names_place_and_number(page
         route.fulfill(json={'success': True})
 
     page.route('**/admin/unsettled/*/clear', clear)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
     expect(_dialog(page)).to_contain_text(
         f"Check at Proxmox that no machine with number 9107 on {launch['machines'][0]['node']} exists.")
@@ -1000,7 +1000,7 @@ def test_a_launch_that_somebody_else_has_cleared_leaves_the_list(page: Page, por
         route.fulfill(status=404, json={'success': False, 'error': 'There is no such launch.'})
 
     page.route('**/admin/unsettled/*/clear', already_gone)
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
     _dialog(page).get_by_role('button', name='Clear').click()
     expect(page.get_by_role('dialog')).to_have_count(0)
@@ -1012,7 +1012,7 @@ def test_a_launch_that_somebody_else_has_cleared_leaves_the_list(page: Page, por
 def test_an_accepted_destroy_is_shown_when_the_jobs_cannot_be_read(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     accepted = case('answers', 'bulk_destroy_accepted')['answer']
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     page.get_by_role('button', name='destroy attacker of student01').click()
     page.route(JOBS_ALL, lambda route: route.fulfill(status=500, body='broken'))
     page.route('**/admin/bulk-destroy', lambda route: route.fulfill(status=202, json=accepted))
@@ -1022,14 +1022,14 @@ def test_an_accepted_destroy_is_shown_when_the_jobs_cannot_be_read(page: Page, p
     expect(page.locator('#machines-problem')).to_contain_text('What is under way could not be loaded.')
 
 
-def test_the_machines_page_shows_names_as_text(page: Page, portal: Portal):
+def test_the_page_of_all_labs_shows_names_as_text(page: Page, portal: Portal):
     portal.machine(1, IMG_PAYLOAD, f'{SVG_PAYLOAD}/{IMG_PAYLOAD}')
     job = case('jobs', 'staff_failed')['job']
     job['lab'], job['staff']['detail'] = IMG_PAYLOAD, SVG_PAYLOAD
     launch = case('unsettled', 'not_provable')['unsettled']
     launch['lab'], launch['owner'], launch['last_look'] = IMG_PAYLOAD, SVG_PAYLOAD, IMG_PAYLOAD
     _under_way(page, jobs=[job], unsettled=[launch])
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(page.locator('#machines')).to_contain_text(IMG_PAYLOAD)
     expect(page.locator('#machines')).to_contain_text(SVG_PAYLOAD)
     expect(page.locator('#machine-jobs')).to_contain_text(SVG_PAYLOAD)
@@ -1042,7 +1042,7 @@ def test_a_list_that_cannot_be_completed_says_so(page: Page, portal: Portal):
     _two_labs(portal)
     page.route(LABS, lambda route: route.abort())
     page.route(JOBS_ALL, lambda route: route.abort())
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(_machine_row(page, 1)).to_contain_text('student01')
     expect(page.locator('#machines-problem')).to_contain_text('Addresses, states and times could not be loaded.')
     expect(page.locator('#machines-problem')).to_contain_text('What is under way could not be loaded.')
@@ -1260,8 +1260,8 @@ def test_where_labs_run_shows_the_order_and_leads_to_the_machines(page: Page, po
     expect(panel).to_contain_text('3 of 10 machines')
     expect(panel).to_contain_text(IMG_PAYLOAD)
     _assert_inert(page)
-    panel.get_by_role('link', name='See the machines page').click()
-    expect(page).to_have_url(f'{portal.url}/machines')
+    panel.get_by_role('link', name='See all labs').click()
+    expect(page).to_have_url(f'{portal.url}/all-labs')
 
 
 def test_an_order_that_cannot_be_read_says_why(page: Page, portal: Portal):
@@ -1386,7 +1386,7 @@ def test_a_test_alert_while_offline_is_not_called_an_error(page: Page, portal: P
 
 def test_machines_that_cannot_be_read_again_stay_with_their_time(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
-    _open(page, portal, '/machines')
+    _open(page, portal, '/all-labs')
     expect(_machine_row(page, 1)).to_contain_text('student01')
     problem = page.locator('#machines-problem')
     expect(problem).to_be_empty()

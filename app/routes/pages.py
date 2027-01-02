@@ -78,10 +78,10 @@ def vpn_page(user):
     return render_page('pages/vpn.html', user, 'vpn', has_vpn_key=bool(user.headscale_key))
 
 
-@pages_bp.route('/machines')
+@pages_bp.route('/all-labs')
 @page_admin_required
-def machines_page(user):
-    return render_page('pages/machines.html', user, 'machines')
+def all_labs_page(user):
+    return render_page('pages/all_labs.html', user, 'all_labs')
 
 
 @pages_bp.route('/people')

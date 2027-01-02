@@ -13,7 +13,7 @@ from app.routes.vm_creation import FAILED_DEPLOY_MARKER
 from tests.js_views import render_view
 
 EVERYONES_PAGES = ('/launch', '/labs', '/vpn')
-STAFF_PAGES = ('/machines', '/people', '/groups', '/access', '/settings')
+STAFF_PAGES = ('/all-labs', '/people', '/groups', '/access', '/settings')
 HOSTILE = '<img src=x onerror="alert(1)">'
 TEMPLATES = Path(__file__).resolve().parent.parent / 'templates'
 
@@ -80,7 +80,7 @@ def test_each_page_opens_and_marks_its_own_tab(staff, path):
     answer = staff.get(path)
     assert answer.status_code == 200
     current = [label for _, label, is_current in _tabs(answer.get_data(as_text=True)) if is_current]
-    assert current == [{'/labs': 'my labs'}.get(path, path[1:])]
+    assert current == [{'/labs': 'my labs', '/all-labs': 'all labs'}.get(path, path[1:])]
 
 
 # ---- Where signing in leads --------------------------------------------------
@@ -113,9 +113,9 @@ def test_signed_in_people_have_no_use_for_the_forms(client, student):
 
 # Catches staff pages that a browser shows again after somebody has lost the
 # role or signed out.
-@pytest.mark.parametrize('path', ['/', '/launch', '/machines', '/koth', '/?next=/labs'])
+@pytest.mark.parametrize('path', ['/', '/launch', '/all-labs', '/koth', '/?next=/labs'])
 def test_pages_of_signed_in_people_are_not_stored(staff, student, path):
-    for client in (staff, student):  # the student gets the error page for /machines
+    for client in (staff, student):  # the student gets the error page for /all-labs
         assert client.get(path).headers['Cache-Control'] == 'private, no-store'
 
 
@@ -134,12 +134,12 @@ def test_files_and_the_sign_in_form_may_be_stored(client, staff):
 
 
 def test_losing_the_role_takes_effect_at_once(app, staff):
-    assert staff.get('/machines').status_code == 200
+    assert staff.get('/all-labs').status_code == 200
     with app.app_context():
         User.query.one().is_admin = False
         db.session.commit()
-    assert staff.get('/machines').status_code == 403
-    assert '/machines' not in staff.get('/launch').get_data(as_text=True)
+    assert staff.get('/all-labs').status_code == 403
+    assert '/all-labs' not in staff.get('/launch').get_data(as_text=True)
 
 
 # ---- Navigation --------------------------------------------------------------
@@ -156,7 +156,7 @@ def test_students_get_no_trace_of_staff_pages(student):
 def test_staff_get_all_pages(staff):
     html = staff.get('/launch').get_data(as_text=True)
     assert [(key, label) for key, label, _ in _tabs(html)] == [
-        ('1', 'launch'), ('2', 'my labs'), ('3', 'vpn'), ('4', 'koth'), ('5', 'machines'),
+        ('1', 'launch'), ('2', 'my labs'), ('3', 'vpn'), ('4', 'koth'), ('5', 'all labs'),
         ('6', 'people'), ('7', 'groups'), ('8', 'access'), ('9', 'settings')]
 
 
@@ -186,6 +186,20 @@ def test_people_who_cannot_sign_in_learn_whom_to_ask(app, client, contact, shown
         html = client.get(path).get_data(as_text=True)
         assert ('Help:' in html) is bool(contact)
         assert shown is None or shown in html
+
+
+# ---- Who is signed in --------------------------------------------------------
+
+# Catches a second way out that says something else, and a bar that leaves the
+# person out.
+def test_the_top_bar_says_who_is_signed_in_and_signs_out(student, staff):
+    for client, login, is_staff in ((student, 'student01', False), (staff, 'staff01', True)):
+        html = client.get('/labs').get_data(as_text=True)
+        bar = re.search(r'<header class="topbar">.*?</header>', html, re.S).group(0)
+        who = re.search(r'<p class="topbar__who">(.*?)</p>', bar, re.S).group(1)
+        assert re.sub(r'<[^>]+>', ' ', who).split() == [login, *(['staff'] if is_staff else [])]
+        assert f'title="{login}"' in who
+        assert html.count('data-sign-out') == bar.count('data-sign-out') == 1
 
 
 # ---- Status bar --------------------------------------------------------------
@@ -277,7 +291,7 @@ def test_the_script_says_about_the_labs_what_the_server_says(app, student, minut
         return re.sub(r' \d\d:\d\d$', '', text).replace(' ,', ','), 'class="warn"' in markup
 
     html = student.get('/launch').get_data(as_text=True)
-    from_server = re.search(r'id="lab-summary">(.*?)</div>', html, re.S).group(1)
+    from_server = re.search(r'id="lab-summary">(.*?)</span>\s*<button', html, re.S).group(1)
     from_script = render_view('../core/lab_summary', 'labSummary', [
         *(lab(f'lab {number}', left * 60 - 1) for number, left in enumerate(minutes)),
         lab('expired', 0), lab('replaced', 300, 'replaced'), lab('game', 300, until_game_ends=True),

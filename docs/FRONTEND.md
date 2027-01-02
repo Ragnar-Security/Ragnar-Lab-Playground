@@ -11,7 +11,7 @@ no inline `style`, `<style>`, inline script or `on*=` attribute.
 |---|---|
 | `static/css/tokens.css` | every color, font, size and distance, and the fonts |
 | `static/css/base.css` | plain elements, text classes, focus, `[hidden]` |
-| `static/css/layout.css` | top bar, page, status bar, small-screen navigation |
+| `static/css/layout.css` | top bar with the pages and "sign out", page, status bar with the labs and the keys, small-screen navigation |
 | `static/css/components.css` | the parts below, each with a comment saying when to use it |
 | `static/css/pages/*.css` | the few rules one page needs |
 
