@@ -329,6 +329,13 @@
   padding: var(--space-3) var(--space-4);
 }
 
+/* The sentence takes the line, and a long name in it breaks. */
+.panel__foot > .prose {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* A line between two parts. A table below a body needs none: its headings
    already separate the two. */
 .panel > * + * { border-top: 1px solid var(--line); }
