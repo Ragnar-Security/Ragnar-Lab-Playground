@@ -10,13 +10,14 @@
  * place in the list, and a machine that leaves the list leaves the selection. */
 
 import { get, post } from '../core/api.js';
+import { clockTime, kindOf, listUnderCheck } from '../core/connection.js';
 import { confirmDialog, openDialog } from '../core/dialog.js';
 import { html } from '../core/dom.js';
 import { showLabSummary } from '../core/lab_summary.js';
 import { patch } from '../core/patch.js';
-import { announce, copyText, notice } from '../core/ui.js';
+import { announce, copyText, notice, noticeView } from '../core/ui.js';
 import { jobReport } from '../views/jobs.js';
-import { loadError } from '../views/load_error.js';
+import { loadError, unconfirmed } from '../views/load_error.js';
 import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineRows, machineTable,
   namedMachine, noticesView, unsettledView,
@@ -42,18 +43,36 @@ let unsettled = [];
 let rows = [];            // what the table shows
 const selected = new Set();   // record ids
 const busy = new Set();       // ids of jobs that the page is sending something for
-const problems = { records: '', labs: '', jobs: '' };
+/* For each of the three lists: {error, trouble} if the last question failed, and
+ * when the last answer came */
+const problems = { records: null, labs: null, jobs: null };
+const seenAt = { records: null, labs: null, jobs: null };
 
 
 /* Showing ================================================================= */
 
+/* One sentence for the lists that got no answer: how old what is shown is, and
+ * what was never there. */
+function lostLine(names) {
+  const times = names.map((name) => seenAt[name]).filter(Boolean);
+  const oldest = times.length ? new Date(Math.min(...times)) : null;
+  const missing = names.filter((name) => !seenAt[name]).map((name) => problems[name].trouble);
+  return [listUnderCheck(oldest), ...missing].join(' ');
+}
+
 /* Above the list: what could not be loaded, and what the portal says about the
  * labs of the machines that are shown. */
 function showProblems() {
-  patch(problemsPlace, html`${Object.entries(problems)
-    .filter(([, text]) => text)
-    .map(([name, text]) => html`<p class="prose warn" data-key="${name}">${text}</p>`)}${
-    noticesView(isRemoved ? [] : rows)}`);
+  const failed = Object.keys(problems).filter((name) => problems[name]);
+  const lost = failed.filter((name) => problems[name].error.lost);
+  const refused = failed.filter((name) => !problems[name].error.lost);
+  patch(problemsPlace, html`
+    ${lost.length > 0 && html`<div data-key="lost">${noticeView(lostLine(lost), 'connection')}</div>`}
+    ${refused.map((name) => {
+      const { error, trouble } = problems[name];
+      return html`<div data-key="${name}">${noticeView(`${trouble} ${error.message}`, kindOf(error))}</div>`;
+    })}
+    ${noticesView(isRemoved ? [] : rows)}`);
 }
 
 const canBeTicked = (row) => !isRemoved && !row.isGame;
@@ -86,7 +105,9 @@ function showMachines() {
 }
 
 function showJobs() {
-  patch(jobsPlace, html`${jobsView(jobs, busy)}${unsettledView(unsettled)}`);
+  /* While the jobs get no answer, each says when it was last seen. */
+  const lastSeen = problems.jobs?.error.lost && seenAt.jobs ? clockTime(seenAt.jobs) : null;
+  patch(jobsPlace, html`${jobsView(jobs, busy, lastSeen)}${unsettledView(unsettled)}`);
 }
 
 
@@ -96,7 +117,8 @@ function showJobs() {
 const asked = { records: 0, labs: 0, jobs: 0 };
 
 /* Asks for one of the three lists. apply() gets the newest answer only; a
- * failure leaves what is on the page and says so above it. */
+ * failure leaves what is on the page and says so above it. Returns false if
+ * there was no answer. */
 async function ask(name, path, apply, trouble) {
   asked[name] += 1;
   const ticket = asked[name];
@@ -104,16 +126,21 @@ async function ask(name, path, apply, trouble) {
   try {
     answer = await get(path);
   } catch (error) {
-    if (ticket !== asked[name]) return;
-    problems[name] = `${trouble} ${error.message}`;
-    if (name === 'records' && records === null) patch(tablePlace, loadError(error.message));
+    if (ticket !== asked[name]) return true;
+    problems[name] = { error, trouble };
+    if (name === 'records' && records === null) {
+      patch(tablePlace, loadError(error.message, kindOf(error)));
+    }
     showProblems();
-    return;
+    if (name === 'jobs') showJobs();
+    return false;
   }
-  if (ticket !== asked[name]) return;
-  problems[name] = '';
+  if (ticket !== asked[name]) return true;
+  problems[name] = null;
+  seenAt[name] = new Date();
   showProblems();
   apply(answer);
+  return true;
 }
 
 function loadRecords() {
@@ -124,7 +151,7 @@ function loadRecords() {
 }
 
 function loadLabs() {
-  if (isRemoved) return Promise.resolve();
+  if (isRemoved) return Promise.resolve(true);
   return ask('labs', '/api/labs?scope=all', (answer) => {
     labs = answer.labs;
     showMachines();
@@ -163,11 +190,13 @@ function schedule() {
   }, delay);
 }
 
-/* After a change, or when the tab comes back: everything, at once. */
+/* After a change, or when the tab comes back: everything, at once. Returns
+ * whether the portal has answered with the machines. */
 async function refresh() {
   clearTimeout(timer);
-  await Promise.all([loadJobs(), loadMachines()]);
+  const [, [hasAnswered]] = await Promise.all([loadJobs(), loadMachines()]);
   schedule();
+  return hasAnswered;
 }
 
 /* The status bar counts the person's own labs, which a change here may touch. */
@@ -179,11 +208,13 @@ async function updateStatusBar() {
   }
 }
 
+/* Returns what refresh() does. */
 async function afterChange() {
-  await refresh();
+  const hasAnswered = await refresh();
   updateStatusBar();
   /* The button that was pressed may be gone with its machine. */
   if (!document.activeElement || document.activeElement === document.body) filter.focus();
+  return hasAnswered;
 }
 
 
@@ -228,8 +259,9 @@ async function destroy(chosen) {
   if (!result) return;
 
   for (const id of ids) selected.delete(id);
-  notice(result.lost ? 'The portal did not answer. Look at the machines before you try again.' : '', 'warn');
-  await afterChange();
+  notice('');
+  const hasAnswered = await afterChange();
+  if (result.lost) notice(...unconfirmed(hasAnswered, 'Look at the machines before you try again.'));
 }
 
 async function extend(chosen) {
@@ -245,15 +277,15 @@ async function extend(chosen) {
   });
   if (!result) return;
 
-  if (result.lost) {
-    notice('The portal did not confirm your request. The list shows when each machine ends now; '
-      + 'look before you extend again.', 'warn');
-  } else {
+  if (!result.lost) {
     const done = result.answer?.extended ?? ids.length;
     if (done < ids.length) notice(`Extended ${done} of ${machines} by 24 hours. The others cannot be extended.`, 'warn');
     else notice(`Extended ${machines} by 24 hours.`);
   }
-  await afterChange();
+  const hasAnswered = await afterChange();
+  if (result.lost) {
+    notice(...unconfirmed(hasAnswered, 'Look at the time left before you extend again.'));
+  }
 }
 
 
@@ -284,10 +316,10 @@ async function clear(launch) {
   });
   if (!isSent) return;
 
-  if (result?.lost) notice('The portal did not answer. Look whether the launch is still listed.', 'warn');
-  else if (wasSettled) notice('This launch has been settled meanwhile. Nothing was cleared.', 'warn');
-  else if (result) notice(`Cleared. ${launch.owner} can launch again.`);
-  await refresh();
+  if (wasSettled) notice('This launch has been settled meanwhile. Nothing was cleared.', 'warn');
+  else if (result && !result.lost) notice(`Cleared. ${launch.owner} can launch again.`);
+  const hasAnswered = await refresh();
+  if (result?.lost) notice(...unconfirmed(hasAnswered, 'Look whether the launch is still listed.'));
 }
 
 function launchForm(fields) {
@@ -303,7 +335,7 @@ async function sendAgain(job) {
   } catch (error) {
     const confirmation = error.body?.replacement_confirmation;
     if (!error.body?.replacement_available) {
-      notice(error.message, error.lost ? 'warn' : 'bad');
+      notice(error.message, kindOf(error));
       return;
     }
     const isWanted = await confirmDialog({
@@ -313,7 +345,7 @@ async function sendAgain(job) {
     try {
       await post('/create', launchForm({ ...job.retry, replacement_confirmation: confirmation }));
     } catch (again) {
-      notice(again.message, again.lost ? 'warn' : 'bad');
+      notice(again.message, kindOf(again));
     }
   }
 }
@@ -322,7 +354,7 @@ async function dismiss(job) {
   try {
     await post(`/api/jobs/${encodeURIComponent(job.id)}/dismiss`);
   } catch (error) {
-    notice(error.message, error.lost ? 'warn' : 'bad');
+    notice(error.message, kindOf(error));
   }
 }
 
@@ -395,6 +427,10 @@ page.addEventListener('change', (event) => {
 });
 
 filter.addEventListener('input', showMachines);
+
+/* Going offline is a reason to ask too: the answer that does not come lets the
+ * page say at once how things are. */
+for (const change of ['online', 'offline']) window.addEventListener(change, refresh);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);

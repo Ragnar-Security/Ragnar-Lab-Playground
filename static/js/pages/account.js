@@ -5,15 +5,26 @@
  * must not be sent at all.
  *
  * What the portal answers is shown as text, never as markup, and the pages add
- * nothing to it: how much it tells about which accounts exist is up to it. */
+ * nothing to it: how much it tells about which accounts exist is up to it. Red
+ * is for such an answer only; a missing one is amber, see core/connection.js. */
 
 import { post } from '../core/api.js';
+import { kindOf, noAnswer } from '../core/connection.js';
+import { colorOf } from '../core/ui.js';
 
 /* How long the message of a finished form stays before the next page */
 const READ_TIME_MS = 2000;
 
-/* Sends `form` with `send`, one request at a time. `lost` is the sentence for a
- * request without an answer, and done() runs after a yes. */
+/* The message below a form, in the color of its kind: 'bad', 'warn' or
+ * 'connection'. */
+function say(place, text, kind) {
+  place.textContent = text;
+  place.classList.remove('bad', 'warn');
+  place.classList.add(colorOf(kind));
+}
+
+/* Sends `form` with `send`, one request at a time. `lost` says what the person
+ * can do after a request without an answer, and done() runs after a yes. */
 function handle(form, { send, lost, done }) {
   if (!form) return;
   const error = form.querySelector('[data-part="error"]');
@@ -28,7 +39,7 @@ function handle(form, { send, lost, done }) {
     const repeat = form.querySelector('[data-repeats]');
     error.textContent = '';
     if (repeat && repeat.value !== values.get(repeat.dataset.repeats)) {
-      error.textContent = 'The two passwords are not the same.';
+      say(error, 'The two passwords are not the same.', 'warn');
       repeat.focus();
       return;
     }
@@ -38,7 +49,7 @@ function handle(form, { send, lost, done }) {
     try {
       await send(values);
     } catch (problem) {
-      error.textContent = problem.lost ? lost : problem.message;
+      say(error, problem.lost ? `${noAnswer()} ${lost}` : problem.message, kindOf(problem));
       isSending = false;
       button.disabled = false;
       return;
@@ -93,7 +104,7 @@ function readLink() {
 const signIn = document.getElementById('signin-form');
 handle(signIn, {
   send: (values) => post('/auth/login', values, { signIn: false }),
-  lost: 'The portal did not answer. Check your connection and try again.',
+  lost: 'Check your connection and try again.',
   /* The same address again: the portal knows now who this is, and where they
    * wanted to go (?next=). */
   done: () => window.location.reload(),
@@ -102,14 +113,14 @@ handle(signIn, {
 const register = document.getElementById('register-form');
 handle(register, {
   send: (values) => post('/auth/register', values, { signIn: false }),
-  lost: 'The portal did not confirm this. Your account may exist now: try signing in before you register again.',
+  lost: 'Your account may exist now: try signing in before you register again.',
   done: () => finish(register, 'Your account is ready, and you are signed in.'),
 });
 
 const reset = document.getElementById('reset-form');
 handle(reset, {
   send: (values) => post('/auth/reset-password', values, { signIn: false }),
-  lost: 'The portal did not confirm this. Your new password may be set: try signing in with it.',
+  lost: 'Your new password may be set: try signing in with it.',
   done: () => finish(reset, 'Your new password is set. Sign in with it.'),
 });
 
@@ -117,7 +128,7 @@ handle(link, {
   /* The token travels in the body, never in an address. */
   send: (values) => post('/auth/reset-password/link',
     { token, password: values.get('new_password') }, { signIn: false }),
-  lost: 'The portal did not confirm this. Your new password may be set: try signing in with it.',
+  lost: 'Your new password may be set: try signing in with it.',
   done: () => finish(link, 'Your new password is set. Sign in with it.'),
 });
 

@@ -6,16 +6,18 @@
  * leads from a group to the list on small screens. */
 
 import { del, get, post, put } from '../core/api.js';
+import { kindOf, noAnswer } from '../core/connection.js';
 import { formDialog, openDialog } from '../core/dialog.js';
 import { html, render } from '../core/dom.js';
-import { announce, notice } from '../core/ui.js';
+import { announce, colorOf, notice } from '../core/ui.js';
 import {
   destroyText, editFields, groupChanges, groupFacts, groupList, isSamePlan, memberTable, planView,
 } from '../views/groups.js';
-import { loadError } from '../views/load_error.js';
+import { loadError, staleList, unconfirmed } from '../views/load_error.js';
 
 const place = document.getElementById('groups');
 const planPlace = document.getElementById('plan');
+const problemPlace = document.getElementById('groups-problem');
 /* Kept between two states of the page: the list with details, or a sentence */
 const layout = document.getElementById('groups-layout').content.firstElementChild;
 
@@ -31,6 +33,8 @@ let groups = [];
 let shownId = null;   // the group in the details
 let shown = null;     // its {group, members}, once loaded
 let loads = 0;        // answers of an earlier choice are thrown away
+let seenAt = null;        // when the list of groups was last loaded
+let detailSeenAt = null;  // and the group in the details
 const adding = new Set();   // groups that a person is being added to
 
 
@@ -74,14 +78,20 @@ async function loadDetail() {
       get(`/admin/groups/${shownId}`), get(`/admin/groups/${shownId}/members`)]);
     if (ticket !== loads) return;
     shown = { group, members };
+    detailSeenAt = new Date();
+    render(problemPlace, html``);
     showDetail();
   } catch (error) {
     if (ticket !== loads) return;
-    shown = null;
+    /* What is there stays; another group has nothing to show yet. */
+    if (shown) {
+      render(problemPlace, staleList(error, detailSeenAt));
+      return;
+    }
     detailActions.hidden = true;
     addForm.parentElement.hidden = true;
     render(factsPlace, html``);
-    render(membersPlace, loadError(error.message));
+    render(membersPlace, loadError(error.message, kindOf(error)));
   }
 }
 
@@ -109,19 +119,23 @@ function choose() {
   markChosen();
 }
 
-/* Loads the list and the details of the chosen group again. */
+/* Loads the list and the details of the chosen group again. Returns whether the
+ * portal has answered with the list. */
 async function reload() {
   try {
     groups = await fetchGroups();
   } catch (error) {
-    render(place, loadError(error.message));
-    return;
+    if (seenAt) render(problemPlace, staleList(error, seenAt));
+    else render(place, loadError(error.message, kindOf(error)));
+    return false;
   }
+  seenAt = new Date();
+  render(problemPlace, html``);
   if (!groups.length) {
     shownId = null;
     shown = null;
     render(place, html`<section class="panel"><p class="panel__body prose">There are no groups yet.</p></section>`);
-    return;
+    return true;
   }
   if (!layout.isConnected) place.replaceChildren(layout);
   render(listPlace, groupList(groups, shownId));
@@ -133,6 +147,7 @@ async function reload() {
   choose();
   /* choose() loads another group by itself; the same one is loaded here. */
   if (shownId === before) await loadDetail();
+  return true;
 }
 
 
@@ -165,13 +180,15 @@ async function newGroup() {
   if (!result) return;
 
   const slug = result.values.name.trim();
-  await reload();
+  const hasAnswered = await reload();
   const made = groups.find((group) => group.name === slug);
   if (made) {
     window.location.hash = `group=${made.id}`;
     notice(`Group ${made.display_name} created.`);
+  } else if (result.lost) {
+    notice(...unconfirmed(hasAnswered, 'Look whether the group is listed before you create it again.'));
   } else {
-    notice('The portal did not answer. Look whether the group is listed before you create it again.', 'warn');
+    notice(`Group ${slug} created.`);
   }
 }
 
@@ -201,8 +218,8 @@ async function editGroup(group) {
     return;
   }
 
-  await reload();
-  if (result.lost) notice('The portal did not answer. Check the group before you change it again.', 'warn');
+  const hasAnswered = await reload();
+  if (result.lost) notice(...unconfirmed(hasAnswered, 'Check the group before you change it again.'));
   else notice('Saved.');
 }
 
@@ -253,7 +270,7 @@ async function deleteGroup(group) {
         try {
           return await del(`${url}?confirm_destroy=1`);
         } catch (error) {
-          if (error.lost) throw error;
+          if (error.lost || error.unsent) throw error;
           /* Some machines may be gone now, so the count above is no longer
            * true. The dialog closes, and deleting starts again from the top. */
           failure = error.message;
@@ -266,18 +283,21 @@ async function deleteGroup(group) {
   if (!isSent) return;
 
   /* Also after a refusal: machines may have been destroyed on the way. */
-  await reload();
+  const hasAnswered = await reload();
+  const isDeleted = hasAnswered
+    ? !groups.some((one) => one.id === group.id)
+    : Boolean(result && !result.lost && !failure);
   if (failure) {
     notice(failure, 'bad');
     titlePlace.focus();
-  } else if (!groups.some((one) => one.id === group.id)) {
+  } else if (isDeleted) {
     notice(`Group ${group.display_name} deleted.`);
     /* The button that was pressed went away with the group: on to the next
      * one, to the list on a small screen, or to "New group". */
     [titlePlace, listPlace.querySelector('[data-group]'), document.querySelector('[data-action="new"]')]
       .find((element) => element?.checkVisibility()).focus();
   } else if (result?.lost) {
-    notice('The portal did not answer. The group is still listed and may still be being deleted.', 'warn');
+    notice(...unconfirmed(hasAnswered, 'The group is still listed and may still be being deleted.'));
   }
 }
 
@@ -306,8 +326,10 @@ async function addMember(event) {
   adding.delete(id);
   showAddState();
 
-  if (problem && shownId === id) addError.textContent = problem.message;
-  else if (problem) notice(`Adding ${login} to ${name}: ${problem.message}`, 'bad');
+  if (problem && shownId === id) {
+    addError.className = `hint ${colorOf(kindOf(problem))}`;
+    addError.textContent = problem.message;
+  } else if (problem) notice(`Adding ${login} to ${name}: ${problem.message}`, kindOf(problem));
   else if (shownId === id && addForm.elements.login_id.value.trim().toLowerCase() === login) addForm.reset();
   /* A refusal changed nothing. */
   if (problem && !problem.lost) return;
@@ -323,6 +345,7 @@ async function removeMember(userId) {
   const isRemoved = async () => !(await get(`/admin/groups/${group.id}/members`)).members
     .some((one) => one.user_id === userId);
 
+  let isLost = false;
   try {
     await del(url);
     announce(`Removed ${member.user_login_id}`);
@@ -338,12 +361,17 @@ async function removeMember(userId) {
         check: isRemoved,
       });
       if (!result) return;
-      if (result.lost) notice('The portal did not answer. Check the members below.', 'warn');
+      isLost = result.lost;
+    } else if (error.lost) {
+      isLost = true;
     } else {
-      notice(error.message, error.lost ? 'warn' : 'bad');
+      notice(error.message, kindOf(error));
+      /* Nothing was sent, so there is nothing to look at again. */
+      if (error.unsent) return;
     }
   }
-  await reload();
+  const hasAnswered = await reload();
+  if (isLost) notice(...unconfirmed(hasAnswered, 'Check the members below.'));
   /* The button that was pressed is gone with its row. */
   titlePlace.focus();
 }
@@ -409,7 +437,8 @@ async function applyPlan() {
         now = await previewFile(file);
       } catch (error) {
         /* Not "may have worked": nothing was to be changed yet. */
-        throw new Error(error.lost ? 'The portal did not answer. Nothing was applied.' : error.message);
+        if (!error.lost && !error.unsent) throw error;
+        throw Object.assign(new Error(`${noAnswer()} Nothing was applied.`), { unsent: true });
       }
       if (!isSamePlan(approved, now)) {
         newer = now;
@@ -437,9 +466,9 @@ async function applyPlan() {
     return;
   }
   discardPlan();
-  await reload();
+  const hasAnswered = await reload();
   if (result.lost) {
-    notice('The portal did not answer. It may have applied the file: check the groups before you upload it again.', 'warn');
+    notice(...unconfirmed(hasAnswered, 'Check the groups before you upload the file again.'));
     return;
   }
   const { created, updated, warnings } = result.answer;
@@ -455,10 +484,7 @@ const ACTIONS = {
   upload: () => upload(),
   apply: () => applyPlan(),
   discard: () => discardPlan(),
-  retry: () => {
-    shownId = null;
-    reload();
-  },
+  retry: () => reload(),
   edit: () => editGroup(shown.group),
   delete: () => deleteGroup(shown.group),
   remove: (button) => removeMember(Number(button.dataset.user)),

@@ -7,6 +7,7 @@
  * everyone, so removing the last one is a question of its own. */
 
 import { get, put } from '../core/api.js';
+import { kindOf } from '../core/connection.js';
 import { openDialog } from '../core/dialog.js';
 import { html, render } from '../core/dom.js';
 import { patch } from '../core/patch.js';
@@ -14,13 +15,15 @@ import { announce, notice } from '../core/ui.js';
 import {
   accessChanges, accessDialog, accessRows, accessTable, everyoneQuestion, isClosed,
 } from '../views/access.js';
-import { loadError } from '../views/load_error.js';
+import { loadError, staleList, unconfirmed } from '../views/load_error.js';
 
 const place = document.getElementById('access');
 const filter = document.getElementById('access-filter');
+const problemPlace = document.getElementById('access-problem');
 
 let rows = [];
 let students = [];
+let seenAt = null;   // when the labs were last loaded
 
 function show() {
   patch(place, accessTable(rows, filter.value));
@@ -30,6 +33,7 @@ async function fetchAssignments() {
   return (await get('/admin/assignments')).assignments;
 }
 
+/* Returns whether the portal has answered. */
 async function load() {
   try {
     const [offer, assignments, people] = await Promise.all([
@@ -37,10 +41,14 @@ async function load() {
     students = people.students;
     rows = accessRows(offer.deployment_groups, assignments);
   } catch (error) {
-    render(place, loadError(error.message));
-    return;
+    if (seenAt) render(problemPlace, staleList(error, seenAt));
+    else render(place, loadError(error.message, kindOf(error)));
+    return false;
   }
+  seenAt = new Date();
+  render(problemPlace, html``);
   show();
+  return true;
 }
 
 
@@ -122,16 +130,17 @@ async function change(row, note) {
     return;
   }
 
-  await load();
+  const hasAnswered = await load();
   if (isStale) {
-    const now = rows.find((one) => one.name === row.name);
+    /* Without a new list there is nothing to choose from. */
+    const now = hasAnswered && rows.find((one) => one.name === row.name);
     const words = 'Somebody else has changed this meanwhile. Nothing of yours was saved.';
     if (now) change(now, `${words} This is the list now.`);
     else notice(words, 'warn');
     return;
   }
   if (result.lost) {
-    notice('The portal did not confirm the change. Check the lab below before you change it again.', 'warn');
+    notice(...unconfirmed(hasAnswered, 'Check the lab below before you change it again.'));
   } else {
     notice(isClosed(row) ? `Saved the assignments of ${row.name}.` : `Saved who can launch ${row.name}.`);
   }
@@ -150,6 +159,12 @@ place.addEventListener('click', (event) => {
   }
   const row = rows.find((one) => one.name === button.dataset.lab);
   if (row) change(row);
+});
+
+problemPlace.addEventListener('click', async (event) => {
+  if (!event.target.closest('[data-action="retry"]')) return;
+  /* The button goes away with the sentence. */
+  if (await load()) filter.focus();
 });
 
 filter.addEventListener('input', () => {

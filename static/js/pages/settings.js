@@ -2,8 +2,9 @@
  * catalog. The markup comes from views/deploy_order.js and views/settings.js. */
 
 import { get, post } from '../core/api.js';
+import { kindOf } from '../core/connection.js';
 import { html, render } from '../core/dom.js';
-import { announce } from '../core/ui.js';
+import { announce, colorOf } from '../core/ui.js';
 import { deployOrderView } from '../views/deploy_order.js';
 import { loadError } from '../views/load_error.js';
 import { alertResults, catalogView } from '../views/settings.js';
@@ -21,7 +22,7 @@ async function loadOrder() {
     render(order, html`
       <section class="panel" aria-labelledby="order-title">
         <div class="panel__head"><h2 id="order-title">Where labs run</h2></div>
-        ${loadError(error.message)}
+        ${loadError(error.message, kindOf(error))}
       </section>`);
   }
 }
@@ -66,7 +67,7 @@ async function sendTest() {
     /* A channel that failed makes the answer a refusal that has the results. */
     answer = error.body;
     if (!answer?.results) {
-      showResults(html`<p class="panel__body prose bad">${error.message}</p>`);
+      showResults(html`<p class="panel__body prose ${colorOf(kindOf(error))}">${error.message}</p>`);
       announce(error.message);
       return;
     }
@@ -89,12 +90,10 @@ async function loadCatalog() {
     const { config_errors: errors, config_notes: notes } = await get('/templates');
     /* /templates also answers who is not signed in, and then says nothing
      * about errors. That is not the same as having none. */
-    if (!errors) {
-      throw new Error('The portal did not say whether the catalog has errors. Reload the page.');
-    }
-    render(catalog, catalogView(errors, notes));
+    if (errors) render(catalog, catalogView(errors, notes));
+    else render(catalog, loadError('The portal did not say whether the catalog has errors. Reload the page.', 'warn'));
   } catch (error) {
-    render(catalog, loadError(error.message));
+    render(catalog, loadError(error.message, kindOf(error)));
   }
 }
 

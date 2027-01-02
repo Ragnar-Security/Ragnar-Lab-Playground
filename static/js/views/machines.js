@@ -255,11 +255,12 @@ export function destroyQuestion(rows) {
 const JOB_ORDER = { running: 0, unconfirmed: 1, failed: 2 };
 
 /** The jobs that are not done, each as a panel. `busy` holds the ids of jobs
- * that the page is sending something for. */
-export function jobsView(jobs, busy) {
+ * that the page is sending something for, and `lastSeen` the time of the last
+ * answer while there is no newer one. */
+export function jobsView(jobs, busy, lastSeen = null) {
   return html`${jobs.filter((job) => job.state !== 'done')
     .sort((one, other) => JOB_ORDER[one.state] - JOB_ORDER[other.state])
-    .map((job) => jobView(job, { isBusy: busy.has(job.id) }))}`;
+    .map((job) => jobView(job, { isBusy: busy.has(job.id), lastSeen }))}`;
 }
 
 /* Where to look: a number alone does not say on which node or in which zone. */

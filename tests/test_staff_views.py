@@ -797,3 +797,29 @@ def test_a_page_that_cannot_load_says_why_and_offers_to_try_again():
     markup = _run('load_error', 'view.loadError(input.message)', message=HOSTILE)
     _assert_text_only(markup)
     assert 'data-action="retry"' in markup
+
+
+# ---- When no answer comes ----------------------------------------------------
+
+# "Unknown" once the portal answers again, "connection" as long as it does not.
+def test_the_sentence_after_a_change_whose_answer_got_lost():
+    def sentence(has_answered):
+        return _run('load_error', 'view.unconfirmed(input.answered, "Check it.")', answered=has_answered)
+
+    assert sentence(True) == ['The portal did not confirm the change. Check it.', 'warn']
+    assert sentence(False) == [
+        'The portal did not answer. The change may have been made. Check it.', 'connection']
+
+
+def test_the_line_above_a_list_that_could_not_be_read_again():
+    def line(error):
+        return _run('load_error', 'view.staleList(input.error, new Date("2027-01-01T09:05:00"))',
+                    error=error)
+
+    lost = line({'message': 'x', 'lost': True})
+    assert 'The portal did not answer. What you see was last seen at 09:05.' in lost
+    assert '>connection<' in lost and 'data-action="retry"' in lost and 'class="bad"' not in lost
+    # What the portal itself has said is the reason, and red.
+    refused = line({'message': 'Only staff may see this.'})
+    assert 'Only staff may see this. What you see was last seen at 09:05.' in refused
+    assert 'class="bad">error<' in refused
