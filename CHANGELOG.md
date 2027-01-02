@@ -12,8 +12,40 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+The portal has a new website, and launching or destroying a lab is a job that
+runs on the server and shows its steps. Labs can be placed on more than one
+backend in an order you choose. Upgrading needs two migrations, and the HTTP
+API has breaking changes.
+
 ### Added
 
+- A new website, dark only. Every page has its own address: launch, My labs,
+  VPN and King of the Hill, and for staff machines, people, groups, access and
+  settings. It works on a phone, with the keyboard and with a screen reader, and
+  it loads nothing from other sites: Bootstrap, Cytoscape and Google Fonts are
+  gone, and the fonts come with the portal. `docs/FRONTEND.md` says how to reuse
+  the styles.
+- Launching and destroying show their real steps on My labs. They go on when you
+  close the page, switch to another device or the portal restarts. A launch that
+  failed says which step and why, offers "Try again" and copies a report. What
+  the portal cannot tell yet is "not confirmed", and it finds out by itself. A
+  missing answer is shown as a connection problem, never as a failure, and
+  nothing is sent a second time.
+- Each lab shows its network path: you, a router if there is one, and the
+  machines. A line is drawn only where the portal knows there is a connection.
+- A first command for each machine, ready to copy, built from what the lab
+  catalog says. Two optional keys of a machine: `connect` (`protocol` `ssh`,
+  `rdp`, `http`, `https` or `none`, `port`, `username`) and `start_here`, one
+  line that replaces the command, for example `nmap -Pn {address}`. Without
+  facts the page shows the address only; nothing is guessed. A value that
+  cannot be used is reported as a catalog error. Remote Desktop labs offer the
+  `.rdp` file and a help dialog.
+- Staff pages. **Machines** filters by owner, lab, host, node and backend,
+  extends and destroys several machines at once, lists removed machines and the
+  jobs of everybody, and has "Not settled" with "Clear". **People** changes
+  roles and states and makes reset links. **Access** sets who may launch each lab.
+  **Settings** shows where labs run, sends test alerts and lists catalog
+  problems.
 - `deploy_order` in the lab catalog: an ordered list of backends (Proxmox, AWS,
   Google Cloud) with optional thresholds, `max_memory_percent` for Proxmox and
   `max_vms` for each. A lab lands as a whole on the first backend that answers
@@ -25,17 +57,314 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A student whose lab is on a backend that is down can start one replacement
   on another backend. The old lab is deleted when its backend is back, but only
   if it is provably that lab.
-- A launch whose outcome is unknown, on Proxmox or a cloud, keeps its VMID, memory,
-  networks and place under `max_vms` and the cap until the machine is found and
-  removed, or the backend shows that the launch has ended and left none. Until then
-  its owner cannot start another lab. Deploy Order lists these launches, and staff
-  get an alert about one that is still open after an hour. What the portal cannot
-  prove is left to staff. See "A launch nobody confirmed" in
-  `docs/CLOUD_BACKENDS.md`.
-- A Deploy Order page for administrators: live use against each threshold, the
-  state of each backend, and the labs that went past the first backend.
+- A launch whose outcome is unknown, on Proxmox or a cloud, keeps its VMID,
+  memory, networks and place under `max_vms` and the cap until the machine is
+  found and removed, or the backend shows that the launch has ended and left
+  none. Until then its owner cannot start another lab. The Machines page lists
+  these launches, and staff get an alert about one that is still open after an
+  hour. What the portal cannot prove is left to staff, who can clear it. See "A
+  launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
-  text on the lab cards of that backend.
+  text on the labs of that backend on My labs.
+- `scripts/list_unsettled.py` lists the launches and destroys that still run or
+  are not confirmed, before an image change.
+
+### Changed
+
+- Students no longer see the VMID, node or VM name of a machine on the pages.
+- Room for all machines of a lab is now reserved together, before the first one
+  is created. A lab that does not fit as a whole creates nothing.
+- A Proxmox launch waits up to a minute for Proxmox to confirm the start. Without
+  that, the machine says "start requested" and the lab is kept; a lab with a
+  start order still fails. A start request that got no answer is no longer a
+  failed launch either, and the machine may be off.
+- A destroy that gets no answer is tried again after 5, 15 and 30 seconds. Then
+  the job ends as not confirmed, and the lab stays listed.
+- After an internal error of Proxmox (500) during a launch, the owner usually
+  waits 15 to 30 minutes before another try, because the clone may have begun.
+- The portal no longer deletes a Proxmox machine because of its name or VMID. A
+  launch, a failed launch, the deletion of a group and the end, reset or redeploy
+  of a King of the Hill game leave every machine without a record alone. Only a
+  machine that is provably the one a noted launch created gets a cleanup record
+  and is removed. This also protects the machines of another portal on the same
+  cluster. For any other machine with such a name, staff get an alert with its
+  name, VMID and node. A launch that needs the name answers 409 "Another lab
+  already uses the machine name" and changes nothing. The orphan reaper works as
+  before.
+- A group or a King of the Hill game cannot be deleted, and the VLANs of a group
+  cannot be changed, while the outcome of one of its launches is unknown. A game
+  also cannot be deployed, redeployed, reset or deleted while a machine with its
+  name that the portal has no record of is on one of its VLANs, or while Proxmox
+  does not answer. The answer names the machine and the VLAN, and says what to
+  do.
+- Force reset of a King of the Hill game is refused while its deploy still runs,
+  and as long as one of its machines is not confirmed gone.
+- A Proxmox clone carries its end time and its deployment in its notes from the
+  start, not only once it is finished.
+- King of the Hill: the map is columns from the outside to the inside, with the
+  hosts that lead further. The page says "live" only while events arrive, and
+  shows when it was last seen otherwise. Flag values and team tokens on the staff
+  page are hidden until you press "show".
+- A machine with `mask_ip: true` now also has no address in a game.
+- AWS lab machines require IMDSv2 session tokens for their metadata.
+- The catalog refuses a key that is written twice in one mapping. The portal log
+  names both lines.
+
+### Fixed
+
+- A Proxmox machine that appears after the portal was restarted, or after an
+  answer was lost, is found and removed if it is provably that launch's. Before,
+  it kept running without a record if its clone was cut off before the portal had
+  written its notes.
+- The reason why a Proxmox clone or container failed is shown again. Before, the
+  message was always "Unknown error".
+
+### Security
+
+- Every page carries a Content-Security-Policy that allows only the portal
+  itself: no script, style or font from another site, and no inline script or
+  style.
+- Answers about accounts and pages of a signed-in person are not stored by
+  browsers or proxies.
+- Players and spectators of a game read less: the state and the events no longer
+  carry VLAN tags, internal numbers, services or scoring values, and the
+  addresses of a machine with `mask_ip: true` are left out.
+- `/templates` requires signing in, and `/time-remaining` and
+  `/api/vms/<vmid>` no longer tell which numbers exist.
+
+### Breaking changes to the HTTP API
+
+Scripts and other clients of the portal need changes; its own pages do not.
+
+- `GET /list` is removed. Use `GET /api/labs` for running labs and
+  `GET /api/jobs` for what the portal is doing (`?scope=all` for
+  administrators). Open pages of the old website stop working until reloaded.
+- `POST /create` answers 202 with a `job` while the launch runs, and 200 once it
+  has ended; `success` is false, with `error`, for a job that failed or is not
+  confirmed. An optional `request_key` (32 hex digits) makes a repeated request
+  find its first launch.
+- `POST /destroy` and `POST /extend` take one field, `launch`, the key from
+  `GET /api/labs`, instead of `deployment_group`, `student_name`,
+  `deployment_scope`, `group_id` and `vmids`. Without it they answer 400; a
+  launch that is gone, unknown or not yours answers 404. `/destroy` answers with
+  a job.
+- `POST /admin/bulk-destroy` takes `vm_ids` as before and answers with a job
+  instead of `destroyed`, `errors` and `message`.
+- `POST /admin/assignments`, `DELETE /admin/assignments/<id>`,
+  `POST /admin/assignments/bulk` and `POST /admin/assignments/clear` are
+  removed. `PUT /admin/assignments/lab` replaces the whole list of one lab
+  (`lab`, `expected`, `assigned`, `open_to_everyone`) and answers 409 if the list
+  changed meanwhile. `GET /admin/assignments` stays.
+- `GET /templates` answers 401 without a session.
+- `GET /time-remaining` and `GET /api/vms/<vmid>` answer 404 for a machine that
+  is not yours, as for one that does not exist; before, 403. For a student of a
+  lab with a `deploy_order`, `/api/vms` and `/api/vms/<vmid>` give `null` for the
+  node, backend and the other fields of the place.
+- `GET /koth/api/state` and the `scan` event of the stream have a new shape:
+  `game`, `teams`, `scores`, `networks`, `boxes` (with `networks`, `addresses`,
+  `masked`, `claim_path`) and `hidden`. Staff read the rest from
+  `GET /koth/api/games/current`. The stream also sends `ping` events.
+- Right after the portal starts, requests that change a lab answer 503 until it
+  knows what the last process was working on: `/create`, `/destroy`, `/extend`,
+  bulk destroy and bulk extend, clearing a launch, deleting a group, applying a
+  groups file, and deploy, redeploy, end, cleanup, force reset and deletion of a
+  game.
+- New: `POST /api/jobs/<id>/dismiss` and, for administrators,
+  `GET /admin/deploy-order` and `POST /admin/unsettled/<deployment_id>/clear`.
+
+### Upgrade notes
+
+Do these in this order. Only the portal container is replaced. The catalog has
+new optional keys; there is no new required setting.
+
+1. **Drain, before you stop the old portal.** Let it finish the cleanup of failed
+   launches: the notes of their machines do not yet say which launch made them,
+   so the new version leaves them alone, removes their records and sends the
+   alert "VM ... is another machine now"; remove such a machine in Proxmox. Block
+   new launches, admin launches included, at your proxy, wait for launches and
+   destroys in progress to finish, and continue when both counts are zero and no
+   King of the Hill game is `deploying`:
+
+   ```sql
+   SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
+   SELECT COUNT(*) FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP();
+   ```
+
+2. **Migrate.** Build or pull the new image, stop the old portal and run both
+   migrations from the new image, even if you will not use `deploy_order`:
+
+   ```bash
+   (
+     set -e
+     for migration in migrate_add_deploy_order.py migrate_add_lab_jobs.py; do
+       docker compose run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
+   ```
+
+   They add columns to `vm_records` and the tables `backend_health`,
+   `deploy_order_events`, `launch_claims`, `lab_jobs` and `lab_job_steps`. The
+   previous release ignores all of them. The portal refuses to start while a
+   column is missing, and names the migration. Then update the checkout on the operator
+   host: the new `term_changeover.sh` needs these tables, and `purge_roster.sql`
+   needs the `CREATE TEMPORARY TABLES` right.
+3. **Grant the Proxmox privileges** before you start the new portal: `Sys.Audit`
+   on every node that runs labs, and `VM.Audit` on the VMIDs of the labs, also of
+   those without a machine (grant it on `/vms`; see
+   `docs/PRODUCTION_DEPLOYMENT.md`). Without `VM.Audit` the portal no longer
+   takes a machine for gone and keeps its record.
+4. **Start the new image.** First check the catalog with it. A key written twice
+   in one mapping was ignored before and is refused now, for the whole catalog:
+
+   ```bash
+   docker compose run --rm -T vm-automation python -c \
+     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+   ```
+
+   If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
+   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them. If an
+   AWS image reads the instance metadata without a session token (IMDSv1),
+   update it. Then start the portal, and tell signed-in people to reload.
+5. **Check.** `/auth/health` answers, `/list` is 404 and `/api/labs` is 401
+   without a session. Sign in as a student, launch a lab, watch it reach My labs
+   and destroy it. On the Settings page the lab catalog has no errors. Look for
+   Proxmox machines that an earlier version left behind without a record: the
+   portal sends the alert "Nobody knows the Proxmox machine ..." with the VMID
+   and the node when a launch needs its name. Check that nobody uses the machine,
+   also no other portal on the same cluster, and remove or rename it by hand.
+6. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
+   the default `on_unavailable: next`, an outage of the first backend sends new
+   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
+   remain the upper limit.
+
+For every later change of the image, `scripts/list_unsettled.py` must print
+nothing while the portal serves, and again after you stop it, in a one-off
+container (`docs/PRODUCTION_DEPLOYMENT.md`).
+
+#### Rollback
+
+**Drain on the new release first.** The previous release has no jobs: it does not
+continue a destroy that was cut short, and its lab stays listed. It cannot keep a
+replaced lab apart from its replacement, and it cannot settle a launch whose
+outcome is unknown. Follow "Turn it off or roll back" in
+`docs/CLOUD_BACKENDS.md`, run `scripts/list_unsettled.py` until it prints
+nothing, stop the portal and run it once more. Then run the previous image. Keep
+the database: the previous release ignores the added tables and columns, and its
+own inserts leave them empty. It ignores `deploy_order` too and runs those groups
+on Proxmox, so give a group that should stay on a cloud its `backend:`, and keep
+each cloud in `ENABLED_BACKENDS` while it has machines. Without the drain, a
+machine left by an unsettled launch is removed by the previous release's orphan
+reaper once its end time is over, and its row stays in `launch_claims` until you
+delete it ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+
+## [2.3.1] - 2027-01-02
+
+Fixes for lab networks after a term changeover, for Extend and Destroy in My
+Labs, and for multi-machine labs. There is no migration.
+
+### Fixed
+
+- A new roster no longer gives a student the lab networks of an administrator
+  whose account stays from an earlier term. That student could not register,
+  and the Headscale policy let them into the administrator's labs. The roster
+  seed and `import_students.py` now give each student the first pair that no
+  account, roster row, group or KOTH game holds.
+- `term_changeover.sh` refuses, before it changes anything, a roster that does
+  not fit beside the administrators' networks, and an account that stays on the
+  roster without a complete pair of networks. `import_students.py` refuses such
+  an account too, and `migrate_add_vlan.py` also repairs one that lacks only the
+  internal network.
+- An administrator on the new roster gets the new VPN key before the old one
+  expires. Before, the dashboard went on showing the expired key.
+- `/create` refuses an individual lab, with status 409, while the roster gives
+  the account's networks to another person too, or when the account's networks
+  change while the request waits.
+- Extend and Destroy in My Labs work in a browser view inside another app, as on
+  some tablets. They did nothing there, without a message, because such a view
+  shows no browser dialogs. The question and any error are now part of the page.
+- The answer to that question is only for the machines it was asked about. If
+  another member of the group destroys and launches the lab meanwhile, `/destroy`
+  and `/extend` answer with status 409 and change nothing. A lab that waits for
+  an answer keeps its button locked when the list is loaded again. If no answer
+  comes within 5 minutes for Destroy or 1 minute for Extend, the page looks at
+  the list instead. It never sends the request a second time.
+- Launching a lab again no longer deletes the running machines of an
+  administrator's own copy when the lab has gained a machine or one is gone.
+  `/create` answers with status 409, names the machines that are still there
+  and says to destroy the copy first.
+- The catalog check refuses `requires_group: true` with a `group_mode` that is
+  not literally `true`, such as `"false"` or `1`. A launch is refused when a
+  setting that decides who the lab is for changes from `false` to `0` while the
+  request waits.
+- Multi-machine labs:
+  - A failed-deploy survivor line that the portal cannot read keeps its fixed
+    address. No lab can use that address until an operator has checked the guest
+    and deleted the line. If not even the address can be read, every lab with
+    fixed addresses waits for that, and only those.
+  - `address`, `start_after` and `ready` inside an `aws:` or `gcp:` block are
+    refused. Before, they were ignored.
+  - A lab with `start_after` and a machine without a name can be launched.
+  - A machine whose start task takes longer than 120 seconds fails the launch
+    also when a slow answer reports success later.
+- `accept_lab_network.py` refuses a malformed audit credential by name. Before, a
+  line break in the token ended in a traceback that showed the token.
+- `jumpbox_configure.sh`:
+  - It starts a dnsmasq that has stopped, also when no file changed. Before, it
+    reported success while no machine could get an address.
+  - It accepts a `DNSMASQ_OPTS` with a single option, such as `--log-dhcp`, and
+    tests the files that `-C<file>`, `-7<directory>` and
+    `--conf-dir <directory>` name.
+
+### Upgrade notes
+
+There is no migration, no new setting, and no change to the Compose files or the
+Caddyfile. Only the portal container is replaced. Signed-in users stay signed in
+and should reload open pages. Most sites only change the version; each step
+below says whom it is for.
+
+1. If you ran a term changeover or imported a roster with an earlier release,
+   check that no account shares a network with another person on the roster. This
+   query must return no row:
+
+   ```sql
+   SELECT u.login_id AS account, w.login_id AS roster_login
+   FROM users u JOIN student_whitelist w ON w.login_id <> u.login_id
+   WHERE (w.entry_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag)
+          OR w.internal_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag))
+     AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
+   ```
+
+   If it returns one, follow the steps in `docs/AUTHENTICATION.md`, "Lab
+   networks", in their order: pause launches, destroy the labs of the account,
+   take its networks away, give it new ones, and only then apply the network
+   policy. Machines keep their networks when the account loses them.
+
+2. Only with fixed lab addresses on Proxmox: if
+   `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
+   and delete the lines of those that are gone. A fixed address in that file is
+   no longer given to a lab, and a cut-off line stops every lab with fixed
+   addresses ("Failed-deploy survivors" in `docs/PRODUCTION_DEPLOYMENT.md`).
+3. If you use a jumpbox, run the new `jumpbox_configure.sh` without `--apply`. It
+   says "dnsmasq is not running" if the service has stopped.
+4. Look through `templates.yaml`. A lab cannot be launched any more with
+   `address`, `start_after` or `ready` inside an `aws:` or `gcp:` block, or with
+   `requires_group: true` and a `group_mode` that is not literally `true`. Remove
+   or correct the key. After the upgrade, `/templates`, opened as an
+   administrator, lists every such lab under `config_errors`.
+
+#### Rollback
+
+Run the previous version again. No database restore is needed.
+
+## [2.3.0] - 2027-01-02
+
+Administrators can try a group lab on their own, staff-only labs included. The
+portal stays usable while Proxmox is unreachable, and a lost connection no
+longer looks like a failure. There is no migration.
+
+### Added
+
 - An administrator can launch a group lab, staff-only labs included, just for
   themselves. The launch page asks who the lab is for: a student group or "Just
   me", which runs it on the administrator's own networks. Students do not see
@@ -47,34 +376,6 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Changed
 
-- Room for all machines of a lab is now reserved together, before the first one
-  is created. A lab that does not fit as a whole creates nothing. The error is
-  now "No suitable nodes available" once, not once for each machine.
-- The portal no longer deletes a Proxmox machine because of its name or VMID. A
-  launch, a failed launch, the deletion of a group and the end, reset or redeploy of
-  a King of the Hill game leave every machine without a record alone. Only a machine
-  that is provably the one a noted launch created gets a cleanup record and is
-  removed. This also protects the machines of another portal on the same cluster. For
-  any other machine with such a name, staff get an alert with its name, VMID and node.
-  A launch that needs the name answers 409 "Another lab already uses the machine name"
-  and changes nothing. The orphan reaper works as before.
-- A group or a King of the Hill game cannot be deleted, and the VLANs of a group
-  cannot be changed, while the outcome of one of its launches is unknown. A game also
-  cannot be deployed, redeployed, reset or deleted while a machine with its name that
-  the portal has no record of is on one of its VLANs, or while Proxmox does not
-  answer. The answer names the machine and the VLAN, and says what to do.
-- Force reset of a King of the Hill game is refused while its deploy still runs, and
-  as long as one of its machines is not confirmed gone.
-- A Proxmox launch whose start request got no answer is no longer a failed launch:
-  the lab is kept, and its machine may be off. A lab with a start order still fails.
-- After an internal error of Proxmox (500) during a launch, the owner usually waits 15
-  to 30 minutes before another try, because the clone may have begun.
-- A Proxmox clone carries its end time and its deployment in its notes from the
-  start, not only once it is finished.
-- All VMs shows the backend of each machine.
-- AWS lab machines require IMDSv2 session tokens for their metadata.
-- The catalog refuses a key that is written twice in one mapping. The portal log
-  names both lines.
 - `/create` refuses a group lab from an administrator who names neither a group
   (`group_slug`) nor themselves (`deploy_for=me`) with status 400. Before, the
   status was 200 with an error.
@@ -86,12 +387,6 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
-- A Proxmox machine that appears after the portal was restarted, or after an
-  answer was lost, is found and removed if it is provably that launch's. Before, it
-  kept running without a record if its clone was cut off before the portal had written
-  its notes.
-- The reason why a Proxmox clone or container failed is shown again. Before, the
-  message was always "Unknown error".
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
@@ -139,79 +434,37 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. Stop the old portal. Before starting the new one, run the migration from the
-   new image, even if you will not use `deploy_order`:
-   ```bash
-   (
-     set -e
-     for migration in migrate_add_deploy_order.py; do
-       docker compose run --rm -T vm-automation python scripts/$migration
-     done
-     echo "migrations: ok"
-   )
-   ```
-   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
-   `deploy_order_events` and `launch_claims` tables. The previous release
-   ignores them. Update the checkout on the operator host after the migration:
-   the new `term_changeover.sh` refuses to run without `launch_claims`.
-2. Check the catalog with the new image before you start it. A key written twice
-   in one mapping was ignored before and is refused now, for the whole catalog:
-   ```bash
-   docker compose run --rm -T vm-automation python -c \
-     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
-   ```
-3. If an AWS image has software that reads the instance metadata without a
-   session token (IMDSv1), update it.
-4. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
-   the default `on_unavailable: next`, an outage of the first backend sends new
-   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
-   remain the upper limit.
-5. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
-   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
-6. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
+1. There is no migration, no new environment variable, and no change to the
+   Compose files or the Caddyfile. The catalog has one new optional key,
+   `requires_group`. Only the portal container is replaced. Signed-in users stay
+   signed in and should reload open pages.
+2. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
    that starts with `#`. A `.env` copied from an earlier `.env.example` has
    comments there: empty the value, or move the comment to its own line.
-7. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
+3. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
    rule and check that the router has no service account
    (`docs/CLOUD_BACKENDS.md`, "Google Cloud one-time setup", steps 2 and 3).
-8. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
+4. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
    one. A connected jumpbox needs no run.
-9. Before you add `admin_only: true` to a lab that students could launch, destroy
+5. Before you add `admin_only: true` to a lab that students could launch, destroy
    its running copies under All VMs. A copy that already runs is not marked as a
    staff lab: its owner still sees, extends and destroys it.
-10. Before you remove a person's administrator role, destroy the staff-only labs
-    that they launched with "Just me". The labs are hidden from the account, but
-    the person can reach the machines until they expire.
-11. Look for Proxmox machines that an earlier version left behind without a
-    record. The portal used to delete such a machine when a launch needed its
-    name. Now it refuses the launch and sends the alert "Nobody knows the Proxmox
-    machine ..." with the VMID and the node. Check that nobody uses the machine,
-    also not another portal on the same cluster, and then remove or rename it by
-    hand. The orphan reaper still removes a student's or group's machine once its
-    end time is over.
-12. Let the portal finish the cleanup of failed launches before you upgrade. The
-    notes of their machines do not yet say which launch made them, so the new
-    version leaves them alone, removes their records and sends the alert "VM ... is
-    another machine now". Remove such a machine in Proxmox.
-13. Check that the portal's Proxmox user has `Sys.Audit` on every node that runs
-    labs, and `VM.Audit` on the VMIDs of the labs, also of those without a machine
-    (`docs/PRODUCTION_DEPLOYMENT.md`). Without `VM.Audit` the portal no longer takes
-    a machine for gone and keeps its record.
+6. Before you remove a person's administrator role, destroy the staff-only labs
+   that they launched with "Just me". The labs are hidden from the account, but
+   the person can reach the machines until they expire.
+7. If you have your own client for `/create`: an administrator's request for a
+   group lab needs `group_slug` or `deploy_for=me`, and is refused with status
+   400 without one, no longer 200. Any other account must send neither field;
+   the answer is 403.
 
 #### Rollback
 
-**Drain first.** The previous release can keep a replaced lab running, and it
-cannot settle a launch whose outcome is unknown. Follow "Turn it off or roll
-back" in `docs/CLOUD_BACKENDS.md`; its query must return no row before students
-use the previous release. That release ignores `deploy_order`
-and runs those groups on Proxmox, so give a group that should stay on a cloud
-its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
-while it has machines.
-
-**Destroy the staff-only labs that administrators launched with "Just me".** The
-previous release shows such a lab to its owner even when the account is no longer
-an administrator's. Let launches in progress finish, destroy the machines under
-All VMs, and continue when this query returns no row:
+No database restore is needed: keep the database and `data/`, and run the
+previous version again. **Destroy the staff-only labs that administrators
+launched with "Just me" first.** The previous release shows such a lab to its
+owner even when the account is no longer an administrator's. Let launches in
+progress finish, destroy the machines under All VMs, and continue when this
+query returns no row:
 
 ```sql
 SELECT vmid, vm_name, student_name, template_name, expires_at FROM vm_records
@@ -1201,7 +1454,9 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...v2.3.1
+[2.3.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...v2.1.0
