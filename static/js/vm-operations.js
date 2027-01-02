@@ -171,7 +171,12 @@ function loadDeploymentGroups(retryCount = 0) {
                         let templatesHTML = '<strong>VMs to be created:</strong><ul class="mt-1 mb-0">';
                         group.templates.forEach((template, index) => {
                             const vmLabel = template.name || `vm${index + 1}`;
-                            const details = machineDetails(template);
+                            // A lab with a deploy order runs on one of several backends,
+                            // and Proxmox may have its own name for the machine.
+                            const details = [machineDetails(template),
+                                ...(template.alternatives || []).map(other => machineDetails(other)
+                                    + (other.name !== template.name ? `, named ${other.name}` : '')),
+                            ].filter(Boolean).join('; or ');
                             templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code>${details ? ` (${escapeHtml(details)})` : ''}</li>`;
                         });
                         templatesHTML += '</ul>';
@@ -337,6 +342,10 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         if (choice === 'group') formData.append('group_slug', groupSlug);
     }
 
+    submitDeployment(formData);
+});
+
+function submitDeployment(formData) {
     fetch('/create', {
         method: 'POST',
         body: formData
@@ -375,6 +384,17 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
             document.getElementById('deployment-details').style.display = 'none';
             toggleAdminGroupModeFields(null);
             loadDeploymentGroups(); // Reload deployment groups
+        } else if (data.replacement_available) {
+            // The student's lab is on a backend that is down. A second machine
+            // starts only if they ask for it here.
+            showMessage('create-result', `${escapeHtml(data.error)}<br>
+                <button type="button" class="btn btn-warning btn-sm mt-2" id="start-replacement">Start a replacement</button>`, 'warning');
+            document.getElementById('start-replacement').addEventListener('click', function() {
+                // Good for exactly the labs named in the question above.
+                formData.set('replacement_confirmation', data.replacement_confirmation);
+                showLoading('create-result');
+                submitDeployment(formData);
+            });
         } else {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
@@ -383,7 +403,7 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         // No answer is not a refusal: the server may still be deploying.
         showMessage('create-result', '<strong>Connection lost.</strong> Your lab may still be starting. Check <strong>My Labs</strong> in a few minutes before you deploy it again.', 'warning');
     });
-});
+}
 
 // List requests can be answered out of order; only the newest one draws.
 let listRequests = 0;
@@ -433,13 +453,15 @@ function loadVMList() {
                                 </span>
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                ${group.game_managed_expiry
+                                ${group.replaced ? '' : group.game_managed_expiry
                                     ? '<span class="badge bg-secondary fs-6">Until the game ends</span>'
                                     : isExpired
                                         ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
                                         : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
                                 }
-                                ${group.read_only
+                                ${group.replaced
+                                    ? '<span class="badge bg-secondary">Replaced</span>'
+                                    : group.read_only
                                     // Staff manage this lab: the server refuses Extend and Destroy from this user.
                                     ? '<span class="badge bg-secondary">Managed by staff</span>'
                                     : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
@@ -453,8 +475,12 @@ function loadVMList() {
                         </div>
                         <div class="lab-card-body">
                             ${group.unreachable
-                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now, so the state of this lab is unknown. The lab is still yours: reload this page later, and do not deploy it again.</div>`
+                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now${group.replaced ? '.' : ', so the state of this lab is unknown. The lab is still yours: reload this page later.'}</div>`
                                 : ''}
+                            ${group.replaced
+                                ? '<p class="text-muted small">You started a replacement for this lab. It is deleted as soon as its backend is back.</p>'
+                                : ''}
+                            ${group.access_note ? `<p class="small mb-2">${escapeHtml(group.access_note)}</p>` : ''}
                             <table class="table table-sm table-hover mb-0">
                                 <thead>
                                     <tr><th>VM Name</th><th>VMID</th><th>Type</th><th>Node</th><th>IP Address</th><th>Connect</th><th>Resources</th></tr>

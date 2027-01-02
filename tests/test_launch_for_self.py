@@ -12,7 +12,9 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import update
 
-from app.models import StudentGroupMember, User, VMRecord, db
+from app.models import (
+    NodeMemoryReservation, StudentGroupMember, User, VMIDReservation, VMRecord, db,
+)
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
     LAB_CHANGED, NEEDS_GROUP, NO_OWN_NETWORKS, STAFF_LAB_RUNNING,
@@ -24,6 +26,7 @@ from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
     NOT_AVAILABLE, _listed_cards, _listed_vmids, _lock_with, _post,
     catalog, machine, ordinary_lab, portal, solo_lab, staff_lab,
 )
+from tests.test_deploy_order_deploy import clock, deploy, world  # noqa: F401  (fixtures)
 
 
 def _launch(portal, lab='Staff Lab', login='admin', **form):
@@ -465,3 +468,25 @@ def test_a_role_lost_before_the_launch_starts_nothing(portal, monkeypatch):  # n
     assert _launch(portal, 'Ordinary Lab') == (
         409, {'success': False, 'error': ACCOUNT_CHANGED})
     assert portal.clones() == []
+
+
+# --- with a deploy order ----------------------------------------------------------------------
+
+def test_a_deploy_order_counts_and_places_the_copy(world):  # noqa: F811
+    world.lab('Staff', group_mode=True, admin_only=True)
+    world.order('proxmox', 'aws', proxmox={'max_vms': 2})
+    boss = world.user('boss', admin=True)
+    world.fill('proxmox', 1)
+
+    assert deploy(boss, 'Staff', deploy_for='me')[1]['success'] is True
+    assert world.records() == [('boss', 'proxmox', 1, False)]
+    with world.app.app_context():
+        assert NodeMemoryReservation.query.count() == VMIDReservation.query.count() == 0
+        assert VMRecord.query.filter_by(student_name='boss').one().staff_managed is True
+
+    # The copy takes a place like any lab, and a full order refuses the next.
+    # Group labs have no cloud tier, for one person either.
+    status, body = deploy(world.user('second', admin=True), 'Staff', deploy_for='me')
+    assert status == 503 and 'All lab capacity is in use' in body['error']
+    assert world.records() == [('boss', 'proxmox', 1, False)]
+    assert world.aws.creates == 0

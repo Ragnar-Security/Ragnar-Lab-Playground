@@ -10,11 +10,12 @@ lock and with an admin alert, so the dashboard stays accurate.
 """
 
 from contextlib import ExitStack
+import importlib
 from flask import Blueprint, request, jsonify, current_app
 from datetime import datetime
 import logging
 
-from .. import tasks, vm_provisioning
+from .. import backend_health, tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
@@ -44,9 +45,10 @@ class _RenderBackends:
     `unreachable` names the backends that gave no connection.
     """
 
-    def __init__(self, sessions):
+    def __init__(self, sessions, outages=frozenset()):
         self._sessions = sessions
-        self._backends = {}
+        # Asking a backend that is known to be down would only time out.
+        self._backends = {name: None for name in outages}
         self.unreachable = set()
 
     def __call__(self, record):
@@ -204,8 +206,11 @@ def list_vms():
         # Each record's own backend supplies status and addresses; Proxmox
         # serves both from one cached cluster read per render, and its 10/8
         # lab-address filter and cache fallback stay inside ProxmoxBackend.
+        outages = backend_health.unreachable_backends()
+        # A lab can be out of reach although its backend's API answers.
+        down = backend_health.backends_down()
         with ExitStack() as sessions:
-            backend_of = _RenderBackends(sessions)
+            backend_of = _RenderBackends(sessions, outages)
             observed = {record.id: backend_of.observe(record)
                         for record in vm_records}
 
@@ -279,7 +284,9 @@ def list_vms():
             # what its Extend and Destroy buttons send, so one card must
             # never mix two deployments.
             deployment_scope = 'individual' if record.owner_group_id is None else 'group'
-            card_key = (group_name, deployment_scope, record.owner_group_id, record.koth_game_id)
+            replaced = record.replaced_at is not None
+            card_key = (group_name, deployment_scope, record.owner_group_id,
+                        record.koth_game_id, replaced)
             if card_key not in students[student_key]['deployment_groups']:
                 remaining_secs = int((record.expires_at - datetime.now()).total_seconds()) if record.expires_at else 0
                 students[student_key]['deployment_groups'][card_key] = {
@@ -293,8 +300,16 @@ def list_vms():
                     'vms': []
                 }
             card = students[student_key]['deployment_groups'][card_key]
-            if (record.backend or BACKEND_PROXMOX) in backend_of.unreachable:
+            # Like read_only, these keys are absent when they do not apply.
+            if replaced:
+                card['replaced'] = True
+            if record.backend in down:
+                card['unreachable'] = backend_health.NAMES[record.backend]
+            elif record.backend in backend_of.unreachable:
                 card['unreachable'] = 'The lab server'
+            note = importlib.import_module('app.config').ACCESS_NOTES.get(record.backend)
+            if note:
+                card['access_note'] = note
             if record.id in managed_ids:
                 card['game_managed_expiry'] = True
             # One record this user may not change makes the whole card
@@ -446,7 +461,7 @@ def api_vm_detail(vmid):
         uptime = None
         with ExitStack() as sessions:
             backend, state, status, ip_addresses, _diagnostic = (
-                _RenderBackends(sessions).observe(db_vm))
+                _RenderBackends(sessions, backend_health.unreachable_backends()).observe(db_vm))
             if state == VM_PRESENT:
                 power, uptime = _power_state(backend, db_vm)
                 # A failed read keeps the present-guest status.

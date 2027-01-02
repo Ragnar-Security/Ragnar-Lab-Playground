@@ -3,40 +3,49 @@ VM Creation routes module - REFACTORED FOR CLARITY
 Handles VM creation from deployment groups with parallel processing
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, nullcontext
+import hashlib
 import importlib
+import json
 from flask import Blueprint, request, jsonify, current_app, has_app_context
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import time
 import re
 import logging
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
 from types import SimpleNamespace
-from typing import Dict
+from typing import Dict, Optional
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
     get_next_available_vmid,
+    guest_description,
+    gave_no_answer,
+    staff_reason,
     is_vmid_reserved,
-    release_vmid_reservation,
-    renew_vmid_reservation,
     wait_for_proxmox_task,
     vm_lifecycle_lock,
 )
-from .. import network_protection, vm_provisioning
+from .. import (
+    backend_health, deploy_order, deploy_order_log, launch_claims, network_protection,
+    vm_provisioning,
+)
 from ..auth import login_required, get_authenticated_user
 from .. import lab_network, lab_order
 from ..lab_network import lab_catalog_errors
 from ..lab_readiness import ReadyCheck, StartOrderFailed, parse_ready, wait_ready
 from ..backends import enabled_backends, get_backend
 from ..backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, LabNic, VMRef, VMSpec,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, NO_LIMITS, AdmissionRefused,
+    CapacityExhausted, DestroyPolicy, InventoryUnavailable, LabNic, MachineNeed,
+    PlacementUndecided, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
     backend_block, machine_name, resolve_group_backend, validate_group_backends,
@@ -44,7 +53,7 @@ from ..backends.template_spec import (
 from ..utils import sanitize_name
 from ..lab_access import LabAccess
 from ..template_manager import (
-    admin_only_errors, ambiguous_display_names, get_group_mode,
+    TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
     launch_policy, load_template_config, needs_student_group, requires_group_errors,
 )
 from ..models import StudentGroup, StudentGroupMember, User
@@ -190,7 +199,7 @@ def extract_template_config(template_config):
 # ============================================================================
 
 def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
-                        internal_vlan_tag=None, entry_vlan_tag=None):
+                        internal_vlan_tag=None, entry_vlan_tag=None, deployment_id=None):
     """Create LXC container with VLAN configuration"""
     params = {
         'vmid': vmid,
@@ -202,7 +211,7 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
         'ostemplate': config['ostemplate'],
         # Set by the create itself, so a container that outlives a create
         # nobody waited for still carries the date the orphan reaper needs.
-        'description': f"Expires: {expiration_time.isoformat()}",
+        'description': guest_description(expiration_time, deployment_id),
     }
 
     # Configure networks with VLAN tags
@@ -253,7 +262,7 @@ def _lab_nic_macs(config, lab_nic, entry_vlan_tag):
 
 def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid,
                    config, expiration_time, internal_vlan_tag=None, entry_vlan_tag=None,
-                   lab_nic=None):
+                   lab_nic=None, deployment_id=None):
     """Create QEMU VM by cloning from template. `lab_nic` (a LabNic) appends
     lab MACs to the NIC strings; it never adds, removes or reorders a NIC."""
     lab_macs = _lab_nic_macs(config, lab_nic, entry_vlan_tag)
@@ -284,10 +293,12 @@ def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid
     logger.info(f"Clone completed for VM {vmid}")
 
     # Configure VM
+    generation = (proxmox.nodes(target_node).qemu(vmid).config.get().get('vmgenid')
+                  if deployment_id else None)
     proxmox.nodes(target_node).qemu(vmid).config.put(
         memory=config['memory'],
         cores=config['cores'],
-        description=f"Expires: {expiration_time.isoformat()}"
+        description=guest_description(expiration_time, deployment_id, generation)
     )
 
     # Configure networks
@@ -821,8 +832,10 @@ def _deployment_owner(*, deployment_group_name, owning_identifier,
 def _preflight_deployment_group(templates, *, owning_identifier,
                                 deployment_group_name, owner_group_id=None,
                                 koth_game_id=None, backend_name=BACKEND_PROXMOX,
-                                staff_managed=False):
-    """Inspect `backend_name` for VMs the new deploy would shadow. Returns one of:
+                                staff_managed=False, ordered=False):
+    """Inspect `backend_name` for VMs the new deploy would shadow. In a
+    deploy_order (`ordered`) whatever cannot be read raises _BackendVanished or
+    _BackendRefused, with the reason. Otherwise returns one of:
 
     - ('unavailable', []) — the inventory or the failed-deploy survivor files
       could not be read, so nothing can be told apart. The caller refuses
@@ -861,12 +874,23 @@ def _preflight_deployment_group(templates, *, owning_identifier,
                              koth_game_id=koth_game_id)
     try:
         inventory = named_instances(get_backend(backend_name), prefix)
-    except Exception:
+    except Exception as error:
         # Without the inventory a guest of another lab cannot be told from
         # a free name, so the deploy stops here instead of meeting it later.
         logger.exception("Pre-flight inventory read failed for %r", prefix)
+        if ordered:
+            raise (_BackendVanished if gave_no_answer(error) else _BackendRefused)(
+                f'the inventory could not be read: {staff_reason(error)}') from None
         return ('unavailable', [])
     existing = [vm for vm in inventory if vm.get('name') in expected_names]
+    # A machine its owner replaced during an outage keeps its name until the
+    # expiry pass has removed it. Only that pass may, because it first proves
+    # that the guest is still the replaced one.
+    replaced = {vmid for (vmid,) in db.session.query(VMRecord.vmid).filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in existing]),
+        VMRecord.destroyed == False,  # noqa: E712
+        VMRecord.replaced_at.isnot(None))} if existing else set()
+    existing = [vm for vm in existing if vm['vmid'] not in replaced]
     if not existing:
         return ('fresh', [])
 
@@ -891,6 +915,8 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     except OSError:
         logger.exception("Pre-flight could not read the failed-deploy "
                          "survivor files for %r", prefix)
+        if ordered:
+            raise _BackendRefused('the failed-deploy survivor files cannot be read') from None
         return ('unavailable', [])
 
     conflicts = []
@@ -940,47 +966,57 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     return ('partial', existing)
 
 
+def _machine_config(template_config, backend_name):
+    """(recorded config, create spec) of a catalog machine on one backend."""
+    block = backend_block(template_config, backend_name)
+    if backend_name == BACKEND_PROXMOX:
+        config = extract_template_config(block)
+        return config, config
+    # Name, entry point and the recorded sizes are catalog-level; the
+    # provider's machine spec is the backend's own block.
+    return (dict(extract_template_config(template_config), storage=block['disk_gb']),
+            block)
+
+
+def _machine_needs(templates, backend_name):
+    """What each machine asks of admission, in template order."""
+    configs = [_machine_config(template, backend_name)[0] for template in templates]
+    return [MachineNeed(memory_mb=config['memory'], cores=config['cores'],
+                        locations=tuple(config['template_locations'] or ())
+                        if backend_name == BACKEND_PROXMOX else ())
+            for config in configs]
+
+
 def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name,
-                          load_balancing_config, user_entry_vlan, user_internal_vlan,
+                          location, user_entry_vlan, user_internal_vlan,
                           expiration_time, node_semaphores, owner_group_id=None,
                           koth_game_id=None, flask_app=None,
                           vmid_reservation_id=None, backend_name=BACKEND_PROXMOX,
-                          lab_plan=None, defer_start=False):
-    """Create one VM on `backend_name` while holding its admission reservation.
+                          lab_plan=None, defer_start=False, reservation_id=None,
+                          owner_facts=None):
+    """Create one admitted VM on `backend_name` at `location`.
 
-    The caller owns a successful task's reservation and releases it only
-    after the corresponding VMRecord commit. Failed task reservations are
-    returned too, so bundle cleanup can finish before capacity is reusable.
+    `reservation_id` is this machine's admission lease; the caller owns it
+    (vm_provisioning.BundleAdmission) and the create fails once it lapsed.
     `node_semaphores` are Proxmox's per-node clone limits (None for a cloud
-    bundle). Every result names its backend, admission reservation and
-    deployment so finalization can release and clean up through it.
+    bundle). `owner_facts` (the owner arguments of _survivor_entry) let a cloud
+    launch be claimed before it is sent. Every result names its backend and deployment so finalization
+    can clean up through them.
     """
     config = {}
     spec = None
     vm_name = None
     # (vmid, node) of a Proxmox guest this task may have created.
     claimed = None
-    reservation_id = uuid4().hex
     identity = {
         '_backend': backend_name,
-        '_reservation_id': reservation_id,
-        '_vmid_reservation_id': vmid_reservation_id,
         'deployment_id': vmid_reservation_id,
     }
     if lab_plan is not None and lab_plan.host is not None:
         # On failure results too: a guest cleanup cannot delete keeps it.
         identity['lab_address'] = lab_network.lab_address(lab_plan.internal_tag, lab_plan.host)
     try:
-        block = backend_block(template_config, backend_name)
-        if backend_name == BACKEND_PROXMOX:
-            config = extract_template_config(block)
-            template = config
-        else:
-            # Name, entry point and the recorded sizes are catalog-level; the
-            # provider's machine spec is the backend's own block.
-            config = dict(extract_template_config(template_config),
-                          storage=block['disk_gb'])
-            template = block
+        config, template = _machine_config(template_config, backend_name)
         if koth_game_id is not None:
             vm_name = build_koth_vm_name(koth_game_id, config['name'])
         elif owner_group_id is not None:
@@ -1020,20 +1056,24 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
 
             create_options = {'clone_semaphores': node_semaphores,
                               'on_claim': on_claim}
-            # One connection for this task's admission and clone, as the
-            # task always opened.
+            # One connection for this task, as it always opened.
             connection = backend.session()
+        claim = None
+        if backend_name != BACKEND_PROXMOX and owner_facts is not None:
+            claim = _survivor_entry({
+                **identity, 'vmid': assigned_vmid, 'vm_name': vm_name, 'vm_type': backend_name,
+                'node': backend_name, 'vm_display_name': config['name'],
+                'memory': config['memory'], 'cores': config['cores'],
+                'storage': config['storage'], 'is_entry_point': config['is_entry_point'],
+                'network_slot': spec.network_slot}, **owner_facts)
 
-        # ThreadPoolExecutor workers do not inherit Flask's app context.
-        # Supplying it here gives each admission a fresh scoped DB session,
-        # so a just-committed VMRecord is visible before its reservation is
-        # released; the collision retry's allocation and distributed router
-        # and slot locks need it too.
+        # ThreadPoolExecutor workers do not inherit Flask's app context. The
+        # collision retry's allocation and distributed router and slot locks
+        # need it.
         with flask_app.app_context(), connection:
-            _location, launched = vm_provisioning.create_vm(
-                spec, reservation_id=reservation_id,
-                load_balancing_config=load_balancing_config,
-                heartbeat=heartbeat, create_options=create_options)
+            launched = vm_provisioning.create_vm(
+                spec, location=location,
+                heartbeat=heartbeat, create_options=create_options, claim=claim)
 
         result = {
             'success': True,
@@ -1100,59 +1140,35 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
         return result
 
 
-def _admission_backend(result):
-    # Results without a backend (test doubles of create_single_vm_task)
-    # are Proxmox admissions, as every result was before backends existed.
-    return get_backend(result.get('_backend') or BACKEND_PROXMOX)
-
-
-def _release_vm_reservations(vm_results) -> None:
-    for result in vm_results:
-        _admission_backend(result).release_admission(
-            result.get('_reservation_id'))
-
-
-@contextmanager
-def _heartbeat_deployment_reservations(vm_results, vmid_reservation_id):
-    """Renew create leases until cleanup and survivor tracking finish.
-
-    Yields the set of admission reservation ids whose renewal failed (False
-    or raised) at least once; renewal goes on for the rest either way.
-    """
-    reservations = [
-        (_admission_backend(result), result['_reservation_id'])
-        for result in vm_results
-        if result.get('_reservation_id')
-    ]
-    stopped = threading.Event()
-    lapsed = set()
-
-    def heartbeat():
-        while not stopped.is_set():
-            if vmid_reservation_id:
-                renew_vmid_reservation(vmid_reservation_id)
-            for backend, reservation_id in reservations:
-                try:
-                    renewed = backend.renew_admission(reservation_id)
-                except Exception:
-                    logger.exception("Could not renew admission reservation %s",
-                                     reservation_id)
-                    renewed = False
-                if not renewed:
-                    lapsed.add(reservation_id)
-            stopped.wait(RESERVATION_HEARTBEAT_SECONDS)
-
-    worker = threading.Thread(
-        target=heartbeat,
-        name='failed-deploy-reservation-heartbeat',
-        daemon=True,
-    )
-    worker.start()
-    try:
-        yield lapsed
-    finally:
-        stopped.set()
-        worker.join()
+def _survivor_entry(vm_info, *, deployment_group_name, owning_identifier, user_id,
+                    owner_group_id, koth_game_id, staff_managed):
+    """The cleanup record of a guest a failed deploy may have left: enough
+    identity for the expiry daemon to find it again through its own backend
+    after a restart."""
+    return {
+        'vmid': vm_info['vmid'],
+        'node': vm_info['node'],
+        'vm_name': vm_info['vm_name'],
+        'vm_type': vm_info['vm_type'],
+        'template_name': (f"{FAILED_DEPLOY_MARKER}/{deployment_group_name}/"
+                          f"{vm_info.get('vm_display_name', 'unknown')}"),
+        'student_name': owning_identifier,
+        'created_by_user_id': user_id,
+        'owner_group_id': owner_group_id,
+        'koth_game_id': koth_game_id,
+        # A staff lab's leftover stays out of its members' reach too.
+        'staff_managed': bool(staff_managed),
+        'memory': vm_info.get('memory'),
+        'cores': vm_info.get('cores'),
+        'storage': vm_info.get('storage'),
+        'is_entry_point': bool(vm_info.get('is_entry_point', False)),
+        'backend': _entry_backend(vm_info),
+        'provider_id': vm_info.get('provider_id'),
+        'deployment_id': vm_info.get('deployment_id'),
+        'network_slot': vm_info.get('network_slot'),
+        # The fixed address the guest may still hold blocks it for others.
+        **({'lab_address': vm_info['lab_address']} if vm_info.get('lab_address') else {}),
+    }
 
 
 def _persist_failed_deploy_leftovers(
@@ -1180,37 +1196,11 @@ def _persist_failed_deploy_leftovers(
     if not survivors:
         return []
 
-    marker_group = f"{FAILED_DEPLOY_MARKER}/{deployment_group_name}"
-    entries = [
-        {
-            'vmid': vm_info['vmid'],
-            'node': vm_info['node'],
-            'vm_name': vm_info['vm_name'],
-            'vm_type': vm_info['vm_type'],
-            'template_name': (
-                f"{marker_group}/"
-                f"{vm_info.get('vm_display_name', 'unknown')}"),
-            'student_name': owning_identifier,
-            'created_by_user_id': user_id,
-            'owner_group_id': owner_group_id,
-            'koth_game_id': koth_game_id,
-            # A staff lab's leftover stays out of its members' reach too.
-            'staff_managed': bool(staff_managed),
-            'memory': vm_info.get('memory'),
-            'cores': vm_info.get('cores'),
-            'storage': vm_info.get('storage'),
-            'is_entry_point': bool(vm_info.get('is_entry_point', False)),
-            # Enough identity for the expiry daemon to find the guest again
-            # through its own backend after a restart.
-            'backend': _entry_backend(vm_info),
-            'provider_id': vm_info.get('provider_id'),
-            'deployment_id': vm_info.get('deployment_id'),
-            'network_slot': vm_info.get('network_slot'),
-            # The fixed address the guest may still hold blocks it for others.
-            **({'lab_address': vm_info['lab_address']} if vm_info.get('lab_address') else {}),
-        }
-        for vm_info in survivors
-    ]
+    entries = [_survivor_entry(
+        vm_info, deployment_group_name=deployment_group_name,
+        owning_identifier=owning_identifier, user_id=user_id,
+        owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+        staff_managed=staff_managed) for vm_info in survivors]
     retry_at = datetime.now() - timedelta(seconds=1)
     # A live row of another deployment already tracks its guest; rewriting
     # it would hand that guest this deploy's owner, lab and staff bit.
@@ -1257,53 +1247,58 @@ def _persist_failed_deploy_leftovers(
 
 
 def _finalize_failed_deployment(
-        vm_results, *, vmid_reservation_id, templates,
+        vm_results, *, admission, templates,
         deployment_group_name, owning_identifier, user_id,
         owner_group_id=None, koth_game_id=None, backend_name=BACKEND_PROXMOX,
         staff_managed=False):
-    """Clean a failed deployment and transfer survivors into VMRecords."""
+    """Clean a failed deployment and transfer survivors into VMRecords.
+
+    `admission` keeps renewing until every guest is gone or tracked, and only
+    then frees the capacity; when this raises, its leases stay held.
+    """
+    deployment_id = admission.deployment_id
     attempted_vms = list(vm_results)
-    with _heartbeat_deployment_reservations(
-            vm_results, vmid_reservation_id):
-        try:
-            destroyed = _cleanup_with_sweep(
-                vm_results,
-                templates=templates,
-                owning_identifier=owning_identifier,
-                owner_group_id=owner_group_id,
-                koth_game_id=koth_game_id,
-                attempted_vms=attempted_vms,
-                backend_name=backend_name,
-                deployment_id=vmid_reservation_id,
-            )
-        except Exception:
-            destroyed = set()
-            logger.exception(
-                "Failed-deploy cleanup aborted; tracking every known guest "
-                "for immediate expiry retry")
-        _mark_cleaned_records_destroyed(destroyed)
-        survivors = _persist_failed_deploy_leftovers(
-            attempted_vms,
-            destroyed,
-            deployment_group_name=deployment_group_name,
+    admission.renew()
+    try:
+        destroyed = _cleanup_with_sweep(
+            vm_results,
+            templates=templates,
             owning_identifier=owning_identifier,
-            user_id=user_id,
             owner_group_id=owner_group_id,
             koth_game_id=koth_game_id,
-            staff_managed=staff_managed,
-            deployment_id=vmid_reservation_id,
+            attempted_vms=attempted_vms,
+            backend_name=backend_name,
+            deployment_id=deployment_id,
         )
-        if backend_name != BACKEND_PROXMOX and not survivors:
-            # Every launched instance is confirmed gone, so nothing uses the
-            # deployment's network. With a survivor it stays for that
-            # record's retirement, or for the sweeper.
-            try:
-                get_backend(backend_name).cleanup_deployment(vmid_reservation_id)
-            except Exception:
-                logger.exception("Could not clean up deployment %s of %s; the "
-                                 "sweeper will retry", vmid_reservation_id,
-                                 backend_name)
-    _release_vm_reservations(vm_results)
+    except Exception:
+        destroyed = set()
+        logger.exception(
+            "Failed-deploy cleanup aborted; tracking every known guest "
+            "for immediate expiry retry")
+    _mark_cleaned_records_destroyed(destroyed)
+    survivors = _persist_failed_deploy_leftovers(
+        attempted_vms,
+        destroyed,
+        deployment_group_name=deployment_group_name,
+        owning_identifier=owning_identifier,
+        user_id=user_id,
+        owner_group_id=owner_group_id,
+        koth_game_id=koth_game_id,
+        staff_managed=staff_managed,
+        deployment_id=deployment_id,
+    )
+    if (backend_name != BACKEND_PROXMOX and not survivors
+            and not launch_claims.of_deployment(deployment_id)):
+        # Every launched instance is confirmed gone, so nothing uses the
+        # deployment's network. With a survivor or an unsettled launch it
+        # stays until that is retired, or for the sweeper.
+        try:
+            get_backend(backend_name).cleanup_deployment(deployment_id)
+        except Exception:
+            logger.exception("Could not clean up deployment %s of %s; the "
+                             "sweeper will retry", deployment_id,
+                             backend_name)
+    admission.release_admissions()
     if backend_name != BACKEND_PROXMOX:
         # Slot networks carry no deployment id, so only this release keeps a
         # failed deploy from leaking its subnet. After the
@@ -1312,40 +1307,6 @@ def _finalize_failed_deployment(
                             if vm.get('network_slot') is not None}):
             vm_provisioning.release_slot_if_unused(backend_name, slot)
     return destroyed, survivors
-
-
-
-
-def _collect_vm_results(
-        futures, created_vms, failed_vms, vmid_reservation_id=None) -> None:
-    """Collect clone results while heartbeating deployment reservations."""
-    pending = set(futures)
-    while pending:
-        done, pending = wait(
-            pending,
-            timeout=RESERVATION_HEARTBEAT_SECONDS,
-            return_when=FIRST_COMPLETED,
-        )
-        if (vmid_reservation_id
-                and not renew_vmid_reservation(vmid_reservation_id)):
-            logger.error(
-                "VMID reservation %s expired before bundle finalization",
-                vmid_reservation_id)
-        for future in done:
-            result = future.result()
-            (created_vms if result['success'] else failed_vms).append(result)
-
-        # A fast VM can finish long before a slow sibling gets a clone slot.
-        # Keep both successful and failed reservations until the orchestrator
-        # can commit or clean up the whole bundle.
-        for result in created_vms + failed_vms:
-            reservation_id = result.get('_reservation_id')
-            if (reservation_id
-                    and not _admission_backend(result).renew_admission(
-                        reservation_id)):
-                logger.error(
-                    "Admission reservation %s expired before bundle "
-                    "finalization", reservation_id)
 
 
 class LeftoversTrackedInFile(Exception):
@@ -1368,6 +1329,16 @@ class DeployFailed(Exception):
     """
 
 
+class BundleRefused(DeployFailed):
+    """Admission turned the deployment away: nothing was created. `refusal`
+    is the backend's AdmissionRefused."""
+
+    def __init__(self, refusal, machines):
+        super().__init__(f"failed to create {machines}/{machines} VM(s) "
+                         f"({refusal}); nothing was created")
+        self.refusal = refusal
+
+
 class LabAddressInUse(DeployFailed):
     """A fixed lab address of this deploy is held on its network; nothing
     was reserved or created."""
@@ -1382,6 +1353,19 @@ LAB_ADDRESS_UNKNOWN = ('The failed-deploy survivor files cannot be read, so this
                        'addresses cannot be checked; nothing was changed')
 LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
                     'try again when it finishes')
+
+
+LAUNCH_UNSETTLED = ('A machine from an earlier try may still have been started, so nothing was '
+                    'changed. Try again in about 20 minutes.')
+
+
+def _unsettled_launch_refusal(owning_identifier, owner_group_id, lab=None):
+    """Refuse while a launch of this owner (of `lab` only, when given) may have
+    started a machine nobody knows of: another try could start a second one."""
+    launches = launch_claims.of_owner(owning_identifier, owner_group_id)
+    if any(lab is None or _record_of_lab(name, lab) for name in launches):
+        return jsonify({'success': False, 'error': LAUNCH_UNSETTLED}), 409
+    return None
 
 
 def _only_failed_deploy_leftovers(records):
@@ -1413,81 +1397,25 @@ def _lab_address_refusal(addresses):
     table = VMRecord.__table__
     with db.engine.connect() as connection:
         held = connection.execute(
-            select(table.c.lab_address, table.c.template_name)
+            select(table.c.lab_address, table.c.template_name, table.c.replaced_at)
             .where(table.c.destroyed.is_(False), table.c.lab_address.in_(sorted(addresses)))
             .order_by(table.c.vmid)).all()
-    for address, template_name in held:
-        if not (template_name or '').startswith(FAILED_DEPLOY_MARKER + '/'):
+    for address, template_name, replaced_at in held:
+        if (replaced_at is None
+                and not (template_name or '').startswith(FAILED_DEPLOY_MARKER + '/')):
             return LAB_ADDRESS_TAKEN.format(address=address)
     if held or any(entry.get('lab_address') in addresses for entry in pending):
         return LAB_ADDRESS_CLEANUP
     return None
 
 
-class _BundleLeaseKeeper:
-    """Holds an ordered lab's VMID reservation and every admission lease from
-    the end of its clones through its starts and record commit.
-
-    Unlike _collect_vm_results, which only logs a failed renewal, a lapse
-    here is final: check() then raises StartOrderFailed(reason 'lease'), so
-    the deploy ends in cleanup instead of committing machines whose
-    reservations another deploy may already hold.
-    """
-
-    def __init__(self, vm_results, vmid_reservation_id):
-        self._leases = [(_admission_backend(result), result['_reservation_id'])
-                        for result in vm_results if result.get('_reservation_id')]
-        self._vmid_reservation_id = vmid_reservation_id
-        self._stopped = threading.Event()
-        self._lapsed = False
-        self._worker = None
-        self.active = False
-
-    def _renew(self):
-        # A renewal that raises is a lapse too: nobody can say the lease held.
-        try:
-            renewed = bool(renew_vmid_reservation(self._vmid_reservation_id))
-        except Exception:
-            logger.exception("Could not renew VMID reservation %s", self._vmid_reservation_id)
-            renewed = False
-        for backend, reservation_id in self._leases:
-            try:
-                renewed = backend.renew_admission(reservation_id) and renewed
-            except Exception:
-                logger.exception("Could not renew admission reservation %s", reservation_id)
-                renewed = False
-        if not renewed and not self._lapsed:
-            logger.error("A reservation of deployment %s lapsed while its machines started",
-                         self._vmid_reservation_id)
-            self._lapsed = True
-
-    def _loop(self):
-        while not self._stopped.wait(RESERVATION_HEARTBEAT_SECONDS):
-            self._renew()
-
-    def open(self):
-        self._renew()
-        self.active = True
-        self._worker = threading.Thread(target=self._loop, name='ordered-start-lease-keeper',
-                                        daemon=True)
-        self._worker.start()
-
-    def close(self):
-        self._stopped.set()
-        if self._worker is not None:
-            self._worker.join()
-        self.active = False
-
-    def check(self):
-        if self._lapsed:
-            raise StartOrderFailed('', 'lease')
-
-
-def _start_ordered_lab(created_vms, keeper):
+def _start_ordered_lab(created_vms, lease_check):
     """Start every machine wave by wave, each a confirmed start, the next wave
     only once the machines it waits for pass their checks. The order and the
     checks come from the results' start_wave and ready_check, the same facts
-    the records keep."""
+    the records keep. `lease_check` raises StartOrderFailed(reason 'lease')
+    once a reservation lapsed, so the deploy ends in cleanup instead of
+    committing machines whose place another deploy may already hold."""
     backend = get_backend(BACKEND_PROXMOX)
     by_name = {vm['vm_display_name']: vm for vm in created_vms}
     members = [lab_order.OrderMember(
@@ -1501,7 +1429,7 @@ def _start_ordered_lab(created_vms, keeper):
                     location=vm['node'], backend=BACKEND_PROXMOX,
                     deployment_id=vm.get('deployment_id'))
         try:
-            backend.start_new(ref, deadline=stage_deadline, heartbeat=keeper.check)
+            backend.start_new(ref, deadline=stage_deadline, heartbeat=lease_check)
         except StartOrderFailed as error:
             if error.reason == 'lease':
                 raise
@@ -1512,10 +1440,10 @@ def _start_ordered_lab(created_vms, keeper):
         return wait_ready(member.ready, machine=member.name, connect=backend.connect,
                           node=vm['node'], vmid=vm['vmid'], address=vm.get('lab_address'),
                           lab_mac=vm.get('lab_mac'), deadline=deadline,
-                          keeper_check=keeper.check)
+                          keeper_check=lease_check)
 
-    lab_order.start_in_order(members, start=start, wait_ready=wait, keeper_check=keeper.check)
-    keeper.check()
+    lab_order.start_in_order(members, start=start, wait_ready=wait, keeper_check=lease_check)
+    lease_check()
 
 
 def _lab_bundle_plans(templates, *, lab_dns, internal_vlan, entry_vlan):
@@ -1551,7 +1479,8 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
                   entry_vlan, internal_vlan, uptime_minutes, user_id,
                   load_balancing_config=None, owner_group_id=None,
                   koth_game_id=None, backend_name=BACKEND_PROXMOX,
-                  staff_managed=False, lab_dns=None):
+                  staff_managed=False, lab_dns=None, tier=None, skipped=(),
+                  replaces=()):
     """Parallel-create a bundle of templates and persist VMRecord rows.
 
     This is the same orchestration the /create handler uses (admission,
@@ -1582,13 +1511,20 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
             included; True for a staff deploy of an admin_only group.
         lab_dns: the group's `dns` key, the machine every machine of the
             lab uses as its DNS server (app/lab_network.py).
+        tier: the deploy_order tier (app.deploy_order.Tier) being tried, whose
+            thresholds admission applies; None for a lab without an order.
+        skipped: the tiers passed over before it, for the event log.
+        replaces: ids of the owner's records on a backend that is down, which
+            this deployment replaces: marked in the same commit, so a failed
+            deployment leaves them as they were.
 
     Returns: list[VMRecord] in the same order the templates were submitted
     (insertion order preserved by collecting via a dict, not as_completed).
 
     Raises: DeployFailed on any template clone failure (already cleaned up),
     or before anything is reserved when the lab's keys are refused here
-    (LabAddressInUse when one of its fixed addresses is held).
+    (LabAddressInUse when one of its fixed addresses is held). BundleRefused
+    alone means that no create was sent to the backend.
     """
     # Every caller, KOTH included, gets the catalog rules with its real context.
     lab = {'display_name': deployment_group_name, 'templates': templates}
@@ -1630,7 +1566,8 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
             load_balancing_config=load_balancing_config, owner_group_id=owner_group_id,
             koth_game_id=koth_game_id, backend_name=backend_name,
             staff_managed=staff_managed, lab_plans=lab_plans,
-            uses_lab_network=uses_lab_network)
+            uses_lab_network=uses_lab_network, tier=tier, skipped=skipped,
+            replaces=replaces)
     finally:
         if network_lock is not None:
             network_lock.release()
@@ -1647,41 +1584,147 @@ LAB_LEFTOVERS_UNTRACKED = ('the machines that could not be removed could not be 
 def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identifier,
                               entry_vlan, internal_vlan, uptime_minutes, user_id,
                               load_balancing_config, owner_group_id, koth_game_id,
-                              backend_name, staff_managed, lab_plans, uses_lab_network):
-    """deploy_bundle once its checks passed: reserve VMIDs, clone, start an
-    ordered lab in waves, commit the records, or clean up."""
+                              backend_name, staff_managed, lab_plans, uses_lab_network,
+                              tier, skipped, replaces):
+    """deploy_bundle once its checks passed: admit every machine or none,
+    reserve VMIDs, create, start an ordered lab in waves, commit the records,
+    or clean up."""
+    get_backend(backend_name)  # refuse a disabled backend first
+    try:
+        needs = _machine_needs(templates, backend_name)
+    except TemplateConfigError as error:
+        raise DeployFailed(str(error)) from None
+    # Whenever Proxmox is enabled the allocator must see its inventory, even
+    # for a cloud bundle: VMIDs are one namespace, and a manually created
+    # Proxmox guest must not share one with a cloud VM. A cloud-only portal
+    # has no cluster to read. A cloud tier of a deploy_order does not wait for
+    # a Proxmox that is down: the stored high-water mark and every record still
+    # bound the block, and a guest made by hand since the last allocation that
+    # takes the same number is on another backend, where no path confuses them.
+    inventory = None
+    if BACKEND_PROXMOX in enabled_backends() and (
+            tier is None or backend_name == BACKEND_PROXMOX
+            or backend_health.check(BACKEND_PROXMOX).state == backend_health.UP):
+        inventory = get_backend(BACKEND_PROXMOX)
+    # One connection for the inventory, the admission and the allocation.
+    with ExitStack() as session:
+        proxmox = None
+        if inventory is not None:
+            try:
+                session.enter_context(vm_provisioning.provider_session(inventory))
+                proxmox = inventory.connect()
+            except Exception as error:
+                if tier is None:
+                    raise
+                if backend_name == BACKEND_PROXMOX:
+                    raise _before_create(error, len(templates)) from None
+                # As when Proxmox was already known to be down; see above.
+                logger.warning("Allocating VMIDs without the Proxmox inventory: %s",
+                               staff_reason(error))
+                if gave_no_answer(error):
+                    backend_health.report_unreachable(BACKEND_PROXMOX, staff_reason(error))
+        try:
+            admission = vm_provisioning.BundleAdmission.open(
+                backend_name, needs, deployment_id=uuid4().hex,
+                load_balancing_config=load_balancing_config,
+                limits=tier.limits if tier is not None else NO_LIMITS)
+        except AdmissionRefused as refusal:
+            raise BundleRefused(refusal, len(templates)) from None
+        try:
+            try:
+                base_vmid = get_next_available_vmid(
+                    proxmox,
+                    count=len(templates),
+                    reservation_id=admission.deployment_id,
+                )
+            except Exception as error:
+                if (tier is None or backend_name == BACKEND_PROXMOX
+                        or not gave_no_answer(error)):
+                    raise
+                # Proxmox went away since its last check; see above.
+                backend_health.report_unreachable(BACKEND_PROXMOX, staff_reason(error))
+                base_vmid = get_next_available_vmid(
+                    None, count=len(templates), reservation_id=admission.deployment_id)
+            admission.hold_vmids()
+            node_semaphores = None
+            if backend_name == BACKEND_PROXMOX:
+                node_semaphores = get_node_clone_semaphores(
+                    n['node'] for n in proxmox.nodes.get())
+        except BaseException as error:
+            admission.close()
+            if tier is not None and isinstance(error, Exception):
+                raise _before_create(error, len(templates)) from None
+            raise
+    try:
+        return _create_admitted_bundle(
+            admission=admission, base_vmid=base_vmid, node_semaphores=node_semaphores,
+            deployment_group_name=deployment_group_name, templates=templates,
+            owning_identifier=owning_identifier, entry_vlan=entry_vlan,
+            internal_vlan=internal_vlan, uptime_minutes=uptime_minutes, user_id=user_id,
+            owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+            backend_name=backend_name, staff_managed=staff_managed, lab_plans=lab_plans,
+            uses_lab_network=uses_lab_network, tier=tier, skipped=skipped, replaces=replaces)
+    finally:
+        admission.close()
+
+
+LAB_COMMIT_UNKNOWN = ('the lab was created, but the database did not confirm its records; nothing '
+                      'was removed. Check My Labs in a few minutes')
+
+
+def _commit_outcome(deployment_id, machines):
+    """What became of a commit that raised: True when the deployment's records
+    are there, False when they are not, None when nobody can say. The lost
+    answer may have been a success."""
+    table = VMRecord.__table__
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1)
+        try:
+            with db.engine.begin() as connection:
+                # Locking: a commit the server is still working on is waited
+                # for instead of being read as absent.
+                found = connection.execute(
+                    select(table.c.vmid).where(table.c.deployment_id == deployment_id)
+                    .with_for_update()).all()
+            if len(found) in (0, machines):
+                return bool(found)
+        except Exception:
+            logger.exception("Could not read back deployment %s", deployment_id)
+    return None
+
+
+def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
+                            deployment_group_name, templates, owning_identifier,
+                            entry_vlan, internal_vlan, uptime_minutes, user_id,
+                            owner_group_id, koth_game_id, backend_name,
+                            staff_managed, lab_plans, uses_lab_network,
+                            tier, skipped, replaces):
+    """Create, start and record an admitted deployment, or clean it up.
+    `admission` holds its leases throughout; the caller closes it."""
     lab_facts = _lab_record_facts(templates)
     # Machines of an ordered lab are cloned stopped and started in waves.
     ordered = any(wave is not None for wave, _ready in lab_facts)
     # A failure of a lab using these keys reports fixed text: database and
     # provider errors carry SQL parameters such as its fixed addresses.
     fixed_failure_text = uses_lab_network or ordered
-    get_backend(backend_name)  # refuse a disabled backend before reserving
-    # Whenever Proxmox is enabled the allocator must see its inventory, even
-    # for a cloud bundle: VMIDs are one namespace, and a manually created
-    # Proxmox guest must not share one with a cloud VM. A cloud-only portal
-    # has no cluster to read.
-    proxmox = (get_backend(BACKEND_PROXMOX).connect()
-               if BACKEND_PROXMOX in enabled_backends() else None)
     flask_app = current_app._get_current_object()
-    vmid_reservation_id = uuid4().hex
-    base_vmid = get_next_available_vmid(
-        proxmox,
-        count=len(templates),
-        reservation_id=vmid_reservation_id,
-    )
-    vmid_safe_to_release = True
+
+    def lease_check():
+        try:
+            admission.check()
+        except vm_provisioning.LeaseLost:
+            raise StartOrderFailed('', 'lease') from None
 
     def finalize_failed(vm_results, failure):
         """_finalize_failed_deployment; returns the survivors. With fixed
         failure text, cleanup tracking that only the fallback file took
         releases the VMID lease (the survivors are tracked) and, like
         tracking nobody took, ends in DeployFailed(`failure` + fixed text)."""
-        nonlocal vmid_safe_to_release
         try:
             _destroyed, survivors = _finalize_failed_deployment(
                 vm_results,
-                vmid_reservation_id=vmid_reservation_id,
+                admission=admission,
                 templates=templates,
                 deployment_group_name=deployment_group_name,
                 owning_identifier=owning_identifier,
@@ -1694,209 +1737,226 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
         except LeftoversTrackedInFile as tracked:
             if not fixed_failure_text:
                 raise tracked.original
-            vmid_safe_to_release = True
+            admission.release_vmids()
             raise DeployFailed(f"{failure}; {LAB_LEFTOVERS_IN_FILE}") from None
         except Exception:
             if not fixed_failure_text:
                 raise
             raise DeployFailed(f"{failure}; {LAB_LEFTOVERS_UNTRACKED}") from None
-        vmid_safe_to_release = True
+        admission.release_vmids()
         return survivors
 
-    try:
-        vm_assignments = [
-            (idx + 1, template, base_vmid + idx)
-            for idx, template in enumerate(templates)
-        ]
-        too_large = [vmid for (_idx, _template, vmid), plan in zip(vm_assignments, lab_plans)
-                     if plan is not None and lab_network.needs_vmid_mac(plan)
-                     and not lab_network.vmid_fits(vmid)]
-        if too_large:
-            raise DeployFailed(f'VMID {too_large[0]} does not fit a lab MAC (24 bits); '
-                               'nothing was created')
-        logger.info(
-            f"deploy_bundle: {deployment_group_name} ({len(templates)} VMs) "
-            f"on {backend_name}, "
-            f"vmids {base_vmid}-{base_vmid + len(templates) - 1}, "
-            f"owning={owning_identifier!r} group={owner_group_id} "
-            f"koth={koth_game_id}"
-        )
+    vm_assignments = [
+        (idx + 1, template, base_vmid + idx)
+        for idx, template in enumerate(templates)
+    ]
+    too_large = [vmid for (_idx, _template, vmid), plan in zip(vm_assignments, lab_plans)
+                 if plan is not None and lab_network.needs_vmid_mac(plan)
+                 and not lab_network.vmid_fits(vmid)]
+    if too_large:
+        raise DeployFailed(f'VMID {too_large[0]} does not fit a lab MAC (24 bits); '
+                           'nothing was created')
+    logger.info(
+        f"deploy_bundle: {deployment_group_name} ({len(templates)} VMs) "
+        f"on {backend_name}, "
+        f"vmids {base_vmid}-{base_vmid + len(templates) - 1}, "
+        f"owning={owning_identifier!r} group={owner_group_id} "
+        f"koth={koth_game_id}"
+    )
 
-        node_semaphores = None
-        if backend_name == BACKEND_PROXMOX:
-            all_nodes = proxmox.nodes.get()
-            node_semaphores = get_node_clone_semaphores(
-                n['node'] for n in all_nodes)
+    initial_expiration = (
+        datetime.now() + timedelta(minutes=uptime_minutes))
+    created_vms = []
+    failed_vms = []
 
-        initial_expiration = (
-            datetime.now() + timedelta(minutes=uptime_minutes))
-        created_vms = []
-        failed_vms = []
+    max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        admission.creating = True
+        futures = {}
+        for idx, template, vmid in vm_assignments:
+            # Only a lab using the keys passes them, so every other
+            # deploy calls the task exactly as before.
+            lab_options = {}
+            if lab_plans[idx - 1] is not None:
+                lab_options['lab_plan'] = lab_plans[idx - 1]
+            if ordered:
+                lab_options['defer_start'] = True
+            if backend_name != BACKEND_PROXMOX:
+                lab_options['owner_facts'] = dict(
+                    deployment_group_name=deployment_group_name,
+                    owning_identifier=owning_identifier, user_id=user_id,
+                    owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+                    staff_managed=staff_managed)
+            try:
+                future = executor.submit(
+                    create_single_vm_task,
+                    idx, template, vmid,
+                    owning_identifier, admission.locations[idx - 1],
+                    entry_vlan, internal_vlan,
+                    initial_expiration, node_semaphores,
+                    owner_group_id, koth_game_id, flask_app,
+                    admission.deployment_id, backend_name,
+                    reservation_id=admission.reservation_ids[idx - 1],
+                    **lab_options,
+                )
+            except Exception as submit_error:
+                logger.exception(
+                    "Could not submit VM %s for creation", vmid)
+                failed_vms.append({
+                    'success': False,
+                    'error': f'executor submission failed: {submit_error}',
+                    'template_name': template.get(
+                        'name', f'vm{idx}'),
+                    'vm_index': idx,
+                    '_backend': backend_name,
+                    'deployment_id': admission.deployment_id,
+                    'provider_id': None,
+                    'network_slot': None,
+                })
+                break
+            futures[future] = (idx, template, vmid)
+        for future in as_completed(futures):
+            result = future.result()
+            (created_vms if result['success'] else failed_vms).append(result)
 
-        max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            vmid_safe_to_release = False
-            futures = {}
-            for idx, template, vmid in vm_assignments:
-                # Only a lab using the keys passes them, so every other
-                # deploy calls the task exactly as before.
-                lab_options = {}
-                if lab_plans[idx - 1] is not None:
-                    lab_options['lab_plan'] = lab_plans[idx - 1]
-                if ordered:
-                    lab_options['defer_start'] = True
-                try:
-                    future = executor.submit(
-                        create_single_vm_task,
-                        idx, template, vmid,
-                        owning_identifier, load_balancing_config,
-                        entry_vlan, internal_vlan,
-                        initial_expiration, node_semaphores,
-                        owner_group_id, koth_game_id, flask_app,
-                        vmid_reservation_id, backend_name,
-                        **lab_options,
-                    )
-                except Exception as submit_error:
-                    logger.exception(
-                        "Could not submit VM %s for creation", vmid)
-                    failed_vms.append({
-                        'success': False,
-                        'error': f'executor submission failed: {submit_error}',
-                        'template_name': template.get(
-                            'name', f'vm{idx}'),
-                        'vm_index': idx,
-                        '_backend': backend_name,
-                        '_reservation_id': None,
-                        '_vmid_reservation_id': vmid_reservation_id,
-                        'deployment_id': vmid_reservation_id,
-                        'provider_id': None,
-                        'network_slot': None,
-                    })
-                    break
-                futures[future] = (idx, template, vmid)
-            if futures:
-                _collect_vm_results(
-                    futures, created_vms, failed_vms,
-                    vmid_reservation_id)
+    for result in created_vms + failed_vms:
+        start_wave, ready_check = lab_facts[result['vm_index'] - 1]
+        if start_wave is not None:
+            result['start_wave'] = start_wave
+            result['ready_check'] = ready_check
 
-        for result in created_vms + failed_vms:
-            start_wave, ready_check = lab_facts[result['vm_index'] - 1]
-            if start_wave is not None:
-                result['start_wave'] = start_wave
-                result['ready_check'] = ready_check
+    if failed_vms:
+        survivors = finalize_failed(
+            created_vms + failed_vms,
+            f"failed to create {len(failed_vms)}/{len(vm_assignments)} VM(s)")
+        leftover = [vm['vmid'] for vm in survivors]
+        details = ", ".join(
+            f"{vm['template_name']}: {vm['error']}"
+            for vm in failed_vms)
+        cleanup_msg = (
+            "cleanup of created VMs succeeded" if not leftover
+            else f"cleanup retained {len(leftover)} VM(s) for immediate "
+                 f"expiry retry (vmids: {leftover})")
+        raise DeployFailed(
+            f"failed to create {len(failed_vms)}/"
+            f"{len(vm_assignments)} VM(s) ({details}); {cleanup_msg}")
 
-        if failed_vms:
-            survivors = finalize_failed(
-                created_vms + failed_vms,
-                f"failed to create {len(failed_vms)}/{len(vm_assignments)} VM(s)")
+    if ordered:
+        # Wave by wave, under the same leases as the creates. A lapse here is
+        # final: nothing is committed on a place that may be someone else's.
+        try:
+            admission.renew()
+            _start_ordered_lab(created_vms, lease_check)
+        except Exception as error:
+            if isinstance(error, StartOrderFailed):
+                failure = str(error)
+                by_name = {vm['vm_display_name']: vm for vm in created_vms}
+                logger.error(
+                    "deploy_bundle: %s for %r did not start: %s (address %s); "
+                    "cleaning up", deployment_group_name, owning_identifier, error,
+                    by_name.get(error.machine, {}).get('lab_address'))
+            else:
+                failure = LAB_START_FAILED
+                logger.exception("deploy_bundle: %s for %r did not start; cleaning up",
+                                 deployment_group_name, owning_identifier)
+            survivors = finalize_failed(created_vms, failure)
             leftover = [vm['vmid'] for vm in survivors]
-            details = ", ".join(
-                f"{vm['template_name']}: {vm['error']}"
-                for vm in failed_vms)
             cleanup_msg = (
                 "cleanup of created VMs succeeded" if not leftover
                 else f"cleanup retained {len(leftover)} VM(s) for immediate "
                      f"expiry retry (vmids: {leftover})")
-            raise DeployFailed(
-                f"failed to create {len(failed_vms)}/"
-                f"{len(vm_assignments)} VM(s) ({details}); {cleanup_msg}")
+            raise DeployFailed(f"{failure}; {cleanup_msg}") from None
 
-        # An ordered lab starts here, wave by wave, while one lease keeper
-        # holds every reservation through the starts, the record commit and,
-        # on failure, until cleanup's own heartbeat holds them.
-        keeper = None
+    # Recompute expiration from now so the countdown reflects when VMs
+    # are ready, not when the request was received.
+    expiration_time = (
+        datetime.now() + timedelta(minutes=uptime_minutes))
+    vm_records = []
+    committing = False
+    try:
+        by_index = {vm['vm_index']: vm for vm in created_vms}
+        for idx, _template, _vmid in vm_assignments:
+            vm_info = by_index[idx]
+            rec = log_vm_to_database(
+                vm_info, deployment_group_name, owning_identifier,
+                expiration_time, user_id, owner_group_id, koth_game_id,
+                staff_managed=staff_managed)
+            if tier is not None:
+                rec.deploy_tier = tier.number
+            vm_records.append(rec)
+        if replaces:
+            now = datetime.now()
+            # expires_at too, so a rollback to a release that does not know
+            # replaced_at still destroys them.
+            VMRecord.query.filter(
+                VMRecord.id.in_(replaces), VMRecord.destroyed == False,  # noqa: E712
+            ).update({'replaced_at': now, 'expires_at': now}, synchronize_session=False)
+        if skipped:
+            deploy_order_log.stage(
+                deployment_group_name=deployment_group_name, owner=owning_identifier,
+                outcome=deploy_order_log.PLACED, tier=tier, skipped=skipped,
+                deployment_id=admission.deployment_id)
+        if backend_name != BACKEND_PROXMOX:
+            launch_claims.drop_recorded(admission.deployment_id)
+        if ordered:
+            # The last moment a lost lease can still stop the commit.
+            lease_check()
+        committing = True
+        db.session.commit()
+    except Exception as db_error:
+        logger.error(
+            "deploy_bundle: DB logging failed; rolling back: %s",
+            db_error)
+        db.session.rollback()
+        committed = (_commit_outcome(admission.deployment_id, len(vm_assignments))
+                     if committing else False)
+        if committed is None:
+            # The records, and the mark on a lab they replace, may exist.
+            # Every lease and claim stays, so nothing takes the machines'
+            # place, and the expiry pass or the orphan reaper settles them.
+            logger.critical(
+                "The commit of deployment %s (vmids %s) is unconfirmed; its machines "
+                "were left running", admission.deployment_id,
+                [vm['vmid'] for vm in created_vms])
+            raise DeployFailed(LAB_COMMIT_UNKNOWN) from None
+        if committed:
+            logger.warning("Deployment %s committed although the answer was lost",
+                           admission.deployment_id)
+            vm_records = VMRecord.query.filter_by(
+                deployment_id=admission.deployment_id).order_by(VMRecord.vmid).all()
+        else:
+            if fixed_failure_text:
+                failure = (str(db_error) if isinstance(db_error, StartOrderFailed)
+                           else LAB_RECORDS_FAILED)
+            else:
+                failure = f"VMs created in Proxmox but DB logging failed: {db_error}"
+            survivors = finalize_failed(created_vms, failure)
+            leftover = [vm['vmid'] for vm in survivors]
+            cleanup_msg = (
+                "all VMs have been cleaned up" if not leftover
+                else f"cleanup retained {len(leftover)} VM(s) for immediate "
+                     f"expiry retry (vmids: {leftover})")
+            if fixed_failure_text:
+                raise DeployFailed(f"{failure}; {cleanup_msg}") from None
+            raise DeployFailed(f"{failure}; {cleanup_msg}")
+
+    admission.stop()
+    if admission.lapsed and backend_name != BACKEND_PROXMOX:
+        # Live, launched VMs are committed regardless; a lapsed lease
+        # only means the idle step may have stopped their router before
+        # the commit protected it, so start it again.
+        logger.warning(
+            "Admission reservation(s) %s lapsed before the %s records "
+            "committed; re-ensuring the router", sorted(admission.lapsed),
+            backend_name)
         try:
-            if ordered:
-                try:
-                    keeper = _BundleLeaseKeeper(created_vms, vmid_reservation_id)
-                    keeper.open()
-                    _start_ordered_lab(created_vms, keeper)
-                except Exception as error:
-                    if isinstance(error, StartOrderFailed):
-                        failure = str(error)
-                        by_name = {vm['vm_display_name']: vm for vm in created_vms}
-                        logger.error(
-                            "deploy_bundle: %s for %r did not start: %s (address %s); "
-                            "cleaning up", deployment_group_name, owning_identifier, error,
-                            by_name.get(error.machine, {}).get('lab_address'))
-                    else:
-                        failure = LAB_START_FAILED
-                        logger.exception("deploy_bundle: %s for %r did not start; cleaning up",
-                                         deployment_group_name, owning_identifier)
-                    survivors = finalize_failed(created_vms, failure)
-                    leftover = [vm['vmid'] for vm in survivors]
-                    cleanup_msg = (
-                        "cleanup of created VMs succeeded" if not leftover
-                        else f"cleanup retained {len(leftover)} VM(s) for immediate "
-                             f"expiry retry (vmids: {leftover})")
-                    raise DeployFailed(f"{failure}; {cleanup_msg}") from None
-
-            # Recompute expiration from now so the countdown reflects when VMs
-            # are ready, not when the request was received.
-            expiration_time = (
-                datetime.now() + timedelta(minutes=uptime_minutes))
-            vm_records = []
-            # A cloud admission must stay live until its VMRecord commits, or the
-            # router idle step could stop the router under it.
-            renewing = (nullcontext(set()) if backend_name == BACKEND_PROXMOX else
-                        _heartbeat_deployment_reservations(
-                            created_vms, vmid_reservation_id))
-            try:
-                with renewing as lapsed:
-                    by_index = {vm['vm_index']: vm for vm in created_vms}
-                    for idx, _template, _vmid in vm_assignments:
-                        vm_info = by_index[idx]
-                        rec = log_vm_to_database(
-                            vm_info, deployment_group_name, owning_identifier,
-                            expiration_time, user_id, owner_group_id, koth_game_id,
-                            staff_managed=staff_managed)
-                        vm_records.append(rec)
-                    if keeper is not None:
-                        # The last moment a lost lease can still stop the commit.
-                        keeper.check()
-                    db.session.commit()
-            except Exception as db_error:
-                logger.error(
-                    "deploy_bundle: DB logging failed; rolling back: %s",
-                    db_error)
-                db.session.rollback()
-                if fixed_failure_text:
-                    failure = (str(db_error) if isinstance(db_error, StartOrderFailed)
-                               else LAB_RECORDS_FAILED)
-                else:
-                    failure = f"VMs created in Proxmox but DB logging failed: {db_error}"
-                survivors = finalize_failed(created_vms, failure)
-                leftover = [vm['vmid'] for vm in survivors]
-                cleanup_msg = (
-                    "all VMs have been cleaned up" if not leftover
-                    else f"cleanup retained {len(leftover)} VM(s) for immediate "
-                         f"expiry retry (vmids: {leftover})")
-                if fixed_failure_text:
-                    raise DeployFailed(f"{failure}; {cleanup_msg}") from None
-                raise DeployFailed(f"{failure}; {cleanup_msg}")
-
-            if lapsed:
-                # Live, launched VMs are committed regardless; a lapsed lease
-                # only means the idle step may have stopped their router before
-                # the commit protected it, so start it again.
-                logger.warning(
-                    "Admission reservation(s) %s lapsed before the %s records "
-                    "committed; re-ensuring the router", sorted(lapsed),
-                    backend_name)
-                try:
-                    vm_provisioning.ensure_router_running(backend_name)
-                except Exception:
-                    logger.exception("Could not re-ensure the %s router after "
-                                     "its admission lapsed", backend_name)
-            vmid_safe_to_release = True
-            _release_vm_reservations(created_vms)
-            return vm_records
-        finally:
-            if keeper is not None:
-                keeper.close()
-    finally:
-        if vmid_safe_to_release:
-            release_vmid_reservation(vmid_reservation_id)
+            vm_provisioning.ensure_router_running(backend_name)
+        except Exception:
+            logger.exception("Could not re-ensure the %s router after "
+                             "its admission lapsed", backend_name)
+    admission.release_admissions()
+    admission.release_vmids()
+    return vm_records
 
 
 def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_time, user_id,
@@ -1939,6 +1999,442 @@ def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_
 # ============================================================================
 # Main Route
 # ============================================================================
+
+@dataclass(frozen=True)
+class _DeployTarget:
+    """What one /create puts where, decided and locked before any backend."""
+    deployment_group_name: str
+    templates: list
+    owning_identifier: str
+    owner_group_id: Optional[int]
+    entry_vlan: Optional[int]
+    internal_vlan: Optional[int]
+    uptime_minutes: int
+    user_id: int
+    load_balancing_config: Optional[dict]
+    # For a student group; False for a group-mode lab an administrator
+    # launches just for themselves.
+    group_mode: bool
+    staff_managed: bool
+    lab_dns: Optional[str]
+
+
+class _BackendVanished(Exception):
+    """A backend stopped answering before any create was sent to it. The
+    message says why, for staff."""
+
+
+class _BackendRefused(Exception):
+    """A backend answered, before any create was sent to it, with something an
+    operator has to fix. The message says what, for staff."""
+
+
+def _before_create(error, machines):
+    """What a failure before any create means for a deploy_order."""
+    detail = staff_reason(error)
+    if gave_no_answer(error):
+        return _BackendVanished(detail)
+    return BundleRefused(AdmissionRefused('No suitable nodes available', detail), machines)
+
+
+def _clear_the_way(target, backend_name, *, ordered=False):
+    """Make sure nothing on `backend_name` is in the way of the deploy.
+    Returns a response that ends the request, or None to go on. In a
+    deploy_order an inventory that cannot be read raises _BackendVanished or
+    _BackendRefused."""
+    if target.group_mode and backend_name == BACKEND_PROXMOX:
+        # Checked under the lock on the fresh database snapshot; a
+        # watchdog or rollback may have closed admission meanwhile.
+        refusal = network_protection.deployment_refusal(
+            target.entry_vlan, target.internal_vlan)
+        if refusal:
+            return jsonify({'success': False, 'error': refusal}), 409
+
+    # Pre-flight: refuse names another deployment holds (conflict),
+    # detect an already-fully-deployed state (idempotent retry —
+    # no-op and report success) or a partially-deployed state
+    # (orphans from a prior failed deploy — destroy them, then
+    # redeploy fresh). Compares by exact VM-name match and acts only
+    # on guests the records prove are this lab's or nobody's.
+    status, existing = _preflight_deployment_group(
+        target.templates,
+        owning_identifier=target.owning_identifier,
+        deployment_group_name=target.deployment_group_name,
+        owner_group_id=target.owner_group_id,
+        backend_name=backend_name,
+        staff_managed=target.staff_managed, ordered=ordered)
+
+    if status == 'unavailable':
+        return jsonify({
+            'success': False,
+            'error': (f"Could not check the {backend_name} inventory for "
+                      f"machines already using this lab's names; "
+                      f"nothing was changed. Try again shortly."),
+        }), 503
+
+    if status == 'conflict':
+        names = ', '.join(sorted(
+            vm.get('name') or str(vm['vmid']) for vm in existing))
+        logger.warning(
+            "Pre-flight: %s for %r refused; another deployment tracks "
+            "%s", target.deployment_group_name, target.owning_identifier, names)
+        return jsonify({
+            'success': False,
+            'error': (f"Another lab already uses the machine name "
+                      f"{names}; nothing was changed"),
+        }), 409
+
+    if status == 'already_deployed':
+        logger.info(
+            f"Deploy no-op: {target.deployment_group_name} for "
+            f"{target.owning_identifier!r} is already fully deployed "
+            f"({len(existing)} VMs present on {backend_name} and "
+            f"tracked in DB).")
+        return jsonify({
+            'success': True,
+            'already_deployed': True,
+            'message': (f"Deployment {target.deployment_group_name!r} is "
+                        f"already in place — no changes made."),
+            'deployment_group': target.deployment_group_name,
+            'vm_count': len(existing),
+            'vms': [{'vm_name': vm.get('name'), 'vm_id': vm['vmid'],
+                     'node': vm['node'], 'vm_type': vm['vm_type']}
+                    for vm in existing],
+        })
+
+    if status == 'partial':
+        logger.warning(
+            f"Pre-flight: {target.deployment_group_name} for "
+            f"{target.owning_identifier!r} is partial "
+            f"({len(existing)}/{len(target.templates)} VMs present) — "
+            f"destroying stragglers before redeploy.")
+        taken = []
+        cleaned = cleanup_vms([
+            {'vmid': vm['vmid'], 'node': vm['node'],
+             'vm_type': vm['vm_type'],
+             'vm_name': vm.get('name'),
+             'backend': backend_name,
+             'provider_id': vm.get('provider_id'),
+             'network_slot': vm.get('network_slot'),
+             'deployment_id': vm.get('deployment_id')}
+            for vm in existing],
+            # Checked again under each guest's lifecycle lock: a
+            # record another deploy committed since the pre-flight
+            # makes the guest that deploy's.
+            owns=_deployment_owner(
+                deployment_group_name=target.deployment_group_name,
+                owning_identifier=target.owning_identifier,
+                owner_group_id=target.owner_group_id,
+                backend_name=backend_name,
+                staff_managed=target.staff_managed),
+            conflicts=taken)
+        failed = [vm for vm in existing if vm['vmid'] not in cleaned]
+        _mark_cleaned_records_destroyed(cleaned)
+        if taken:
+            names = ', '.join(sorted(
+                vm.get('vm_name') or str(vm['vmid']) for vm in taken))
+            return jsonify({
+                'success': False,
+                'error': (f"Another lab already uses the machine name "
+                          f"{names}; it was left untouched"),
+            }), 409
+        if failed:
+            failed_names = ', '.join(
+                vm.get('name') or str(vm['vmid']) for vm in failed)
+            return jsonify({
+                'success': False,
+                'error': (f"Pre-flight cleanup failed for "
+                          f"{len(failed)} VM(s): {failed_names}. "
+                          f"These VMs could not be destroyed "
+                          f"(likely locked or stuck). Manual "
+                          f"intervention required.")
+            }), 409
+    return None
+
+
+def _bundle_arguments(target, backend_name):
+    return dict(
+        deployment_group_name=target.deployment_group_name,
+        templates=target.templates,
+        owning_identifier=target.owning_identifier,
+        entry_vlan=target.entry_vlan,
+        internal_vlan=target.internal_vlan,
+        uptime_minutes=target.uptime_minutes,
+        user_id=target.user_id,
+        load_balancing_config=target.load_balancing_config,
+        owner_group_id=target.owner_group_id,
+        backend_name=backend_name,
+        staff_managed=target.staff_managed,
+        lab_dns=target.lab_dns,
+    )
+
+
+def _deployed_response(target, vm_records):
+    result_vms = [{
+        'vm_id': record.vmid,
+        'vm_name': record.vm_name,
+        'template_name': record.template_name.rsplit('/', 1)[-1],
+        'vm_type': record.vm_type,
+        'node': record.node,
+        'memory': record.memory,
+        'cores': record.cores,
+        'storage': record.storage,
+        'ip_address': 'Starting...',
+        'expires_at': record.expires_at.isoformat(),
+    } for record in vm_records]
+
+    return jsonify({
+        'success': True,
+        'deployment_group': target.deployment_group_name,
+        'vm_count': len(result_vms),
+        'vms': result_vms,
+        'output': f'Created {len(result_vms)} VM(s) successfully',
+    })
+
+
+def _deploy_on(target, backend_name):
+    """Deploy on the one backend a lab without a deploy_order runs on."""
+    response = _clear_the_way(target, backend_name)
+    if response is not None:
+        return response
+    try:
+        vm_records = deploy_bundle(**_bundle_arguments(target, backend_name))
+    except LabAddressInUse as held:
+        return jsonify({'success': False, 'error': str(held)}), 409
+    return _deployed_response(target, vm_records)
+
+
+ALL_CAPACITY_IN_USE = 'All lab capacity is in use right now; nothing was changed. Try again later.'
+# How old the word that a replaced lab is still out of reach may be.
+REPLACEMENT_CHECK_SECONDS = 2
+NOTHING_REACHABLE = ('The place this lab runs on cannot be reached right now; nothing was changed. '
+                     'Staff have been told. Try again later.')
+NEEDS_STAFF = ('This lab cannot be deployed until staff fix a problem; nothing was changed. '
+               'They have been told.')
+
+
+def _deploy_in_order(target, order, replaces, *, for_staff):
+    """Deploy on the first tier that answers and has room.
+
+    A tier is passed over only before any create was sent to it: when it is
+    verifiably full, or, unless on_unavailable is stop, when it gives no
+    usable answer. Anything an operator has to fix ends the search, because
+    going on would hide it and may cost money, and so does a create that
+    failed, because a machine may exist there after all.
+    """
+    log = dict(deployment_group_name=target.deployment_group_name,
+               owner=target.owning_identifier)
+    tiers = {tier.backend: tier for tier in order.tiers}
+    # Where the machines this deployment replaces are.
+    sources = {backend for (backend,) in db.session.query(VMRecord.backend).filter(
+        VMRecord.id.in_(replaces))} if replaces else set()
+
+    def stop(tier, detail, *, alert=True, message=NEEDS_STAFF):
+        logger.error("Deploy order: %s for %r stopped at tier %d (%s): %s",
+                     target.deployment_group_name, target.owning_identifier,
+                     tier.number, tier.backend, detail)
+        deploy_order_log.record_problem(
+            **log, outcome=deploy_order_log.STOPPED, tier=tier, skipped=skipped,
+            detail=detail, alert=alert)
+        error = message
+        if for_staff:
+            error += f' {tier.backend}: {detail}'
+        return jsonify({'success': False, 'error': error}), 503
+
+    skipped = []
+    # The lab may already run on a tier further down (an administrator's
+    # second click, a machine a crash left), or on a backend the order no
+    # longer names: found from its records, so the search starts no twin.
+    for backend_name, finished in sorted(_backends_holding(target, replaces).items()):
+        if backend_name not in tiers:
+            return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP if not finished else (
+                f'This lab already runs on {backend_health.NAMES[backend_name]}, which is not in '
+                'its deploy_order. Destroy it before deploying it again.')}), 409
+        if backend_health.known_unreachable(backend_name):
+            continue
+        try:
+            response = _clear_the_way(target, backend_name, ordered=True)
+        except _BackendVanished as gone:
+            backend_health.report_unreachable(backend_name, str(gone))
+            return jsonify({'success': False, 'error': NOTHING_REACHABLE}), 503
+        except _BackendRefused as refused:
+            return stop(tiers[backend_name], str(refused))
+        if response is not None:
+            return response
+
+    for tier in order.tiers:
+        # Asked again right before a machine is started: the old lab is deleted
+        # once the new one is recorded.
+        returned = {name for name in sources if backend_health.check(
+            name, max_age=REPLACEMENT_CHECK_SECONDS).state != backend_health.DOWN}
+        health = backend_health.check(tier.backend)
+        if tier.backend in sources and health.state != backend_health.DOWN:
+            returned.add(tier.backend)
+        if returned:
+            where = ' and '.join(backend_health.NAMES[name] for name in sorted(returned))
+            return jsonify({'success': False, 'error': (
+                f'{where} can be reached again, so your old lab was kept and no new one was '
+                'started. Reload the page.')}), 409
+        if health.state == backend_health.REFUSED:
+            # The change to this state raised its own alert.
+            return stop(tier, health.reason, alert=False)
+        down = health.reason if health.state == backend_health.DOWN else None
+        if down is None:
+            try:
+                response = _clear_the_way(target, tier.backend, ordered=True)
+                if response is not None:
+                    return response
+                return _deployed_response(target, deploy_bundle(
+                    **_bundle_arguments(target, tier.backend), tier=tier,
+                    skipped=skipped, replaces=replaces))
+            except _BackendVanished as gone:
+                down = backend_health.report_unreachable(tier.backend, str(gone)).reason
+            except _BackendRefused as refused:
+                return stop(tier, str(refused))
+            except LabAddressInUse as held:
+                return jsonify({'success': False, 'error': str(held)}), 409
+            except BundleRefused as refused:
+                if isinstance(refused.refusal, CapacityExhausted):
+                    logger.info("Deploy order: tier %d (%s) is full: %s",
+                                tier.number, tier.backend, refused.refusal.detail)
+                    skipped.append(deploy_order_log.skipped_tier(
+                        tier, deploy_order_log.FULL, refused.refusal.detail))
+                    continue
+                if isinstance(refused.refusal, PlacementUndecided):
+                    # Not full: going on could buy a machine there is room for.
+                    return stop(tier, refused.refusal.detail, message=str(refused.refusal))
+                if not isinstance(refused.refusal, InventoryUnavailable):
+                    return stop(tier, refused.refusal.detail)
+                down = refused.refusal.detail
+            except DeployFailed as failed:
+                try:
+                    deploy_order_log.record_problem(
+                        **log, outcome=deploy_order_log.FAILED, tier=tier, skipped=skipped,
+                        detail=str(failed))
+                except Exception:
+                    db.session.rollback()
+                    logger.exception("Could not record the failed deployment")
+                raise
+        logger.warning("Deploy order: tier %d (%s) is down: %s",
+                       tier.number, tier.backend, down)
+        response = _untracked_leftover_refusal(target, tier.backend)
+        if response is not None:
+            return response
+        skipped.append(deploy_order_log.skipped_tier(tier, deploy_order_log.DOWN, down))
+        if order.on_unavailable == deploy_order.STOP:
+            break
+
+    deploy_order_log.stage(**log, outcome=deploy_order_log.NO_ROOM, skipped=skipped)
+    db.session.commit()
+    error = (ALL_CAPACITY_IN_USE
+             if any(entry['state'] == deploy_order_log.FULL for entry in skipped)
+             else NOTHING_REACHABLE)
+    if for_staff:
+        error += ' ' + '; '.join(f"{entry['backend']} is {entry['state']}: {entry['reason']}"
+                                 for entry in skipped)
+    return jsonify({'success': False, 'error': error}), 503
+
+
+def _backends_holding(target, replaces=()):
+    """{backend: whether a finished machine is there} for the live machines of
+    exactly this deployment, without those it `replaces`."""
+    owned = (VMRecord.owner_group_id == target.owner_group_id
+             if target.owner_group_id is not None else
+             and_(VMRecord.owner_group_id.is_(None),
+                  VMRecord.student_name == target.owning_identifier))
+    records = VMRecord.query.filter(
+        owned, VMRecord.destroyed == False,  # noqa: E712
+        VMRecord.replaced_at.is_(None), VMRecord.koth_game_id.is_(None)).all()
+    holding = {}
+    for record in records:
+        if (record.id not in replaces
+                and _record_of_lab(record.template_name, target.deployment_group_name)
+                and bool(record.staff_managed) == target.staff_managed):
+            finished = not record.template_name.startswith(f'{FAILED_DEPLOY_MARKER}/')
+            holding[record.backend] = holding.get(record.backend, False) or finished
+    return holding
+
+
+def _untracked_leftover_refusal(target, backend_name):
+    """Refuse to pass over a backend that may still hold a machine of this
+    owner that only the survivor files know. The expiry pass imports those
+    within a minute, and as records they count against the owner's limit."""
+    try:
+        waiting = any(
+            entry.get('student_name') == target.owning_identifier
+            and entry.get('owner_group_id') == target.owner_group_id
+            and (entry.get('backend') or BACKEND_PROXMOX) == backend_name
+            for entry in pending_survivors())
+    except OSError:
+        logger.exception("Could not read the failed-deploy survivor files")
+        waiting = True
+    if waiting:
+        return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409
+    return None
+
+
+def _lab_names(records):
+    marker = f'{FAILED_DEPLOY_MARKER}/'
+    return sorted({record.template_name.removeprefix(marker).rsplit('/', 1)[0]
+                   for record in records})
+
+
+def _replacement_confirmation(user, deployment_group_name, blocking):
+    """What confirms one offer: this user replacing exactly these machines with
+    this lab. An offer left open in a tab confirms nothing else."""
+    return hashlib.sha256(json.dumps([
+        user.id, deployment_group_name,
+        sorted([record.id, record.vmid, record.deployment_id or ''] for record in blocking),
+    ]).encode('utf-8')).hexdigest()
+
+
+def _replacement(user, blocking, order, deployment_group_name, confirmation):
+    """Whether this deployment may replace machines the owner cannot reach.
+
+    Returns (record ids to replace, refusal response or None). `blocking` are
+    the owner's live machines that would refuse the deployment. They may be
+    replaced only when every one is on a backend whose labs nobody can reach
+    (its API may still answer), the order allows another backend, and the owner
+    sent the confirmation of exactly this offer. An
+    owner has one replacement at a time: until the replaced machines are
+    destroyed no further one starts, so an owner never holds more than one
+    usable and one lost deployment, however often a backend goes away.
+    """
+    if order is None or order.on_unavailable != deploy_order.NEXT:
+        return [], None
+    down = {name for name in {record.backend for record in blocking}
+            if name in enabled_backends()
+            and backend_health.check(name).state == backend_health.DOWN}
+    if any(record.backend not in down for record in blocking):
+        return [], None
+    if all(tier.backend in down for tier in order.tiers):
+        return [], None
+    labs = ', '.join(_lab_names(blocking))
+    where = ' and '.join(backend_health.NAMES[name] for name in sorted(down))
+    lost = VMRecord.query.filter(
+        VMRecord.created_by_user_id == user.id, VMRecord.owner_group_id.is_(None),
+        VMRecord.destroyed == False,  # noqa: E712
+        VMRecord.replaced_at.isnot(None)).first()
+    if lost is not None:
+        return [], (jsonify({
+            'success': False,
+            'error': (f'Your lab {labs} cannot be reached because {where} is down, and it '
+                      'already replaced an earlier one. Another replacement is possible once '
+                      'the earlier lab has been removed.')}), 409)
+    expected = _replacement_confirmation(user, deployment_group_name, blocking)
+    if confirmation != expected:
+        changed = 'Your labs changed since you were asked. ' if confirmation else ''
+        when = (f'when {where} is back' if down & backend_health.unreachable_backends()
+                else 'within a few minutes')
+        return [], (jsonify({
+            'success': False,
+            'replacement_available': True,
+            'replacement_confirmation': expected,
+            'error': (f'{changed}Your lab {labs} cannot be reached because {where} is down. You '
+                      'can start a replacement on another backend. The old lab and any work on '
+                      f'it are deleted {when}.')}), 409)
+    return [record.id for record in blocking], None
+
 
 def _launch_for_self(user, deployment_group, form):
     """Whether this launch of a group-mode lab is an administrator's own.
@@ -2038,13 +2534,20 @@ def create_vm():
         # The backend decides which checks apply, so it is resolved before
         # any of them; a group no backend can run is refused with the
         # errors the admin's template listing shows.
-        backend_errors = validate_group_backends(deployment_group, enabled_backends())
+        order, backend_errors = deploy_order.evaluate(
+            config, deployment_group, enabled_backends())
+        if order is None and not backend_errors:
+            backend_errors = validate_group_backends(deployment_group, enabled_backends())
         if backend_errors:
             return jsonify({'success': False, 'error': '; '.join(backend_errors)})
-        backend_name = resolve_group_backend(deployment_group)
-        lab_errors = lab_catalog_errors(deployment_group, backend=backend_name, koth=False)
-        if lab_errors:
-            return jsonify({'success': False, 'error': '; '.join(lab_errors)})
+        if order is not None:
+            backend_names = [tier.backend for tier in order.tiers]
+        else:
+            backend_names = [resolve_group_backend(deployment_group)]
+            lab_errors = lab_catalog_errors(
+                deployment_group, backend=backend_names[0], koth=False)
+            if lab_errors:
+                return jsonify({'success': False, 'error': '; '.join(lab_errors)})
         # Before the lock and the pre-flight's cleanup of an earlier partial
         # deploy: on a site the jumpbox does not serve, nothing is touched.
         if lab_network.uses_lab_network(deployment_group):
@@ -2056,7 +2559,7 @@ def create_vm():
         # group deploy lands on the named group's pair, checked below, so a
         # staff account needs none of its own. A student needs one in group
         # mode too: every roster student has a pair.
-        if backend_name == BACKEND_PROXMOX and not (group_mode and user.is_admin):
+        if BACKEND_PROXMOX in backend_names and not (group_mode and user.is_admin):
             valid, error = validate_user_vlans(user)
             if not valid:
                 return jsonify({'success': False, 'error': error}), 409
@@ -2093,7 +2596,7 @@ def create_vm():
             internal_vlan = group.internal_vlan_tag
             owning_identifier = group.name
             owner_group_id = group.id
-            if backend_name == BACKEND_PROXMOX and (entry_vlan is None or internal_vlan is None):
+            if BACKEND_PROXMOX in backend_names and (entry_vlan is None or internal_vlan is None):
                 return jsonify({
                     'success': False,
                     'error': (f"Group {group.name!r} has no VLAN pair assigned. "
@@ -2104,7 +2607,7 @@ def create_vm():
             owning_identifier = student_name
             owner_group_id = None
 
-        if backend_name != BACKEND_PROXMOX:
+        if any(name != BACKEND_PROXMOX for name in backend_names):
             # A cloud configures no VLANs, but the owner's tags are its
             # network-slot identities, so it cannot deploy without both.
             missing = [name for name, tag in (('entry_vlan_tag', entry_vlan),
@@ -2137,26 +2640,22 @@ def create_vm():
             # REPEATABLE READ snapshot may predate a deploy or a membership
             # change committed while this request waited for the lock.
             db.session.rollback()
-            refusal = _locked_deploy_refusal(
+            replaces, refusal = _locked_deploy_refusal(
                 user_id=user_id, was_admin=was_admin,
                 deployment_group_name=deployment_group_name,
                 policy=launch_policy(deployment_group),
                 group_mode=group_mode, staff_managed=staff_managed,
                 target=(owner_group_id, owning_identifier, entry_vlan,
-                        internal_vlan))
+                        internal_vlan),
+                order=order,
+                replacement_confirmation=request.form.get('replacement_confirmation', ''))
             if refusal is not None:
                 return refusal
 
-            if group_mode and backend_name == BACKEND_PROXMOX:
-                # Check under the lock on the fresh database snapshot; a
-                # watchdog or rollback may have closed admission meanwhile.
-                refusal = network_protection.deployment_refusal(entry_vlan, internal_vlan)
-                if refusal:
-                    return jsonify({'success': False, 'error': refusal}), 409
-
-            names = _expected_vm_names(
+            names = set().union(*(_expected_vm_names(
                 templates, owning_identifier=owning_identifier,
-                owner_group_id=owner_group_id, backend_name=backend_name)
+                owner_group_id=owner_group_id, backend_name=name)
+                for name in backend_names))
             if not _claim_vm_names(names):
                 return jsonify({
                     'success': False,
@@ -2166,143 +2665,16 @@ def create_vm():
                 }), 409
             vm_names = names
 
-            # Pre-flight: refuse names another deployment holds (conflict),
-            # detect an already-fully-deployed state (idempotent retry —
-            # no-op and report success) or a partially-deployed state
-            # (orphans from a prior failed deploy — destroy them, then
-            # redeploy fresh). Compares by exact VM-name match and acts only
-            # on guests the records prove are this lab's or nobody's.
-            status, existing = _preflight_deployment_group(
-                templates,
-                owning_identifier=owning_identifier,
-                deployment_group_name=deployment_group_name,
-                owner_group_id=owner_group_id,
-                backend_name=backend_name,
-                staff_managed=staff_managed)
-
-            if status == 'unavailable':
-                return jsonify({
-                    'success': False,
-                    'error': (f"Could not check the {backend_name} inventory for "
-                              f"machines already using this lab's names; "
-                              f"nothing was changed. Try again shortly."),
-                }), 503
-
-            if status == 'conflict':
-                names = ', '.join(sorted(
-                    vm.get('name') or str(vm['vmid']) for vm in existing))
-                logger.warning(
-                    "Pre-flight: %s for %r refused; another deployment tracks "
-                    "%s", deployment_group_name, owning_identifier, names)
-                return jsonify({
-                    'success': False,
-                    'error': (f"Another lab already uses the machine name "
-                              f"{names}; nothing was changed"),
-                }), 409
-
-            if status == 'already_deployed':
-                logger.info(
-                    f"Deploy no-op: {deployment_group_name} for "
-                    f"{owning_identifier!r} is already fully deployed "
-                    f"({len(existing)} VMs present on {backend_name} and "
-                    f"tracked in DB).")
-                return jsonify({
-                    'success': True,
-                    'already_deployed': True,
-                    'message': (f"Deployment {deployment_group_name!r} is "
-                                f"already in place — no changes made."),
-                    'deployment_group': deployment_group_name,
-                    'vm_count': len(existing),
-                    'vms': [{'vm_name': vm.get('name'), 'vm_id': vm['vmid'],
-                             'node': vm['node'], 'vm_type': vm['vm_type']}
-                            for vm in existing],
-                })
-
-            if status == 'partial':
-                logger.warning(
-                    f"Pre-flight: {deployment_group_name} for "
-                    f"{owning_identifier!r} is partial "
-                    f"({len(existing)}/{len(templates)} VMs present) — "
-                    f"destroying stragglers before redeploy.")
-                taken = []
-                cleaned = cleanup_vms([
-                    {'vmid': vm['vmid'], 'node': vm['node'],
-                     'vm_type': vm['vm_type'],
-                     'vm_name': vm.get('name'),
-                     'backend': backend_name,
-                     'provider_id': vm.get('provider_id'),
-                     'network_slot': vm.get('network_slot'),
-                     'deployment_id': vm.get('deployment_id')}
-                    for vm in existing],
-                    # Checked again under each guest's lifecycle lock: a
-                    # record another deploy committed since the pre-flight
-                    # makes the guest that deploy's.
-                    owns=_deployment_owner(
-                        deployment_group_name=deployment_group_name,
-                        owning_identifier=owning_identifier,
-                        owner_group_id=owner_group_id,
-                        backend_name=backend_name,
-                        staff_managed=staff_managed),
-                    conflicts=taken)
-                failed = [vm for vm in existing if vm['vmid'] not in cleaned]
-                _mark_cleaned_records_destroyed(cleaned)
-                if taken:
-                    names = ', '.join(sorted(
-                        vm.get('vm_name') or str(vm['vmid']) for vm in taken))
-                    return jsonify({
-                        'success': False,
-                        'error': (f"Another lab already uses the machine name "
-                                  f"{names}; it was left untouched"),
-                    }), 409
-                if failed:
-                    failed_names = ', '.join(
-                        vm.get('name') or str(vm['vmid']) for vm in failed)
-                    return jsonify({
-                        'success': False,
-                        'error': (f"Pre-flight cleanup failed for "
-                                  f"{len(failed)} VM(s): {failed_names}. "
-                                  f"These VMs could not be destroyed "
-                                  f"(likely locked or stuck). Manual "
-                                  f"intervention required.")
-                    }), 409
-
-            try:
-                vm_records = deploy_bundle(
-                    deployment_group_name=deployment_group_name,
-                    templates=templates,
-                    owning_identifier=owning_identifier,
-                    entry_vlan=entry_vlan,
-                    internal_vlan=internal_vlan,
-                    uptime_minutes=uptime_minutes,
-                    user_id=user_id,
-                    load_balancing_config=load_balancing_config,
-                    owner_group_id=owner_group_id,
-                    backend_name=backend_name,
-                    staff_managed=staff_managed,
-                    lab_dns=deployment_group.get('dns'),
-                )
-            except LabAddressInUse as held:
-                return jsonify({'success': False, 'error': str(held)}), 409
-            result_vms = [{
-                'vm_id': record.vmid,
-                'vm_name': record.vm_name,
-                'template_name': record.template_name.rsplit('/', 1)[-1],
-                'vm_type': record.vm_type,
-                'node': record.node,
-                'memory': record.memory,
-                'cores': record.cores,
-                'storage': record.storage,
-                'ip_address': 'Starting...',
-                'expires_at': record.expires_at.isoformat(),
-            } for record in vm_records]
-
-            return jsonify({
-                'success': True,
-                'deployment_group': deployment_group_name,
-                'vm_count': len(result_vms),
-                'vms': result_vms,
-                'output': f'Created {len(result_vms)} VM(s) successfully',
-            })
+            target = _DeployTarget(
+                deployment_group_name=deployment_group_name, templates=templates,
+                owning_identifier=owning_identifier, owner_group_id=owner_group_id,
+                entry_vlan=entry_vlan, internal_vlan=internal_vlan,
+                uptime_minutes=uptime_minutes, user_id=user_id,
+                load_balancing_config=load_balancing_config, group_mode=group_mode,
+                staff_managed=staff_managed, lab_dns=deployment_group.get('dns'))
+            if order is None:
+                return _deploy_on(target, backend_names[0])
+            return _deploy_in_order(target, order, replaces, for_staff=was_admin)
         finally:
             _release_vm_names(vm_names)
             deploy_lock.release()
@@ -2312,12 +2684,15 @@ def create_vm():
 
 
 def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
-                           policy, group_mode, staff_managed, target):
+                           policy, group_mode, staff_managed, target, order,
+                           replacement_confirmation):
     """Decide who may deploy what into the target, on rows read now.
 
     Called under the target's deploy lock after the request's transaction
     ended, so it sees every deploy and membership change that committed
-    while the request waited. Returns an error response, or None to go on.
+    while the request waited. Returns (ids of the records this deployment
+    replaces, error response or None to go on); only a lab with a
+    deploy_order ever replaces any.
     `policy` (launch_policy) and `target`, which is (owner_group_id,
     owning_identifier, entry_vlan, internal_vlan), are as found before the
     lock.
@@ -2325,51 +2700,66 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     owner_group_id, owning_identifier, entry_vlan, internal_vlan = target
     user = db.session.get(User, user_id)
     if user is None or user.disabled:
-        return jsonify({'success': False, 'error': 'Authentication required'}), 401
+        return [], (jsonify({'success': False, 'error': 'Authentication required'}), 401)
     if staff_managed and not user.is_admin:
-        return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
+        return [], (jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403)
     if bool(user.is_admin) != was_admin:
         # The role decided whose group (the member's or the named one) this
         # deploy targets.
-        return jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409
+        return [], (jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409)
     # Access is decided again on the assignments and the catalog as they are
     # now: the lab may have been assigned to others, disabled or removed
     # while the request waited.
     current = LabAccess(user, load_template_config()).resolve(deployment_group_name)
     if current is None:
-        return jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403
+        return [], (jsonify({'success': False, 'error': LAB_NOT_AVAILABLE}), 403)
     if launch_policy(current) != policy:
         # The target and the staff mark were decided by the old settings.
-        return jsonify({'success': False, 'error': LAB_CHANGED}), 409
+        return [], (jsonify({'success': False, 'error': LAB_CHANGED}), 409)
+
+    # An administrator may hold any number of labs, so only this lab's count.
+    refusal = _unsettled_launch_refusal(
+        owning_identifier, owner_group_id,
+        lab=deployment_group_name if user.is_admin or staff_managed else None)
+    if refusal is not None:
+        return [], refusal
 
     if not group_mode:
-        if not user.is_admin:
-            existing = VMRecord.query.filter_by(
-                created_by_user_id=user.id, destroyed=False,
-                owner_group_id=None,
-            ).all()
-            if any(record.staff_managed for record in existing):
-                # Left from when the account was an administrator's. It cannot see
-                # that lab, and nothing new starts beside it on the same networks.
-                return jsonify({'success': False, 'error': STAFF_LAB_RUNNING}), 409
-            if _only_failed_deploy_leftovers(existing):
-                return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409
-            if existing:
-                return jsonify({
-                    'success': False,
-                    'error': 'You already have an active deployment group. Please destroy your existing VMs before launching a new one.'
-                })
-        return None
+        owned = VMRecord.query.filter_by(
+            created_by_user_id=user.id, destroyed=False,
+            owner_group_id=None,
+        ).filter(VMRecord.replaced_at.is_(None)).all()
+        if user.is_admin:
+            # An administrator may hold any number of labs, but not two of one
+            # because its backend stopped answering.
+            owned = [record for record in owned if order is not None
+                     and _record_of_lab(record.template_name, deployment_group_name)]
+        if not owned:
+            return [], None
+        if not user.is_admin and any(record.staff_managed for record in owned):
+            # Left from when the account was an administrator's. It cannot see
+            # that lab, and nothing new starts beside it on the same networks.
+            return [], (jsonify({'success': False, 'error': STAFF_LAB_RUNNING}), 409)
+        replaces, refusal = _replacement(
+            user, owned, order, deployment_group_name, replacement_confirmation)
+        if replaces or refusal is not None or user.is_admin:
+            return replaces, refusal
+        if _only_failed_deploy_leftovers(owned):
+            return [], (jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409)
+        return [], jsonify({
+            'success': False,
+            'error': 'You already have an active deployment group. Please destroy your existing VMs before launching a new one.'
+        })
 
     if not user.is_admin:
         membership = StudentGroupMember.query.filter_by(user_id=user.id).first()
         if membership is None or membership.group_id != owner_group_id:
-            return jsonify({'success': False, 'error': GROUP_CHANGED}), 409
+            return [], (jsonify({'success': False, 'error': GROUP_CHANGED}), 409)
     group = db.session.get(StudentGroup, owner_group_id)
     if group is None or (group.name, group.entry_vlan_tag,
                          group.internal_vlan_tag) != (
                              owning_identifier, entry_vlan, internal_vlan):
-        return jsonify({'success': False, 'error': GROUP_CHANGED}), 409
+        return [], (jsonify({'success': False, 'error': GROUP_CHANGED}), 409)
 
     live = VMRecord.query.filter_by(owner_group_id=group.id, destroyed=False)
     if staff_managed:
@@ -2378,23 +2768,26 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
             (record.template_name or '').startswith(f"{deployment_group_name}/")
             for record in live.filter_by(staff_managed=True).all())
         if duplicate:
-            return jsonify({'success': False,
-                            'error': (f"Group {group.name!r} already has an active "
-                                      f"staff-managed deployment of "
-                                      f"{deployment_group_name!r}. Destroy it "
-                                      f"before redeploying.")})
-        return None
+            return [], jsonify({
+                'success': False,
+                'error': (f"Group {group.name!r} already has an active "
+                          f"staff-managed deployment of "
+                          f"{deployment_group_name!r}. Destroy it "
+                          f"before redeploying.")})
+        return [], None
 
     # A staff-managed lab never takes the group's one ordinary slot.
     ordinary = live.filter_by(staff_managed=False).all()
     if _only_failed_deploy_leftovers(ordinary):
-        return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409
+        return [], (jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP}), 409)
     if ordinary:
         if user.is_admin:
-            return jsonify({'success': False,
-                            'error': (f"Group {group.name!r} already has an active deployment of "
-                                      f"{deployment_group_name!r}. Destroy it before redeploying.")})
-        return jsonify({'success': False,
-                        'error': (f"Your group already has an active deployment of "
-                                  f"{deployment_group_name!r}. Any member can destroy it.")})
-    return None
+            return [], jsonify({
+                'success': False,
+                'error': (f"Group {group.name!r} already has an active deployment of "
+                          f"{deployment_group_name!r}. Destroy it before redeploying.")})
+        return [], jsonify({
+            'success': False,
+            'error': (f"Your group already has an active deployment of "
+                      f"{deployment_group_name!r}. Any member can destroy it.")})
+    return [], None

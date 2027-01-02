@@ -53,7 +53,7 @@ class _QemuEndpoint:
         self._cluster = cluster
         self._vmid = vmid
         self.clone = _Method(self._clone)
-        self.config = _Method(lambda **kwargs: None)
+        self.config = _Method(lambda **kwargs: {})
         self.status = _VmStatus()
 
     def _clone(self, *, newid, name, full, storage=None):
@@ -377,8 +377,7 @@ class ConcurrentStudentDeployTestCase(unittest.TestCase):
                  'get',
                  side_effect=RuntimeError('node inventory unavailable'),
              ):
-            with self.assertRaisesRegex(
-                    RuntimeError, 'node inventory unavailable'):
+            with self.assertRaisesRegex(DeployFailed, 'nothing was created'):
                 self._deploy([self.template])
 
         self.assertEqual(VMIDReservation.query.count(), 0)

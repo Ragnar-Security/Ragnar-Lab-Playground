@@ -32,6 +32,27 @@ def _catalog_unusable(detail):
         'the portal log.')
 
 
+class _CatalogLoader(yaml.SafeLoader):
+    """safe_load that refuses a key written twice in one mapping. YAML keeps
+    the last one, so an operator's earlier max_vms, on_unavailable or backend
+    would be dropped without a word."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = {}
+        for key, _value in node.value:
+            # Written here, not merged in with `<<`, which may be overridden.
+            if not isinstance(key, yaml.ScalarNode) or key.tag == 'tag:yaml.org,2002:merge':
+                continue
+            name = (key.tag, key.value)
+            if name in seen:
+                raise yaml.constructor.ConstructorError(
+                    f'the key {key.value!r} is written twice in one mapping, first here',
+                    seen[name], 'and again here', key.start_mark)
+            seen[name] = key.start_mark
+        return node
+
+
 def load_template_config():
     """Load the operator-supplied VM template catalog.
 
@@ -40,7 +61,7 @@ def load_template_config():
     """
     try:
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+            config = yaml.load(catalog, Loader=_CatalogLoader)
         if config is None:
             raise _catalog_unusable("is empty")
         if not isinstance(config, dict):
@@ -137,7 +158,8 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns', 'requires_group',
+    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns',
+    'deploy_order', 'on_unavailable', 'requires_group',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -353,6 +375,7 @@ def validate_template_config(config):
         - group_mode: true with no template having entry_point: true
         - backend problems (mixed, unknown, not enabled, koth_mode on cloud,
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
+        - deploy_order problems (app/deploy_order.py), the site's own once
         - Proxmox node names that are reserved cloud backend names
         - admin_only and requires_group rules, which /create checks too
         - multi-machine lab keys (address, dns, start_after, ready), checked
@@ -361,13 +384,16 @@ def validate_template_config(config):
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
+        - deploy_order thresholds a stricter setting makes meaningless
     """
-    # Lazy: template_spec imports TemplateConfigError from this module.
+    # Lazy: these import TemplateConfigError from this module.
+    from . import deploy_order
     from .backends.template_spec import resolve_group_backend, validate_group_backends
     from .lab_network import lab_catalog_errors
     enabled = enabled_backends()
-    errors = []
-    warnings = []
+    site_order_errors = deploy_order.site_order_errors(config, enabled)
+    errors = list(site_order_errors)
+    warnings = deploy_order.warnings(config, enabled)
     for group in config.get('deployment_groups', []) or []:
         name = group.get('display_name', '<unnamed>')
 
@@ -383,11 +409,19 @@ def validate_template_config(config):
                     "template with entry_point: true"
                 )
 
-        backend_errors = validate_group_backends(group, enabled)
+        ordered = deploy_order.follows_order(config, group)
+        # The site order's own problems are listed once, above.
+        backend_errors = ([] if ordered and site_order_errors
+                          and deploy_order.ORDER_KEY not in group
+                          else deploy_order.evaluate(config, group, enabled)[1])
+        if not ordered:
+            backend_errors = backend_errors + validate_group_backends(group, enabled)
         errors.extend(backend_errors)
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
         errors.extend(requires_group_errors(group))
+        if ordered:
+            continue  # evaluate() checked the lab keys for each tier.
         backend = None if backend_errors else resolve_group_backend(group)
         errors.extend(lab_catalog_errors(group, backend=backend,
                                          koth=group.get('koth_mode') is True))

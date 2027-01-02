@@ -28,15 +28,21 @@ import math
 import re
 import time
 from datetime import datetime
-from typing import Callable, List, Mapping, NamedTuple, Optional, Tuple
+from typing import Callable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError, WaiterError
+from botocore.config import Config as ClientConfig
+from botocore.exceptions import (
+    BotoCoreError, ClientError, ConnectionError as BotoConnectionError,
+    HTTPClientError, WaiterError,
+)
 
 from app.backends.base import (
     BACKEND_AWS, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN,
-    BackendError, DestroyPolicy, DestroyRefused, LaunchedVM, ManagedResource,
-    SlotNetworkMissing, VMRef, VMSpec,
+    LAUNCH_FOUND, LAUNCH_GONE, LAUNCH_UNSEEN, NO_LIMITS, PROBE_TIMEOUT_SECONDS,
+    BackendError, BackendUnreachable, DestroyPolicy, DestroyRefused, LaunchedVM,
+    LaunchRefused, MachineNeed, ManagedResource, SlotNetworkMissing, TierLimits,
+    VMRef, VMSpec, certificate_refused,
 )
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import (
@@ -124,6 +130,36 @@ def _client_token(deployment_id: str, vmid: int) -> str:
     """The run_instances idempotency token: one per (deployment, VMID), the
     same in every process, so a retried launch can never start a twin."""
     return hashlib.sha256(f'{deployment_id}:{vmid}'.encode('utf-8')).hexdigest()
+
+
+# Server-side error codes that still say no instance was started.
+_NOT_LAUNCHED = ('InsufficientInstanceCapacity', 'InsufficientHostCapacity',
+                 'InsufficientCapacity', 'RequestLimitExceeded')
+
+
+def _launch_refused(error: Exception) -> bool:
+    """Whether RunInstances answered that it started nothing. No answer, or a
+    failure on EC2's side, leaves that open; so do the Idempotent* codes,
+    which speak of an earlier launch under the same token."""
+    if not isinstance(error, ClientError):
+        return False
+    code = _error_code(error) or ''
+    status = error.response.get('ResponseMetadata', {}).get('HTTPStatusCode', 0)
+    return code in _NOT_LAUNCHED or (400 <= status < 500 and not code.startswith('Idempotent'))
+
+
+def _read_error(what: str, error: Exception) -> BackendError:
+    """A failed inventory read as BackendUnreachable when EC2 gave no answer
+    or failed itself, else as a BackendError: EC2 answered and refused."""
+    message = f'{what}: {error}'
+    if isinstance(error, ClientError):
+        status = error.response.get('ResponseMetadata', {}).get('HTTPStatusCode', 0)
+        # Throttling is a 503 too, but EC2 is up and asks for fewer calls.
+        failed = status >= 500 and _error_code(error) != 'RequestLimitExceeded'
+    else:
+        failed = (isinstance(error, (BotoConnectionError, HTTPClientError))
+                  and not certificate_refused(error))
+    return BackendUnreachable(message) if failed else BackendError(message)
 
 
 def _waiter_config(timeout_seconds: int) -> dict:
@@ -239,16 +275,30 @@ class AWSBackend:
         # No credentials here: boto3's standard chain (instance role, env,
         # shared config) stays the only source.
         self._ec2 = ec2_client or boto3.client('ec2', region_name=_config().AWS_REGION)
+        self._probe_ec2 = ec2_client or boto3.client(
+            'ec2', region_name=_config().AWS_REGION, config=ClientConfig(
+                connect_timeout=PROBE_TIMEOUT_SECONDS, read_timeout=PROBE_TIMEOUT_SECONDS,
+                retries={'total_max_attempts': 1}))
         self._network_resolver = network_resolver or self._resolve_network
 
     # Admission
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
+    def probe(self) -> None:
+        # The inventory read's own call, so no further permission is needed.
+        try:
+            self._probe_ec2.describe_instances(
+                Filters=_filters({TAG_SITE: _config().LAB_SITE_ID}), MaxResults=5)
+        except _PROVIDER_ERRORS as error:
+            raise _read_error('EC2 does not answer', error) from error
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
         config = _config()
         return reserve_cloud_capacity(
             BACKEND_AWS, config.AWS_AVAILABILITY_ZONE, config.AWS_MAX_VMS,
-            reservation_id)
+            reservation_ids, limits.max_vms)
 
     def renew_admission(self, reservation_id: str) -> bool:
         from app import proxmox_service
@@ -272,7 +322,7 @@ class AWSBackend:
             return [item for page in pages for item in page[kind.key]
                     if _carries(item, pairs)]
         except _PROVIDER_ERRORS as error:
-            raise BackendError(f'could not look up {kind.label}s: {error}') from error
+            raise _read_error(f'could not look up {kind.label}s', error) from error
 
     def _delete_network(self, kind: _NetworkKind, provider_id: str) -> None:
         """Delete one network resource; absent is done. Anything else, a
@@ -722,7 +772,8 @@ class AWSBackend:
         return mappings
 
     def create(self, spec: VMSpec, location: str, *,
-               heartbeat: Callable[[], None]) -> LaunchedVM:
+               heartbeat: Callable[[], None],
+               before_send: Callable[[str], None] = lambda request_id: None) -> LaunchedVM:
         config = _config()
         template = spec.template
         subnet_id, group_id = self._network_resolver(spec)
@@ -739,6 +790,8 @@ class AWSBackend:
         }
         running_wait = _waiter_config(config.AWS_LAUNCH_TIMEOUT_SECONDS)
         heartbeat()
+        client_token = _client_token(spec.deployment_id, spec.vmid)
+        before_send(client_token)
         try:
             # Tagged at launch, so a crash before the DB commit still leaves
             # an instance the sweeper can attribute.
@@ -746,7 +799,11 @@ class AWSBackend:
                 ImageId=template['image_id'],
                 InstanceType=template['instance_type'],
                 MinCount=1, MaxCount=1,
-                ClientToken=_client_token(spec.deployment_id, spec.vmid),
+                ClientToken=client_token,
+                # Session tokens only (IMDSv2), whatever the image or the
+                # account defaults to: a lab machine can be made to fetch a
+                # URL, and must not hand out its metadata that way.
+                MetadataOptions={'HttpEndpoint': 'enabled', 'HttpTokens': 'required'},
                 Placement={'AvailabilityZone': location},
                 NetworkInterfaces=[{
                     'DeviceIndex': 0,
@@ -763,6 +820,10 @@ class AWSBackend:
                 ],
             )
             instance_id = response['Instances'][0]['InstanceId']
+        except _PROVIDER_ERRORS as error:
+            failure = LaunchRefused if _launch_refused(error) else BackendError
+            raise failure(f'launch of VM {spec.vmid} failed: {error}') from error
+        try:
             self._ec2.get_waiter('instance_running').wait(
                 InstanceIds=[instance_id], WaiterConfig=running_wait)
         except (*_PROVIDER_ERRORS, WaiterError) as error:
@@ -770,6 +831,25 @@ class AWSBackend:
         heartbeat()
         return LaunchedVM(vmid=spec.vmid, vm_type=BACKEND_AWS, location=location,
                           network_slot=spec.network_slot, provider_id=instance_id)
+
+    def trace_launch(self, ref: VMRef, request_id: str
+                     ) -> Tuple[str, Optional[ManagedResource]]:
+        identity = self._identity_tags(ref)
+        try:
+            pages = self._ec2.get_paginator('describe_instances').paginate(
+                Filters=_filters(identity))
+            launched = [i for page in pages for r in page['Reservations']
+                        for i in r['Instances'] if _carries(i, identity)]
+        except _PROVIDER_ERRORS as error:
+            raise _read_error(f'the launch of VM {ref.vmid} could not be traced',
+                              error) from error
+        live = [i for i in launched if _state(i) != 'terminated']
+        if len(live) > 1:
+            raise BackendError(f'{len(live)} instances carry the identity of VM {ref.vmid}')
+        if live:
+            return LAUNCH_FOUND, self._instance_resource(live[0])
+        # One token starts one instance, so a terminated one was the launch.
+        return (LAUNCH_GONE if launched else LAUNCH_UNSEEN), None
 
     # Identity
 
@@ -867,6 +947,8 @@ class AWSBackend:
         return self._judge(candidates[0], self._expected_tags(ref), placement=placement)
 
     def inspect(self, ref: VMRef) -> str:
+        if ref.exact and ref.deployment_id is None:
+            return GUEST_MISMATCH  # Nothing says which launch it came from.
         return self._resolve(ref).verdict
 
     def _terminate(self, instance_id: str) -> None:
@@ -944,7 +1026,7 @@ class AWSBackend:
             instances = [i for page in pages for r in page['Reservations']
                          for i in r['Instances']]
         except _PROVIDER_ERRORS as error:
-            raise BackendError(f'EC2 inventory unavailable: {error}') from error
+            raise _read_error('EC2 inventory unavailable', error) from error
         resources = []
         for instance in instances:
             tags = _tag_map(instance)
@@ -953,19 +1035,24 @@ class AWSBackend:
             if (not _carries(instance, site) or tags.get(TAG_KIND) != KIND_INSTANCE
                     or _state(instance) == 'terminated'):
                 continue
-            launch_time = instance.get('LaunchTime')
-            resources.append(ManagedResource(
-                backend=BACKEND_AWS, kind=KIND_INSTANCE,
-                provider_id=instance['InstanceId'],
-                name=tags.get('Name', ''),
-                vmid=_optional_int(tags.get(TAG_VMID)),
-                location=instance.get('Placement', {}).get('AvailabilityZone'),
-                deployment_id=tags.get(TAG_DEPLOYMENT),
-                network_slot=_optional_int(tags.get(TAG_SLOT)),
-                expires_at_epoch=_optional_float(tags.get(TAG_EXPIRES)),
-                created_at_epoch=launch_time.timestamp() if launch_time else None,
-                status=_state(instance)))
+            resources.append(self._instance_resource(instance))
         return resources + self._managed_networks()
+
+    @staticmethod
+    def _instance_resource(instance) -> ManagedResource:
+        tags = _tag_map(instance)
+        launch_time = instance.get('LaunchTime')
+        return ManagedResource(
+            backend=BACKEND_AWS, kind=KIND_INSTANCE,
+            provider_id=instance['InstanceId'],
+            name=tags.get('Name', ''),
+            vmid=_optional_int(tags.get(TAG_VMID)),
+            location=instance.get('Placement', {}).get('AvailabilityZone'),
+            deployment_id=tags.get(TAG_DEPLOYMENT),
+            network_slot=_optional_int(tags.get(TAG_SLOT)),
+            expires_at_epoch=_optional_float(tags.get(TAG_EXPIRES)),
+            created_at_epoch=launch_time.timestamp() if launch_time else None,
+            status=_state(instance))
 
     def _managed_networks(self) -> List[ManagedResource]:
         site = _config().LAB_SITE_ID

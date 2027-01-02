@@ -58,6 +58,9 @@ DELETE FROM vm_records
  WHERE created_by_user_id IS NOT NULL
    AND created_by_user_id NOT IN (SELECT id FROM users WHERE is_admin = 1);
 
+-- The deploy order log names each lab's owner.
+DELETE FROM deploy_order_events;
+
 -- 4. Student groups. Membership first, then the groups, then anything that
 --    still points at a group.
 DELETE FROM student_group_members;

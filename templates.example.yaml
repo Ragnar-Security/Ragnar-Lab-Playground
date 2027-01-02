@@ -1,6 +1,19 @@
 # Copy this file to templates.yaml and replace the example VMIDs with template
 # VMIDs that exist on each configured Proxmox node. templates.yaml is local
 # deployment configuration and is intentionally not tracked.
+#
+# Optional: where labs land when several backends are enabled. Each lab goes, as
+# a whole, to the first backend that answers and is below its threshold. A
+# group may carry its own deploy_order, or `backend:` to stay on one backend.
+# docs/CLOUD_BACKENDS.md, "Deploy order", explains every key.
+# deploy_order:
+#   - backend: proxmox
+#     max_memory_percent: 80
+#   - backend: aws
+#     max_vms: 30
+#   - backend: gcp
+#     max_vms: 30
+# on_unavailable: next   # a backend that is down: next | stop
 deployment_groups:
   - display_name: "Windows Lab"
     description: >

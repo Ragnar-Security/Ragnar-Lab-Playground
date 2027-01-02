@@ -102,11 +102,7 @@ def persist_case_record(case, *, expired=False, expires_in=timedelta(hours=1),
     spec = spec or case.spec
     owner = _owner(spec.owner)
     if backend is None:
-        reservation_id = f'persist-{spec.vmid}'
-        _location, launched = create_vm(
-            spec, reservation_id=reservation_id, load_balancing_config=None,
-            heartbeat=lambda: None)
-        case.backend.release_admission(reservation_id)
+        launched = create_vm(spec, location=f'{spec.backend}-zone', heartbeat=lambda: None)
         identity = dict(backend=spec.backend, vm_type=launched.vm_type,
                         node=launched.location, provider_id=launched.provider_id)
     else:

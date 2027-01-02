@@ -52,6 +52,9 @@
                     <button class="list-group-item list-group-item-action" data-tab="admin-vms" id="admin-vms-tab" style="display: none;">
                         <i class="bi bi-hdd-stack"></i> All VMs
                     </button>
+                    <button class="list-group-item list-group-item-action" data-tab="admin-deploy-order" id="admin-deploy-order-tab" style="display: none;">
+                        <i class="bi bi-list-ol"></i> Deploy Order
+                    </button>
                     <button class="list-group-item list-group-item-action" data-tab="test-alerts" id="test-alerts-tab" style="display: none;">
                         <i class="bi bi-bell"></i> Test Alerts
                     </button>
@@ -269,6 +272,16 @@
                                 <button class="btn btn-warning btn-sm ms-2" id="bulk-extend-btn"><i class="bi bi-clock"></i> Extend Selected (24h)</button>
                             </div>
                         </div>
+                    </div>
+                </div>
+
+                <!-- Deploy Order Tab (Admin Only) -->
+                <div id="admin-deploy-order-tab-content" class="tab-content d-none">
+                    <div class="card shadow-sm">
+                        <div class="card-header bg-primary text-white">
+                            <h5 class="mb-0"><i class="bi bi-list-ol"></i> Deploy Order</h5>
+                        </div>
+                        <div class="card-body" id="deploy-order-content"></div>
                     </div>
                 </div>
 

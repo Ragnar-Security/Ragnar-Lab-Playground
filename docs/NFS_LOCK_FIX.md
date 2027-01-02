@@ -77,14 +77,12 @@ templates:
 ### Node Selection Algorithm
 
 ```python
-def select_best_node(..., available_nodes=None):
-    # 1. Filter to only nodes that have the template
-    if available_nodes:
-        all_nodes = [node for node in all_nodes if node['node'] in available_nodes]
-    
+def plan_bundle_placement(proxmox, needs, ...):
+    # For each machine of the deployment, in one admission transaction:
+    # 1. Keep only the nodes that have its template
     # 2. Filter by resource thresholds (CPU, memory)
     # 3. Score nodes based on available resources
-    # 4. Return best scoring node
+    # 4. Reserve its memory on the chosen node
 ```
 
 ### VM Creation Flow
@@ -95,7 +93,7 @@ template_locations = template_config.get('template_locations', {})
 available_nodes = list(template_locations.keys())
 
 # 2. Select best node that has the template
-target_node = select_best_node(..., available_nodes=available_nodes)
+target_node = placements[template_config['name']]  # from plan_bundle_placement
 
 # 3. Get source VMID for that specific node
 source_vmid = template_locations.get(target_node)

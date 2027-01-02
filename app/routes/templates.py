@@ -9,7 +9,9 @@ and /create never deploys a lab hidden from them here.
 import logging
 
 from flask import Blueprint, jsonify
+from .. import deploy_order
 from ..auth import get_authenticated_user
+from ..backends import enabled_backends
 from ..backends.template_spec import displayed_spec, machine_name, resolve_group_backend
 from ..lab_access import LabAccess
 from ..template_manager import (
@@ -32,13 +34,36 @@ def _config_errors(config):
         return [f'template validation failed: {exc}']
 
 
-def _group_backend(group):
-    """The backend the group runs on, or None while the catalog names no
-    usable one (the admin's config_errors say why)."""
+def _config_notes(config):
+    """Tiers of the site's deploy_order that a lab cannot use."""
     try:
-        return resolve_group_backend(group)
+        return deploy_order.notes(config, enabled_backends())
+    except Exception:
+        logger.exception("Deploy order notes failed")
+        return []
+
+
+def _group_backends(config, group):
+    """The backends the group may land on, first choice first. The one entry
+    is None while the catalog names no usable one (the admin's config_errors
+    say why)."""
+    order, errors = deploy_order.evaluate(config, group, enabled_backends())
+    if order is not None:
+        return [tier.backend for tier in order.tiers]
+    if errors:
+        return [None]
+    try:
+        return [resolve_group_backend(group)]
     except TemplateConfigError:
-        return None
+        return [None]
+
+
+def _machine_specs(template, backends):
+    """What the launch page shows about one machine. `alternatives` holds the
+    later backends of a deploy_order and is absent without any."""
+    first, *others = [{'name': machine_name(template, backend),
+                       **displayed_spec(template, backend)} for backend in backends]
+    return {**first, 'alternatives': others} if others else first
 
 
 @templates_bp.route('/templates', methods=['GET'])
@@ -68,14 +93,13 @@ def get_templates_list():
                     'koth_mode': bool(g.get('koth_mode')),
                     'templates': [
                         {
-                            'name': machine_name({'name': f'vm{i+1}', **t}, backend),
-                            **displayed_spec(t, backend),
+                            **_machine_specs({'name': f'vm{i+1}', **t}, backends),
                             'connect': t.get('connect')
                         }
                         for i, t in enumerate(g.get('templates', []))
                     ]
                 }
-                for g, backend in ((g, _group_backend(g)) for g in enabled_groups)
+                for g, backends in ((g, _group_backends(config, g)) for g in enabled_groups)
             ]
         }
         # Only admins can fix the YAML; students keep the unchanged listing.
@@ -84,6 +108,9 @@ def get_templates_list():
                 if get_group_mode(group) and not needs_student_group(group):
                     listed['self_launch'] = True
             response['config_errors'] = _config_errors(config)
+            notes = _config_notes(config)
+            if notes:
+                response['config_notes'] = notes
         return jsonify(response)
     except Exception as e:
         import logging

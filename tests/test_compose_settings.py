@@ -29,7 +29,8 @@ COMPOSE_FILES = (
 )
 
 # Settings other than KOTH_* that must also reach every Compose file.
-REQUIRED_SETTINGS: List[str] = ['LAB_FIXED_HOSTS']
+REQUIRED_SETTINGS: List[str] = [
+    'LAB_FIXED_HOSTS', 'ACCESS_NOTE_PROXMOX', 'ACCESS_NOTE_AWS', 'ACCESS_NOTE_GCP']
 
 # The ten KOTH_* settings config.py reads today, with the value each takes
 # when unset or empty, and a value that differs from it.
