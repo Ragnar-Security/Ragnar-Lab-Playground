@@ -721,15 +721,13 @@ would converge groups back to it. Change it atomically:
    the deployment's own production Compose files:
 
    ```bash
-   # .env names COMPOSE_FILE (as "Running a released image" sets it up):
    docker compose up -d --force-recreate vm-automation
-   # no COMPOSE_FILE in .env (e.g. instance-role or metadata credentials):
-   docker compose -f docker-compose.prod.yml up -d --force-recreate vm-automation
    ```
 
-   A bare `docker compose` without `COMPOSE_FILE` reads `docker-compose.yml`,
-   the development stack, and leaves the production container running with
-   the old ranges. Never a rolling restart either: one old process left
+   `.env` names the production files in `COMPOSE_FILE` ("Which Compose files"
+   in `docs/PRODUCTION_DEPLOYMENT.md`). Without that line a bare `docker compose`
+   reads `docker-compose.yml`, the development stack, and leaves the production
+   container running with the old ranges. Never a rolling restart either: one old process left
    running can launch a VM and put the old ranges back on its group.
 4. Only then let students launch again.
 
@@ -1009,18 +1007,17 @@ closes lab DNS on GCP.
    If one cloud uses its role or metadata server and the other needs keys,
    use only the other cloud's snippet.
 
-   Name the override in `.env`, the way "Running a released image"
-   (`docs/PRODUCTION_DEPLOYMENT.md`) names its own, so a plain
-   `docker compose` (no `-f`) uses it for every command:
+   Name the override in `.env` ("Which Compose files" in
+   `docs/PRODUCTION_DEPLOYMENT.md`), so a plain `docker compose` (no `-f`) uses
+   it for every command, the upgrade and the rollback included:
 
    ```bash
    COMPOSE_FILE=docker-compose.prod.yml:docker-compose.cloud.yml
    # with a release image: docker-compose.prod.yml:docker-compose.release.yml:docker-compose.cloud.yml
    ```
 
-   **Then never pass `-f docker-compose.prod.yml` alone to `up`**: an explicit
-   `-f` replaces `COMPOSE_FILE`, and the app is recreated without
-   credentials. Every cloud call then fails with `BackendError`; records are
+   **Then never add `-f`**: `-f docker-compose.prod.yml` replaces
+   `COMPOSE_FILE`, and the app is recreated without credentials. Every cloud call then fails with `BackendError`; records are
    kept and cloud machines keep running (and billing) until the next `up`
    with the override. `exec` and `logs` never recreate a container and are
    safe.
@@ -1037,8 +1034,7 @@ closes lab DNS on GCP.
 
    ```bash
    python3 scripts/preflight_env.py --summary .env
-   docker compose up -d --build                              # COMPOSE_FILE set (override)
-   docker compose -f docker-compose.prod.yml up -d --build   # no override: instance role / metadata server
+   docker compose up -d --build
    ```
 
    Startup refuses missing settings of an enabled backend, a missing or
@@ -1415,9 +1411,9 @@ replacement would extend the old lab with it, so both would keep running.
 
 1. Give each group that should stay on a cloud its `backend:`, remove
    `deploy_order` and restart. No further replacement can start.
-2. Block new deployments at your proxy and wait for the running ones to finish.
-   `scripts/list_unsettled.py` shows what is still open
-   (`docs/PRODUCTION_DEPLOYMENT.md`).
+2. Block new deployments at your proxy and wait for the running ones to finish:
+   `docker compose exec -T vm-automation python scripts/list_unsettled.py` shows
+   what is still open, and exits with status 0 when nothing is.
 3. Run this query until it returns **no row**:
 
    ```sql
@@ -1432,7 +1428,16 @@ replacement would extend the old lab with it, so both would keep running.
    not prove to be the right machine on the **machines** page, after checking it. An
    unsettled launch goes once the portal has found out what became of it, usually
    after 15 to 30 minutes, or see [above](#a-launch-nobody-confirmed).
-4. Stop the portal, run the query once more, and switch to the older release.
+4. Stop the portal, check once more on the same image, and run the query once
+   more:
+
+   ```bash
+   docker compose stop vm-automation
+   docker compose run --rm -T vm-automation python scripts/list_unsettled.py
+   ```
+
+   Then switch to the older release ("Roll back" in
+   `docs/PRODUCTION_DEPLOYMENT.md`).
 
 If a row cannot be removed because its backend stays down, do not open the
 older release to students. Keep the database in any case: the older release

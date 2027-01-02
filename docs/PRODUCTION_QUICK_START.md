@@ -62,17 +62,21 @@ commented groups (individual, two-machine, multi-backend); the keys are
 described in the README's "`templates.yaml`" section.
 
 ### 3. Deploy
+Name the Compose file once, so that every later command is plain
+`docker compose` ("Which Compose files" in PRODUCTION_DEPLOYMENT.md):
+
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
+grep -q '^COMPOSE_FILE=' .env || printf '\nCOMPOSE_FILE=docker-compose.prod.yml\n' >> .env
+docker compose up -d --build
 ```
 
 ### 4. Verify
 ```bash
 # Check status
-docker compose -f docker-compose.prod.yml ps
+docker compose ps
 
 # Check logs
-docker compose -f docker-compose.prod.yml logs -f
+docker compose logs -f
 
 # Health check through Caddy
 curl https://lab.example.edu/auth/health
@@ -98,25 +102,25 @@ curl https://lab.example.edu/auth/health
 ### Start/Stop
 ```bash
 # Start
-docker compose -f docker-compose.prod.yml up -d
+docker compose up -d
 
 # Stop
-docker compose -f docker-compose.prod.yml down
+docker compose down
 
 # Restart
-docker compose -f docker-compose.prod.yml restart
+docker compose restart
 ```
 
 ### Logs
 ```bash
 # Follow logs
-docker compose -f docker-compose.prod.yml logs -f vm-automation
+docker compose logs -f vm-automation
 
 # Last 100 lines
-docker compose -f docker-compose.prod.yml logs --tail=100 vm-automation
+docker compose logs --tail=100 vm-automation
 
 # Error logs only
-docker compose -f docker-compose.prod.yml logs vm-automation 2>&1 | grep -i error
+docker compose logs vm-automation 2>&1 | grep -i error
 ```
 
 ### Database Backup
@@ -139,36 +143,14 @@ matching dumps for 14 days by default, and never prunes other files.
 
 ### Updates
 
-Before the first update that changes `templates.yaml` from tracked to
-operator-owned, save every operator file outside the checkout and add the
-current deployment values for `TEMPLATES_FILE`, `SITE_NAME`,
-`SITE_BRAND_TAG`, `SITE_ORG`, `VPN_LOGIN_SERVER` (with its scheme, such as
-`https://vpn.example.edu`), `SITE_DOMAIN`, and `ACME_EMAIL` to `.env`. Do
-this before `git pull`: `docker-compose.prod.yml` rejects a missing required
-`${VAR:?}` key. Requires the Docker Compose v2 plugin. Validate with
-`python3 scripts/preflight_env.py .env`.
-
-```bash
-cd /opt/lab-playground
-install -d -m 700 /root/backups/site-config-cutover
-cp -p templates.yaml data/students_merged.csv config/headscale-acl.json \
-  /root/backups/site-config-cutover/
-scripts/backup-database.sh
-python3 scripts/preflight_env.py .env
-git pull
-cp -p /root/backups/site-config-cutover/templates.yaml templates.yaml
-cp -p /root/backups/site-config-cutover/students_merged.csv data/students_merged.csv
-cp -p /root/backups/site-config-cutover/headscale-acl.json config/headscale-acl.json
-chmod 644 templates.yaml    # the container runs as uid 1000
-docker compose -f ./docker-compose.prod.yml down && \
-  docker compose -f ./docker-compose.prod.yml up -d --build
-```
-
-The save/restore is required only for that first cutover. Later pulls leave
-the untracked files in place. To move a host from another repository, follow
-"Migrating an existing checkout to this repository" in
-`PRODUCTION_DEPLOYMENT.md`; keep the checkout directory name (or set
-`COMPOSE_PROJECT_NAME`) so the database volume is reused.
+Follow "Redeploy an Existing Production Host" in
+[PRODUCTION_DEPLOYMENT.md](PRODUCTION_DEPLOYMENT.md): back up, let the portal
+finish and stop it, build, migrate, start, check, and how to roll back. Never
+`git pull` and rebuild under a running portal: that cuts off launches and skips
+migrations. The first update that turns a tracked `templates.yaml` into an
+operator file is described there too. To move a host from another repository,
+follow "Migrating an existing checkout to this repository"; keep the checkout
+directory name (or set `COMPOSE_PROJECT_NAME`) so the database volume is reused.
 
 `SELF_SERVICE_PASSWORD_RESET` defaults to `false`; `true` lets a student
 reset a password with only a login and SIS ID. `docker-compose.prod.yml`
@@ -181,7 +163,7 @@ they are forced on in production.
 docker stats
 
 # Container status
-docker compose -f docker-compose.prod.yml ps
+docker compose ps
 
 # Disk usage
 du -sh data/ /root/backups/
@@ -210,6 +192,8 @@ SITE_NAME="Lab Playground"     # Default shown
 SITE_BRAND_TAG=
 # Optional footer organization
 SITE_ORG=
+# Optional: an e-mail address or a line of text, shown as "Help: ..."
+SUPPORT_CONTACT=
 VPN_LOGIN_SERVER=https://vpn.example.edu  # Optional; unset omits --login-server
 VPN_MODE=headscale            # headscale (default), external or none; see README
 ```
@@ -256,15 +240,15 @@ MySQL is published only on `127.0.0.1:3306`. Docker-published ports bypass
 ### Containers Won't Start
 ```bash
 # Check logs
-docker compose -f docker-compose.prod.yml logs
+docker compose logs
 
 # Check public and loopback-only listeners
 sudo lsof -nP -iTCP:80 -iTCP:443 -sTCP:LISTEN
 sudo lsof -nP -iTCP:3306 -sTCP:LISTEN
 
 # Reset everything
-docker compose -f docker-compose.prod.yml down -v
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose down -v
+docker compose up -d --build
 ```
 
 ### Database Connection Failed
@@ -273,7 +257,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 docker exec mysql-db-prod mysqladmin -u root -p ping
 
 # Restart app container
-docker compose -f docker-compose.prod.yml restart vm-automation
+docker compose restart vm-automation
 ```
 
 ### Proxmox API Errors
@@ -345,14 +329,14 @@ The database backup is
 
 ```bash
 cd /opt/lab-playground
-docker compose -f docker-compose.prod.yml down
-docker compose -f docker-compose.prod.yml up -d db
+docker compose down
+docker compose up -d db
 
 gunzip -c /root/backups/vmdatabase-YYYYMMDD-HHMMSS.sql.gz | \
-  docker compose -f docker-compose.prod.yml exec -T db \
+  docker compose exec -T db \
   sh -c 'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"'
 
-docker compose -f docker-compose.prod.yml up -d
+docker compose up -d
 ```
 
 ## Maintenance Schedule
