@@ -25,9 +25,10 @@ from app.models import (
 )
 from app.proxmox_service import get_next_available_vmid, release_vmid_reservation
 from app.routes import vm_lifecycle
+from app.routes.vm_lifecycle import LAB_REPLACED
 from app.untracked_survivors import recover_untracked_survivors
 from tests.test_admin_only_groups import (
-    _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
+    _listed_cards, _listed_vmids, _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -669,3 +670,58 @@ def test_an_extension_never_moves_to_another_deployment(
     assert status == 409 and body['success'] is False, body
     assert portal.record(vmid)['expires_at'] == expires_at
     assert portal.record(theirs)['expires_at'] == their_expiry
+
+
+# --- a question asked about one launch and answered after the next -----------------------
+
+def _group_card(portal, login='member'):
+    """What Extend and Destroy send for the lab that My Labs shows now."""
+    [card] = _listed_cards(portal.client(login))
+    return {'deployment_group': card['group_name'], 'student_name': 'team-a',
+            'deployment_scope': card['deployment_scope'], 'group_id': str(card['group_id']),
+            'vmids': ','.join(map(str, card['vmids']))}
+
+
+# Catches an answer acting on the lab that another member launched under the
+# same name while the question was open.
+@pytest.mark.parametrize('login', ['member', 'admin'])
+@pytest.mark.parametrize('url', ['/destroy', '/extend'])
+def test_an_answer_for_an_earlier_launch_changes_nothing(portal, url, login):
+    member = portal.client('member')
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    asked = _group_card(portal, login)
+    assert _post(member, '/destroy', **asked)[1]['success'] is True
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    now = _group_card(portal, login)
+    vmid = int(now['vmids'])
+    before = portal.record(vmid)
+
+    assert _post(portal.client(login), url, **asked) == (
+        409, {'success': False, 'error': LAB_REPLACED})
+    assert portal.record(vmid) == before and vmid in portal.fake.guests
+
+    assert _post(portal.client(login), url, **now)[1]['success'] is True
+
+
+# Catches the check refusing a lab that only lost a machine, or that has one
+# the list leaves out, and a page from before the field.
+def test_a_lab_with_a_missing_machine_and_an_old_page_still_destroy(portal):
+    portal.set_catalog(catalog(ordinary_lab(machines=[
+        machine('entry', entry_point=True), machine('inner')])))
+    member = portal.client('member')
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    first, second = map(int, _group_card(portal)['vmids'].split(','))
+    del portal.fake.guests[second]
+    card = _group_card(portal)
+    assert _listed_vmids(member) == {first}
+    assert card['vmids'] == f'{first},{second}'
+
+    assert _post(member, '/destroy', **dict(card, vmids='x'))[1]['success'] is False
+    assert first in portal.fake.guests
+    assert _post(member, '/destroy', **dict(card, vmids=f'{first},{second},9'))[1]['success'] is True
+    assert first not in portal.fake.guests
+
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    old_page = _group_card(portal)
+    del old_page['vmids']
+    assert _post(member, '/destroy', **old_page)[1]['success'] is True

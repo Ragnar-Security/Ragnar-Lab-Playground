@@ -12,6 +12,105 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.3.1] - 2027-01-02
+
+Fixes for lab networks after a term changeover, for Extend and Destroy in My
+Labs, and for multi-machine labs. There is no migration.
+
+### Fixed
+
+- A new roster no longer gives a student the lab networks of an administrator
+  whose account stays from an earlier term. That student could not register,
+  and the Headscale policy let them into the administrator's labs. The roster
+  seed and `import_students.py` now give each student the first pair that no
+  account, roster row, group or KOTH game holds.
+- `term_changeover.sh` refuses, before it changes anything, a roster that does
+  not fit beside the administrators' networks, and an account that stays on the
+  roster without a complete pair of networks. `import_students.py` refuses such
+  an account too, and `migrate_add_vlan.py` also repairs one that lacks only the
+  internal network.
+- An administrator on the new roster gets the new VPN key before the old one
+  expires. Before, the dashboard went on showing the expired key.
+- `/create` refuses an individual lab, with status 409, while the roster gives
+  the account's networks to another person too, or when the account's networks
+  change while the request waits.
+- Extend and Destroy in My Labs work in a browser view inside another app, as on
+  some tablets. They did nothing there, without a message, because such a view
+  shows no browser dialogs. The question and any error are now part of the page.
+- The answer to that question is only for the machines it was asked about. If
+  another member of the group destroys and launches the lab meanwhile, `/destroy`
+  and `/extend` answer with status 409 and change nothing. A lab that waits for
+  an answer keeps its button locked when the list is loaded again. If no answer
+  comes within 5 minutes for Destroy or 1 minute for Extend, the page looks at
+  the list instead. It never sends the request a second time.
+- Launching a lab again no longer deletes the running machines of an
+  administrator's own copy when the lab has gained a machine or one is gone.
+  `/create` answers with status 409, names the machines that are still there
+  and says to destroy the copy first.
+- The catalog check refuses `requires_group: true` with a `group_mode` that is
+  not literally `true`, such as `"false"` or `1`. A launch is refused when a
+  setting that decides who the lab is for changes from `false` to `0` while the
+  request waits.
+- Multi-machine labs:
+  - A failed-deploy survivor line that the portal cannot read keeps its fixed
+    address. No lab can use that address until an operator has checked the guest
+    and deleted the line. If not even the address can be read, every lab with
+    fixed addresses waits for that, and only those.
+  - `address`, `start_after` and `ready` inside an `aws:` or `gcp:` block are
+    refused. Before, they were ignored.
+  - A lab with `start_after` and a machine without a name can be launched.
+  - A machine whose start task takes longer than 120 seconds fails the launch
+    also when a slow answer reports success later.
+- `accept_lab_network.py` refuses a malformed audit credential by name. Before, a
+  line break in the token ended in a traceback that showed the token.
+- `jumpbox_configure.sh`:
+  - It starts a dnsmasq that has stopped, also when no file changed. Before, it
+    reported success while no machine could get an address.
+  - It accepts a `DNSMASQ_OPTS` with a single option, such as `--log-dhcp`, and
+    tests the files that `-C<file>`, `-7<directory>` and
+    `--conf-dir <directory>` name.
+
+### Upgrade notes
+
+There is no migration, no new setting, and no change to the Compose files or the
+Caddyfile. Only the portal container is replaced. Signed-in users stay signed in
+and should reload open pages. Most sites only change the version; each step
+below says whom it is for.
+
+1. If you ran a term changeover or imported a roster with an earlier release,
+   check that no account shares a network with another person on the roster. This
+   query must return no row:
+
+   ```sql
+   SELECT u.login_id AS account, w.login_id AS roster_login
+   FROM users u JOIN student_whitelist w ON w.login_id <> u.login_id
+   WHERE (w.entry_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag)
+          OR w.internal_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag))
+     AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
+   ```
+
+   If it returns one, follow the steps in `docs/AUTHENTICATION.md`, "Lab
+   networks", in their order: pause launches, destroy the labs of the account,
+   take its networks away, give it new ones, and only then apply the network
+   policy. Machines keep their networks when the account loses them.
+
+2. Only with fixed lab addresses on Proxmox: if
+   `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
+   and delete the lines of those that are gone. A fixed address in that file is
+   no longer given to a lab, and a cut-off line stops every lab with fixed
+   addresses ("Failed-deploy survivors" in `docs/PRODUCTION_DEPLOYMENT.md`).
+3. If you use a jumpbox, run the new `jumpbox_configure.sh` without `--apply`. It
+   says "dnsmasq is not running" if the service has stopped.
+4. Look through `templates.yaml`. A lab cannot be launched any more with
+   `address`, `start_after` or `ready` inside an `aws:` or `gcp:` block, or with
+   `requires_group: true` and a `group_mode` that is not literally `true`. Remove
+   or correct the key. After the upgrade, `/templates`, opened as an
+   administrator, lists every such lab under `config_errors`.
+
+#### Rollback
+
+Run the previous version again. No database restore is needed.
+
 ## [2.3.0] - 2027-01-02
 
 Administrators can try a group lab on their own, staff-only labs included. The
@@ -1109,7 +1208,8 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0

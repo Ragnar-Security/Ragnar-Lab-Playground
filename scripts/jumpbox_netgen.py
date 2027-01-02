@@ -557,17 +557,21 @@ def dnsmasq_candidate(root, stage, config_dir, opts, replace):
     loaded at all."""
     if config_dir is None:
         config_dir = PACKAGE_CONFIG_DIR
+    # The value is attached or the next word, except after --conf-file: there
+    # dnsmasq takes it only with "=", and the test shows that it refuses the rest.
     rest, main, dirs = [], DEFAULT_MAIN_CONF, [d for d in [config_dir] if d]
     words = iter(shlex.split(opts or ""))
     for word in words:
         if word.startswith("--conf-file="):
             main = word.split("=", 1)[1]
-        elif word == "-C":
-            main = next(words, "")
+        elif word.startswith("-C"):
+            main = word[2:] or next(words, "")
         elif word.startswith("--conf-dir="):
             dirs.append(word.split("=", 1)[1])
-        elif word == "-7":
+        elif word == "--conf-dir":
             dirs.append(next(words, ""))
+        elif word.startswith("-7"):
+            dirs.append(word[2:] or next(words, ""))
         else:
             rest.append(word)
     candidate = _Candidate(root, stage, replace)

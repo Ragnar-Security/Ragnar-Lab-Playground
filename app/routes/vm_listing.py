@@ -9,6 +9,7 @@ is retired through the reconcile pass's helper, under the VMID lifecycle
 lock and with an admin alert, so the dashboard stays accurate.
 """
 
+from collections import defaultdict
 from contextlib import ExitStack
 from flask import Blueprint, request, jsonify, current_app
 from datetime import datetime
@@ -168,6 +169,24 @@ def _displayed_size(record):
     return {'memory': None, 'cores': None}
 
 
+def _card_of(record):
+    """(student key, card key): where My Labs shows this record.
+
+    One card per deployment. A student's own lab and their group's lab can
+    share a name, as can the labs of a group the student left and the one they
+    joined; the card's scope and group id are what its Extend and Destroy
+    buttons send, so one card must never mix two deployments.
+    """
+    # template_name is "groupname/vmname".
+    if record.template_name and '/' in record.template_name:
+        group_name = record.template_name.split('/')[0]
+    else:
+        group_name = 'ungrouped'
+    return (f"{record.student_name}_{record.created_by_user_id}",
+            (group_name, 'individual' if record.owner_group_id is None else 'group',
+             record.owner_group_id, record.koth_game_id))
+
+
 @vm_listing_bp.route('/list', methods=['GET'])
 @login_required
 def list_vms():
@@ -194,6 +213,7 @@ def list_vms():
 
         # Group VMs by student, then by deployment group
         students = {}
+        card_vmids = defaultdict(list)
         orphaned_records = []  # Track VMs their backend no longer lists
 
         # Load template config once for per-VM mask_ip lookup. Admins always
@@ -211,6 +231,9 @@ def list_vms():
 
         for record in vm_records:
             backend, vm_state, status, ips, error_msg = observed[record.id]
+            card_of = _card_of(record)
+            # Before a machine is left out below: Destroy acts on it too.
+            card_vmids[card_of].append(record.vmid)
 
             confirmed_gone = note_vm_state(record.node, record.vmid, vm_state)
 
@@ -257,13 +280,8 @@ def list_vms():
                 _send_config_issue_webhook(record, error_msg)
                 # Still show it in the list but mark it as having issues
 
-            # Extract deployment group name from template_name (format: "groupname/vmname")
-            if record.template_name and '/' in record.template_name:
-                group_name = record.template_name.split('/')[0]
-            else:
-                group_name = 'ungrouped'
-
-            student_key = f"{record.student_name}_{record.created_by_user_id}"
+            student_key, card_key = card_of
+            group_name, deployment_scope = card_key[:2]
 
             # Create student entry if doesn't exist
             if student_key not in students:
@@ -273,13 +291,6 @@ def list_vms():
                     'deployment_groups': {}
                 }
 
-            # One card per deployment. A student's own lab and their group's
-            # lab can share a name, as can the labs of a group the student
-            # left and the one they joined; the card's scope and group id are
-            # what its Extend and Destroy buttons send, so one card must
-            # never mix two deployments.
-            deployment_scope = 'individual' if record.owner_group_id is None else 'group'
-            card_key = (group_name, deployment_scope, record.owner_group_id, record.koth_game_id)
             if card_key not in students[student_key]['deployment_groups']:
                 remaining_secs = int((record.expires_at - datetime.now()).total_seconds()) if record.expires_at else 0
                 students[student_key]['deployment_groups'][card_key] = {
@@ -287,6 +298,10 @@ def list_vms():
                     'deployment_scope': deployment_scope,
                     'group_id': record.owner_group_id,
                     'vm_count': 0,
+                    # Every machine of the deployment. Extend and Destroy send
+                    # them back, so the answer to a question never reaches a
+                    # lab launched under the same name meanwhile.
+                    'vmids': card_vmids[card_of],
                     'created_at': record.created_at.isoformat() if record.created_at else None,
                     'expires_at': record.expires_at.isoformat() if record.expires_at else None,
                     'time_remaining_seconds': remaining_secs,

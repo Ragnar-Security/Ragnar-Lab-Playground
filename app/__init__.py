@@ -35,7 +35,7 @@ from .models import db
 if not PROXMOX_VERIFY_SSL:
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-__version__ = "2.3.0"
+__version__ = "2.3.1"
 __all__ = ["create_app", "db"]
 
 

@@ -397,7 +397,7 @@ def test_admin_only_vm_does_not_occupy_group_slot(portal, login):
 ORIGIN_TEMPLATE_KEYS = {'display_name', 'description', 'template_count',
                         'uptime_minutes', 'extend_time_minutes', 'group_mode',
                         'koth_mode', 'templates'}
-ORIGIN_CARD_KEYS = {'group_name', 'deployment_scope', 'group_id', 'vm_count',
+ORIGIN_CARD_KEYS = {'group_name', 'deployment_scope', 'group_id', 'vm_count', 'vmids',
                     'created_at', 'expires_at', 'time_remaining_seconds', 'vms'}
 
 

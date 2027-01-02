@@ -11,18 +11,20 @@ import copy
 import importlib
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from app import lab_network
 from app.backends.base import LabNic
+from app.config import untracked_survivors_file
 from app.models import LabNetworkActivation, VMIDReservation, VMRecord, db
 from app.routes import vm_creation
 from app.routes.vm_creation import DeployFailed, deploy_bundle
-from app.untracked_survivors import record_untracked_survivors
+from app.untracked_survivors import record_untracked_survivors, recover_untracked_survivors
 from tests.backends.test_vm_provisioning import _qemu, proxmox_portal  # noqa: F401
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
-    _post, catalog, machine, portal, staff_lab,
+    _post, catalog, machine, portal, solo_lab, staff_lab,
 )
 from tests.test_live_contract_guards import FakeProxmox
 
@@ -315,6 +317,70 @@ def test_pending_survivor_address_refused(portal, monkeypatch):
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
+# Catches the address of a guest nobody tracks being given to a new lab: its
+# survivor line does not parse, so recovery sets it aside and imports nothing.
+@pytest.mark.parametrize('recovered', [False, True], ids=['pending', 'set-aside'])
+@pytest.mark.parametrize('line', [
+    '{"lab_address": "%s", "memory": "many", "node": "node1", "vm_name": "old", '
+    '"vm_type": "qemu", "vmid": 870}',
+    '{"lab_address": "%s", "memory": 1024, "nod',
+], ids=['bad-field', 'torn'])
+def test_an_unparsable_survivor_line_keeps_its_address(portal, monkeypatch, line, recovered):
+    monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
+    _activate(portal.app)
+    portal.set_catalog(catalog(_directory_lab()))
+    path = Path(untracked_survivors_file())
+    path.write_text(line % GROUP_INTERNAL_ADDRESS + '\n')
+    if recovered:
+        with portal.app.app_context():
+            assert recover_untracked_survivors()['corrupt'] == [1]
+        assert not path.exists()
+    status, body = _create(portal)
+    assert status == 409
+    assert body['error'] == vm_creation.LAB_ADDRESS_UNRESOLVED.format(
+        address=GROUP_INTERNAL_ADDRESS)
+    assert portal.clones() == [] and _reservations(portal.app) == 0
+
+    # The operator checked the guest and removed its line.
+    (Path(f'{path}.corrupt') if recovered else path).unlink()
+    assert _create(portal)[1]['success'] is True
+
+
+REST_OF_LINE = '"memory": 1024, "node": "node1", "vm_name": "old", "vm_type": "qemu", "vmid": 870}'
+
+
+# Catches a line torn inside its address counting as a guest without one.
+@pytest.mark.parametrize('line, blocks', [
+    ('{"backend": "proxmox", "lab_addr', True),
+    ('{"backend": "proxmox", "lab_address": "10.1', True),
+    ('{"lab_address": 10, ' + REST_OF_LINE, True),
+    # The next entry was appended to what is left of a torn one.
+    ('{"backend": "proxmox", "lab_add{"lab_address": "10.9.9.9", ' + REST_OF_LINE, True),
+    ('{"lab_address": "10.1{"lab_address": "10.9.9.9", ' + REST_OF_LINE, True),
+    # Whole, but wrong elsewhere: this guest had no fixed address.
+    ('{' + REST_OF_LINE.replace('1024', '"many"'), False),
+], ids=['torn-key', 'torn-value', 'not-text', 'run-together', 'run-together-value', 'no-address'])
+def test_a_line_without_a_readable_address_stops_only_labs_with_fixed_ones(
+        portal, monkeypatch, line, blocks):
+    monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
+    _activate(portal.app)
+    portal.set_catalog(catalog(_directory_lab(), solo_lab()))
+    path = Path(untracked_survivors_file())
+    path.write_text(line + '\n')
+    with portal.app.app_context():
+        assert recover_untracked_survivors()['corrupt'] == [1]
+
+    assert _post(portal.client('loner'), '/create',
+                 deployment_group='Solo Lab')[1]['success'] is True
+    status, body = _create(portal)
+    if not blocks:
+        assert body['success'] is True, body
+        return
+    assert (status, body['error']) == (409, vm_creation.LAB_ADDRESS_UNREADABLE)
+    Path(f'{path}.corrupt').unlink()
+    assert _create(portal)[1]['success'] is True
+
+
 class _Everything:
     def __contains__(self, item):
         return True
@@ -353,8 +419,6 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
 # --- exclusive addresses while deploys and recovery run at once ----------------
 
 def _recover_in_another_thread(app):
-    from app.untracked_survivors import recover_untracked_survivors
-
     def recover():
         with app.app_context():
             recover_untracked_survivors()

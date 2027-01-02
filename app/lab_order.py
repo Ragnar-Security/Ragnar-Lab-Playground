@@ -30,7 +30,8 @@ def machine_block(template: Mapping) -> Mapping:
         return template
 
 
-def _name(block: Mapping) -> str:
+def machine_label(block: Mapping) -> str:
+    """The name the start order knows a machine by."""
     return str(block.get('name', '<unnamed>'))
 
 
@@ -41,7 +42,8 @@ def named_machines(templates: Sequence[Mapping]) -> List[str]:
         after = machine_block(template).get('start_after')
         if isinstance(after, list):
             named.update(str(name) for name in after)
-    return [_name(machine_block(t)) for t in templates if _name(machine_block(t)) in named]
+    names = [machine_label(machine_block(t)) for t in templates]
+    return [name for name in names if name in named]
 
 
 def _cycle(graph: Dict[str, List[str]]) -> Optional[List[str]]:
@@ -75,7 +77,7 @@ def validate_start_order(group: Mapping) -> List[str]:
     """The start_after rules: names of the same group, no machine naming
     itself or a name twice, no cycle, and a `ready` on every machine named."""
     blocks = [machine_block(t) for t in group.get('templates') or []]
-    names = [_name(block) for block in blocks]
+    names = [machine_label(block) for block in blocks]
     errors = []
     graph: Dict[str, List[str]] = {}
     for block, name in zip(blocks, names):
@@ -107,7 +109,7 @@ def validate_start_order(group: Mapping) -> List[str]:
 def plan_start_order(templates: Sequence[Mapping]) -> Optional[Dict[str, int]]:
     """Machine name -> wave, or None when no machine has start_after.
     Assumes validate_start_order() found nothing."""
-    blocks = {_name(machine_block(t)): machine_block(t) for t in templates}
+    blocks = {machine_label(machine_block(t)): machine_block(t) for t in templates}
     if not any(block.get('start_after') for block in blocks.values()):
         return None
     waves: Dict[str, int] = {}

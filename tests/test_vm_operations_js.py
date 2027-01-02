@@ -29,7 +29,16 @@ const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'")
 // A clock that only an "advance" step moves.
 let clock = 0;
 let timers = [];
-const setTimeout = (fn, ms = 0) => timers.push({ at: clock + ms, fn });
+const setTimeout = (fn, ms = 0) => {
+  const timer = { at: clock + ms, fn };
+  timers.push(timer);
+  return timer;
+};
+const clearTimeout = (timer) => { timers = timers.filter((other) => other !== timer); };
+class AbortController {
+  signal = { listeners: [] };
+  abort() { this.signal.listeners.forEach((fn) => fn()); }
+}
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 async function advance(ms) {
   const end = clock + ms;
@@ -53,7 +62,7 @@ function card(html) {
   let notice = null;
   const body = {
     querySelector: () => notice,
-    insertAdjacentHTML() { notice = { className: '', textContent: '' }; },
+    insertAdjacentHTML() { notice = { className: '', textContent: '', setAttribute() {} }; },
   };
   const rendered = generation;
   const self = { querySelector: () => body, notice: () => notice, buttons: [] };
@@ -67,7 +76,7 @@ function card(html) {
       kind: match[1], dataset, disabled: false, innerHTML: '', handlers: [],
       get isConnected() { return rendered === generation; },
       closest: () => self,
-      addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); },
+      addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); }, focus() {},
     });
   }
   return self;
@@ -83,7 +92,7 @@ const buttons = (kind) => renderedCards().flatMap((c) => c.buttons).filter((b) =
 const elements = {};
 function newElement() {
   return { innerHTML: '', value: '', style: {}, handlers: {}, reset() {},
-           addEventListener(type, fn) { this.handlers[type] = fn; },
+           addEventListener(type, fn) { this.handlers[type] = fn; }, focus() {},
            querySelector() { return null; } };
 }
 function element(id) {
@@ -119,14 +128,27 @@ function respond(answer, signal) {
   return Promise.resolve({ json: () => Promise.resolve(answer) });
 }
 
+// Bootstrap's dialog, without the page behind it.
+let question = null;
+const bootstrap = { Modal: { getOrCreateInstance: (dialog) => ({
+  show() {
+    question = { title: element('labQuestionTitle').textContent, text: element('labQuestionText').textContent };
+    dialog.handlers['shown.bs.modal']();
+  },
+  hide() { question = null; dialog.handlers['hidden.bs.modal'](); },
+}) } };
+const answer = (yes) => (yes ? element('labQuestionYes').handlers.click()
+  : bootstrap.Modal.getOrCreateInstance(element('labQuestion')).hide());
+
 const posts = [];
 const alerts = [];
 let lists = 0;
 let listsInFlight = 0;
 let mostListsInFlight = 0;
 const context = {
-  console, setTimeout, setInterval() { return 0; }, clearInterval() {},
-  confirm: () => true, alert: (text) => alerts.push(text), FormData, URLSearchParams,
+  console, setTimeout, clearTimeout, AbortController, setInterval() { return 0; }, clearInterval() {},
+  // As in a browser view inside another app.
+  confirm: () => false, alert: (text) => alerts.push(text), FormData, URLSearchParams, bootstrap,
   navigator: {},
   Date: class extends Date { static now() { return clock; } },
   AbortSignal: {
@@ -153,7 +175,7 @@ const context = {
       return respond(answer, options.signal).finally(() => { listsInFlight -= 1; });
     }
     posts.push({ url, form: Object.fromEntries(options.body.entries()) });
-    return respond(scenario.post);
+    return respond(scenario.post, options.signal);
   },
 };
 context.window = context;
@@ -164,7 +186,7 @@ vm.runInContext(fs.readFileSync(opsPath, 'utf8'), context);
 
 function state() {
   return {
-    posts, alerts, lists, mostListsInFlight,
+    posts, alerts, lists, mostListsInFlight, question,
     html: listHtml,
     created: element('create-result').innerHTML,
     labsNotice: element('my-labs-notice')?.innerHTML ?? '',
@@ -185,7 +207,12 @@ function state() {
       const chosen = index === undefined ? buttons(argument) : [buttons(argument)[index]];
       for (const button of chosen) {
         for (const handler of button.handlers) handler.call(button);
+        answer(true);
       }
+    } else if (step === 'ask') {
+      for (const handler of buttons(argument)[index].handlers) handler.call(buttons(argument)[index]);
+    } else if (step === 'answer') {
+      answer(argument);
     } else if (step === 'deploy') {
       element('create-form').handlers.submit({ preventDefault() {} });
     } else if (step === 'reload') {
@@ -202,7 +229,7 @@ function state() {
 """
 
 
-def _card(scope, *, student_name, group_id=None):
+def _card(scope, *, student_name, group_id=None, vmids=(101,)):
     return {
         'student_name': student_name,
         'created_by_user_id': 1,
@@ -211,6 +238,7 @@ def _card(scope, *, student_name, group_id=None):
             'deployment_scope': scope,
             'group_id': group_id,
             'vm_count': 1,
+            'vmids': list(vmids),
             'time_remaining_seconds': 600,
             'vms': [],
         }],
@@ -220,7 +248,8 @@ def _card(scope, *, student_name, group_id=None):
 def _run(lists, *steps, post='pending'):
     """Load My Labs, take `steps`, and return the page at each snapshot and
     at the end. /list gives `lists` in turn and then repeats the last one;
-    /extend, /destroy and /create give `post`."""
+    /extend, /destroy and /create give `post`. "click" also answers the
+    question that the button asks with yes; "ask" leaves it open."""
     node = shutil.which('node')
     if node is None:
         pytest.skip('node is required to execute static/js')
@@ -465,11 +494,93 @@ def test_only_an_answer_from_the_portal_is_shown_as_an_error(kind, label):
     refused, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post=REFUSED)
     dropped, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post='reject')
 
-    assert refused['alerts'] == ['Error: the portal said no']
+    assert refused['cards'][0]['notice'] == 'Error: the portal said no'
     assert not refused['cards'][0]['buttons'][kind]['disabled']
     assert refused['cards'][0]['buttons'][kind]['label'].endswith(label)
     assert refused['lists'] == 1
-    assert dropped['alerts'] == []
+    assert refused['alerts'] == dropped['alerts'] == []
+
+
+# Catches an answer acting on another lab than the question named, after the
+# list was drawn again with the labs in another order.
+@pytest.mark.parametrize('kind, title', [
+    ('destroy', 'Destroy homework1 (team1)?'), ('extend', 'Extend homework1 (team1)?')])
+def test_the_answer_is_for_the_lab_the_question_named(kind, title):
+    asked, sent, refused = _run(
+        [_labs(TEAM, OWN), _labs(OWN, TEAM)],
+        ('ask', kind, 0), ('snapshot',), ('reload',),
+        ('answer', True), ('snapshot',), ('advance', 1), post={'after': 1, 'answer': REFUSED})
+
+    assert asked['question']['title'] == title and asked['posts'] == []
+    assert _identities(sent['posts'], f'/{kind}') == [('homework1', 'team1', 'group', '7')]
+    assert [card['buttons'][kind]['disabled'] for card in sent['cards']] == [False, True]
+    assert [card['notice'] for card in refused['cards']] == ['', 'Error: the portal said no']
+
+
+# Catches the answer going to a lab that a group member launched under the same
+# name while the question was open.
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+def test_the_answer_names_the_machines_it_was_asked_for(kind):
+    def lab(*vmids):
+        return _labs(_card('group', student_name='team1', group_id=7, vmids=vmids))
+
+    end, = _run([lab(101, 102), lab(103, 104)],
+                ('ask', kind, 0), ('reload',), ('answer', True))
+
+    assert [post['form']['vmids'] for post in end['posts']] == ['101,102']
+
+
+# Catches a list drawn again before the answer offering the button once more.
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+@pytest.mark.parametrize('answer', [{'success': True}, REFUSED], ids=['done', 'refused'])
+def test_a_waiting_request_survives_a_reload_of_the_list(kind, answer):
+    waiting, answered, end = _run(
+        [_labs(OWN, TEAM)],
+        ('click', kind, 1), ('reload',), ('snapshot',), ('advance', 10.5), ('reload',),
+        ('snapshot',), ('advance', 5), post={'after': 10, 'answer': answer})
+
+    def held(page):
+        return [card['buttons'][kind]['disabled'] for card in page['cards']]
+    assert held(waiting) == [False, True]
+    assert 'ing...' in waiting['cards'][1]['buttons'][kind]['label']
+    assert held(answered) == [False, answer is not REFUSED]
+    assert held(end) == [False, False]
+    assert len(end['posts']) == 1
+
+
+# Catches a request that never gets an answer holding the button for ever, and a
+# limit that cuts off a Destroy of normal length.
+@pytest.mark.parametrize('kind, limit, notice', [
+    ('destroy', 300, CHECKING),
+    ('extend', 60, 'Connection lost while extending. Check the remaining time below.')])
+def test_a_request_without_any_answer_ends_as_a_lost_one(kind, limit, notice):
+    waiting, lost, end = _run(
+        [_labs(TEAM)],
+        ('click', kind, 0), ('advance', limit - 1), ('snapshot',),
+        ('advance', 2), ('snapshot',), ('advance', 600), post='pending')
+
+    assert waiting['cards'][0]['notice'] == waiting['labsNotice'] == ''
+    assert waiting['cards'][0]['buttons'][kind]['disabled']
+    assert notice in lost['cards'][0]['notice'] + lost['labsNotice']
+    assert not end['cards'][0]['buttons'][kind]['disabled']
+    assert len(end['posts']) == 1
+
+
+def test_a_slow_destroy_still_gets_its_answer():
+    end, = _run([_labs(TEAM), NO_LABS], ('click', 'destroy', 0), ('advance', 600),
+                post={'after': 180, 'answer': {'success': True}})
+
+    assert 'No active labs' in end['html'] and end['labsNotice'] == ''
+    assert end['lists'] == 2 and len(end['posts']) == 1
+
+
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+def test_no_and_a_second_yes_send_nothing(kind):
+    declined, = _run([_labs(TEAM)], ('ask', kind, 0), ('answer', False), ('answer', True))
+    twice, = _run([_labs(TEAM)], ('ask', kind, 0), ('answer', True), ('answer', True))
+
+    assert declined['posts'] == [] and declined['question'] is None
+    assert len(twice['posts']) == 1
 
 
 @pytest.mark.parametrize('drop', NO_ANSWER)

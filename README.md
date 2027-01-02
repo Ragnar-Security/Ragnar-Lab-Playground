@@ -454,7 +454,9 @@ say.
 "Just me" is an ordinary individual lab: machines are named
 `student-<login>-<machine>`, it counts against every capacity limit, it expires
 and can be extended like any lab, and launching it again while it runs changes
-nothing. A group's copy of the same lab is not affected.
+nothing. If only some of its machines are there, or the lab has gained one since,
+`/create` refuses with status 409 until you destroy the copy. A group's copy of
+the same lab is not affected.
 
 - The admin's account needs its own lab networks. The bootstrap admin has none
   (`docs/AUTHENTICATION.md`, "Lab networks").
@@ -710,8 +712,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | GET | `/templates` | List enabled deployment groups (filtered by assignment restrictions) |
 | POST | `/create` | Create VMs for a deployment group |
 | GET | `/list` | List VMs grouped by student and deployment group |
-| POST | `/extend` | Extend one deployment's lifetime (`deployment_scope=individual\|group` and `group_id` pick between same-named deployments; an ambiguous request is refused) |
-| POST | `/destroy` | Destroy one deployment (same `deployment_scope` / `group_id` selection as `/extend`) |
+| POST | `/extend` | Extend one deployment's lifetime (`deployment_scope=individual\|group` and `group_id` pick between same-named deployments; an ambiguous request is refused). `vmids`, the list `/list` gives for the card, is optional: with it, a lab that holds any other machine by now is refused with 409 |
+| POST | `/destroy` | Destroy one deployment (same `deployment_scope` / `group_id` / `vmids` selection as `/extend`) |
 | GET | `/time-remaining` | Check VM expiration time |
 | GET | `/api/vms` | List VMs (flat, filterable by active status) |
 | GET | `/api/vms/<vmid>` | Get detailed info for a single VM |
