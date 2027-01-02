@@ -194,14 +194,12 @@ def create_reset_link(user_id):
     # A fragment, never a query string: browsers do not send fragments, so
     # the token stays out of gunicorn's and Caddy's access logs, and out of
     # any Referer header.
-    response = jsonify({
+    return jsonify({
         'success': True,
         'login_id': user.login_id,
         'reset_url': f'/reset-password#token={raw_token}',
         'expires_at': _iso_local(expires_at),
     })
-    response.headers['Cache-Control'] = 'no-store'
-    return response
 
 
 @admin_bp.route('/admin/assignments', methods=['GET'])

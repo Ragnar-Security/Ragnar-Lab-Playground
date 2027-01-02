@@ -2,6 +2,8 @@
 
 import copy
 import importlib
+import threading
+import time
 from datetime import datetime
 
 import pytest
@@ -159,17 +161,14 @@ def test_a_machine_in_a_cloud_is_up_when_it_runs(portal, monkeypatch, status, st
 @pytest.mark.parametrize('index', ['fails', 'lacks the state'])
 def test_a_machine_whose_power_is_not_known_is_not_called_up(portal, monkeypatch, index):
     portal.add_lab(LABS['ends_soon'], created_at=soon(minutes=-2))
-    read, asked = proxmox_service.get_cluster_vm_index, []
+    read = proxmox_service.get_cluster_vm_index
 
-    def later_silent(*arguments, **values):
+    def says_little(*arguments, **values):
         found = read(*arguments, **values)
         if index == 'fails':
-            asked.append(1)
-            if len(asked) > 1:
-                raise ConnectionError('no answer')
-            return found
+            raise ConnectionError('no answer')
         return {vmid: {**entry, 'status': None} for vmid, entry in found.items()}
-    monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', later_silent)
+    monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', says_little)
     [lab] = portal.get('student', '/api/labs')['labs']
     assert lab['hosts'][0]['state'] == 'unknown' and lab['state'] == 'unknown'
 
@@ -192,6 +191,44 @@ def test_a_machine_that_was_just_launched_is_asked_itself(portal, monkeypatch, l
         {'created_at': soon(minutes=-2)}), db.session.commit()))
     [lab] = portal.get('student', '/api/labs')['labs']
     assert lab['hosts'][0]['state'] == ('off' if listed else 'unknown')
+
+
+# Catches a class that launches at once and then waits half a minute for its list,
+# and every open page asking about every machine again.
+def test_many_new_machines_are_asked_together_and_for_everybody(portal, monkeypatch):
+    for number in range(1, 41):
+        portal.add_lab({**LABS['ends_soon'], 'launch': f'{number:032x}'}, first_id=number)
+    read, handle = proxmox_service.get_cluster_vm_index, portal.proxmox.handle
+    lock, asked, at_work, most = threading.Lock(), [], set(), []
+
+    def old_inventory(*arguments, **values):
+        return {vmid: {**entry, 'status': 'stopped'} for vmid, entry in
+                read(*arguments, **values).items()}
+
+    def slow(method, parts, kwargs):
+        if parts[-1] != 'current':
+            return handle(method, parts, kwargs)
+        with lock:
+            asked.append(parts[3])
+            at_work.add(parts[3])
+            most.append(len(at_work))
+        time.sleep(0.5)
+        with lock:
+            at_work.discard(parts[3])
+        return handle(method, parts, kwargs)
+    monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', old_inventory)
+    monkeypatch.setattr(portal.proxmox, 'handle', slow)
+
+    def states():
+        labs = portal.get('staff', '/api/labs?scope=all')['labs']
+        return [lab['hosts'][0]['state'] for lab in labs]
+    began = time.monotonic()
+    first = states()
+    assert time.monotonic() - began < 5
+    assert len(first) == 40 and set(first) == {'up', 'unknown'}
+    assert set(states()) == {'up'}
+    assert sorted(asked) == sorted(set(asked)) and len(asked) == 40
+    assert max(most) <= 8
 
 
 def test_a_host_on_both_networks_is_reached_at_the_outer_one(portal):
@@ -290,7 +327,7 @@ def test_whose_labs_are_listed(portal):
 
 def test_nothing_is_kept_by_the_browser(portal):
     for path in ('/api/labs', '/api/jobs'):
-        assert portal.client('student').get(path).headers['Cache-Control'] == 'no-store'
+        assert portal.client('student').get(path).headers['Cache-Control'] == 'private, no-store'
 
 
 # Catches staff being told that a launch is settled while it is not, and a lab or

@@ -22,12 +22,6 @@ STILL_WORKED_ON = 'This launch is still being worked on. Try again when it has e
 ALREADY_SETTLED = 'This launch is already settled.'
 
 
-@labs_bp.after_request
-def _keep_nothing(response):
-    response.headers['Cache-Control'] = 'no-store'
-    return response
-
-
 def _scope(user):
     """(whether everybody's are wanted, refusal or None)"""
     everyone = request.args.get('scope', 'mine') == 'all'

@@ -127,9 +127,16 @@ def test_another_site_cannot_submit_a_multipart_import(accounts, admin, headers)
     ('POST', '/auth/logout'),
     ('PUT', '/admin/groups/1'),
     ('DELETE', '/admin/groups/1'),
-    ('PATCH', '/koth/api/admin/games/1'),
+    ('PATCH', '/koth/api/games/1'),
+    ('POST', '/create'),
+    ('POST', '/extend'),
+    ('POST', '/destroy'),
+    ('POST', f'/api/jobs/{"a" * 32}/dismiss'),
+    ('POST', f'/admin/unsettled/{"a" * 32}/clear'),
 ])
-def test_every_unsafe_method_is_covered(admin, method, path):
+def test_every_changing_route_is_covered(accounts, admin, method, path):
+    # Raises if there is no such route: another one would prove nothing.
+    accounts.url_map.bind('lab.example.edu').match(path, method=method)
     assert _refused(admin.open(path, method=method, base_url=BASE,
                                headers={'Sec-Fetch-Site': 'cross-site'}))
 

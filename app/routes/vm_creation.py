@@ -35,8 +35,8 @@ from ..proxmox_service import (
     vm_lifecycle_lock,
 )
 from .. import (
-    backend_health, deploy_order, deploy_order_log, launch_claims, network_protection,
-    vm_provisioning,
+    backend_health, csrf, deploy_order, deploy_order_log, launch_claims,
+    network_protection, vm_provisioning,
 )
 from ..alert_outbox import enqueue_alert
 from ..auth import login_required, get_authenticated_user
@@ -2486,6 +2486,7 @@ def _launch_for_self(user, deployment_group, form):
 
 
 REQUEST_KEY_WRONG = 'Reload the page and try again.'
+OLD_PAGE = 'This page is from before an update. Reload it.'
 REQUEST_USED = ('This request was already used for another launch. Reload the page and try '
                 'again.')
 UNEXPECTED = 'An unexpected error occurred'
@@ -2518,7 +2519,8 @@ def create_vm():
     """
     Launch a lab: POST deployment_group, and for administrators deploy_for
     ('me' or 'group') and group_slug for a group lab. `request_key`, 32 hex
-    digits made by the page, makes a repeated request find its first launch.
+    digits made by the page, makes a repeated request find its first launch. A
+    browser has to send one; any other client may.
 
     Everything that can be refused is refused here. The launch itself is a job
     (app/lab_jobs.py): the answer is 202 with the job while it runs, and GET
@@ -2533,6 +2535,10 @@ def create_vm():
     request_key = request.form.get('request_key', '').strip() or None
     if request_key is not None and not lab_jobs.is_request_key(request_key):
         return _refused(REQUEST_KEY_WRONG, 400)
+    if request_key is None and csrf.is_from_browser():
+        # Every page of this release sends one. A page of an older release would
+        # call the lab created although it has only begun to start.
+        return _refused(OLD_PAGE, 409)
     known = lab_jobs.job_of_request(user_id, request_key)
     if known is not None:
         return _answer_of_request(known, request.form)

@@ -17,7 +17,7 @@ from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
 from ..proxmox_service import ProxmoxConnectionError
 from ..auth import login_required, get_authenticated_user
-from ..lab_view import address_is_hidden, facts_for, hides_place, power_of
+from ..lab_view import address_is_hidden, facts_for, hides_place, powers_of
 from ..template_manager import load_template_config
 from .utils import (
     _format_time_remaining, mask_ip_address, user_can_view_vm, visible_vm_query,
@@ -239,8 +239,8 @@ def api_vm_detail(vmid):
         records = [db_vm]
         if hides_place(user, db_vm):
             # Each place has words of its own for these.
-            status = {'up': 'running', 'off': 'stopped'}.get(
-                power_of(backend, db_vm, status) if state == VM_PRESENT else None, 'unknown')
+            [word] = powers_of([(backend, db_vm, status)]) if state == VM_PRESENT else [None]
+            status = {'up': 'running', 'off': 'stopped'}.get(word, 'unknown')
             uptime = None
             if db_vm.deployment_id is not None:
                 records = VMRecord.query.filter_by(deployment_id=db_vm.deployment_id).all()

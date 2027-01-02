@@ -20,7 +20,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import joinedload
 
 from . import (
-    backend_health, deploy_order, lab_order, launch_claims, proxmox_service, tasks,
+    backend_health, deploy_order, lab_order, launch_claims, new_machines, tasks,
 )
 from .backends import enabled_backends
 from .backends.base import BACKEND_PROXMOX, VMRef
@@ -122,12 +122,17 @@ def _observe(records, unreachable) -> dict:
     """{record id: (state, addresses, whether its whole backend is silent)} of
     every machine that is there, or may be."""
     from .routes.admin import _send_config_issue_webhook
-    from .routes.utils import VM_CONFIG_ERROR, VM_MISSING, VM_UNKNOWN, note_vm_state
+    from .routes.utils import (
+        VM_CONFIG_ERROR, VM_MISSING, VM_PRESENT, VM_UNKNOWN, note_vm_state)
     from .routes.vm_listing import _RenderBackends
     seen, gone = {}, []
     with ExitStack() as sessions:
         ask = _RenderBackends(sessions, unreachable)
         answers = [(record, *ask.observe(record)) for record in records]
+        there = [(backend, record, status) for record, backend, state, status, *_ in answers
+                 if state == VM_PRESENT]
+        words = {record.id: word
+                 for (_, record, _), word in zip(there, powers_of(there))}
         for record, backend, state, status, addresses, diagnostic in answers:
             is_gone = note_vm_state(record.node, record.vmid, state)
             if state == VM_MISSING:
@@ -145,7 +150,7 @@ def _observe(records, unreachable) -> dict:
             elif state == VM_UNKNOWN:
                 word = 'unknown'
             else:
-                word = power_of(backend, record, status)
+                word = words[record.id]
             seen[record.id] = (word, _with_memory(record, word, addresses), backend is None)
     for record_id, vmid, node, backend in gone:
         try:
@@ -175,25 +180,36 @@ def _with_memory(record, word, addresses) -> List[str]:
 _OFF = ('stopped', 'stopping', 'shutting-down', 'terminated', 'suspended', 'suspending')
 
 
-# The inventory of Proxmox is some seconds old, so it may show a machine that was
-# just launched as switched off, or not at all.
+# For so long the inventory of Proxmox is not believed when it shows a machine as
+# switched off, or not at all: see new_machines.py.
 JUST_LAUNCHED = timedelta(minutes=1)
 
 
-def power_of(backend, record, status) -> str:
-    """'up', 'off', or 'unknown' unless the provider says one of the two. For
-    Proxmox `status` only says that the machine exists; the inventory that this
-    was read from knows more, and about a new machine the machine itself does."""
-    if record.backend == BACKEND_PROXMOX:
-        try:
-            entry = proxmox_service.get_cluster_vm_index(backend.connect()).get(record.vmid)
-            status = (entry or {}).get('status')
+def powers_of(machines) -> List[str]:
+    """'up', 'off', or 'unknown' unless the provider says one of the two, for each
+    (backend, record, status). For Proxmox `status` only says that the machine
+    exists; the inventory that this was read from knows more, and about a new
+    machine the machine itself does."""
+    statuses, new = [], {}
+    for position, (backend, record, status) in enumerate(machines):
+        if record.backend == BACKEND_PROXMOX:
+            try:
+                status = backend.listed_status(VMRef.from_record(record))
+            except Exception as error:
+                logger.warning('Whether VM %s is switched on is not known: %s',
+                               record.vmid, error)
+                status = None
             if status != 'running' and datetime.now() - record.created_at < JUST_LAUNCHED:
-                status, _uptime = backend.power_state(VMRef.from_record(record))
-        except Exception as error:
-            logger.warning('Whether VM %s is switched on is not known: %s', record.vmid, error)
-            status = None
-    return 'up' if status == 'running' else 'off' if status in _OFF else 'unknown'
+                new[position] = (backend, record)
+        statuses.append(status)
+    if new:
+        # There is one Proxmox backend.
+        [backend, *_] = [backend for backend, _ in new.values()]
+        answers = new_machines.statuses_of(backend, [record for _, record in new.values()])
+        for position, status in zip(new, answers):
+            statuses[position] = status
+    return ['up' if status == 'running' else 'off' if status in _OFF else 'unknown'
+            for status in statuses]
 
 
 def _main_address(record, addresses) -> Optional[str]:

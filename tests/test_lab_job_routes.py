@@ -123,6 +123,25 @@ def test_a_student_is_not_told_which_place_took_the_lab(world, first):  # noqa: 
 
 # ---- The same request again ----------------------------------------------------
 
+# Catches a page of the release before, still open after an update, that launches a
+# lab and then says that it has been created.
+@pytest.mark.parametrize('headers', [
+    {'Sec-Fetch-Site': 'same-origin'}, {'Origin': 'http://localhost'}], ids=['fetch', 'origin'])
+def test_an_old_page_has_to_be_reloaded_first(world, headers):  # noqa: F811
+    world.lab()
+    client = world.user('s')
+
+    def launch(**fields):
+        answer = client.post('/create', headers=headers, data={'deployment_group': 'Lab', **fields})
+        return answer.status_code, answer.get_json()
+    status, answer = launch()
+    assert status == 409 and answer == {
+        'success': False, 'error': 'This page is from before an update. Reload it.'}
+    assert world.records() == [] and client.get('/api/jobs').get_json()['jobs'] == []
+    assert launch(request_key=KEY)[1]['success'] is True
+    assert len(world.records()) == 1
+
+
 def test_a_request_that_is_sent_twice_launches_once(world):  # noqa: F811
     world.lab()
     world.lab('Second')

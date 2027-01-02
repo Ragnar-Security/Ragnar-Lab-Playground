@@ -102,14 +102,16 @@ def _lab_summary(user):
     return {'labs': len(labs), 'seconds_left': int((next_end - now).total_seconds())}
 
 
-def keep_pages_private(response):
-    """After every request: what a signed-in person sees is not stored.
+def keep_answers_private(response):
+    """After every request: what a signed-in person gets is not stored.
 
     Such a page names the person and shows what their role allows. A stored
     copy would still show the staff pages to somebody who is not staff any
     more, and the last person's page to whoever presses Back after they have
-    signed out. Every HTML answer is covered, so no page can forget it."""
-    if response.mimetype == 'text/html' and 'user_id' in session:
+    signed out. The data of the pages says even more: the flags and the team
+    tokens of a game are in it. Every page and every JSON answer is covered, so
+    no route can forget it."""
+    if response.mimetype in ('text/html', 'application/json') and 'user_id' in session:
         response.headers['Cache-Control'] = 'private, no-store'
     return response
 

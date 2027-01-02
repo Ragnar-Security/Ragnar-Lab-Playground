@@ -898,6 +898,13 @@ class ProxmoxBackend:
         return (*self._status_of(state, error), self._addresses(ref, state))
 
     @_operation
+    def listed_status(self, ref: VMRef) -> Optional[str]:
+        """Whether the guest runs, as the inventory of this session() has it:
+        some seconds old, and no request of its own. None when not listed."""
+        entry = (self._display_index() or {}).get(ref.vmid)
+        return entry.get('status') if entry else None
+
+    @_operation
     def power_state(self, ref: VMRef) -> Tuple[Optional[str], Optional[int]]:
         """(status, uptime) from the guest's own status read, for the detail
         page: display_read reports presence, which says nothing about

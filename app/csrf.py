@@ -25,14 +25,25 @@ def _without_default_port(host):
 
 
 def _is_own_origin(origin):
-    """Whether `origin` names the host this request was sent to. The scheme is
-    not compared: TLS ends at the proxy, so the app sees http for an https page."""
+    """Whether `origin` names the host this request was sent to.
+
+    The scheme is not compared, because the app does not always know it: it is
+    told by the nearest proxy only. With two of them, or with TRUSTED_PROXY_HOPS
+    left at 0, an https page would look like one from elsewhere. It matters
+    little: for an https portal, browsers send Sec-Fetch-Site, which does
+    distinguish the schemes and is looked at first."""
     try:
         origin_host = urlsplit(origin).netloc
     except ValueError:
         return False
     return bool(origin_host) and (
         _without_default_port(origin_host) == _without_default_port(request.host))
+
+
+def is_from_browser():
+    """Whether a browser sent this changing request: it names at least one of the
+    two, and other clients normally name neither."""
+    return 'Sec-Fetch-Site' in request.headers or 'Origin' in request.headers
 
 
 def _is_cross_site():
