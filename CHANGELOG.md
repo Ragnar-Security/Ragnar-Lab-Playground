@@ -12,6 +12,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.3.1] - 2027-01-02
+
+Fixes for lab networks after a term changeover, for Extend and Destroy in My
+Labs, and for multi-machine labs. There is no migration.
+
 ### Fixed
 
 - A new roster no longer gives a student the lab networks of an administrator
@@ -67,6 +72,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
+There is no migration, no new setting, and no change to the Compose files or the
+Caddyfile. Only the portal container is replaced. Signed-in users stay signed in
+and should reload open pages. Most sites only change the version; each step
+below says whom it is for.
+
 1. If you ran a term changeover or imported a roster with an earlier release,
    check that no account shares a network with another person on the roster. This
    query must return no row:
@@ -84,12 +94,22 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    take its networks away, give it new ones, and only then apply the network
    policy. Machines keep their networks when the account loses them.
 
-2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
+2. Only with fixed lab addresses on Proxmox: if
+   `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
    and delete the lines of those that are gone. A fixed address in that file is
    no longer given to a lab, and a cut-off line stops every lab with fixed
    addresses ("Failed-deploy survivors" in `docs/PRODUCTION_DEPLOYMENT.md`).
 3. If you use a jumpbox, run the new `jumpbox_configure.sh` without `--apply`. It
    says "dnsmasq is not running" if the service has stopped.
+4. Look through `templates.yaml`. A lab cannot be launched any more with
+   `address`, `start_after` or `ready` inside an `aws:` or `gcp:` block, or with
+   `requires_group: true` and a `group_mode` that is not literally `true`. Remove
+   or correct the key. After the upgrade, `/templates`, opened as an
+   administrator, lists every such lab under `config_errors`.
+
+#### Rollback
+
+Run the previous version again. No database restore is needed.
 
 ## [2.3.0] - 2027-01-02
 
@@ -1188,7 +1208,8 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0
