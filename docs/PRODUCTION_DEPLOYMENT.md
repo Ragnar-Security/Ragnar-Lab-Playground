@@ -741,8 +741,10 @@ Before rolling back to a release without multi-machine lab support:
    prevent a direct launch on the old release.
 2. **Drain and fence:** block new launch requests at the ingress, including
    admin launches, without interrupting in-flight requests. Wait for those
-   deploys to finish and for both counts in the portal database to be zero,
-   then stop `vm-automation`.
+   deploys to finish, for both counts in the portal database to be zero, and
+   for the portal to import both pending survivor files (step 4), so that
+   neither exists: the older release would import them without their fixed
+   addresses. Then stop `vm-automation` and check both files once more.
 
    ```sql
    SELECT COUNT(*) FROM vmid_reservations;
@@ -1059,7 +1061,11 @@ database once it answers. It skips vmids that already have a live record,
 then deletes the file. If the database is still down, the file is left for
 the next pass. A line that cannot be parsed is logged and moved to
 `data/untracked-survivors.jsonl.corrupt`. Check each of those guests in
-Proxmox by hand. A log line saying the guests are `UNTRACKED` means the
+Proxmox by hand, and delete its line once the guest is gone. Until then no lab
+can use the fixed address (`lab_address`) that the line names, and no lab with
+fixed addresses can start at all if a cut-off line may have named one. To find
+the guest of a cut-off line, compare the guests in Proxmox with the live records
+under All VMs; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 

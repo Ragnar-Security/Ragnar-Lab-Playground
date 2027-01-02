@@ -202,13 +202,17 @@ def _status(app, game_id):
         return db.session.get(KothGame, game_id).status
 
 
-# Catches the safety check failing for the wrong reason: the server path must
-# still resume scoring. A deploy it has lost waits for the reset by staff.
-def test_server_start_up_still_resumes_scoring(app, production_db):
+# Catches a new worker that scores, and ends, a game while the one before it
+# still runs; and a portal that never goes on with the scoring. A deploy it has
+# lost waits for the reset by staff.
+def test_scoring_goes_on_only_when_the_background_tasks_start(app, production_db):
     from app import create_app
+    from app.tasks import resume_koth
 
     game_id, started = production_db
-    create_app()
+    portal = create_app()
+    assert started == []
+    resume_koth(portal)
     assert _status(app, game_id) == "deploying"
     assert len(started) == 1
 

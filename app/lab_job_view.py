@@ -11,6 +11,7 @@ _same_in_every_place().
 """
 
 import json
+import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -20,6 +21,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased, selectinload
 
 from . import launch_claims
+from .auth import get_authenticated_user
 from .lab_access import LabAccess
 from .lab_jobs import (
     DESTROY, DONE, FAILED, LAUNCH, REASONS, RUNNING, SKIPPED, UNCONFIRMED, WAITING, jobs_of_app)
@@ -27,6 +29,8 @@ from .lab_places import router_region
 from .lab_topology import path_of
 from .models import LabJob, StudentGroup, StudentGroupMember, User, _iso_local, db
 from .template_manager import TemplateConfigError, load_template_config
+
+logger = logging.getLogger(__name__)
 
 SHOW_DONE = timedelta(minutes=10)
 SHOW_FAILED = timedelta(hours=24)
@@ -54,7 +58,7 @@ _OF_AN_ORDER = ('create_all', 'start', 'ready')
 _CHANGE_NOTHING = ('check', 'reserve')
 
 # Reasons that leave nothing to add: another lab of the person is there.
-_SAY_IT_ALL = ('old_lab_back', 'in_the_way', 'runs_already')
+_SAY_IT_ALL = ('old_lab_back', 'in_the_way', 'runs_already', 'copy_incomplete')
 
 
 def count_machines(number: int) -> str:
@@ -159,6 +163,25 @@ def answer_for(user, job_id: str):
     if job['state'] in (FAILED, UNCONFIRMED):
         return jsonify({'success': False, 'error': job['message'], 'job': job}), 200
     return jsonify({'success': True, 'job': job}), 202 if job['state'] == RUNNING else 200
+
+
+BEGUN = 'This has begun, but how it stands cannot be shown right now. See GET /api/jobs.'
+
+
+def answer_to_start(job_id: str):
+    """The answer to a request whose work has begun as this job. Whatever goes
+    wrong from here on must not read like a refusal, or the person would start
+    the same again: it has no `error` and a status that settles nothing, so the
+    pages take it for a lost answer and look for the job."""
+    try:
+        # What was read before the job began does not know of it.
+        db.session.rollback()
+        user = get_authenticated_user()
+        answer = answer_for(user, job_id) if user is not None else None
+    except Exception:
+        logger.exception('How job %s stands could not be answered', job_id)
+        answer = None
+    return answer or (jsonify({'job_id': job_id, 'message': BEGUN}), 500)
 
 
 def may_dismiss(user, job: LabJob) -> bool:

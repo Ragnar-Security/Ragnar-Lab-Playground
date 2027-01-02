@@ -5,8 +5,7 @@ several people run it, whose it is. A job has ended before its request is
 answered, because tests run its work in the same thread.
 """
 
-from app.lab_view import launch_key
-from app.models import LabJob, VMRecord, db
+from app.models import LabJob, VMRecord, db, launch_key
 
 NO_LAUNCH = 'f' * 32
 
@@ -32,6 +31,14 @@ def destroy(client, lab, owner=None, **which):
 def extend(client, lab, owner=None, **which):
     return client.post('/extend', data={
         'launch': key_of_lab(client.application, lab, owner, **which)})
+
+
+def chosen(app, *record_ids) -> dict:
+    """What the staff page sends to change these machines: as they are now."""
+    with app.app_context():
+        records = [db.session.get(VMRecord, number) for number in record_ids]
+        return {'machines': [{'id': record.id, 'vmid': record.vmid, 'launch': launch_key(record)}
+                             for record in records]}
 
 
 def job_of(app, answer) -> LabJob:

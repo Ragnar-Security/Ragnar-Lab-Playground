@@ -177,7 +177,9 @@ def test_every_request_has_an_answer_without_an_example():
         for line in example['request'] for login in ('student', 'staff')})
     for request, (status, _answer) in zip(requests, _visit(*requests), strict=True):
         assert status < 500, request
-    machine = {'vm_ids': [1], 'minutes': 60}
+    [(_status, listed)] = _visit(('staff', 'GET', '/admin/vms?status=active', '/machines'))
+    [first] = [machine for machine in listed['vms'] if machine['id'] == 1]
+    machine = {'machines': [{name: first[name] for name in ('id', 'vmid', 'launch')}], 'minutes': 60}
     [(status, answer)] = _visit(('staff', 'POST', '/admin/bulk-extend', '/machines', None, machine))
     assert status == 200 and answer['extended'] == 1
 

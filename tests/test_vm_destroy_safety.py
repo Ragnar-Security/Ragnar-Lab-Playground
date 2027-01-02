@@ -21,7 +21,7 @@ from app.routes.vm_creation import cleanup_vms
 from app.models import KothBox, KothGame, User, VMRecord, db
 from app import proxmox_service
 from app.proxmox_service import reset_cluster_vm_index
-from tests.launches import destroy
+from tests.launches import chosen, destroy
 
 
 # The deployment that the notes of every guest here name.
@@ -324,7 +324,7 @@ def test_bulk_destroy_keeps_record_when_delete_task_fails(
         },
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -346,7 +346,7 @@ def test_bulk_destroy_keeps_live_vmid_10404(mock_api, app, client):
         "stop-10404": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -366,7 +366,7 @@ def test_bulk_destroy_marks_koth_record_destroyed_instead_of_deleting(
         "delete-100": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
     assert response.get_json()["success"] is True
     with app.app_context():
@@ -391,7 +391,7 @@ def test_bulk_destroy_skips_already_destroyed_record(mock_api, app, client):
         vm.destroyed_at = datetime.now()
         db.session.commit()
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
     assert response.get_json()["success"] is False
     endpoints[100].status.stop.post.assert_not_called()
@@ -952,7 +952,7 @@ def test_bulk_destroy_keeps_cluster_listed_vm_after_ambiguous_missing_error(
     })
     reset_cluster_vm_index()
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
     assert response.get_json()["success"] is False
     with app.app_context():

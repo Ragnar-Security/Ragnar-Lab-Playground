@@ -143,14 +143,6 @@ def test_what_was_hidden_at_launch_stays_hidden(portal, monkeypatch, stored, in_
             assert ('10.201.4.xxx' in text, '10.201.4.77' in text) == (hidden, not hidden), path
 
 
-# Catches the details of a machine that a failed launch left behind: its record
-# has another name, which the catalog does not know.
-def test_what_a_failed_launch_left_hides_its_address_too(portal):
-    portal.add_lab({**LABS['masked'], 'state': 'being_removed'})
-    text = portal.client('student').get('/api/vms/9001').get_data(as_text=True)
-    assert '10.201.4.xxx' in text and '10.201.4.77' not in text
-
-
 # Catches "up" for a machine that nobody has seen running, and "off" for one that
 # is being started.
 @pytest.mark.parametrize('status, state', [

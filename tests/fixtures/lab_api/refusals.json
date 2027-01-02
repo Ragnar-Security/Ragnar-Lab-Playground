@@ -221,7 +221,7 @@
     "viewer": "staff",
     "request": ["POST /admin/bulk-destroy"],
     "status": 400,
-    "answer": {"success": false, "error": "vm_ids required"}
+    "answer": {"success": false, "error": "machines required"}
   },
   "job_gone": {
     "shows": "Hide a job that is not there, that still runs, or that somebody else started: always the same answer.",

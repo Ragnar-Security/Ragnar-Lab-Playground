@@ -14,7 +14,9 @@ import logging
 logger = logging.getLogger(__name__)
 
 from ..auth import login_required, admin_required, get_authenticated_user
-from ..models import db, VMRecord, User, StudentLabAssignment, _iso_local
+from ..models import (
+    MachineIdentity, StudentLabAssignment, User, VMRecord, _iso_local, db, launch_key,
+)
 from .. import (
     coordination, deploy_order_view, lab_destroy, lab_job_view, lab_jobs,
     password_reset_links, tasks,
@@ -325,9 +327,16 @@ def list_all_vms():
     elif status == 'destroyed':
         query = query.filter(VMRecord.destroyed == True)
 
+    return jsonify({'success': True, 'vms': _listed(query)})
+
+
+def _listed(query):
+    """The machines of `query` as the staff page has them. `id`, `vmid` and
+    `launch` together name one of them in a request that changes it."""
     from .vm_listing import serialize_vm_records
-    vms = query.order_by(VMRecord.created_at.desc()).all()
-    return jsonify({'success': True, 'vms': serialize_vm_records(vms, get_authenticated_user())})
+    records = query.order_by(VMRecord.created_at.desc()).all()
+    return [{**facts, 'launch': launch_key(record)} for record, facts in zip(
+        records, serialize_vm_records(records, get_authenticated_user()))]
 
 
 @admin_bp.route('/admin/deploy-order', methods=['GET'])
@@ -345,7 +354,40 @@ def deploy_order_status():
         return jsonify({'success': False, 'error': str(error)}), 503
 
 
-MACHINES_GONE = 'These machines are already gone.'
+NOTHING_CHOSEN = 'machines required'
+NOT_MACHINES = 'machines must be a list of {id, vmid, launch}, as GET /admin/vms has them'
+LIST_HAS_CHANGED = ('The machines have changed since you chose: {gone} of {all} {is_are} not there any '
+                    'more. Nothing was done. Look at the list and choose again.')
+
+
+def _json_object() -> dict:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _chosen_records(data):
+    """(live records, refusal or None) of the machines that a request names. If
+    one of them is gone, nothing is done: what has its row or its number now is
+    not what the person has seen. The refusal has the present list."""
+    chosen = data.get('machines')
+    if not chosen:
+        return [], (jsonify({'success': False, 'error': NOTHING_CHOSEN}), 400)
+    try:
+        machines = {MachineIdentity(one['id'], one['vmid'], one['launch']) for one in chosen}
+        is_valid = all(type(machine.record_id) is int and type(machine.vmid) is int
+                       and isinstance(machine.launch, str) for machine in machines)
+    except (KeyError, TypeError):
+        is_valid = False
+    if not is_valid:
+        return [], (jsonify({'success': False, 'error': NOT_MACHINES}), 400)
+    records = [machine.live_record() for machine in sorted(machines)]
+    gone = records.count(None)
+    if gone:
+        return [], (jsonify({
+            'success': False, 'vms': _listed(VMRecord.query.filter_by(destroyed=False)),
+            'error': LIST_HAS_CHANGED.format(
+                gone=gone, all=len(records), is_are='is' if gone == 1 else 'are')}), 409)
+    return records, None
 
 
 @admin_bp.route('/admin/bulk-destroy', methods=['POST'])
@@ -354,19 +396,12 @@ MACHINES_GONE = 'These machines are already gone.'
 @lab_jobs.lab_change
 def bulk_destroy():
     """Destroy chosen machines, of any owner, as one job (app/lab_destroy.py):
-    JSON {"vm_ids": [record id, ...]}. Only administrators see it."""
-    data = (request.get_json(silent=True) or {}) if request.is_json else {}
-    vm_ids = data.get('vm_ids')
-    if not vm_ids:
-        return jsonify({'success': False, 'error': 'vm_ids required'}), 400
-    if not isinstance(vm_ids, list) or not all(type(number) is int for number in vm_ids):
-        return jsonify({'success': False, 'error': 'vm_ids must be a list of numbers'}), 400
-
+    JSON {"machines": [{"id", "vmid", "launch"}, ...]}, as GET /admin/vms has
+    them. Only administrators see it."""
+    records, refusal = _chosen_records(_json_object())
+    if refusal is not None:
+        return refusal
     user_id = get_authenticated_user().id
-    records = VMRecord.query.filter(
-        VMRecord.id.in_(vm_ids), VMRecord.destroyed.is_(False)).order_by(VMRecord.id).all()
-    if not records:
-        return jsonify({'success': False, 'error': MACHINES_GONE}), 404
     try:
         # Deletes even when the stop fails: an admin clearing machines wants
         # them gone, not tried again in the next pass.
@@ -375,9 +410,7 @@ def bulk_destroy():
         return jsonify({'success': False, 'error': lab_jobs.TOO_MANY}), 503
     except lab_jobs.NotStored:
         return jsonify({'success': False, 'error': lab_jobs.NOT_STORED}), 503
-    db.session.rollback()
-    return lab_job_view.answer_for(get_authenticated_user(), job_id) or (
-        jsonify({'success': False, 'error': 'Admin privileges required'}), 403)
+    return lab_job_view.answer_to_start(job_id)
 
 
 @admin_bp.route('/admin/bulk-extend', methods=['POST'])
@@ -386,20 +419,20 @@ def bulk_destroy():
 @lab_jobs.lab_change
 def bulk_extend():
     """Extend expiration for multiple VMs by a given number of minutes (default 1440 / 24 hours).
-    Unlike the student extend endpoint, this has no minimum-remaining-time restriction."""
-    data = request.get_json() if request.is_json else {}
-    vm_ids = data.get('vm_ids', [])
+    `machines` as in bulk_destroy(). Unlike the student extend endpoint, this
+    has no minimum-remaining-time restriction. A replaced machine is skipped."""
+    data = _json_object()
     minutes = data.get('minutes', 1440)
-    if not vm_ids:
-        return jsonify({'success': False, 'error': 'vm_ids required'}), 400
+    records, refusal = _chosen_records(data)
+    if refusal is not None:
+        return refusal
 
     extended = 0
-    for vm_id in vm_ids:
-        vm = db.session.get(VMRecord, vm_id)
-        if not vm or vm.destroyed or vm.replaced_at is not None:
-            continue
-        vm.expires_at = vm.expires_at + timedelta(minutes=minutes)
-        extended += 1
+    for vm in records:
+        extended += VMRecord.query.filter(
+            MachineIdentity.of(vm).is_live(), VMRecord.replaced_at.is_(None)).update(
+            {'expires_at': vm.expires_at + timedelta(minutes=minutes)},
+            synchronize_session=False)
 
     db.session.commit()
     return jsonify({

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import create_app
 from app.lab_jobs import start_supervisor
-from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring
+from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring, resume_koth
 
 # Flag to ensure background tasks only start once per worker
 _background_tasks_started = False
@@ -43,8 +43,8 @@ _background_tasks_lock = threading.Lock()
 LOCK_RETRY_SECONDS = 5
 
 
-def _run_background_tasks(app):
-    """Wait until this is the only worker with background tasks, then run them.
+def _wait_for_lock(app):
+    """Wait until this is the only worker with background tasks.
 
     Uses a file lock, which the system gives back when a process ends. It is
     asked for again and again: an old worker that is shutting down may still
@@ -65,7 +65,19 @@ def _run_background_tasks(app):
     # Keep the file open: closing it would give the lock back.
     app.config['_worker_lock_file'] = lock_file
     logger.info("Acquired primary worker lock - starting background tasks (PID: %s)", os.getpid())
-    start_supervisor(app)
+
+
+def _run_background_tasks(app):
+    """Run the background tasks for as long as this process does."""
+    try:
+        _wait_for_lock(app)
+        start_supervisor(app)
+    except BaseException:
+        # Without the supervisor nobody could ever launch or destroy a lab here.
+        # Nothing has begun yet, so the process ends, and Gunicorn starts another.
+        logger.critical("The background tasks could not start; this worker ends", exc_info=True)
+        os._exit(1)
+    resume_koth(app)
     try:
         check_and_destroy_expired_vms(app)
     except Exception as e:

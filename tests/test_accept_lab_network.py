@@ -137,6 +137,25 @@ def test_accept_refuses_a_partial_audit_credential(site, monkeypatch, capsys):
     assert _recorded(app) is None
 
 
+# Catches a pasted line break in the audit token ending in a traceback that
+# quotes the whole Authorization header, token included.
+@pytest.mark.parametrize('name, value', [
+    ('PROXMOX_AUDIT_TOKEN_SECRET', 'placeholder\nsecret'),
+    ('PROXMOX_AUDIT_TOKEN_ID', 'placeholder\nid'),
+    ('PROXMOX_AUDIT_USER', 'placeholder\n@pve'),
+])
+def test_accept_refuses_a_malformed_audit_credential_without_showing_it(
+        site, monkeypatch, capsys, name, value):
+    app, _fake, expected = site
+    monkeypatch.setattr(_config(), 'PROXMOX_HOST', 'proxmox.example.test')
+    for key, good in zip(AUDIT_ENV, ('auditor@pve', 'lab-audit', 'placeholder-secret')):
+        monkeypatch.setenv(key, value if key == name else good)
+    assert accept_lab_network.main([expected, '--apply']) == 2
+    err = capsys.readouterr().err
+    assert name in err and 'placeholder' not in err
+    assert _recorded(app) is None
+
+
 def test_accept_refuses_unowned_family_mac(site, capsys):
     app, fake, expected = site
     # A template NIC in the fixed family.

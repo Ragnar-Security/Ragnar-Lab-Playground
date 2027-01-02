@@ -17,7 +17,7 @@ from app import lab_jobs, lab_view, proxmox_service, template_manager
 from app.backends import register_backend_factory
 from app.lab_jobs import DESTROY, LAUNCH, Ended, LaunchPlan, NewJob
 from app.models import (
-    KothGame, LabJob, LaunchClaim, StudentGroup, User, VMRecord, db)
+    KothGame, LabJob, LaunchClaim, StudentGroup, User, VMRecord, db, launch_key)
 from app.routes import utils
 from app.template_manager import get_deployment_group_by_name, load_template_config
 from tests.lab_api import cases
@@ -123,7 +123,7 @@ class Portal:
                 user_id=self.user_id(starter), owner_name='' if is_bulk else first.student_name,
                 owner_group_id=None if is_bulk else first.owner_group_id, machines=machines,
                 steps=steps, staff_only=is_bulk or first.staff_managed,
-                launch_key=None if is_bulk else launch or lab_view.launch_key(first),
+                launch_key=None if is_bulk else launch or launch_key(first),
                 backend=None if is_bulk else first.backend, policy='best_effort'), work)
 
     def claim(self, deployment_id, *vmids, lab='Pivot Lab', backend='proxmox', owner='student'):

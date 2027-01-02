@@ -19,13 +19,13 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from app import create_app
 from app.models import db, User, StudentWhitelist
-from app.vlan_allocator import VlanPoolExhausted, _used_tags, user_pair_for_index, vlan_layout
-from sqlalchemy import text
+from app.vlan_allocator import choose_student_pairs, vlan_layout
+from sqlalchemy import or_, text
 
 
 def migrate_database():
     """Run the migration to add dual VLAN fields"""
-    app = create_app(start_background_tasks=False)
+    app = create_app()
 
     with app.app_context():
         print("Starting database migration: Add dual VLAN fields")
@@ -95,7 +95,7 @@ def migrate_users_table():
     if has_new_vlans:
         print("  entry_vlan_tag and internal_vlan_tag columns already exist")
         # Assign VLANs to users that don't have them
-        users_without = User.query.filter(User.entry_vlan_tag.is_(None)).all()
+        users_without = _without_pair(User)
         if users_without:
             print(f"  Found {len(users_without)} users without VLANs")
             assign_vlans_to_users(users_without)
@@ -129,7 +129,7 @@ def migrate_users_table():
         db.session.commit()
 
     # Assign VLANs to remaining users
-    users_without = User.query.filter(User.entry_vlan_tag.is_(None)).all()
+    users_without = _without_pair(User)
     if users_without:
         assign_vlans_to_users(users_without)
 
@@ -149,7 +149,7 @@ def migrate_whitelist_table():
     if has_new_vlans:
         print("  entry_vlan_tag and internal_vlan_tag columns already exist")
         # Assign VLANs to entries that don't have them
-        entries_without = StudentWhitelist.query.filter(StudentWhitelist.entry_vlan_tag.is_(None)).all()
+        entries_without = _without_pair(StudentWhitelist)
         if entries_without:
             print(f"  Found {len(entries_without)} entries without VLANs")
             assign_vlans_to_whitelist(entries_without)
@@ -168,53 +168,33 @@ def migrate_whitelist_table():
     db.session.commit()
 
     # Assign VLANs to all entries
-    all_entries = StudentWhitelist.query.filter(StudentWhitelist.entry_vlan_tag.is_(None)).all()
+    all_entries = _without_pair(StudentWhitelist)
     if all_entries:
         assign_vlans_to_whitelist(all_entries)
 
     print("  Whitelist table migration complete")
 
 
-def _assign_vlans(records, other_model, label):
-    """Give every record without VLAN tags a pair, or raise before touching any.
+def _without_pair(model):
+    """The records that lack either tag. One tag alone is no network, and the
+    policy cannot be rendered with it."""
+    return model.query.filter(or_(model.entry_vlan_tag.is_(None),
+                                  model.internal_vlan_tag.is_(None))).all()
 
-    A record whose login has both tags in `other_model` takes that pair: one
-    login holds one pair. Every other record takes the lowest index whose
-    entry and internal tags are both unused anywhere (users, whitelist, groups,
-    live KOTH games) and not already chosen in this call. The pairs are all
-    chosen first and set together, so an exhausted pool leaves nothing
-    half-numbered.
+
+def _assign_vlans(records, other_model, label):
+    """Give every record without a complete VLAN pair a new one, or raise before
+    touching any.
+
+    The pairs are all chosen first (choose_student_pairs) and set together, so
+    an exhausted pool leaves nothing half-numbered.
     """
-    pending = [r for r in records if r.entry_vlan_tag is None]
+    pending = [r for r in records if None in (r.entry_vlan_tag, r.internal_vlan_tag)]
     if not pending:
         print(f"  Assigned 0 new dual VLAN tags to {label}")
         return
 
-    owners = {
-        o.login_id: o
-        for o in other_model.query.filter(
-            other_model.login_id.in_([r.login_id for r in pending]),
-            other_model.entry_vlan_tag.isnot(None),
-            other_model.internal_vlan_tag.isnot(None),
-        ).all()
-    }
-    used = _used_tags()
-
-    chosen = []
-    for record in pending:
-        owner = owners.get(record.login_id)
-        if owner is not None:
-            pair = (owner.entry_vlan_tag, owner.internal_vlan_tag)
-        else:
-            layout = vlan_layout()
-            for pair in (user_pair_for_index(index) for index in range(layout.roster_max)):
-                if pair[0] not in used and pair[1] not in used:
-                    break
-            else:
-                raise VlanPoolExhausted(
-                    f"No VLAN pair is free for {record.login_id}; nothing was assigned")
-        used.update(pair)
-        chosen.append((record, pair))
+    chosen = list(zip(pending, choose_student_pairs([r.login_id for r in pending], other_model)))
 
     for record, (entry_vlan, internal_vlan) in chosen:
         record.entry_vlan_tag = entry_vlan

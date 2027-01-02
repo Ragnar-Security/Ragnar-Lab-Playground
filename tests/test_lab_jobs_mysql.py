@@ -4,6 +4,7 @@ Skipped unless KOTH_TEST_MYSQL_URL names a disposable MySQL 8 server account
 allowed to create and drop databases. Each test works in its own database.
 """
 
+import faulthandler
 import os
 import threading
 import time
@@ -14,7 +15,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app import coordination, create_app, lab_jobs
-from app.config import ProductionConfig
+from app.config import MYSQL_LIMITS, ProductionConfig
 from app.lab_jobs import Ended, NewJob, NotStored, SameRequest, Step
 from app.models import LabJob, LabJobStep, LaunchClaim, User, VMIDReservation, db
 from tests.test_deploy_order_deploy import (  # noqa: F401
@@ -36,7 +37,8 @@ KEY = 'abcdef0123456789' * 2
 def app(mysql_url):  # noqa: F811
     app = create_app(testing=True, test_config={
         'SQLALCHEMY_DATABASE_URI': mysql_url,
-        'SQLALCHEMY_ENGINE_OPTIONS': dict(ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS)})
+        'SQLALCHEMY_ENGINE_OPTIONS': {
+            **ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS, 'connect_args': MYSQL_LIMITS}})
     with app.app_context():
         db.create_all()
         db.session.add_all([User(id=number, login_id=f'student{number:02}', password_hash='none',
@@ -256,8 +258,35 @@ def clock():
     """The server has a clock of its own."""
 
 
-# Catches launches that hold a connection while the provider works, so that the
-# pages, which ask every two seconds, wait for one in vain.
+# Catches a second copy of a request that is refused although the first one has
+# begun: its transaction does not see what was committed after it had started.
+def test_mysql_a_copy_of_a_request_finds_the_job_of_the_first(world, monkeypatch):  # noqa: F811
+    world.lab(backend='aws')
+    clients, pending = [world.user('s'), world.app.test_client()], []
+    clients[1].post('/auth/login', data={'login_id': 's', 'password': 'password123'})
+    world.app.extensions['lab_job_spawn'] = pending.append
+    lookup, first, copy = lab_jobs.job_of_request, [], threading.current_thread()
+
+    def overtaken(*about):
+        known = lookup(*about)
+        if threading.current_thread() is copy and not first:
+            other = threading.Thread(target=lambda: first.append(
+                deploy(clients[0], request_key=KEY)), daemon=True)
+            other.start()
+            other.join(30)
+            assert first and first[0][0] == 202
+        return known
+    monkeypatch.setattr(lab_jobs, 'job_of_request', overtaken)
+    status, answer = deploy(clients[1], request_key=KEY)
+    assert status == 202 and answer['job']['id'] == first[0][1]['job']['id']
+    [work] = pending
+    work()
+    assert len(world.aws.instances) == 1
+
+
+# Catches launches and destroys that hold a connection while the provider works,
+# so that the pages, which ask every two seconds, wait for one in vain. Whatever
+# hangs, the test ends and shows where.
 def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, 'AWS_MAX_VMS', 200)
     world.lab(machines=3)
@@ -269,9 +298,20 @@ def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noq
         time.sleep(1)
         return create(spec, location, **options)
     monkeypatch.setattr(world.aws, 'create', slow)
-    world.app.extensions['lab_job_spawn'] = lambda target: threading.Thread(target=target).start()
+
+    def slowly(work):
+        def cleanup(number):
+            if db.session().in_transaction():
+                problems.append(f'{work.__name__} holds a transaction')
+            time.sleep(1)
+            return work(number)
+        return cleanup
+    for name in ('cleanup_deployment', 'release_slot'):
+        monkeypatch.setattr(world.aws, name, slowly(getattr(world.aws, name)))
+    world.app.extensions['lab_job_spawn'] = lambda target: threading.Thread(
+        target=target, daemon=True).start()
     jobs, problems, stop = world.app.extensions['lab_jobs'], [], threading.Event()
-    writer = threading.Thread(target=_write_until, args=(world.app, jobs, stop))
+    writer = threading.Thread(target=_write_until, args=(world.app, jobs, stop), daemon=True)
     writer.start()
 
     def follow(client, response):
@@ -298,13 +338,18 @@ def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noq
         except Exception as error:
             at_once.abort()
             problems.append(repr(error))
-    threads = [threading.Thread(target=one_person, args=(client,)) for client in clients]
+    threads = [threading.Thread(target=one_person, args=(client,), daemon=True)
+               for client in clients]
     for thread in threads:
         thread.start()
+    until = time.monotonic() + 180
     for thread in threads:
-        thread.join(240)
+        thread.join(max(0, until - time.monotonic()))
     stop.set()
     writer.join(30)
+    if any(thread.is_alive() for thread in (*threads, writer)):
+        faulthandler.dump_traceback()
+        pytest.fail('something hangs; see the threads above')
     assert problems == []
     assert world.aws.instances == {} and world.records() == []
 
