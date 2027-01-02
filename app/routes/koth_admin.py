@@ -9,7 +9,7 @@ import logging
 import threading
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
-from flask import request, jsonify, render_template
+from flask import request, jsonify
 from sqlalchemy import or_
 
 from ..auth import login_required, admin_required, get_authenticated_user
@@ -27,8 +27,10 @@ from ..template_manager import (
 )
 from ..lab_network import lab_catalog_errors
 from ..koth_layout import compute_layout
+from ..page_context import render_page
 from ..proxmox_service import ProxmoxConnectionError
 from .koth import koth_bp
+from .pages import page_admin_required
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX
 from ..backends.template_spec import backend_block, resolve_group_backend
@@ -363,10 +365,9 @@ def _compute_ends_at(game) -> Optional[datetime]:
 
 
 @koth_bp.route('/admin/koth', methods=['GET'])
-@login_required
-@admin_required
-def admin_page():
-    return render_template('koth_admin.html')
+@page_admin_required
+def admin_page(user):
+    return render_page('pages/koth_manage.html', user, 'koth')
 
 
 @koth_bp.route('/koth/api/games', methods=['POST'])
@@ -1382,6 +1383,8 @@ def redeploy(game_id):
             _materialize_koth_boxes(game, group, vm_records, reuse_existing=True)
             game.status = 'active'
             db.session.commit()
+            from ..koth_scorer import forget_open_addresses
+            forget_open_addresses(game_id)
         except DeployFailed as e:
             logger.exception('KOTH redeploy failed')
             db.session.rollback()
@@ -1438,34 +1441,35 @@ def force_reset(game_id):
     tab and the WSGI worker SIGTERM'd). This endpoint is the in-UI escape
     hatch: revert to 'draft' and clean up any partial VMs.
 
-    Idempotent for non-deploying games — they're returned unchanged with a
-    descriptive error.
+    Refused while a deploy is alive: it holds the game's lock, and its machines
+    would be destroyed under it. The lock lives in this process, so after a
+    crash or a restart nobody holds it, which is the case this is for.
     """
-    game = db.session.get(KothGame, game_id)
-    if game is None:
-        return jsonify({'error': 'not found'}), 404
-    if game.status != 'deploying':
-        return jsonify({
-            'error': f"force-reset only applies to 'deploying' games (current: {game.status})"
-        }), 409
-    # Bypass the in-process lock: that lock was held by whichever request
-    # got stuck, and that request is gone. Holding it would make this
-    # endpoint useless. The only risk is racing a still-live deploy worker,
-    # which would re-flip the status — but a still-live worker would not
-    # leave us in 'deploying' to begin with.
-    destroyed = 0
+    lock = _acquire_game_lock(game_id)
+    if lock is None:
+        return jsonify({'error': 'This game is still being deployed.'}), 409
     try:
-        destroyed = _destroy_game_vms(game.id)
-    except Exception:
-        logger.exception('force-reset: VM cleanup failed (continuing with status revert)')
-    game.status = 'draft'
-    db.session.commit()
-    # Clear the lock dict entry so future operations get a fresh lock.
-    with _game_locks_mutex:
-        _game_locks.pop(game.id, None)
-    logger.warning("KOTH game %d (%r) force-reset to draft; cleaned up %d VM(s)",
-                   game.id, game.name, destroyed)
-    return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
+        # Read the status after the lock, not in the request's earlier snapshot.
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if game is None:
+            return jsonify({'error': 'not found'}), 404
+        if game.status != 'deploying':
+            return jsonify({
+                'error': f"force-reset only applies to 'deploying' games (current: {game.status})"
+            }), 409
+        destroyed = 0
+        try:
+            destroyed = _destroy_game_vms(game.id)
+        except Exception:
+            logger.exception('force-reset: VM cleanup failed (continuing with status revert)')
+        game.status = 'draft'
+        db.session.commit()
+        logger.warning("KOTH game %d (%r) force-reset to draft; cleaned up %d VM(s)",
+                       game.id, game.name, destroyed)
+        return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
+    finally:
+        lock.release()
 
 
 @koth_bp.route('/koth/api/_diag', methods=['GET'])

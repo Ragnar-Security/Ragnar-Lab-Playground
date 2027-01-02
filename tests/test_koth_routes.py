@@ -648,6 +648,36 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         db.session.refresh(g)
         self.assertEqual(g.status, 'draft')
 
+    # Catches a reset that destroys the machines of a deploy that still works.
+    def test_force_reset_is_refused_while_the_deploy_is_alive(self):
+        from unittest.mock import patch
+        from app.routes import koth_admin
+        self._login(self.admin)
+        g = KothGame(name='alive', deployment_group_name='x',
+                     entry_vlan_tag=594, internal_vlan_tag=595,
+                     status='deploying', is_active=False)
+        db.session.add(g); db.session.commit()
+        lock = koth_admin._acquire_game_lock(g.id)
+        with patch.object(koth_admin, '_destroy_game_vms', return_value=0) as destroy:
+            try:
+                r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
+                self.assertEqual(r.status_code, 409)
+                self.assertEqual(r.get_json()['error'], 'This game is still being deployed.')
+                destroy.assert_not_called()
+                db.session.refresh(g)
+                self.assertEqual(g.status, 'deploying')
+                self.assertTrue(koth_admin.game_lock_held(g.id))
+            finally:
+                lock.release()
+            # The deploy is dead: nobody holds the lock any more. The reset
+            # holds it for its own work and gives it back.
+            destroy.side_effect = lambda game_id: int(koth_admin.game_lock_held(game_id))
+            r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
+            self.assertEqual((r.status_code, r.get_json()['destroyed_vms']), (200, 1))
+        db.session.refresh(g)
+        self.assertEqual(g.status, 'draft')
+        self.assertFalse(koth_admin.game_lock_held(g.id))
+
     def test_force_reset_rejects_non_deploying_games(self):
         self._login(self.admin)
         for status, is_active in [('draft', False), ('active', True), ('ended', False)]:

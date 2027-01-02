@@ -7,7 +7,7 @@ import random
 import threading
 import time
 from functools import lru_cache
-from flask import current_app, jsonify, render_template, request, Response
+from flask import current_app, jsonify, request, Response
 from sqlalchemy.exc import IntegrityError
 
 from ..auth import login_required, get_authenticated_user
@@ -16,7 +16,9 @@ from ..models import (
     db, User, KothGame, KothTeam, KothBox, KothFlag, KothFlagSubmission,
     KothClaimEvent, StudentGroupMember,
 )
+from ..page_context import render_page
 from .koth import koth_bp
+from .pages import page_login_required
 from .. import koth_scorer
 
 logger = logging.getLogger(__name__)
@@ -61,10 +63,10 @@ def _decode_event(frame):
 
 
 @lru_cache(maxsize=64)
-def _scoped_scan(frame, team_id, show_scores, show_map):
+def _scan_for(frame, audience):
+    """The frame an audience gets instead of a published scan."""
     _, payload = _decode_event(frame)
-    view = koth_scorer.state_view(payload, team_id, show_scores, show_map)
-    return f'event: scan\ndata: {json.dumps(view)}\n\n'
+    return f'event: scan\ndata: {json.dumps(koth_scorer.state_view(payload, audience))}\n\n'
 
 
 def _active_game():
@@ -83,9 +85,9 @@ def _user_team(game_id, user_id):
 
 
 @koth_bp.route('/koth', methods=['GET'])
-@login_required
-def player_page():
-    return render_template('koth.html')
+@page_login_required
+def player_page(user):
+    return render_page('pages/koth.html', user, 'koth')
 
 
 @koth_bp.route('/koth/api/state', methods=['GET'])
@@ -97,28 +99,22 @@ def state():
         return ('', 204)
     teams = KothTeam.query.filter_by(game_id=game.id).all()
     boxes = KothBox.query.filter_by(game_id=game.id).all()
-    show_scores = game.show_scoreboard or _is_admin(user)
-    show_map = game.show_network_map or _is_admin(user)
-    team_id = None
-    if not (show_scores and show_map):
-        team = _user_team(game.id, user.id)
-        team_id = team.id if team else None
-    payload = koth_scorer.build_state_payload(game, teams, boxes,
-                                              include_scores=show_scores or team_id is not None)
-    return jsonify(koth_scorer.state_view(payload, team_id, show_scores, show_map))
+    team = _user_team(game.id, user.id)
+    audience = koth_scorer.Audience.of(_is_admin(user), team.id if team else None,
+                                       game.show_scoreboard, game.show_network_map)
+    return jsonify(koth_scorer.state_view(
+        koth_scorer.build_state_payload(game, teams, boxes), audience))
 
 
 @koth_bp.route('/koth/api/my-team', methods=['GET'])
 @login_required
 def my_team():
+    """The viewer's own team with its token. No team is an ordinary answer, not
+    an error: staff and spectators open the page too."""
     user = get_authenticated_user()
     game = _active_game()
-    if game is None:
-        return jsonify({'error': 'no active game'}), 404
-    team = _user_team(game.id, user.id)
-    if team is None:
-        return jsonify({'error': 'not on a team'}), 404
-    return jsonify({'team': team.to_dict(include_token=True)})
+    team = _user_team(game.id, user.id) if game else None
+    return jsonify({'team': team.to_dict(include_token=True) if team else None})
 
 
 @koth_bp.route('/koth/api/flags/submit', methods=['POST'])
@@ -257,8 +253,8 @@ def stream():
         # frames for the life of the process — and with max_requests=0
         # this worker never recycles to clear it.
         sub = koth_scorer.event_bus.subscribe()
-        # Full frames and the redacted view for each audience are serialized
-        # once, not once per tab.
+        # The view of each audience is made and serialized once, not once
+        # per tab.
         # Every stream wakes on the same publish, so a check on each wake
         # ran once per open tab per tick, all at once: one pooled DB
         # connection each (measured: pool peak = open tabs). Check every
@@ -296,17 +292,15 @@ def stream():
                     if event == 'game_ended':
                         yield frame
                         return
-                    if admin:
-                        yield frame
-                        continue
                     show_scores, show_map = _stream_policy(app, game_id)
                     if event == 'scan':
-                        yield (frame if show_scores and show_map else
-                               _scoped_scan(frame, team_id, show_scores, show_map))
-                    elif event == 'claim' and (show_map or payload['team_id'] == team_id):
+                        yield _scan_for(frame, koth_scorer.Audience.of(
+                            admin, team_id, show_scores, show_map))
+                    elif admin or payload['team_id'] == team_id:
                         yield frame
-                    elif event == 'flag' and ((show_scores and show_map)
-                                              or payload['team_id'] == team_id):
+                    elif event == 'claim' and show_map:
+                        yield frame
+                    elif event == 'flag' and show_scores and show_map:
                         yield frame
         finally:
             koth_scorer.event_bus.unsubscribe(sub)
