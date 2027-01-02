@@ -6,7 +6,8 @@
   <div class="statusbar__group">
     <span class="statusbar__login" title="{{ viewer.login }}">{{ viewer.login }}</span>
     {% if viewer.is_staff %}<span>staff</span>{% endif %}
-    <span>
+    {# showLabSummary() in static/js/core/lab_summary.js writes it again when the labs change. #}
+    <span id="lab-summary">
       {%- if summary.labs == 0 %}no labs
       {%- else %}{{ summary.labs }} lab{{ 's' if summary.labs > 1 }}, next ends in
       {# The script counts down from data-seconds-left. #}

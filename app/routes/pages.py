@@ -73,10 +73,12 @@ def labs_page(user):
 @pages_bp.route('/vpn')
 @page_login_required
 def vpn_page(user):
-    """Sites without a VPN have no such page; an old bookmark still works."""
+    """Sites without a VPN have no such page; an old bookmark still works.
+
+    The page learns whether the account has a key, never the key itself."""
     if not has_vpn_page():
         return redirect(url_for('api.pages.launch_page'))
-    return render_page('pages/vpn.html', user, 'vpn')
+    return render_page('pages/vpn.html', user, 'vpn', has_vpn_key=bool(user.headscale_key))
 
 
 @pages_bp.route('/machines')
