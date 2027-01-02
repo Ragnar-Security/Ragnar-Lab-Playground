@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 from flask import Response, jsonify, request
 
 from app.auth import get_authenticated_user
+from app.routes.koth_player import PING
 from tests import koth_examples as examples
 
 # Name in the address: options of koth_examples.state(). None: no game runs.
@@ -95,7 +96,7 @@ def _state(name, options):
 
 
 def _events(name, options):
-    yield 'retry: 5000\n\n'
+    yield f'retry: 5000\n{PING}'
     if options is not None and options.get('hosts', True) and 'status' not in options:
         state = _state(name, options)
         box = state['boxes'][0]
@@ -107,4 +108,4 @@ def _events(name, options):
             yield f'event: {kind}\ndata: {json.dumps(event)}\n\n'
     while True:
         time.sleep(15)
-        yield ': ping\n\n'
+        yield PING

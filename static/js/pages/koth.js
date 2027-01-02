@@ -20,6 +20,9 @@ const ERRORS_BEFORE_ASKING = 3;
 const ASK_EVERY_MS = 20_000;
 /* Shorter than that, or the next question would come before this one fails. */
 const ANSWER_MS = 10_000;
+/* The portal sends at least a ping every 15 seconds. After three of them are
+ * missing, a stream only looks open, for example behind a dead network. */
+const SILENCE_MS = 45_000;
 /* The last minutes of a game are marked. */
 const SOON_SECONDS = 5 * 60;
 const MAX_EVENTS = 40;
@@ -41,7 +44,7 @@ let isTokenShown = false;
 
 let isFlagUnsent = false;  // the flag in the field was not sent: this device was offline
 
-let isLive = false;        // the stream is open
+let isLive = false;        // the stream has just sent something
 let seenAt = null;         // when the portal has last sent something, as a Date
 let problem = null;        // the error, if the last question got no answer
 
@@ -137,11 +140,10 @@ function applyState(next) {
 let questions = 0;   // only the answer to the latest question counts
 let news = 0;        // what the stream has sent: states, and the end of a game
 
-/* The portal has sent something, so the connection works. */
+/* The portal has said how the game stands. */
 function heard() {
   seenAt = new Date();
   problem = null;
-  if (stream?.readyState === EventSource.OPEN) isLive = true;
   showConnection();
 }
 
@@ -191,6 +193,7 @@ async function sync() {
 let stream = null;
 let errors = 0;
 let asking = null;   // timer, while the page asks by itself
+let silence = null;  // timer that ends a stream without any event
 
 function stopAsking() {
   clearInterval(asking);
@@ -213,8 +216,28 @@ function startAsking() {
   keepAsking();
 }
 
+function waitForEvent() {
+  clearTimeout(silence);
+  silence = setTimeout(() => {
+    isLive = false;
+    showConnection();
+    openStream();
+    keepAsking();
+  }, SILENCE_MS);
+}
+
+/* Any event proves that the stream works; that it is open does not. */
+function proveStream() {
+  isLive = true;
+  /* With no news, what is on the page is still true. */
+  if (!problem) seenAt = new Date();
+  showConnection();
+  waitForEvent();
+}
+
 function closeStream() {
   stopAsking();
+  clearTimeout(silence);
   stream?.close();
   stream = null;
 }
@@ -223,13 +246,15 @@ function openStream() {
   stream?.close();
   errors = 0;
   stream = new EventSource('/koth/api/stream');
+  waitForEvent();
+  for (const kind of ['ping', 'scan', 'claim', 'flag', 'team', 'game_ended']) {
+    stream.addEventListener(kind, proveStream);
+  }
 
   /* Also after a break: nobody knows what the page has missed, and a stream
    * says nothing about a game that has ended meanwhile. */
   stream.addEventListener('open', () => {
     errors = 0;
-    isLive = true;
-    showConnection();
     sync();
   });
   stream.addEventListener('error', () => {
@@ -251,10 +276,7 @@ function openStream() {
     if (isStart || team === undefined) sync();
   });
   for (const kind of ['claim', 'flag']) {
-    stream.addEventListener(kind, (event) => {
-      heard();
-      addEvent(eventText(kind, JSON.parse(event.data), state));
-    });
+    stream.addEventListener(kind, (event) => addEvent(eventText(kind, JSON.parse(event.data), state)));
   }
   stream.addEventListener('game_ended', () => {
     news += 1;
