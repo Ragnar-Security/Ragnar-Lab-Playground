@@ -24,7 +24,7 @@ const HOST_STATES = {
   started: { word: 'started', color: 'ok' },
   up: { word: 'up', color: 'ok' },
   failed: { word: 'failed', color: 'bad', isPending: true },
-  off: { word: 'off', isPending: true },
+  off: { word: 'off', color: 'warn', isPending: true },
   no_address: { word: 'no address yet', color: 'warn' },
   unknown: { word: 'unknown', color: 'warn', isPending: true },
   broken: { word: 'problem', color: 'bad', isPending: true },

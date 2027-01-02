@@ -79,7 +79,7 @@ export function table({
  * With opensDialog, for a button that opens a dialog: screen readers say so,
  * and tests/preview/check_pages.py opens the dialog to check it too. */
 export function rowButton(text, name, data = {}, { opensDialog = false } = {}) {
-  return html`<button class="button button--inline" type="button" aria-label="${text} ${name}"${
+  return html`<button class="button button--inline" data-key="${text}" type="button" aria-label="${text} ${name}"${
     opensDialog && html` aria-haspopup="dialog"`}${dataAttributes(data)}>${text}</button>`;
 }
 
@@ -197,15 +197,31 @@ async function writeToClipboard(text) {
 
 /* Messages ================================================================ */
 
-const NOTICE_WORDS = { ok: 'done', warn: 'note', bad: 'error' };
+/* The word of each kind of message and its color. "connection" is for a missing
+ * answer, which is no error, see connection.js. */
+const NOTICES = {
+  ok: ['done', 'ok'], warn: ['note', 'warn'], bad: ['error', 'bad'], connection: ['connection', 'warn'],
+};
+
+/** Returns the class for text of this kind that is not a notice, for example
+ * next to a button: html`<p class="hint ${colorOf(kindOf(error))}">...` */
+export function colorOf(kind) {
+  return NOTICES[kind][1];
+}
+
+/** Returns a message with its word in front, for a place of its own such as the
+ * space above a button. `content` is text or html`...`; `kind` as in notice(). */
+export function noticeView(content, kind) {
+  const [word, color] = NOTICES[kind];
+  return html`<div class="notice"><span class="${color}">${word}</span><p class="prose">${content}</p></div>`;
+}
 
 /** Shows the answer to what the person just did, below the title of the page.
- * `kind` is ok, warn or bad. It stays until the next one; notice('') removes
+ * `kind` is ok, warn, bad or connection; kindOf() in connection.js chooses for
+ * an error. It stays until the next one; notice('') removes
  * it. What a page shows all the time is not a notice: put it on the page. */
 export function notice(text, kind = 'ok') {
-  const place = document.getElementById('notice');
-  render(place, text ? html`
-    <div class="notice"><span class="${kind}">${NOTICE_WORDS[kind]}</span><p class="prose">${text}</p></div>` : html``);
+  render(document.getElementById('notice'), text ? noticeView(text, kind) : html``);
 }
 
 /* The dialog on top of all others, if one is open */

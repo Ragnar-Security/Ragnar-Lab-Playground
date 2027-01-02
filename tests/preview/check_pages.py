@@ -54,6 +54,16 @@ PAGES = {
     'error': ('/machines', 'student', 403),
     **{name: (f'/{name}', LONG_LOGIN, 200) for name in (
         'launch', 'labs', 'vpn', 'machines', 'people', 'groups', 'access', 'settings')},
+    # On a small screen, the details of a lab are only there with its name in the address.
+    **{f'launch-{name}': (f'/launch?case=all#lab={lab}', login, 200) for name, lab, login in (
+        ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),
+        ('choice', 'Team+Lab', LONG_LOGIN),
+        ('long-name', 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789', 'student'))},
+    # Every example of a job and of a lab. A lab that a job is destroying is not shown
+    # itself, so the unusual ones also have a page without jobs.
+    'labs-all': ('/labs?case=all', 'student', 200),
+    'labs-unusual': ('/labs?case=no_address,partly,broken,unreachable,unknown', 'student', 200),
+    'labs-all-staff': ('/labs?case=all', LONG_LOGIN, 200),
     # The game in the database, and the examples of scenarios/game.py
     'koth': ('/koth', LONG_LOGIN, 200),
     'koth-manage': ('/admin/koth', LONG_LOGIN, 200),

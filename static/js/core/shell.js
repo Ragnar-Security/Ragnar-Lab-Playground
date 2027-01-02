@@ -12,6 +12,7 @@
  * It also moves all running times and opens the menu of small screens. */
 
 import { post } from './api.js';
+import { kindOf } from './connection.js';
 import { shortcutOf } from './keys.js';
 import { addLiveRegion, copyText, notice, tick } from './ui.js';
 
@@ -101,7 +102,7 @@ async function signOut() {
     window.location.assign('/');
   } catch (error) {
     closeMenu();
-    notice(error.message, 'bad');
+    notice(error.message, kindOf(error));
   }
 }
 

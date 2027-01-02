@@ -281,10 +281,10 @@ def _request(answer, call="api.post('/create', { lab: 'a' })"):
       const hang = (signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
       let outcome;
       try {{ outcome = {{ body: await {call} }}; }} catch (error) {{
-        const {{ name, message, status, body, lost }} = error;
-        outcome = {{ name, message, status, body, lost, isCancelled: api.isCancelled(error) }};
+        const {{ name, message, status, body, lost, unsent }} = error;
+        outcome = {{ name, message, status, body, lost, unsent, isCancelled: api.isCancelled(error) }};
       }}
-      const [[path, {{ method, body, headers }}]] = sent;
+      const [path = null, {{ method = null, body = null, headers = {{}} }} = {{}}] = sent[0] ?? [];
       return {{ ...outcome, went, count: sent.length,
                 sent: [method, path, typeof body === 'string' ? body : null, headers['Content-Type'] ?? null] }}""")
 
@@ -365,6 +365,58 @@ def test_no_answer_to_a_question_is_lost(answer):
     result = _request(answer, "api.get('/x')")
     assert (result['lost'], result['message']) == (
         True, 'The portal did not answer. Check your connection.')
+
+
+OFFLINE = "Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });"
+
+
+# Catches a change that is sent into nowhere, and "the portal" blamed for a cable.
+def test_a_device_that_is_offline_says_so_and_sends_nothing():
+    for call in CHANGES:
+        result = _request(_answer('{}'), f'({OFFLINE[:-1]}, {call})')
+        assert (result['count'], result['lost'], result['unsent']) == (0, False, True)
+        assert result['message'] == 'This device is offline, so nothing was sent.'
+    question = _request(NOT_THE_PORTAL[0], f"({OFFLINE[:-1]}, api.get('/x'))")
+    assert (question['lost'], question['message']) == (True, 'This device is offline.')
+    # It went offline after the change was sent.
+    result = _request(f"{OFFLINE} throw new TypeError('Failed to fetch')")
+    assert (result['lost'], result['unsent']) == (True, False)
+    assert result['message'] == (
+        'This device is offline. What you sent may have arrived: look before you try again.')
+
+
+# Catches a missing answer that looks like a failure: amber and red are decided here.
+def test_only_what_the_portal_says_is_called_an_error():
+    assert _run("""
+      const { kindOf } = await load('connection');
+      const kinds = [{ lost: true }, { unsent: true }, { status: 409 }, { status: 500 }]
+        .map((values) => kindOf(new api.ApiError('x', values)));
+      const place = {};
+      globalThis.document = { getElementById: () => place };
+      const shown = ['bad', 'connection', 'warn', 'ok'].map((kind) => {
+        ui.notice('text', kind);
+        return place.innerHTML.match(/<span class="([a-z]+)">([a-z]+)</).slice(1);
+      });
+      return [kinds, shown, kindOf(new TypeError('a mistake in a script'))]""") == [
+        ['connection', 'connection', 'bad', 'bad'],
+        [['bad', 'error'], ['warn', 'connection'], ['warn', 'note'], ['ok', 'done']], 'bad']
+
+
+def test_the_sentences_for_a_missing_answer():
+    assert _run("""
+      const words = await load('connection');
+      const seen = new Date(2027, 0, 1, 9, 5);
+      const said = () => [words.changeUnderCheck('Lab may have started.'), words.listUnderCheck(seen),
+        words.listUnderCheck(null)];
+      const online = said();
+      """ + OFFLINE + """
+      return [online, said()]""") == [
+        ['The portal did not answer. Lab may have started. This page is checking by itself.',
+         'The portal did not answer. What you see was last seen at 09:05. This page is checking by itself.',
+         'The portal did not answer. This page is checking by itself.'],
+        ['This device is offline. Lab may have started. This page is checking by itself.',
+         'This device is offline. What you see was last seen at 09:05. This page is checking by itself.',
+         'This device is offline. This page is checking by itself.']]
 
 
 def test_a_question_that_breaks_the_portal_is_an_error():
