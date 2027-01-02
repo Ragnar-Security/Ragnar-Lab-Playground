@@ -15,7 +15,7 @@ from flask import Blueprint, request, jsonify, current_app
 from datetime import datetime
 import logging
 
-from .. import backend_health, tasks, vm_provisioning
+from .. import backend_health, koth_addresses, tasks, vm_provisioning
 from ..backends import backend_for
 from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
@@ -496,7 +496,12 @@ def api_vm_detail(vmid):
 
         # Per-VM mask_ip: hide host octet for non-admins when the VM's
         # template has mask_ip: true. Mask each IP in the list independently.
-        if db_vm and not user.is_admin and 'ip_addresses' in vm_info:
+        # A machine of a game shows what its game shows: no address at all.
+        if not user.is_admin and db_vm.koth_game_id is not None:
+            if koth_addresses.is_hidden(db_vm):
+                vm_info['ip_addresses'] = []
+                vm_info['database_info']['ip_address'] = None
+        elif not user.is_admin:
             template_config = load_template_config()
             tpl = get_template_for_vm(template_config, db_vm.template_name)
             if tpl and tpl.get('mask_ip', False):
