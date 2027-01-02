@@ -1,0 +1,414 @@
+"""The pages of King of the Hill in a browser: what a player sees change while
+the page is open, and what staff can do with a game, also when the portal
+refuses or does not answer.
+
+The portal runs in the test process with a database of its own, so these tests
+need neither the shared test stack nor a lab server."""
+
+import json
+import re
+import threading
+
+import pytest
+from playwright.sync_api import Page, expect
+from werkzeug.serving import make_server
+
+from app import koth_scorer
+from app.models import (
+    KothBox, KothFlag, KothGame, KothTeam, StudentGroup, StudentGroupMember, User, db)
+from tests import koth_examples as examples
+
+CATALOG = {'deployment_groups': [{'display_name': 'Arena', 'koth_mode': True, 'templates': [
+    {'name': 'web01'}, {'name': 'mail'}, {'name': 'vault'}]}]}
+
+
+@pytest.fixture(name='ensure_server')
+def no_test_stack():
+    """Replaces the check for the shared test stack in conftest.py."""
+
+
+class Portal:
+    """The running portal. `claims` is what the hosts answer: a token by box id."""
+
+    def __init__(self, app, url, claims):
+        self.app, self.url, self.claims = app, url, claims
+
+    def open(self, page, login, path):
+        answer = page.context.request.post(f'{self.url}/auth/login',
+                                           form={'login_id': login, 'password': login})
+        assert answer.json()['success'], answer.text()
+        page.goto(self.url + path)
+
+    def game(self):
+        """A running game: team Red of the player holds web01, Blue holds mail."""
+        with self.app.app_context():
+            game = KothGame(name='Friday Game', deployment_group_name='Arena', entry_vlan_tag=150,
+                            internal_vlan_tag=250, status='active', is_active=True, claim_mode='file')
+            db.session.add(game)
+            db.session.flush()
+            teams = []
+            for color, login in (('red', 'player'), ('blue', 'rival')):
+                group = StudentGroup(name=color, display_name=color.title())
+                db.session.add(group)
+                db.session.flush()
+                team = KothTeam(game_id=game.id, student_group_id=group.id, color=color,
+                                submission_token=f'token-of-{color}', display_name=color.title())
+                user = User.query.filter_by(login_id=login).one()
+                db.session.add_all([team, StudentGroupMember(group_id=group.id, user_id=user.id)])
+                teams.append(team)
+            db.session.flush()
+            for name, holder, path in (('web01', teams[0], '/koth/claim'), ('mail', teams[1], '/koth/claim'),
+                                       ('vault', None, '/srv/vault/claim')):
+                db.session.add(KothBox(game_id=game.id, name=name, ips=['10.150.0.11'], claim_file_path=path,
+                                       services=[], owner_team_id=holder.id if holder else None))
+            db.session.add(KothFlag(game_id=game.id, name='mail spool', value='flag{one}', points=5))
+            db.session.commit()
+            return game.id
+
+    def tick(self, game_id, **holders):
+        """One check of the hosts, after which `holders` have taken theirs."""
+        with self.app.app_context():
+            teams = {team.color: team.submission_token for team in KothTeam.query}
+            self.claims.update({KothBox.query.filter_by(name=name).one().id: teams[color]
+                                for name, color in holders.items()})
+            koth_scorer.run_tick(game_id)
+
+
+@pytest.fixture
+def portal(app, monkeypatch):
+    claims = {}
+    monkeypatch.setattr(koth_scorer, 'load_template_config', lambda: CATALOG)
+    monkeypatch.setattr(koth_scorer, '_read_claim_files', lambda boxes: dict(claims))
+    monkeypatch.setattr(koth_scorer, '_open_addresses', {})
+    app.config['SESSION_COOKIE_SECURE'] = False
+    with app.app_context():
+        for login in ('staff', 'player', 'rival'):
+            user = User(login_id=login, session_version=1, is_admin=login == 'staff')
+            user.set_password(login)
+            db.session.add(user)
+        db.session.commit()
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield Portal(app, f'http://127.0.0.1:{server.server_port}', claims)
+    server.shutdown()
+    thread.join()
+
+
+@pytest.fixture(autouse=True)
+def page_errors(page):
+    """No test passes while a script of the page breaks."""
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    yield errors
+    assert not errors
+
+
+def _dialog(page):
+    return page.get_by_role('dialog').last
+
+
+def _sent(page, method, part):
+    found = []
+    page.on('request', lambda request: found.append(request)
+            if request.method == method and part in request.url else None)
+    return found
+
+
+# ---- Player page -------------------------------------------------------------------
+
+def _host(page, name):
+    return page.locator('.host').filter(has=page.get_by_role('heading', name=name, exact=True))
+
+
+# Catches hosts that stay on an open page after staff have hidden them.
+def test_an_open_page_follows_the_game_and_the_switches(page: Page, portal: Portal):
+    game_id = portal.game()
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(_host(page, 'web01')).to_contain_text('Red')
+    expect(_host(page, 'vault')).to_contain_text('nobody')
+
+    portal.tick(game_id, mail='red')
+    expect(_host(page, 'mail')).to_contain_text('Red')
+    expect(page.locator('#koth-events li')).to_contain_text(['Redtook mail from Blue'])
+    expect(page.locator('#koth-round')).to_have_text('round 1')
+
+    with portal.app.app_context():
+        db.session.query(KothGame).update({'show_network_map': False, 'show_scoreboard': False})
+        db.session.commit()
+        portal.app.extensions.pop('koth_stream_policy', None)
+    portal.tick(game_id)
+    expect(page.locator('.host h3')).to_have_text(['web01', 'mail'])
+    expect(page.get_by_text('Staff have hidden the hosts.')).to_be_visible()
+    expect(page.locator('#koth-score tbody tr')).to_have_count(1)
+    assert 'vault' not in page.content()
+
+
+def test_the_end_of_a_game_is_shown(page: Page, portal: Portal):
+    game_id = portal.game()
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    with portal.app.app_context():
+        koth_scorer.mark_game_ended(db.session.get(KothGame, game_id), 'ended_by_admin')
+    expect(page.locator('#koth-clock')).to_have_text('game over')
+    expect(page.locator('#koth-team')).to_be_hidden()
+    expect(page.locator('#koth-score tbody tr')).to_have_count(2)
+
+
+def test_a_page_without_a_game_shows_the_next_one(page: Page, portal: Portal, monkeypatch):
+    from app.routes import koth_player
+    monkeypatch.setattr(koth_player, 'STREAM_REVALIDATE_SEC', 0.2)
+    portal.open(page, 'player', '/koth')
+    expect(page.get_by_text('No game is running.')).to_be_visible()
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    game_id = portal.game()
+    page.wait_for_timeout(500)
+    portal.tick(game_id)
+    expect(_host(page, 'web01')).to_be_visible()
+    expect(page.locator('#koth-team-name')).to_have_text('Red')
+
+
+def test_without_a_stream_the_page_asks_by_itself(page: Page, portal: Portal):
+    portal.game()
+    page.route('**/koth/api/stream', lambda route: route.fulfill(status=502, body='gateway'))
+    asked = _sent(page, 'GET', '/koth/api/state')
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-connection')).to_have_text('reconnecting')
+    expect(_host(page, 'web01')).to_be_visible()
+    page.wait_for_timeout(300)
+    assert len(asked) == 2  # at the start, and once more because the stream is gone
+
+
+def test_a_flag_is_submitted_with_the_keyboard(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'player', '/koth')
+    field, result = page.get_by_label('submit a flag'), page.locator('#koth-flag-result')
+    field.focus()
+    for value, sentence in (('nothing', 'This is not a flag of this game.'),
+                            ('flag{one}', 'Accepted: mail spool, +5.'),
+                            ('flag{one}', 'Your team has already submitted this flag.')):
+        field.fill(value)
+        page.keyboard.press('Enter')
+        expect(result).to_have_text(sentence)
+    page.route('**/flags/submit', lambda route: route.fulfill(status=502, body='gateway'))
+    field.fill('flag{two}')
+    page.keyboard.press('Enter')
+    expect(result).to_contain_text('did not answer')
+    expect(field).to_have_value('flag{two}')
+
+
+def test_copied_commands_have_the_token_and_the_file_of_the_host(page: Page, portal: Portal):
+    portal.game()
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    portal.open(page, 'player', '/koth')
+    page.get_by_role('button', name='copy the command: a file, on vault').click()
+    assert page.evaluate('navigator.clipboard.readText()') == "echo 'token-of-red' > /srv/vault/claim"
+    assert 'token-of-' not in page.content()
+    page.get_by_role('button', name='show your token').click()
+    expect(page.get_by_text('token-of-red')).to_be_visible()
+
+
+# ---- Manage page -------------------------------------------------------------------
+
+def _serve(page, pattern, answer, status=200):
+    page.route(pattern, lambda route: route.fulfill(status=status, json=answer))
+
+
+def test_switches_change_the_game(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_label('Show the hosts to players').uncheck()
+    expect(page.locator('#notice')).to_contain_text('Saved.')
+    expect(page.get_by_label('Show the hosts to players')).not_to_be_checked()
+    expect(page.get_by_label('Show the hosts to players')).to_be_focused()
+    with portal.app.app_context():
+        game = KothGame.query.one()
+        assert (game.show_network_map, game.show_scoreboard) == (False, True)
+
+
+# Catches a switch that shows what was pressed and not what is true.
+@pytest.mark.parametrize('text', ['Show the scoreboard to players', 'Show the hosts to players'])
+def test_a_refused_switch_says_why_and_goes_back(page: Page, portal: Portal, text):
+    portal.game()
+    page.route(re.compile(r'/koth/api/games/\d+$'), lambda route: route.fulfill(
+        status=409, json={'error': 'settings are unavailable'}))
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_label(text).click()
+    expect(page.locator('#notice')).to_contain_text('settings are unavailable')
+    expect(page.get_by_label(text)).to_be_checked()
+
+
+def test_scoring_and_time_are_changed(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_label('check the hosts every (seconds)').fill('20')
+    page.get_by_label('teams claim a host with').select_option('beacon')
+    page.get_by_role('button', name='Save').click()
+    expect(page.locator('#notice')).to_contain_text('The scoring was saved.')
+    page.get_by_label('minutes to add').fill('30')
+    page.get_by_role('button', name='add minutes').click()
+    expect(page.locator('#notice')).to_contain_text('Minutes added: 30.')
+    with portal.app.app_context():
+        game = KothGame.query.one()
+        assert (game.scan_interval_sec, game.claim_mode, game.duration_minutes) == (20, 'beacon', 30)
+
+
+def test_flags_are_added_changed_uploaded_and_removed(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/admin/koth')
+    rows = page.locator('#flags tbody tr')
+    expect(rows).to_have_count(1)
+    assert 'flag{one}' not in page.content()
+    page.get_by_role('button', name='show the value of mail spool').click()
+    expect(rows.first).to_contain_text('flag{one}')
+
+    page.get_by_role('button', name='Add flag').click()
+    for label, value in (('name', 'vault key'), ('value', 'flag{two}'), ('points', '2.5')):
+        _dialog(page).get_by_label(label, exact=True).fill(value)
+    _dialog(page).get_by_label('host').select_option('vault')
+    _dialog(page).get_by_role('button', name='Add').click()
+    expect(rows.nth(1)).to_contain_text('vault key')
+
+    page.get_by_role('button', name='edit vault key').click()
+    _dialog(page).get_by_label('points').fill('7')
+    _dialog(page).get_by_role('button', name='Save').click()
+    expect(rows.nth(1)).to_contain_text('7')
+
+    page.get_by_role('button', name='Upload YAML').click()
+    upload = _dialog(page).get_by_label('file')
+    upload.set_input_files({'name': 'flags.yaml', 'mimeType': 'text/yaml',
+                            'buffer': b'- {name: a, value: b, box_name: nowhere}'})
+    _dialog(page).get_by_role('button', name='Upload').click()
+    expect(_dialog(page).get_by_role('alert')).to_contain_text("row 0: box_name 'nowhere'")
+    upload.set_input_files({'name': 'flags.yaml', 'mimeType': 'text/yaml',
+                            'buffer': b'- {name: third, value: b, points: 1}'})
+    _dialog(page).get_by_role('button', name='Upload').click()
+    expect(rows).to_have_count(3)
+    expect(page.locator('#notice')).to_contain_text('Flags added: 1.')
+
+    page.get_by_role('button', name='remove third').click()
+    _dialog(page).get_by_role('button', name='Remove').click()
+    expect(rows).to_have_count(2)
+
+
+def test_a_scored_flag_is_removed_after_a_second_question(page: Page, portal: Portal):
+    portal.game()
+    page.context.request.post(f'{portal.url}/auth/login', form={'login_id': 'player', 'password': 'player'})
+    page.context.request.post(f'{portal.url}/koth/api/flags/submit', data={'value': 'flag{one}'})
+    deleted = _sent(page, 'DELETE', '/flags/')
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='remove mail spool').click()
+    _dialog(page).get_by_role('button', name='Remove').click()
+    expect(_dialog(page)).to_contain_text('1 team has already submitted mail spool.')
+    expect(page.locator('#flags tbody tr')).to_have_count(1)
+    _dialog(page).get_by_role('button', name='Remove anyway').click()
+    expect(page.get_by_text('This game has no flags yet.')).to_be_visible()
+    assert [request.url.partition('?')[2] for request in deleted] == ['', 'force=1']
+
+
+def test_a_new_token_replaces_the_old_one(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='new token for Red').click()
+    _dialog(page).get_by_role('button', name='New token').click()
+    expect(page.locator('#notice')).to_contain_text('Red has a new token.')
+    page.get_by_role('button', name='show the token of Blue').click()
+    expect(page.locator('#teams')).to_contain_text('token-of-blue')
+    with portal.app.app_context():
+        assert KothTeam.query.filter_by(color='red').one().submission_token != 'token-of-red'
+
+
+def test_a_draft_is_created_and_deleted(page: Page, portal: Portal):
+    with portal.app.app_context():
+        db.session.add_all([StudentGroup(name='one', display_name='One'),
+                            StudentGroup(name='two', display_name='Two')])
+        db.session.commit()
+    _serve(page, '**/templates', {'success': True, 'deployment_groups': [
+        {'display_name': 'Arena', 'koth_mode': True}, {'display_name': 'Other lab'}]})
+    portal.open(page, 'staff', '/admin/koth')
+    expect(page.locator('#game-lab option')).to_have_text(['choose a lab', 'Arena'])
+    page.get_by_label('name').fill('Final')
+    page.get_by_label('lab', exact=True).select_option('Arena')
+    page.get_by_label('external VLAN').fill('150')
+    page.get_by_label('internal VLAN').fill('150')
+    page.get_by_label('Two').check()
+    page.get_by_role('button', name='Create draft').click()
+    expect(page.locator('#notice')).to_contain_text('must be different')
+    expect(page.get_by_label('name')).to_have_value('Final')
+    page.get_by_label('internal VLAN').fill('250')
+    page.get_by_role('button', name='Create draft').click()
+    expect(page.locator('#notice')).to_contain_text('Final is a draft now.')
+    expect(page.locator('#new-game')).to_be_hidden()
+    expect(page.locator('#teams tbody tr')).to_contain_text(['Two'])
+    with portal.app.app_context():
+        assert KothGame.query.one().duration_minutes is None
+
+    page.get_by_role('button', name='Delete draft').click()
+    _dialog(page).get_by_role('button', name='Delete').click()
+    expect(page.locator('#new-game')).to_be_visible()
+    expect(page.get_by_label('name')).to_have_value('')
+
+
+# Catches a deploy that is called running, or failed, before the portal says so.
+def test_a_deploy_is_watched_until_the_portal_says_how_it_ended(page: Page, portal: Portal):
+    current = {'answer': examples.managed('draft')}
+    page.route('**/games/current', lambda route: route.fulfill(json=current['answer']))
+    held = []
+    page.route('**/games/1/deploy', lambda route: held.append(route))
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='Deploy').click()
+    _dialog(page).get_by_role('button', name='Deploy').click()
+    panel = page.locator('#game-panel')
+    expect(panel.locator('.panel__head .warn')).to_have_text('deploying')
+    expect(panel.get_by_role('button', name='Deploy')).to_be_disabled()
+
+    # The answer gets lost; the portal goes on.
+    current['answer'] = examples.managed('deploying')
+    expect(panel.get_by_role('button', name='Force reset')).to_be_visible(timeout=8000)
+    held[0].fulfill(status=504, body='gateway')
+    expect(page.locator('#notice')).to_contain_text('did not confirm')
+    expect(panel.locator('.panel__head .warn')).to_have_text('deploying')
+    current['answer'] = examples.managed('active')
+    expect(panel.locator('.panel__head .ok')).to_have_text('running', timeout=8000)
+    assert len(held) == 1
+
+
+def test_a_reset_of_a_living_deploy_is_refused(page: Page, portal: Portal):
+    _serve(page, '**/games/current', examples.managed('deploying'))
+    _serve(page, '**/games/1/force-reset', {'error': 'This game is still being deployed.'}, status=409)
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='Force reset').click()
+    _dialog(page).get_by_role('button', name='Reset').click()
+    expect(page.locator('#notice')).to_contain_text('This game is still being deployed.')
+
+
+# Catches the form for a new game while the hosts of the old one are destroyed.
+def test_an_ending_game_stays_until_its_hosts_are_gone(page: Page, portal: Portal):
+    current = {'answer': examples.managed()}
+    page.route('**/games/current', lambda route: route.fulfill(json=current['answer']))
+    held = []
+    page.route('**/games/1/end', lambda route: held.append(route))
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='End game').click()
+    _dialog(page).get_by_role('button', name='End game').click()
+    current['answer'] = {'game': None}
+    with page.expect_response('**/games/current', timeout=8000):
+        pass
+    expect(page.locator('#game-panel .panel__head .warn')).to_have_text('ending')
+    expect(page.locator('#new-game')).to_be_hidden()
+    held[0].fulfill(body=json.dumps({'game': {}, 'destroyed_vms': 5}), content_type='application/json')
+    expect(page.locator('#notice')).to_contain_text('Friday Game has ended. Machines destroyed: 5.')
+    expect(page.locator('#new-game')).to_be_visible()
+
+
+def test_other_actions_reach_the_portal(page: Page, portal: Portal):
+    _serve(page, '**/games/current', examples.managed())
+    _serve(page, '**/games/1/refresh-ips', {'updated': 2, 'boxes': []})
+    _serve(page, '**/games/1/redeploy', {'error': 'redeploy blocked: VM 7 not confirmed gone'}, status=409)
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='Refresh addresses').click()
+    expect(page.locator('#notice')).to_contain_text('Hosts with a new address: 2.')
+    page.get_by_role('button', name='Redeploy').click()
+    _dialog(page).get_by_role('button', name='Redeploy').click()
+    expect(page.locator('#notice')).to_contain_text('VM 7 not confirmed gone')
