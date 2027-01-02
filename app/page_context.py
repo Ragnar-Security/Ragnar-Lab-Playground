@@ -72,8 +72,9 @@ def _lab_summary(user):
 
     Counts what "my labs" shows: labs they started and labs of the groups they
     are in now. The machines of one launch are one lab. Left out are the
-    machines of a game, which end with the game, labs whose time is up, and
-    what a failed launch has left behind; the last two are being removed.
+    machines of a game, which end with the game, and everything that is being
+    removed: labs whose time is up, labs their owner has replaced, and what a
+    failed launch has left behind.
     Seconds and not a time, because the clock of the browser may be wrong.
     """
     from .routes.vm_creation import FAILED_DEPLOY_MARKER
@@ -90,6 +91,7 @@ def _lab_summary(user):
         .where(VMRecord.destroyed.is_(False),
                VMRecord.koth_game_id.is_(None),
                VMRecord.expires_at > now,
+               VMRecord.replaced_at.is_(None),
                ~VMRecord.template_name.startswith(f'{FAILED_DEPLOY_MARKER}/'),
                or_(started, VMRecord.owner_group_id.in_(groups)))).all()
     # template_name is "lab/machine".

@@ -1,0 +1,212 @@
+"""The lab job migration on a live MySQL 8 server: with live labs, when a run
+was interrupted, and with the previous release running on the result.
+
+Skipped unless KOTH_TEST_MYSQL_URL names a disposable MySQL 8 server account
+allowed to create and drop databases. Each test works in its own database.
+"""
+
+import importlib.util
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine, event, insert, text
+from sqlalchemy.engine import make_url
+
+from tests.test_purge_roster_mysql import _run_like_the_mysql_client
+from tests.test_vm_lab_network_migration_mysql import mysql_url  # noqa: F401
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv('KOTH_TEST_MYSQL_URL'),
+    reason='KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)')
+
+NOW = datetime(2027, 1, 1, 10, 0)
+
+
+def _migrate(engine):
+    path = Path(__file__).parents[1] / 'scripts' / 'migrate_add_lab_jobs.py'
+    spec = importlib.util.spec_from_file_location('migrate_add_lab_jobs', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.run_migration(engine=engine)
+
+
+@pytest.fixture
+def engine(mysql_url):  # noqa: F811
+    """A database as this release creates it from nothing."""
+    from app.models import db
+    engine = create_engine(mysql_url)
+    db.Model.metadata.create_all(engine)
+    yield engine
+    engine.dispose()
+
+
+def _back_to_the_previous_release(engine):
+    with engine.begin() as conn:
+        conn.execute(text('DROP TABLE lab_job_steps'))
+        conn.execute(text('DROP TABLE lab_jobs'))
+        conn.execute(text('ALTER TABLE vm_records DROP COLUMN networks'))
+
+
+def _schema(engine):
+    """Everything the migration is about, as MySQL describes it."""
+    ours = "TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('lab_jobs', 'lab_job_steps')"
+    queries = (
+        "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA "
+        f"FROM information_schema.COLUMNS WHERE {ours} "
+        "OR (TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vm_records' AND COLUMN_NAME = 'networks')",
+        "SELECT TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE "
+        f"FROM information_schema.STATISTICS WHERE {ours}",
+        "SELECT k.TABLE_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, r.DELETE_RULE "
+        "FROM information_schema.KEY_COLUMN_USAGE k "
+        "JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
+        "ON r.CONSTRAINT_SCHEMA = k.TABLE_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME "
+        "WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME IN ('lab_jobs', 'lab_job_steps')",
+    )
+    with engine.connect() as conn:
+        return [sorted(map(tuple, conn.execute(text(query)))) for query in queries]
+
+
+def _insert_like_the_previous_release(engine, vmid, **values):
+    """Its insert names every column it knows, so all but the new one."""
+    from app.models import VMRecord
+    row = {column.name: None for column in VMRecord.__table__.columns
+           if column.name not in ('id', 'networks')}
+    row.update(vmid=vmid, vm_name=f'student-student01-{vmid}', vm_type='qemu', node='node1',
+               backend='proxmox', template_name='Pivot Lab/attacker', student_name='student01',
+               is_entry_point=True, staff_managed=False, created_at=NOW,
+               expires_at=NOW + timedelta(hours=4), destroyed=False, deletion_retry_count=0,
+               deletion_alert_sent=False, **values)
+    with engine.begin() as conn:
+        conn.execute(insert(VMRecord.__table__).values(**row))
+
+
+def _add_people(engine):
+    with engine.begin() as conn:
+        for user_id, login, admin in ((1, 'staff01', 1), (2, 'student01', 0), (3, 'student02', 0)):
+            conn.execute(text(
+                "INSERT INTO users (id, login_id, password_hash, is_admin, created_at, disabled, "
+                "session_version) VALUES (:id, :login, 'x', :admin, :now, 0, 0)"),
+                {'id': user_id, 'login': login, 'admin': admin, 'now': NOW})
+        for group_id, name in ((1, 'team-1'), (2, 'team-2')):
+            conn.execute(text(
+                "INSERT INTO student_groups (id, name, display_name, created_at) "
+                "VALUES (:id, :name, :name, :now)"), {'id': group_id, 'name': name, 'now': NOW})
+
+
+def _add_job(engine, job_id, *, user, group=None):
+    with engine.begin() as conn:
+        conn.execute(text(
+            "INSERT INTO lab_jobs (id, kind, state, lab_name, created_by_user_id, owner_group_id, "
+            "owner_name, machines, runner, created_at) VALUES (:id, 'launch', 'running', "
+            "'Pivot Lab', :user, :group, 'x', '[]', 'r', :now)"),
+            {'id': job_id, 'user': user, 'group': group, 'now': NOW})
+        conn.execute(text(
+            "INSERT INTO lab_job_steps (job_id, position, code, state) "
+            "VALUES (:id, 10, 'check', 'running')"), {'id': job_id})
+
+
+def _jobs(engine):
+    """The jobs that are left, which have to be those whose steps are left."""
+    with engine.connect() as conn:
+        jobs, steps = (list(conn.execute(text(query)).scalars()) for query in (
+            'SELECT id FROM lab_jobs ORDER BY id',
+            'SELECT job_id FROM lab_job_steps ORDER BY job_id'))
+    assert jobs == steps
+    return jobs
+
+
+# Catches a migration that disagrees with the models, touches a live record,
+# fails on a second run, or that the previous release cannot live with.
+def test_mysql_upgrade_with_live_labs_and_back_to_the_previous_release(engine):
+    fresh = _schema(engine)
+    _back_to_the_previous_release(engine)
+    _insert_like_the_previous_release(engine, 100)
+
+    _migrate(engine)
+    assert _schema(engine) == fresh
+    _migrate(engine)
+    assert _schema(engine) == fresh
+
+    _insert_like_the_previous_release(engine, 101)
+    with engine.connect() as conn:
+        rows = conn.execute(text(
+            'SELECT vmid, networks, destroyed, expires_at FROM vm_records ORDER BY vmid')).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (vmid, None, 0, NOW + timedelta(hours=4)) for vmid in (100, 101)]
+
+
+# Catches a half-done migration that the next run cannot finish, or that stops
+# the release that still serves while it is half done.
+@pytest.mark.parametrize('done', [1, 2])
+def test_mysql_an_interrupted_run_is_finished_by_the_next(engine, done):
+    fresh = _schema(engine)
+    _back_to_the_previous_release(engine)
+
+    changes = []
+
+    def stop_after(_conn, _cursor, statement, *_rest):
+        if statement.startswith(('ALTER', 'CREATE')):
+            if len(changes) == done:
+                raise ConnectionError('the run ends here')
+            changes.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', stop_after)
+    with pytest.raises(ConnectionError):
+        _migrate(engine)
+    event.remove(engine, 'before_cursor_execute', stop_after)
+    assert _schema(engine) != fresh
+    _insert_like_the_previous_release(engine, 100)
+
+    _migrate(engine)
+    assert _schema(engine) == fresh
+
+
+# The new image creates missing tables at its start, also before anybody has
+# run the migration; only the column is missing then.
+def test_mysql_the_new_image_started_before_the_migration(engine, capsys):
+    from app.models import db
+
+    fresh = _schema(engine)
+    _back_to_the_previous_release(engine)
+    db.Model.metadata.create_all(engine)
+    _migrate(engine)
+    assert _schema(engine) == fresh
+    out = capsys.readouterr().out
+    assert 'Added vm_records.networks' in out and 'Added table' not in out
+
+
+def test_mysql_migration_changes_nothing_on_a_fresh_database(engine, capsys):
+    fresh = _schema(engine)
+    _migrate(engine)
+    assert _schema(engine) == fresh
+    assert 'Added' not in capsys.readouterr().out
+
+
+# The previous release does not know the tables, so the database itself has to
+# let it delete people and groups.
+def test_mysql_jobs_go_with_their_person_and_their_group(engine):
+    _back_to_the_previous_release(engine)
+    _migrate(engine)
+    _add_people(engine)
+    _add_job(engine, 'a-own', user=2)
+    _add_job(engine, 'b-for-group', user=1, group=1)
+    _add_job(engine, 'c-other', user=3, group=2)
+
+    with engine.begin() as conn:
+        conn.execute(text('DELETE FROM student_groups WHERE id = 1'))
+    assert _jobs(engine) == ['a-own', 'c-other']
+    with engine.begin() as conn:
+        conn.execute(text('DELETE FROM users WHERE id = 2'))
+    assert _jobs(engine) == ['c-other']
+
+
+def test_mysql_a_purge_leaves_no_job_behind(engine, mysql_url):  # noqa: F811
+    _add_people(engine)
+    _add_job(engine, 'a-student', user=2)
+    _add_job(engine, 'b-staff', user=1)
+    _run_like_the_mysql_client(make_url(mysql_url))
+    assert _jobs(engine) == []
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT login_id FROM users')).scalars().all() == ['staff01']

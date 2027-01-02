@@ -206,6 +206,7 @@ def test_status_bar_counts_the_labs_of_this_person(app, student):
         _machine(7, me, 'lab d/x', minutes=-5)
         _machine(8, me, f'{FAILED_DEPLOY_MARKER}/lab e', minutes=5)
         _machine(9, me, 'lab f/x', minutes=5, koth_game_id=game.id)
+        _machine(10, me, 'lab g/x', minutes=5, replaced_at=datetime.now())
         db.session.commit()
 
     labs, seconds = _status(student)
