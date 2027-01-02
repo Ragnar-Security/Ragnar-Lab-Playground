@@ -1,0 +1,33 @@
+/* ==========================================================================
+   Account pages: sign in, register, reset password. They use the narrow block
+   of .page--bare in layout.css.
+   ========================================================================== */
+
+
+/* The form: a little room above its one button, and no gap for a message that
+   is not there. */
+.account { margin-top: var(--space-5); }
+
+.account .button--wide { margin-top: var(--space-5); }
+
+.account .hint:empty { margin: 0; }
+
+
+/* Links ===================================================================
+   To the other account pages, below the form. As high as a button, so that a
+   finger can hit them.                                                      */
+
+.account__links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--space-4);
+  margin-top: var(--space-4);
+  font-size: var(--size-small);
+}
+
+.account__links > .link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target);
+}
