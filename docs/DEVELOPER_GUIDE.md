@@ -46,18 +46,24 @@ docker compose down
 ```
 Ragnar-Lab-Playground/
 ├── app/                 ← Application package
-│   ├── __init__.py      ← Package initialization & app factory
+│   ├── __init__.py      ← App factory (create_app)
 │   ├── backends/        ← VMBackend contract + proxmox/aws/gcp adapters
 │   ├── vm_provisioning.py ← Backend-generic create/destroy sequence
+│   ├── lab_jobs.py      ← Launches and destroys that run after the answer
+│   ├── lab_destroy.py   ← The work of a destroy job
+│   ├── lab_view.py      ← The running labs, as the pages show them
+│   ├── lab_job_view.py  ← Which jobs a person sees, and in which words
+│   ├── launch_claims.py ← Launches whose outcome is not settled
 │   ├── config.py        ← Settings & env variables
 │   ├── models.py        ← Database schema
 │   ├── proxmox_service.py ← Proxmox API wrapper
-│   ├── template_manager.py ← Template loading
+│   ├── template_manager.py ← Catalog loading
+│   ├── page_context.py  ← The list of pages, navigation and status bar
 │   ├── routes/          ← Web endpoints, one module per blueprint
 │   └── tasks.py         ← Background jobs
-├── templates/           ← HTML templates
-├── static/              ← CSS & JavaScript files
-├── tests/               ← Unit tests
+├── templates/           ← HTML: layout/, partials/, macros/, pages/
+├── static/              ← css/, js/ (core/, views/, pages/), fonts/
+├── tests/               ← Unit tests; preview/ is the portal with pretend data
 ├── scripts/             ← Migrations, init_db.py, operations tools
 ├── data/                ← Runtime data (untracked)
 ├── run.py               ← Dev entry point (run_prod.py under Gunicorn)
@@ -80,7 +86,8 @@ def my_endpoint():
 ```
 
 ### ❓ "How do I track a new VM property?"
-→ **app/models.py** (add column to VMRecord)
+→ **app/models.py** (add the column) **and** a `scripts/migrate_<topic>.py`
+(`db.create_all()` never alters an existing table):
 ```python
 new_field = db.Column(db.String(255))
 ```
@@ -94,7 +101,7 @@ def new_api_call(proxmox, node, vmid):
 ```
 
 ### ❓ "How do I modify VM creation?"
-→ **app/routes/vm_creation.py** - `create_vm()`, `deploy_bundle()`, `create_single_vm_task()` (provider-neutral)
+→ **app/routes/vm_creation.py** - `create_vm()` (the checks and the job), `deploy_bundle()`, `create_single_vm_task()` (provider-neutral)
 → **app/backends/<provider>.py** - `create()` for what one provider does (Proxmox clone: `create_qemu_vm()` / `create_lxc_container()` in `app/routes/vm_creation.py`)
 
 ### ❓ "I need to change how templates are loaded"
@@ -105,13 +112,35 @@ def new_api_call(proxmox, node, vmid):
 
 ## Understanding the Code Flow
 
-### Creating a VM
+### Pages
+
+A page is a Jinja template that holds only the frame. Its script asks a JSON
+route, which checks access itself, and a view turns the answer into markup.
 
 ```
-User clicks Create (templates/index.html)
+GET /labs  → app/routes/pages.py: render_page()   (app/page_context.py)
+        ↓
+templates/pages/labs.html  +  static/js/pages/labs.js  (requests and events)
+        ↓
+static/js/views/labs.js      JSON in, markup out; no document, no fetch
+        ↓
+static/js/core/              fetch (api.js), escaping (dom.js), tables, dialogs
+```
+
+How to add a page, and the classes it can use: [FRONTEND.md](FRONTEND.md).
+
+### Launching a lab
+
+A request only stores a job. The work happens in a thread of the one portal
+worker (a greenlet in production), so it goes on when the browser is closed.
+
+```
+/launch: static/js/pages/launch.js → POST /create  (a request_key of the page)
         ↓
 app/routes/vm_creation.py: create_vm()
-  validate_group_backends() / resolve_group_backend()   (app/backends/template_spec.py)
+  every refusal; deploy lock; VM names; lab_jobs.start() → 202 with the job
+        ↓                                        ↑ GET /api/jobs, every 2 s
+the job thread: _deploy_on() or _deploy_in_order()   (writes its steps)
         ↓
 deploy_bundle() → create_single_vm_task() per machine
   backend_block() picks the machine's proxmox/aws/gcp spec → VMSpec
@@ -120,10 +149,33 @@ app/vm_provisioning.py: create_vm()
   admit → (cloud) start router → (cloud) ensure slot network → backend.create()
         ↓
 app/routes/vm_creation.py: log_vm_to_database()
-  VMRecord with backend, provider_id, deployment_id, network_slot
+  VMRecord with backend, provider_id, deployment_id, network_slot, networks
+  (the records, the claims they end and the job's recorded_at in one commit)
 ```
 
-### Deleting Expired VMs
+### Destroying a lab
+
+`/destroy` names one launch (`launch`, the key in `GET /api/labs`), so an old
+page cannot destroy a newer lab of the same name. The job (`app/lab_destroy.py`)
+checks the record, the identity of the machine and the person's right again
+before every try. A silent provider is asked again after 5, 15 and 30 seconds;
+then the record stays and the job ends `unconfirmed`.
+
+### Jobs and claims
+
+There are two records, with two purposes:
+
+- A **claim** (`launch_claims`) is the obligation: a machine may exist that no
+  `VMRecord` knows.
+- A **job** (`lab_jobs`, `lab_job_steps`) is the display: its steps and its
+  closing sentence.
+
+What happened is decided from claims and records, never from steps. After a
+restart the supervisor takes over the jobs of the last process: until it has,
+routes that change a lab answer 503. Read the module docstring of
+`app/lab_jobs.py` before changing either.
+
+### Expiry
 
 ```
 app/tasks.py: check_and_destroy_expired_vms() (every 60 sec)
@@ -135,7 +187,7 @@ backend_for(record).inspect() → vm_provisioning.destroy_vm(ref, STRICT)
 record retired only when the guest is confirmed gone;
 vm_provisioning.after_record_retired() releases unused cloud networks
         ↓
-orphan reaper, then idle cloud routers stopped
+launch claims settled, old jobs forgotten, orphan reaper, idle cloud routers
 ```
 
 ## VM Backends
@@ -176,7 +228,8 @@ provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
   answers `trace_launch` for one launch, Proxmox `trace_launches` for many from one
   inventory. "Found" is only a machine that is provably the launch's;
   `LaunchUnproven` stands for anything else at that VMID. This is the only way a
-  machine without a record gets one. The cleanup record that it gets makes its
+  machine without a record gets one. Staff close a launch that nobody can prove
+  with "Clear" on the Machines page (`launch_claims.clear()`). The cleanup record that it gets makes its
   `VMRef` `exact`, so `inspect()` proves the machine again before every stop and
   delete. `GUEST_MISMATCH` then says that another machine has the VMID, which ends the
   cleanup; `GUEST_UNKNOWN` keeps the record. Never delete a Proxmox machine because of its name.
@@ -230,7 +283,8 @@ proxmox.nodes(node).qemu(vmid).status.start.post()
 
 ### Routes
 ```python
-@api.route('/endpoint', methods=['POST'])
+@vm_status_bp.route('/endpoint', methods=['POST'])
+@login_required
 def endpoint():
     data = request.form.get('key')
     try:
@@ -336,7 +390,8 @@ grep -r "TODO\|FIXME" app/
 
 ## Documentation Files
 
-- **DEVELOPMENT.md** - Local setup, running and debugging
+- **DEVELOPMENT.md** - Local setup, preview, running and debugging
+- **FRONTEND.md** - Styles, components and how to add a page
 - **DOCKER.md** - Docker deployment guide
 - **../README.md** - Project overview, configuration and API reference
 - **../CONTRIBUTING.md** - Repository rules and workflow
@@ -351,6 +406,8 @@ grep -r "TODO\|FIXME" app/
 | Add or change a VM backend | app/backends/ | `KNOWN_BACKENDS`, `class VMBackend` |
 | Add template feature | app/template_manager.py | `def ` |
 | Add web endpoint | app/routes/<module>.py | `Blueprint(` |
+| Add a page | app/page_context.py, app/routes/pages.py, templates/pages/ | `PAGES` |
+| Change what a page shows | static/js/views/ | the view of that page |
 | Add background task | app/tasks.py | `def ` |
 | Change app startup | run.py | `create_app()` |
 

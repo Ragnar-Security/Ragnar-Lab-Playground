@@ -345,8 +345,8 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
   addresses. `SDN.Use` on a local bridge exists from Proxmox VE 8. Confirm each name with
   `pveum role list` before creating the roles.
 - `Sys.Audit` on the node and `VM.Audit` on each VMID also let the portal settle a launch whose
-  answer was lost. Without one of them it deletes nothing, and the launch stays open on Deploy Order
-  with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+  answer was lost. Without one of them it deletes nothing, and the launch stays under **Not settled**
+  on the machines page, with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
   Without `VM.Audit` on a VMID the portal also keeps the record of a machine that is gone.
 - **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
   destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
@@ -541,7 +541,7 @@ Preparation, once per staging rebuild:
   - `staging-koth`: a separate, enabled `koth_mode: true` group (the KOTH form lists only
     `koth_mode` groups) with an entry box (`entry_point: true`, two NICs) and an internal box
     (plain), each with a `koth_services` entry for port 22.
-- In the admin Groups tab, create the group `zz-team` with members `zz-a` and `zz-b`. With the
+- On the **groups** page, create the group `zz-team` with members `zz-a` and `zz-b`. With the
   default bands, as the only group, it takes VLANs 300/400: entry `10.100.2.0/24`
   (`10.<300-200>.2.0/24`), internal `10.100.4.0/24` (`10.<400-300>.4.0/24`). Every address below
   assumes that; if it takes other tags, derive its networks the same way.
@@ -784,8 +784,8 @@ the instances in the cloud account (the inventory query in "Teardown" of
 `docs/CLOUD_BACKENDS.md`) before and after it.
 
 1. **In order.** `zz-a` deploys: the lab is on Proxmox. `zz-b` deploys the same
-   lab: it is on AWS, and Proxmox has no new guest. **Deploy Order** shows
-   `1 of 1 machines` and `1 of 2 machines`, and one event that names the
+   lab: it is on AWS, and Proxmox has no new guest. **Where labs run** on the
+   settings page shows `1 of 1 machines` and `1 of 2 machines`, and one event that names the
    skipped tier.
 2. **Isolation.** `zz-b` reaches the AWS lab over the VPN. `zz-a` cannot open
    any port on it. `zz-b` cannot reach `zz-a`'s lab.
@@ -794,7 +794,7 @@ the instances in the cloud account (the inventory query in "Teardown" of
    The instance, its security group and its slot subnet are gone, and the
    router stops after its idle minutes.
 4. **Memory.** Replace `max_vms: 1` with a `max_memory_percent` just below the
-   node's present use, as the Deploy Order page shows it: a lab goes to AWS.
+   node's present use, as "Where labs run" shows it: a lab goes to AWS.
    Set it well above: the next one goes to Proxmox.
 5. **Down.** On the portal host, block the portal's connection to the Proxmox
    API:
@@ -823,7 +823,7 @@ the instances in the cloud account (the inventory query in "Teardown" of
 9. **Restored guest.** Repeat step 6, but while the connection is blocked, back
    up the old guest, delete it and restore it at the same VMID in Proxmox.
    After the rule is removed the restored guest keeps running, and one "Check VM
-   ... by hand" alert arrives. Destroy it under All VMs.
+   ... by hand" alert arrives. Destroy it on the machines page.
 10. **Rollback gate.** During step 6, run the query in "Turn it off or roll back"
    of `docs/CLOUD_BACKENDS.md`: it lists the replaced lab, and returns no row
    once that has been removed.

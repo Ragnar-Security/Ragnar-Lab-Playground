@@ -1,6 +1,6 @@
-# Example groups.yaml — upload via the Admin → Groups tab "YAML upload" card.
+# Example groups.yaml — upload on the Groups page with "Upload YAML".
 # The preview endpoint will diff this against current DB state and show what
-# would be added/updated. Click "Apply" to commit.
+# would be added/updated. Click "Apply changes" to commit.
 #
 # Schema:
 #   name              slug, [a-z0-9-]+, <= 100 chars, IMMUTABLE after create

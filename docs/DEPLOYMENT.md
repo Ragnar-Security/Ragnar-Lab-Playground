@@ -76,10 +76,11 @@ docker compose run --rm --no-deps vm-automation python scripts/migrate_<topic>.p
 docker compose up -d
 ```
 
-If `init_db.py` reports an `Unknown column`, a migration has not run: run it
-(`scripts/migrate_db.py` covers the oldest schema changes). On a throwaway
-development database, `docker compose down -v` drops the volume and starts
-clean; it deletes all data.
+If a migration has not run, `init_db.py` does not start the portal. Its message
+begins "The portal was not started, because the database is from an earlier
+version" and names what is missing and the migrations to run, in order. On a
+throwaway development database, `docker compose down -v` drops the volume and
+starts clean; it deletes all data.
 
 ## Verification
 

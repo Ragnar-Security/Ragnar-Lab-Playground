@@ -26,8 +26,10 @@ the container (`docker compose exec vm-automation python -m pytest tests/...`),
 run single files that need none of them. Live contract tests (`tests/live/`)
 skip under `-n`; run them serially as `tests/live/README.md` describes.
 
-Some tests exercise shell scripts and read the repository's documentation, so
-they need `bash`, `git` and, for a few, POSIX file modes. One test in
+The tests of the pages' views run `static/js/views` in Node (`tests/js_views.py`);
+without `node` on `PATH` they skip, which CI does not allow. Some tests exercise
+shell scripts and read the repository's documentation, so they need `bash`, `git`
+and, for a few, POSIX file modes. One test in
 `test_cloud_docs.py` (`test_headscale_rollback_restores_contents_and_keeps_the_live_mode`)
 checks a `0644` mode and fails on a Windows checkout; run the suite on Linux
 or WSL.
@@ -93,13 +95,21 @@ tests/
 ├── test_tasks.py, test_orphan_reaper.py, test_alert_outbox.py, test_cross_worker_coordination.py
 ├── test_template_manager.py, test_templates_*.py, test_node_selection.py, test_admission_control.py
 ├── test_vlan_bands.py, test_vlan_allocator.py, test_network_protection.py, test_audit_vlan_pairs.py
-├── test_koth_*.py               # King of the Hill: scoring, claim modes, scanner, routes, events
+├── test_koth_*.py               # King of the Hill: scoring, claim modes, scanner, routes, events, views
+├── test_lab_jobs*.py, test_lab_job*.py, test_lab_destroy.py    # launch and destroy jobs
+├── test_lab_view.py, test_lab_start.py, test_lab_topology.py   # what the pages show of a lab
+├── test_proxmox_launch_claims.py, test_launch_proof.py          # launches nobody confirmed
+├── test_student_exposure.py     # what a student's answers may contain
+├── test_page_*.py, test_launch_page.py, test_student_views.py, test_staff_views.py, test_design_tokens.py
+├── test_preview.py              # the preview starts and answers
+├── lab_api.py, fixtures/lab_api/ # example answers of /api/labs, /api/jobs and /templates
 ├── test_headscale_policy.py, test_jumpbox_scripts.py, test_ops_scripts.py, test_deploy_*.py
 ├── test_release_*.py, test_preflight_env.py, test_dependency_lock.py
 ├── test_cloud_docs.py, test_public_repository.py   # guards over the docs, examples and the tree
 ├── test_live_contract_guards.py, test_live_cloud_contract_guards.py  # the live harness's safety guards
 ├── backends/                    # One contract suite for every backend; AWS/GCP against in-memory fakes
-├── integration/                 # Playwright flows against a running stack (tests/integration/README.md)
+├── preview/                     # the portal with pretend data, and check_pages.py (docs/FRONTEND.md)
+├── integration/                 # Playwright flows (tests/integration/README.md)
 └── live/                        # Opt-in runs against real Proxmox, AWS and GCP (tests/live/README.md)
 ```
 

@@ -161,8 +161,8 @@ anyone who knows a student's login and SIS ID reset that student's password
 without an administrator, so leave it off unless that risk is acceptable.
 
 Admin-issued reset links are the recommended recovery path and work whatever
-`SELF_SERVICE_PASSWORD_RESET` says. An admin creates one from the key button
-in the Students tab, sees it once, and hands it to the student. Each link is
+`SELF_SERVICE_PASSWORD_RESET` says. An admin creates one on the people page
+("manage", then "Create reset link"), sees it once, and hands it to the student. Each link is
 single-use, expires after `PASSWORD_RESET_TOKEN_TTL_MINUTES`, and dies when a
 newer one is issued for the same student; the database holds at most one link
 per student, so two admins issuing at once leave only the later link working.
@@ -336,7 +336,7 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User, db
-app = create_app(start_background_tasks=False)
+app = create_app()
 with app.app_context():
     user = User.query.filter_by(login_id='teststudent').first()
     if user is None:
@@ -512,6 +512,44 @@ running migrations or restarting:
 cp -p /root/backups/site-config-cutover/templates.yaml templates.yaml
 ```
 
+**Before you change the image, let the portal finish what it is doing.** Do
+this for every planned change of the image, a rollback included, and for a purge
+or a term changeover. Do it in this order:
+
+1. While the portal serves, run the list until it exits with status 0:
+
+   ```bash
+   docker compose exec -T vm-automation python scripts/list_unsettled.py
+   ```
+
+2. Stop the portal, and run it again in a one-off container of the same image,
+   to catch what began between the look and the stop:
+
+   ```bash
+   docker compose stop vm-automation
+   docker compose run --rm -T vm-automation python scripts/list_unsettled.py
+   ```
+
+3. Status 0: switch the image. Anything else: start the same image again
+   (`docker compose start vm-automation`), wait, and go back to 1.
+
+It prints one line for each launch or destroy that runs or is not confirmed, and
+for each machine that may have been started without a record. Exit status 0:
+nothing; 1: something, so leave the portal running until it has settled that; 2:
+the database could not be read, so nothing is known. Neither 1 nor 2 allows the
+change. It only reads. A release before this one has no such script: block new launches
+at your proxy, admin launches included, and wait until these are zero, and no
+King of the Hill game is `deploying`:
+
+```sql
+SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
+SELECT COUNT(*) FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP();
+```
+
+A launch that is not confirmed is settled by the portal itself, usually within
+half an hour; staff clear one that cannot be on the machines page (`docs/CLOUD_BACKENDS.md`,
+"A launch nobody confirmed").
+
 **3. Run every migration the release needs, from the new image, before the
 new code starts.**
 Each one is idempotent, so a re-run is safe and reports what it skipped.
@@ -573,6 +611,15 @@ ignores the additions, and its inserts leave the new columns empty.
 `deploy_order`: the new code reads the columns for every machine. The old code
 ignores the additions, and its inserts leave the new columns empty.
 
+`migrate_add_lab_jobs.py` adds `networks`, `address_hidden` and `catalog_name`
+to `vm_records`, all nullable, and the `lab_jobs` and `lab_job_steps` tables,
+which hold the launches and destroys the portal runs. The old code ignores them,
+and its inserts leave the new columns empty. It waits at most five seconds for a
+lock and adds columns without copying the table, so run it with the old portal
+stopped. Afterwards the portal refuses to start while a column is missing, and
+names the migration to run. The new `purge_roster.sql` needs the `CREATE
+TEMPORARY TABLES` right.
+
 `migrate_koth_flag_submission_index.py` repairs `koth_flag_submissions` where
 `db.create_all()` built its one-accept-per-team index as a plain
 `UNIQUE(flag_id, team_id)`; on such a table a team's second wrong flag guess
@@ -618,7 +665,8 @@ bash ignores `set -e` inside one that is followed by `&&` or `||`.)
                    migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
                    migrate_add_vm_backend.py migrate_add_protected_vlans.py \
                    migrate_koth_flag_submission_index.py migrate_add_staff_managed.py \
-                   migrate_add_vm_lab_network.py migrate_add_deploy_order.py; do
+                   migrate_add_vm_lab_network.py \
+                   migrate_add_deploy_order.py migrate_add_lab_jobs.py; do
     docker compose run --rm -T vm-automation python scripts/$migration
   done
   echo "migrations: ok"
@@ -687,7 +735,7 @@ credentials override in `docs/CLOUD_BACKENDS.md`) runs plain
 docker ps --format '{{.Names}}\t{{.Status}}'      # all three healthy
 docker compose -f docker-compose.prod.yml logs --tail=25 vm-automation
 curl -s https://lab.example.edu/auth/health      # {"status":"ok",...}
-curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/list      # 401
+curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/api/labs  # 401
 curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/koth/api/_diag  # 401
 ```
 
@@ -710,8 +758,8 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User
-# start_background_tasks=False: no second KOTH scorer beside the live server.
-app = create_app(start_background_tasks=False)
+# create_app() starts no background work, so no second scorer beside the server.
+app = create_app()
 with app.app_context():
     admin = User.query.filter_by(is_admin=True, disabled=False).first()
 c = app.test_client()
@@ -719,7 +767,7 @@ with c.session_transaction() as s:
     s['user_id'] = admin.id
     s['session_version'] = admin.session_version
 print('_diag', c.get('/koth/api/_diag').status_code)   # 200
-print('list ', c.get('/list').status_code)             # 200
+print('labs ', c.get('/api/labs').status_code)         # 200
 PY
 ```
 
@@ -733,6 +781,23 @@ reach any TCP port on the portal's tailnet address. Follow the
 [TCP readiness network path](MULTI_MACHINE_LABS.md#tcp-readiness-network-path).
 
 **6. Roll back** if any check fails.
+
+**Rolling back to a release without jobs.** Every release before this one has no
+`lab_jobs`: a destroy that was cut short is not continued, and its lab stays
+listed. Drain the portal first, as above, and follow "Turn it off or roll back"
+in `docs/CLOUD_BACKENDS.md` if the catalog used `deploy_order`. The database
+stays: the old code ignores the added tables and columns, and its own inserts
+leave the columns empty. An emergency rollback without the drain leaves:
+
+- **A destroy that had begun.** Part of the lab is gone. The other machines run
+  on, and the older version lists them until somebody destroys them or their time
+  is up. The job stays in `lab_jobs`, which the older version ignores. **When the
+  newer release returns, it goes on with that destroy** and deletes the rest of
+  the launch, even if people have used it meanwhile. Only exactly those machines
+  are deleted: the record, the VMID and the launch are compared.
+- **A launch that was running.** Machines may exist without a record. An older
+  version does not know `launch_claims`, so it neither shows nor removes them
+  before their end time. The newer release finds them when it returns.
 
 Before rolling back to a release without multi-machine lab support:
 
@@ -996,10 +1061,10 @@ https://lab.example.edu
 
 Login with the admin credentials and verify:
 - [ ] Login works correctly
-- [ ] VM list loads
-- [ ] Can create a test VM
-- [ ] Can view VM details
-- [ ] Can destroy VMs
+- [ ] **my labs** loads
+- [ ] A test lab launches and reaches **up**
+- [ ] It can be destroyed
+- [ ] The staff pages (machines, people, settings) load, and settings shows no catalog errors
 - [ ] Background expiration checker is running
 
 ### 3. Database Verification
@@ -1065,7 +1130,7 @@ Proxmox by hand, and delete its line once the guest is gone. Until then no lab
 can use the fixed address (`lab_address`) that the line names, and no lab with
 fixed addresses can start at all if a cut-off line may have named one. To find
 the guest of a cut-off line, compare the guests in Proxmox with the live records
-under All VMs; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
+on the machines page; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 
@@ -1115,6 +1180,9 @@ git pull
 
 # Backup database before updating
 scripts/backup-database.sh
+
+# Let running launches and destroys finish ("Before you change the image")
+docker compose -f docker-compose.prod.yml exec -T vm-automation python scripts/list_unsettled.py
 
 # Rebuild and restart using the production procedure
 docker compose -f ./docker-compose.prod.yml down && \

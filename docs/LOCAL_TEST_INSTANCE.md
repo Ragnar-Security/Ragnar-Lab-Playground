@@ -72,7 +72,7 @@ Proxmox API). Steps 1-4 use no real credentials; the real host and token appear 
    used as an entry tag by one row can be an internal tag on another.
 
    The tester does not need, and should not be given, access to the production database. Ask someone
-   who already has it (the production admin UI where it shows student and group VLANs, otherwise the
+   who already has it (the production **people** and **groups** pages show their VLANs, otherwise the
    database) to confirm that neither tag appears anywhere. Read-only SQL for that person to run:
 
    ```sql
@@ -211,8 +211,8 @@ Proxmox API). Steps 1-4 use no real credentials; the real host and token appear 
    database only.
 
 9. **Open it.** It listens on `127.0.0.1:5001` on its host. From another machine use a tunnel:
-   `ssh -L 5001:127.0.0.1:5001 <host>`, then browse to http://localhost:5001 and log in as
-   `zz-playground-test` and deploy as that account: it is the one with the VLAN pair from step 8, and `/create` refuses an account without one (`localadmin` has none; use it only to inspect and clean up). Note the VMID and name of every VM you deploy; Teardown
+   `ssh -L 5001:127.0.0.1:5001 <host>`, then browse to http://localhost:5001, sign in as
+   `zz-playground-test` and launch labs as that account: it is the one with the VLAN pair from step 8, and `/create` refuses an account without one (`localadmin` has none; use it only to inspect and clean up). Note the VMID and name of every VM you deploy; Teardown
    checks the cluster for them.
 
 ## Day-to-day
@@ -237,8 +237,8 @@ this instance created; wipe it while a test VM still exists and that VM becomes 
 tracking (production's reaper would eventually delete it, but only once it expires, and the VM uses
 real capacity until then).
 
-1. **Destroy every test VM through the portal** (the UI, or `POST /destroy`), while it is still
-   running with a valid token.
+1. **Destroy every test VM through the portal** (**Destroy** on **my labs**, or on the
+   **machines** page as the administrator), while it is still running with a valid token.
 
 2. **Verify nothing is left**, locally and on the cluster.
 
@@ -279,8 +279,8 @@ real capacity until then).
 
 ## Notes
 
-- **Ports in the UI.** The VM list renders connection details only for templates with an RDP
-  `connect:` block; everything else shows "SSH". Put non-standard ports in the group
-  `description`.
+- **Logins in the portal.** My labs shows a first command only from what the catalog says about a
+  machine: give each test template a `connect:` block (`protocol`, `port`, `username`), or a
+  `start_here` line. Without either it shows the address and "No login known.".
 - **Destroy deletes the row.** Destroying a normal (non-KOTH) VM removes its database row rather than
   marking it destroyed, so it disappears from the instance entirely.

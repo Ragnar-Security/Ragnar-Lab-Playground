@@ -57,7 +57,10 @@ volume; `docker compose down -v` deletes it.
 ### List VMs
 
 Login required. A student sees their own VMs and those of their groups (never
-KOTH-game VMs); an admin sees all.
+KOTH-game VMs); an admin sees all. A student whose lab may run in several places
+reads `null` for `node`, `backend` and the other fields that would tell where it
+runs. The pages use `GET /api/labs` and `GET /api/jobs` instead (README, "API
+Reference").
 
 ```
 GET /api/vms
@@ -106,6 +109,8 @@ Response:
 GET /api/vms/<vmid>
 ```
 
+Somebody else's machine answers 404, the same as a number that does not exist.
+
 ## Database Schema
 
 The `vm_records` table tracks all created VMs:
@@ -136,6 +141,13 @@ The `vm_records` table tracks all created VMs:
 | destroyed | Boolean | Whether VM has been destroyed |
 | destroyed_at | DateTime | Destruction timestamp |
 | deletion_retry_count, deletion_last_attempt_at, deletion_alert_sent | Integer, DateTime, Boolean | Retry state of a failed deletion |
+| networks | String | `entry,internal`, `entry` or `internal`; NULL when not recorded (launched before it was) |
+| address_hidden | Boolean | Only staff see the whole address (`mask_ip` at launch); NULL means no |
+| catalog_name | String | What the catalog called the machine at launch |
+
+The other tables the jobs use are `lab_jobs` (one launch or destroy) and
+`lab_job_steps` (its steps). `launch_claims` holds launches whose outcome is not
+settled.
 
 ## Environment Variables
 
