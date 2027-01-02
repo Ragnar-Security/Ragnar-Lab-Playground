@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Add what launching and destroying as jobs needs. Idempotent.
 
-vm_records gains networks, which networks a machine has a card on. It is
-nullable: existing rows and the previous release's inserts mean "not known".
+vm_records gains networks, which networks a machine has a card on, and
+address_hidden, whether only staff see its whole address. Both are nullable:
+existing rows and the previous release's inserts mean "not known".
 lab_jobs holds each launch and destroy and lab_job_steps its steps. The
 previous release ignores both tables, and their rows go with the account or
 the group they belong to, so it can still delete those.
@@ -12,7 +13,7 @@ was interrupted is finished by the next one.
 
 A change of a table has to wait until no transaction uses it, and everybody who
 asks for the table afterwards waits behind it. So a run gives up after
-LOCK_WAIT_SECONDS, says so and can be repeated. The column is only added if
+LOCK_WAIT_SECONDS, says so and can be repeated. A column is only added if
 MySQL can do so without copying the table.
 """
 
@@ -39,6 +40,7 @@ NOT_INSTANT = (1845, 1846, 4092)
 TABLE = "vm_records"
 COLUMNS = (
     ("networks", "VARCHAR(255) NULL"),
+    ("address_hidden", "BOOL NULL"),
 )
 # In this order: the steps refer to the jobs.
 TABLES = (

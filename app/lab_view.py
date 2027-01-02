@@ -193,6 +193,25 @@ def _machine_in(group: Optional[Mapping], name: str, backend: str) -> Optional[M
     return None
 
 
+def hides_address(template: Mapping) -> bool:
+    """Whether the catalog keeps the address of this machine for staff. Like a
+    game does, it is enough that one of the two places says so."""
+    nested = template.get(BACKEND_PROXMOX)
+    return bool(template.get('mask_ip')
+                or (isinstance(nested, Mapping) and nested.get('mask_ip')))
+
+
+def address_is_hidden(record, catalog) -> bool:
+    """Whether only staff may read the whole address of this machine, for every
+    answer that holds one. Not for the machines of a game."""
+    if record.address_hidden is not None:
+        return record.address_hidden
+    lab, host = lab_and_host(record)
+    group = get_deployment_group_by_name(catalog, lab) or {}
+    return any(hides_address(template) for template in group.get('templates') or []
+               if host in (machine_name(template, record.backend), template.get('name')))
+
+
 def _common_networks_of(catalog, group: Optional[Mapping], host: str) -> Optional[Sequence[str]]:
     """What a student may know about the networks of a machine whose lab can run
     in several places."""
@@ -219,7 +238,7 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
         template = _machine_in(group, host, record.backend)
         state, addresses, _silent = seen[record.id]
         address = _main_address(record, addresses) if state in ('up', 'unknown') else None
-        masked = bool(address and not user.is_admin and (template or {}).get('mask_ip'))
+        masked = bool(address and not user.is_admin and address_is_hidden(record, catalog))
         if masked:
             address = mask_ip_address(address)
         networks = (_common_networks_of(catalog, group, host) if hides_place

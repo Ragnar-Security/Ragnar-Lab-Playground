@@ -51,7 +51,8 @@ def test_migration_is_idempotent_and_additive():
     module.run_migration(engine=engine)
     assert engine.connection.statements == first
     assert engine.connection.columns == {
-        'networks': 'VARCHAR(255) NULL, ALGORITHM=INSTANT'}
+        'networks': 'VARCHAR(255) NULL, ALGORITHM=INSTANT',
+        'address_hidden': 'BOOL NULL, ALGORITHM=INSTANT'}
     # The steps refer to the jobs, which have to be there first.
     assert list(engine.connection.tables) == ['lab_jobs', 'lab_job_steps']
 
@@ -69,6 +70,7 @@ def test_migration_creates_the_tables_the_models_describe():
 
 @pytest.mark.parametrize('damage, named', [
     ('ALTER TABLE vm_records DROP COLUMN networks', 'vm_records.networks'),
+    ('ALTER TABLE vm_records DROP COLUMN address_hidden', 'vm_records.address_hidden'),
     ('DROP TABLE lab_jobs', 'the lab_jobs table'),
     ('DROP TABLE lab_job_steps', 'the lab_job_steps table'),
 ])

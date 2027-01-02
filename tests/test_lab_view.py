@@ -118,6 +118,36 @@ def test_a_host_stays_hidden_when_proxmox_gives_it_another_name(portal, monkeypa
     assert lab['hosts'][0]['address'] == '10.201.4.xxx'
 
 
+# Catches an address that staff show to everybody by renaming or removing a lab
+# that still runs, and a rule that holds for one of the answers only.
+@pytest.mark.parametrize('stored, in_catalog, is_hidden', [
+    (True, None, True), (True, False, True), (False, True, False), (False, None, False),
+    # From before this was recorded: the catalog decides.
+    (None, True, True), (None, False, False), (None, None, False)])
+def test_what_was_hidden_at_launch_stays_hidden(portal, monkeypatch, stored, in_catalog, is_hidden):
+    catalog = {'deployment_groups': [] if in_catalog is None else [
+        {'display_name': 'Small Domain', 'templates': [{'name': 'dc01', 'mask_ip': in_catalog}]}]}
+    for module in ('app.lab_view', 'app.routes.vm_listing'):
+        monkeypatch.setattr(f'{module}.load_template_config', lambda: catalog)
+    example = copy.deepcopy(LABS['masked'])
+    example['hosts'] = example['hosts'][:1]
+    portal.add_lab(example, address_hidden=stored)
+    for login, hidden in (('student', is_hidden), ('staff', False)):
+        client = portal.client(login)
+        for path in (f"/api/labs?scope={'all' if login == 'staff' else 'mine'}", '/api/vms/9001',
+                     '/list'):
+            text = client.get(path).get_data(as_text=True)
+            assert ('10.201.4.xxx' in text, '10.201.4.77' in text) == (hidden, not hidden), path
+
+
+# Catches the details of a machine that a failed launch left behind: its record
+# has another name, which the catalog does not know.
+def test_what_a_failed_launch_left_hides_its_address_too(portal):
+    portal.add_lab({**LABS['masked'], 'state': 'being_removed'})
+    text = portal.client('student').get('/api/vms/9001').get_data(as_text=True)
+    assert '10.201.4.xxx' in text and '10.201.4.77' not in text
+
+
 def test_a_host_on_both_networks_is_reached_at_the_outer_one(portal):
     portal.add_lab(LABS['ends_soon'])
     # The guest agent lists its cards in any order.

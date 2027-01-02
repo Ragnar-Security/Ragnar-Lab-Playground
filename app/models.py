@@ -128,6 +128,12 @@ class VMRecord(db.Model):
     # it was launched before this column existed.
     networks = db.Column(db.String(255), nullable=True)
 
+    # Whether only staff see this machine's whole address, from `mask_ip` in the
+    # catalog at launch, so that renaming or removing the lab there cannot show
+    # it. NULL means not known: the catalog of today decides. The machines of a
+    # game follow koth_addresses.py instead.
+    address_hidden = db.Column(db.Boolean, nullable=True)
+
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     expires_at = db.Column(db.DateTime, nullable=False, index=True)

@@ -26,6 +26,8 @@ pytestmark = pytest.mark.skipif(
     reason='KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)')
 
 NOW = datetime(2027, 1, 1, 10, 0)
+# Of vm_records
+NEW_COLUMNS = ('networks', 'address_hidden')
 
 
 SCRIPTS = Path(__file__).parents[1] / 'scripts'
@@ -57,7 +59,8 @@ def _back_to_the_previous_release(engine):
     with engine.begin() as conn:
         conn.execute(text('DROP TABLE lab_job_steps'))
         conn.execute(text('DROP TABLE lab_jobs'))
-        conn.execute(text('ALTER TABLE vm_records DROP COLUMN networks'))
+        for column in NEW_COLUMNS:
+            conn.execute(text(f'ALTER TABLE vm_records DROP COLUMN {column}'))
 
 
 def _schema(engine):
@@ -66,7 +69,8 @@ def _schema(engine):
     queries = (
         "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA "
         f"FROM information_schema.COLUMNS WHERE {ours} "
-        "OR (TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vm_records' AND COLUMN_NAME = 'networks')",
+        "OR (TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'vm_records' "
+        f"AND COLUMN_NAME IN {NEW_COLUMNS})",
         "SELECT TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX, COLUMN_NAME, NON_UNIQUE "
         f"FROM information_schema.STATISTICS WHERE {ours}",
         "SELECT k.TABLE_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, r.DELETE_RULE "
@@ -80,10 +84,10 @@ def _schema(engine):
 
 
 def _insert_like_the_previous_release(engine, vmid, **values):
-    """Its insert names every column it knows, so all but the new one."""
+    """Its insert names every column it knows, so all but the new ones."""
     from app.models import VMRecord
     row = {column.name: None for column in VMRecord.__table__.columns
-           if column.name not in ('id', 'networks')}
+           if column.name not in ('id', *NEW_COLUMNS)}
     row.update(vmid=vmid, vm_name=f'student-student01-{vmid}', vm_type='qemu', node='node1',
                backend='proxmox', template_name='Pivot Lab/attacker', student_name='student01',
                is_entry_point=True, staff_managed=False, created_at=NOW,
@@ -143,14 +147,15 @@ def test_mysql_upgrade_with_live_labs_and_back_to_the_previous_release(engine):
     _insert_like_the_previous_release(engine, 101)
     with engine.connect() as conn:
         rows = conn.execute(text(
-            'SELECT vmid, networks, destroyed, expires_at FROM vm_records ORDER BY vmid')).fetchall()
+            'SELECT vmid, networks, address_hidden, destroyed, expires_at FROM vm_records '
+            'ORDER BY vmid')).fetchall()
     assert [tuple(row) for row in rows] == [
-        (vmid, None, 0, NOW + timedelta(hours=4)) for vmid in (100, 101)]
+        (vmid, None, None, 0, NOW + timedelta(hours=4)) for vmid in (100, 101)]
 
 
 # Catches a half-done migration that the next run cannot finish, or that stops
 # the release that still serves while it is half done.
-@pytest.mark.parametrize('done', [1, 2])
+@pytest.mark.parametrize('done', [1, 2, 3])
 def test_mysql_an_interrupted_run_is_finished_by_the_next(engine, done):
     fresh = _schema(engine)
     _back_to_the_previous_release(engine)
@@ -175,7 +180,7 @@ def test_mysql_an_interrupted_run_is_finished_by_the_next(engine, done):
 
 
 # The new image creates missing tables at its start, also before anybody has
-# run the migration; only the column is missing then.
+# run the migration; only the columns are missing then.
 def test_mysql_the_new_image_started_before_the_migration(engine, capsys):
     from app.models import db
 
@@ -185,7 +190,8 @@ def test_mysql_the_new_image_started_before_the_migration(engine, capsys):
     _migrate(engine)
     assert _schema(engine) == fresh
     out = capsys.readouterr().out
-    assert 'Added vm_records.networks' in out and 'Added table' not in out
+    assert all(f'Added vm_records.{column}' in out for column in NEW_COLUMNS)
+    assert 'Added table' not in out
 
 
 def test_mysql_migration_changes_nothing_on_a_fresh_database(engine, capsys):
@@ -285,10 +291,15 @@ def test_mysql_a_table_that_cannot_change_instantly_is_left_alone(engine):
     with pytest.raises(migration.CannotRunNow) as refused:
         migration.run_migration(engine=engine)
     assert _schema(engine) == before
-    # The statement it names is the one to run by hand.
-    [by_hand] = [line.strip() for line in str(refused.value).splitlines() if 'ALTER TABLE' in line]
-    with engine.begin() as conn:
-        conn.execute(text(by_hand.rstrip(';')))
+    # The statement it names is the one to run by hand, one for each column.
+    for _column in NEW_COLUMNS:
+        [by_hand] = [line.strip() for line in str(refused.value).splitlines()
+                     if 'ALTER TABLE' in line]
+        with engine.begin() as conn:
+            conn.execute(text(by_hand.rstrip(';')))
+        if _column != NEW_COLUMNS[-1]:
+            with pytest.raises(migration.CannotRunNow) as refused:
+                migration.run_migration(engine=engine)
     _migrate(engine)
     assert _schema(engine) == fresh
 

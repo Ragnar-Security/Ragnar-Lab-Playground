@@ -21,6 +21,7 @@ from ..backends.base import BACKEND_PROXMOX, VMRef, is_unreachable
 from ..models import db, KothGame, VMRecord
 from ..proxmox_service import ProxmoxConnectionError
 from ..auth import login_required, get_authenticated_user
+from ..lab_view import address_is_hidden
 from ..template_manager import load_template_config, get_template_for_vm
 from .utils import (
     _format_time_remaining, mask_ip_address, note_vm_state,
@@ -198,9 +199,8 @@ def list_vms():
         students = {}
         orphaned_records = []  # Track VMs their backend no longer lists
 
-        # Load template config once for per-VM mask_ip lookup. Admins always
-        # see real IPs (so they can debug); non-admins get masked IPs for any
-        # VM whose template sets mask_ip: true in templates.yaml.
+        # Load template config once for the whole list. Admins always see real
+        # IPs (so they can debug); non-admins get masked ones (mask_ip).
         template_config = load_template_config()
 
         # Each record's own backend supplies status and addresses; Proxmox
@@ -332,13 +332,12 @@ def list_vms():
                 ip_display = ', '.join(ips) if ips else '-'
                 vm_status = status
 
-            # Per-VM mask_ip flag: hide host octet from non-admins so the
-            # subnet is still visible (10.101.4.xxx) but the specific host
-            # isn't disclosed. Useful for recon-style lab exercises.
+            # A hidden address: the subnet is still visible (10.101.4.xxx)
+            # but the specific host isn't disclosed. Useful for recon-style
+            # lab exercises.
             tpl = get_template_for_vm(template_config, record.template_name)
-            if not user.is_admin:
-                if tpl and tpl.get('mask_ip', False):
-                    ip_display = mask_ip_address(ip_display)
+            if not user.is_admin and address_is_hidden(record, template_config):
+                ip_display = mask_ip_address(ip_display)
 
             students[student_key]['deployment_groups'][card_key]['vm_count'] += 1
             students[student_key]['deployment_groups'][card_key]['vms'].append({
@@ -486,17 +485,14 @@ def api_vm_detail(vmid):
             vm_info['time_remaining_seconds'] = int(time_remaining.total_seconds())
             vm_info['time_remaining'] = _format_time_remaining(time_remaining)
 
-        # Per-VM mask_ip: hide host octet for non-admins when the VM's
-        # template has mask_ip: true. Mask each IP in the list independently.
+        # Hide the host octet of each hidden address from non-admins.
         # A machine of a game shows what its game shows: no address at all.
         if not user.is_admin and db_vm.koth_game_id is not None:
             if koth_addresses.is_hidden(db_vm):
                 vm_info['ip_addresses'] = []
                 vm_info['database_info']['ip_address'] = None
         elif not user.is_admin:
-            template_config = load_template_config()
-            tpl = get_template_for_vm(template_config, db_vm.template_name)
-            if tpl and tpl.get('mask_ip', False):
+            if address_is_hidden(db_vm, load_template_config()):
                 vm_info['ip_addresses'] = [
                     mask_ip_address(ip) for ip in vm_info['ip_addresses']
                 ]

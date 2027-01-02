@@ -46,7 +46,7 @@ MIGRATIONS = (
         'vm_records': ('deploy_tier', 'replaced_at'),
         'backend_health': (), 'deploy_order_events': (), 'launch_claims': ()}),
     ('migrate_add_lab_jobs.py', {
-        'vm_records': ('networks',), 'lab_jobs': (), 'lab_job_steps': ()}),
+        'vm_records': ('networks', 'address_hidden'), 'lab_jobs': (), 'lab_job_steps': ()}),
 )
 
 
