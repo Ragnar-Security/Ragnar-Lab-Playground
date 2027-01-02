@@ -82,8 +82,8 @@ def replace_services(app, alert_log):
     proxmox_service.ProxmoxAPI = lambda *args, **kwargs: server
     # No jumpbox reports that it protects the networks of the groups.
     network_protection.deployment_refusal = lambda entry, internal: None
-    koth_scorer.probe_port = lambda host, port, timeout=0: 'open' if host else 'closed'
-    koth_scorer.probe_beacon = lambda host, port, timeout=0: ('closed', None)
+    koth_scorer.probe_port = lambda host, port, timeout=0: server.port_state(host, port)
+    koth_scorer.probe_beacon = lambda host, port, timeout=0: server.listener_answer(host, port)
 
     @app.after_request
     def say_that_it_was_stopped(response):

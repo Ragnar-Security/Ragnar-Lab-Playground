@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -241,6 +242,149 @@ def test_what_staff_can_press_stays_inside(checkout):
         ('staff', 'POST', f'/koth/api/games/{game_id}/refresh-ips', '/admin/koth'), folder=checkout)
     assert status == 200 and refreshed['updated'] == 1
     assert all(box['ips'] for box in refreshed['boxes'])
+
+
+# ---- The running game ---------------------------------------------------------
+
+# `check` is what the portal does every 12 seconds. Nobody else moves here.
+GAME = """
+import json, sys
+from tests.preview.app import create_preview_app
+from app import koth_scorer
+from app.models import KothBox, KothGame, StudentGroup
+from tests.preview.scenarios import live_game
+app = create_preview_app(pace=0)
+clients = {}
+for login in ('student', 'player', 'staff', 'newcomer'):
+    clients[login] = app.test_client()
+    assert clients[login].post('/auth/login', data={'login_id': login, 'password': login}).get_json()['success']
+def check():
+    with app.app_context():
+        koth_scorer.run_tick(KothGame.query.filter_by(is_active=True).one().id)
+def get(login, path):
+    return clients[login].get(path).get_json()
+def state(login='student'):
+    return get(login, '/koth/api/state')
+def act(do, login='student', **form):
+    answer = clients[login].post('/preview/game', data={'do': do, **form}, follow_redirects=True)
+    assert answer.status_code == 200
+    return answer.get_data(as_text=True)
+def holders():
+    now = state()
+    teams = {team['id']: team['display_name'] for team in now['teams']}
+    return {box['name']: teams.get(box['owner_team_id']) for box in now['boxes']}
+def services():
+    with app.app_context():
+        return {box.name: box.services[0]['status'] for box in KothBox.query}
+seen = {}
+"""
+
+
+def _play(script):
+    """What the lines of `script` have put into `seen`."""
+    done = subprocess.run([sys.executable, '-c', f'{GAME}{script}\njson.dump(seen, sys.stdout)'],
+                          capture_output=True, text=True, encoding='utf-8', timeout=120, cwd=ROOT)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_new_game_waits_for_its_players():
+    seen = _play("""
+check()
+seen['state'], seen['holders'] = state(), holders()
+seen['teams'] = {login: (get(login, '/koth/api/my-team')['team'] or {}).get('display_name') for login in clients}
+seen['links'] = {login: 'href="/preview/game"' in clients[login].get('/koth').get_data(as_text=True) for login in clients}
+""")
+    assert seen['holders'] == dict.fromkeys(('web', 'mail', 'vault', 'files', 'database'))
+    assert seen['teams'] == {'student': 'Team One', 'player': 'Team One', 'staff': None, 'newcomer': None}
+    assert all(seen['links'].values())
+    boxes = {box['name']: box for box in seen['state']['boxes']}
+    assert {name: box['networks'] for name, box in boxes.items()} == {
+        'web': ['entry', 'internal'], 'mail': ['entry'], 'vault': ['internal'], 'files': ['internal'],
+        'database': ['internal']}
+    assert [name for name, box in boxes.items() if box['masked']] == ['mail']
+    assert set(boxes['web']['addresses']) == {'entry', 'internal'} and boxes['database']['addresses']
+    assert 115 < (datetime.fromisoformat(seen['state']['game']['ends_at'])
+                  - datetime.now().astimezone()).total_seconds() / 60 <= 120
+
+
+# Catches rivals who do nothing, and ones who go around the checks of the portal.
+def test_the_rivals_play_by_the_rules():
+    seen = _play("""
+for _ in range(2):
+    live_game.rival_move(app, with_flag=True)
+seen['before'] = holders()
+check()
+seen['after'], seen['scores'] = holders(), state()['scores']
+with app.app_context():
+    from app.models import KothClaimEvent
+    seen['events'] = [(event.event_type, event.team_id) for event in KothClaimEvent.query]
+""")
+    assert set(seen['before'].values()) == {None}
+    taken = [team for team in seen['after'].values() if team]
+    assert taken and set(taken) <= {'Team Two', 'Team Three'}
+    kinds = [kind for kind, _team in seen['events']]
+    assert kinds.count('flag') == 2 and kinds.count('claim') == len(taken)
+    assert any(seen['scores'].values())
+
+
+def test_a_visitor_acts_on_the_hosts():
+    seen = _play("""
+token = get('student', '/koth/api/my-team')['team']['submission_token']
+with app.app_context():
+    numbers = {box.name: box.id for box in KothBox.query}
+    ports = {box.name: box.services[0]['port'] for box in KothBox.query}
+seen['no token'] = act('file', host=numbers['web'])
+check()
+act('file', host=numbers['vault'], token=token)
+act('listener', host=numbers['mail'], token=token)
+act('listener', host=numbers['files'], token='somebody-else')
+seen['file below a listener'] = act('file', host=numbers['files'], token=token)
+act(f"service:{numbers['web']}:{ports['web']}")
+check()
+seen['first'], seen['services'] = holders(), services()
+act(f"stop-listener:{numbers['files']}")
+act(f"service:{numbers['web']}:{ports['web']}")
+check()
+seen['second'], seen['services again'] = holders(), services()
+""")
+    assert 'Paste the token of your team first.' in seen['no token']
+    assert 'it counts before the file: stop it.' in seen['file below a listener']
+    assert seen['first'] == {'web': None, 'mail': 'Team One', 'vault': 'Team One', 'files': None, 'database': None}
+    assert seen['second'] == {**seen['first'], 'files': 'Team One'}
+    assert seen['services'] == {'web': 'closed', 'mail': 'open', 'vault': 'open', 'files': 'open', 'database': 'open'}
+    assert set(seen['services again'].values()) == {'open'}
+
+
+# Catches a preview in which the game can be ended once and never started again.
+def test_staff_end_the_game_and_start_another_one():
+    seen = _play("""
+staff, url = clients['staff'], '/koth/api/games'
+def now(answer):
+    assert answer.status_code < 300, answer.get_data(as_text=True)
+    return answer.get_json()
+first = get('staff', f'{url}/current')['game']['id']
+now(staff.patch(f'{url}/{first}', json={'show_network_map': False}))
+seen['hidden'] = holders()
+seen['destroyed'] = now(staff.post(f'{url}/{first}/end'))['destroyed_vms']
+seen['none'] = clients['student'].get('/koth/api/state').status_code
+seen['page'] = clients['student'].get('/preview/game').get_data(as_text=True)
+with app.app_context():
+    groups = [group.id for group in StudentGroup.query.filter(StudentGroup.name.in_(('team-1', 'team-2', 'team-3')))]
+second = now(staff.post(url, json={
+    'name': 'Second Game', 'deployment_group_name': 'Arena', 'entry_vlan_tag': 1901, 'internal_vlan_tag': 2901,
+    'team_group_ids': groups, 'duration_minutes': 60}))['game']['id']
+now(staff.post(f'{url}/{second}/deploy'))
+koth_scorer.stop_scheduler()
+live_game.rival_move(app, with_flag=False)
+check()
+seen['holders'], seen['state'] = holders(), state()
+""")
+    assert seen['hidden'] == {} and seen['destroyed'] == 5 and seen['none'] == 204
+    assert 'No game is running' in seen['page']
+    assert seen['state']['game']['name'] == 'Second Game' and len(seen['holders']) == 5
+    assert len([team for team in seen['holders'].values() if team]) == 1
+    assert all(box['addresses'] or box['masked'] for box in seen['state']['boxes'])
 
 
 @pytest.mark.parametrize('address', ['192.0.2.10', 'proxmox.example.edu:8006', '127.0.0.1:8006'])

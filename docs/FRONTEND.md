@@ -138,8 +138,8 @@ docker compose -f docker-compose.preview.yml up --build   # or: uv run python -m
 uv run python tests/preview/check_pages.py --pages launch --pictures build/
 ```
 
-Open http://localhost:5098 and sign in as `staff`, `student` or `newcomer` (the
-password is the login). `/components` shows every part in every state, and
+Open http://localhost:5098 and sign in as `staff`, `student`, `player` or
+`newcomer` (the password is the login). `/components` shows every part in every state, and
 `tests/preview/templates/components.html` holds the markup to copy. `/preview/cases`
 lists states that are hard to reach, and `?case=<name>` shows one. `check_pages.py`
 reports sideways scrolling, clipped text, small targets, low contrast, lost focus,

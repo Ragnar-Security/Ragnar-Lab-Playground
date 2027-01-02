@@ -4,8 +4,9 @@
 #   docker compose -f docker-compose.preview.yml up --build
 #
 # Then open http://localhost:5098 and sign in as "staff", "student" (has labs in
-# many states) or "newcomer" (has none, so can launch one); the password is the
-# same word. After a change to the code, restart it.
+# many states, and plays in the game), "player" (plays too, for a second browser)
+# or "newcomer" (has no lab, so can launch one); the password is the same word.
+# After a change to the code, restart it.
 name: portal-preview
 
 services:

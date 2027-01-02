@@ -1,0 +1,93 @@
+{#
+  /preview/game: what a player does on the hosts of the game, without hosts.
+  Plain forms; scenarios/live_game.py does what was pressed. `hosts`, `flags` and
+  `game` come from there, `token` and `chosen` are what was sent last.
+#}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button, field %}
+
+{% block title %}Pretend hosts{% endblock %}
+
+{% block actions %}
+<div class="actions">
+  <a class="button" href="/preview/game">Reload</a>
+  <a class="button" href="/koth">Back to the game</a>
+</div>
+{% endblock %}
+
+{% block content %}
+{% for kind, text in get_flashed_messages(with_categories=true) %}
+<div class="notice" role="status"><span class="{{ kind }}">{{ {'ok': 'done', 'warn': 'note', 'bad': 'error'}[kind] }}</span><p class="prose">{{ text }}</p></div>
+{% endfor %}
+
+{% if not game %}
+<section class="panel"><p class="panel__body prose">No game is running, so there are no hosts. Staff can start one on <a class="link" href="/admin/koth">the page that manages it</a>.</p></section>
+{% else %}
+<section class="panel" aria-labelledby="claim-title">
+  <div class="panel__head"><h2 id="claim-title">Claim a host</h2></div>
+  <form class="panel__body" method="post" autocomplete="off">
+    <p class="prose">In a real game you first break into a host and run the command from the game page there. Here you are on every host already. The portal looks at them every {{ game.scan_interval_sec }} seconds{% if game.claim_cooldown_sec %}, and a host that was just taken cannot be taken again for {{ game.claim_cooldown_sec }} seconds{% endif %}.</p>
+    <label class="label" for="host">host</label>
+    <div class="field"><select id="host" name="host">
+      {% for host in hosts %}<option value="{{ host.id }}"{{ ' selected' if host.id == chosen }}>{{ host.name }}</option>{% endfor %}
+    </select></div>
+    {{ field('token', 'token of your team', value=token, autocapitalize='none', spellcheck='false', hint='The game page shows it.') }}
+    <div class="actions panel__section">
+      <button class="button button--main" name="do" value="file">Write the claim file</button>
+      <button class="button" name="do" value="listener">Start the listener</button>
+    </div>
+  </form>
+</section>
+
+<section class="panel" aria-labelledby="hosts-title">
+  <div class="panel__head"><h2 id="hosts-title">On the hosts now</h2></div>
+  <form method="post">
+    <table class="table table--stack" role="table" aria-labelledby="hosts-title">
+      <thead role="rowgroup">
+        <tr role="row">{% for head in ('host', 'claim file', 'listener', 'services', 'actions') %}<th role="columnheader" scope="col"{% if head == 'actions' %} class="row-actions"{% endif %}>{% if head == 'actions' %}<span class="visually-hidden">actions</span>{% else %}{{ head }}{% endif %}</th>{% endfor %}</tr>
+      </thead>
+      <tbody role="rowgroup">
+        {% for host in hosts %}
+        <tr role="row">
+          <td role="cell" data-label="host">{{ host.name }}</td>
+          <td role="cell" data-label="claim file"><span>{{ host.file }} <span class="weak">{{ host.path }}</span></span></td>
+          <td role="cell" data-label="listener">{{ host.listener or 'none' }}</td>
+          <td role="cell" data-label="services"><span>{% for service in host.services %}{{ service.name }} <span class="{{ 'ok' if service.runs else 'bad' }}">{{ 'runs' if service.runs else 'stopped' }}</span>{{ ', ' if not loop.last }}{% endfor %}</span></td>
+          <td role="cell" data-label="actions" class="row-actions">
+            {% if host.listener %}<button class="button button--inline" name="do" value="stop-listener:{{ host.id }}" aria-label="stop the listener on {{ host.name }}">stop listener</button>{% endif %}
+            {% for service in host.services %}
+            <button class="button button--inline" name="do" value="service:{{ host.id }}:{{ service.port }}" aria-label="{{ 'stop' if service.runs else 'start' }} {{ service.name }} on {{ host.name }}">{{ 'stop' if service.runs else 'start' }}{{ ' ' ~ service.name if host.services | length > 1 }}</button>
+            {% endfor %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </form>
+</section>
+
+<section class="panel" aria-labelledby="flags-title">
+  <div class="panel__head"><h2 id="flags-title">Flags you could find</h2></div>
+  {% if flags %}
+  <table class="table table--stack" role="table" aria-labelledby="flags-title">
+    <thead role="rowgroup">
+      <tr role="row"><th role="columnheader" scope="col">name</th><th role="columnheader" scope="col">host</th><th role="columnheader" scope="col">value</th><th role="columnheader" scope="col" class="num">points</th><th role="columnheader" scope="col" class="row-actions"><span class="visually-hidden">actions</span></th></tr>
+    </thead>
+    <tbody role="rowgroup">
+      {% for flag in flags %}
+      <tr role="row">
+        <td role="cell" data-label="name">{{ flag.name }}</td>
+        <td role="cell" data-label="host">{{ flag.box.name if flag.box else 'any' }}</td>
+        <td role="cell" data-label="value"><code>{{ flag.value }}</code></td>
+        <td role="cell" data-label="points" class="num">{{ flag.points | round(1) }}</td>
+        <td role="cell" data-label="actions" class="row-actions">{{ button('copy', 'inline', data_copy=flag.value, aria_label='copy the value of ' ~ flag.name) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="panel__body prose">This game has no flags. Staff can add some on its page.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

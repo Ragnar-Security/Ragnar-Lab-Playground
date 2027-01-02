@@ -15,22 +15,40 @@ from app.backends.base import BackendError, LaunchedVM
 from app.backends.template_spec import displayed_spec
 from app.deploy_order_log import FULL, NO_ROOM, PLACED
 from app.models import (
-    BackendHealth, DeployOrderEvent, KothBox, KothFlag, KothGame, KothTeam, LaunchClaim,
+    BackendHealth, DeployOrderEvent, KothFlag, KothGame, KothTeam, LaunchClaim,
     StudentGroup, StudentGroupMember, User, VMRecord, db)
 from app.proxmox_service import guest_description
+from app.routes.koth_admin import _materialize_koth_boxes
 from app.routes.vm_creation import (
     FAILED_DEPLOY_MARKER, build_group_vm_name, build_koth_vm_name, build_vm_name)
-from app.template_manager import get_template_for_vm, load_template_config
+from app.template_manager import (
+    get_deployment_group_by_name, get_template_for_vm, load_template_config)
 from tests.backends.fake_backend import FakeBackend
 from tests.lab_api import cases
 from tests.preview.proxmox import ADDRESS_AFTER, address_for
 
-# Members of each group by short name. The names are as bad as they get.
+# Name and members of each group by short name
 GROUPS = {
-    'team-1': ('Team One', ('student', 'student02')),
-    'team-2': ('Team-With-A-Name-That-Has-No-Space-And-Goes-On-And-On-0123456789', ('student03',)),
-    'team-3': ("<b>Team</b> & 'Three'", ('student04',)),
+    'team-1': ('Team One', ('student', 'student02', 'player')),
+    'team-2': ('Team Two', ('student03',)),
+    'team-3': ('Team Three', ('student04',)),
 }
+# What two of them are called where names as bad as they get are wanted
+BAD_NAMES = {
+    'team-2': 'Team-With-A-Name-That-Has-No-Space-And-Goes-On-And-On-0123456789',
+    'team-3': "<b>Team</b> & 'Three'",
+}
+# They own labs and are the rivals in the game; nobody signs in as one of them.
+OTHERS = {'student02': 'Mia Berg', 'student03': 'Jonas Keller', 'student04': 'Lena Brandt'}
+# Name, value, points and host of the flags in the game
+FLAGS = (
+    ('first steps', 'flag{you-are-in}', 10, None),
+    ('page for administrators', 'flag{web-admin-page}', 15, 'web'),
+    ('mail of the boss', 'flag{read-the-inbox}', 20, 'mail'),
+    ('shared folder', 'flag{open-to-everyone}', 20, 'files'),
+    ('table of passwords', 'flag{never-in-plain-text}', 30, 'database'),
+    ('inside the vault', 'flag{the-last-door}', 50, 'vault'),
+)
 GAME_COLORS = {'team-1': 'red', 'team-2': 'blue', 'team-3': 'green'}
 # The labs of catalog.yaml that do not start: this machine fails, and here nobody
 # gets an answer.
@@ -98,12 +116,13 @@ def register(app):
     for name, backend in clouds.items():
         register_backend_factory(name, lambda backend=backend: backend)
 
-    people, groups = _add_people()
+    # The tests of the portal that load this file want the bad names too.
+    bad_names = app.extensions.get('preview_bad_names', True)
+    people, groups = _add_people(bad_names)
     game = KothGame(name='Friday Game', deployment_group_name='Arena', entry_vlan_tag=1901,
                     internal_vlan_tag=2901, status='active', is_active=True, claim_mode='both',
-                    started_at=datetime.now() - timedelta(minutes=36), duration_minutes=120,
-                    ends_at=datetime.now() + timedelta(minutes=84), scoring_iteration=180,
-                    created_by=people['staff'].id)
+                    started_at=datetime.now(), duration_minutes=120,
+                    ends_at=datetime.now() + timedelta(minutes=120), created_by=people['staff'].id)
     db.session.add(game)
     db.session.flush()
 
@@ -122,29 +141,30 @@ def register(app):
     db.session.flush()
     _add_game(game, groups, proxmox)
     _add_deploy_order()
-    _add_unsettled(groups, proxmox)
+    _add_unsettled(groups, proxmox, bad_names)
     db.session.commit()
 
 
-def _add_people():
+def _add_people(bad_names=True):
     people = {user.login_id: user for user in User.query}
-    for number in (2, 3, 4):
-        # They own labs; nobody signs in as one of them.
-        login = f'student{number:02}'
-        people[login] = User(login_id=login, full_name=f'Sam Sample {number}', session_version=1,
-                             password_hash='none', last_login=datetime.now() - timedelta(days=number))
+    for days, (login, full_name) in enumerate(OTHERS.items(), 2):
+        people[login] = User(login_id=login, full_name=full_name, session_version=1,
+                             password_hash='none', last_login=datetime.now() - timedelta(days=days))
         db.session.add(people[login])
     for number, user in enumerate(people.values()):
         user.entry_vlan_tag, user.internal_vlan_tag = 1101 + number, 2101 + number
     groups = {}
     for number, (name, (display_name, _members)) in enumerate(GROUPS.items()):
-        groups[name] = StudentGroup(name=name, display_name=display_name,
+        groups[name] = StudentGroup(name=name,
+                                    display_name=BAD_NAMES.get(name, display_name) if bad_names else display_name,
                                     entry_vlan_tag=1501 + number, internal_vlan_tag=2501 + number)
         db.session.add(groups[name])
     db.session.flush()
     for name, (_display_name, members) in GROUPS.items():
         for login in members:
-            db.session.add(StudentGroupMember(group_id=groups[name].id, user_id=people[login].id))
+            # Only the preview has all of these accounts.
+            if login in people:
+                db.session.add(StudentGroupMember(group_id=groups[name].id, user_id=people[login].id))
     return people, groups
 
 
@@ -199,27 +219,26 @@ def _add_lab(lab, catalog, people, groups, game, proxmox, clouds):
 
 
 def _add_game(game, groups, proxmox):
-    teams = {}
-    for (name, color), score in zip(GAME_COLORS.items(), (148.5, 92, 31)):
-        teams[name] = KothTeam(game_id=game.id, student_group_id=groups[name].id, color=color,
-                               display_name=groups[name].display_name, score=score,
-                               submission_token=KothTeam.new_token())
-        db.session.add(teams[name])
-    db.session.flush()
+    """A game that has just been deployed: nobody holds a host, and nobody has a
+    point."""
+    for name, color in GAME_COLORS.items():
+        db.session.add(KothTeam(
+            game_id=game.id, student_group_id=groups[name].id, color=color,
+            display_name=groups[name].display_name, submission_token=KothTeam.new_token()))
     records = VMRecord.query.filter_by(koth_game_id=game.id).order_by(VMRecord.id).all()
-    # One host each for two of the teams; nobody holds the last one.
-    for record, holder in zip(records, ('team-1', 'team-3', None)):
-        name = record.template_name.partition('/')[2]
-        box = KothBox(
-            game_id=game.id, vm_record_id=record.id, name=name, display_name=name,
-            # Nobody has asked for the last one; "refresh addresses" finds it.
-            ips=proxmox.guests[record.vmid]['ips'] if holder else [],
-            services=[{'name': 'http', 'port': 80, 'status': 'open'}],
-            owner_team_id=teams[holder].id if holder else None,
-            claimed_at=datetime.now() - timedelta(minutes=9) if holder else None,
-            claim_file_path='/srv/vault/claim' if name == 'vault' else '/koth/claim')
-        db.session.add(box)
-    db.session.add(KothFlag(game_id=game.id, name='first steps', value='flag{example}', points=25))
+    for record in records:
+        ips = proxmox.guests[record.vmid]['ips']
+        if record.networks == 'entry,internal':
+            ips.append(address_for(game.internal_vlan_tag, record.vmid))
+    group = get_deployment_group_by_name(load_template_config(), game.deployment_group_name)
+    boxes = {box.name: box for box in _materialize_koth_boxes(game, group, records, reuse_existing=False)}
+    for box, record in zip(boxes.values(), records):
+        # Nobody has asked for the last one; the first check finds it, and so does
+        # "refresh addresses".
+        box.ips = proxmox.guests[record.vmid]['ips'] if record is not records[-1] else []
+    for name, value, points, host in FLAGS:
+        db.session.add(KothFlag(game_id=game.id, box_id=boxes[host].id if host else None,
+                                name=name, value=value, points=points))
 
 
 def _add_deploy_order():
@@ -242,10 +261,10 @@ def _add_deploy_order():
             owner=owner, outcome=outcome, backend=backend, tier=tier, skipped=full))
 
 
-def _add_unsettled(groups, proxmox):
+def _add_unsettled(groups, proxmox, bad_names):
     """The launches that the examples call unsettled. The portal settles the first
     one by itself; for the others, staff have to look."""
-    for name in ('after_restart', 'not_provable', 'hostile_name'):
+    for name in ('after_restart', 'not_provable', *(['hostile_name'] if bad_names else [])):
         launch = cases('unsettled')[name]['unsettled']
         for machine in launch['machines']:
             if name != 'after_restart':
