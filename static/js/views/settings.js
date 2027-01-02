@@ -21,7 +21,7 @@ const STATUSES = {
   failed: { word: 'failed', kind: 'bad' },
 };
 
-const UNKNOWN = { word: 'unknown', kind: 'bad' };
+const UNKNOWN = { word: 'unknown', kind: 'warn' };
 
 /** One row per channel that was tested. `asked` lists the optional channels
  * that were switched on. */

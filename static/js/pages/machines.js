@@ -11,7 +11,7 @@
 
 import { get, post } from '../core/api.js';
 import { clockTime, kindOf, listUnderCheck } from '../core/connection.js';
-import { confirmDialog, openDialog } from '../core/dialog.js';
+import { openDialog } from '../core/dialog.js';
 import { html } from '../core/dom.js';
 import { showLabSummary } from '../core/lab_summary.js';
 import { patch } from '../core/patch.js';
@@ -22,6 +22,7 @@ import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineRows, machineTable,
   namedMachine, noticesView, unsettledView,
 } from '../views/machines.js';
+import { newRequestKey, sendLaunch } from './launching.js';
 
 const FAST_MS = 2000;
 const SLOW_MS = 30_000;
@@ -322,31 +323,12 @@ async function clear(launch) {
   if (result?.lost) notice(...unconfirmed(hasAnswered, 'Look whether the launch is still listed.'));
 }
 
-function launchForm(fields) {
-  const data = new FormData();
-  for (const [name, value] of Object.entries(fields)) data.append(name, value);
-  return data;
-}
-
 async function sendAgain(job) {
+  notice('');
   try {
-    await post('/create', launchForm(job.retry));
-    notice('');
+    await sendLaunch({ ...job.retry, request_key: newRequestKey() });
   } catch (error) {
-    const confirmation = error.body?.replacement_confirmation;
-    if (!error.body?.replacement_available) {
-      notice(error.message, kindOf(error));
-      return;
-    }
-    const isWanted = await confirmDialog({
-      title: 'Start a replacement?', text: error.message, action: 'Start the replacement',
-    });
-    if (!isWanted) return;
-    try {
-      await post('/create', launchForm({ ...job.retry, replacement_confirmation: confirmation }));
-    } catch (again) {
-      notice(again.message, kindOf(again));
-    }
+    notice(error.message, kindOf(error));
   }
 }
 

@@ -7,6 +7,7 @@
  * Its buttons carry data-action="retry", "dismiss" or "copy-report" and
  * data-job="<id>"; the page that shows the job listens to them. */
 
+import { clockTime } from '../core/connection.js';
 import { html } from '../core/dom.js';
 import { duration, elapsed } from '../core/ui.js';
 import { pathView } from './path.js';
@@ -127,7 +128,8 @@ function closing(job) {
       job.message,
       isLaunch && job.retry && !job.staff && 'If it fails again, send the report to your instructor.'],
     unconfirmed: () => isLaunch
-      ? [job.message, 'You can launch again when this is settled, usually within 20 minutes.']
+      ? [job.message, `You can launch again when this is settled${
+        job.next_look ? `, at ${clockTime(new Date(job.next_look))} at the earliest` : ''}.`]
       : [job.message ?? 'The portal could not confirm that this is gone.'],
   }[job.state]();
   return sentences.filter(Boolean).join(' ');

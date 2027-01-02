@@ -248,9 +248,17 @@ const jobSign = (change) => {
   return job ? foundJob(job) : null;
 };
 
-const labSign = ({ kind, key, name, secondsBefore }) => {
+/* One list without the lab proves nothing: the server it runs on can leave a
+ * machine out of an answer once. */
+const MISSES_UNTIL_GONE = 3;
+
+const labSign = (change) => {
+  const { kind, key, name, secondsBefore } = change;
   const lab = labs.find((one) => one.launch === key);
-  if (!lab) return [`${name} is not in the list any more.`, 'ok'];
+  change.misses = lab ? 0 : (change.misses ?? 0) + 1;
+  if (!lab) {
+    return change.misses >= MISSES_UNTIL_GONE ? [`${name} is not in the list any more.`, 'ok'] : null;
+  }
   return kind === 'extend' && lab.seconds_left > secondsBefore + 5 ? [`${name} has more time.`, 'ok'] : null;
 };
 
@@ -284,7 +292,7 @@ function settleChecks(source) {
     if (sign) {
       endCheck(check, sign);
       hasFound = true;
-    } else if (Date.now() - check.began >= CHECK_MS) {
+    } else if (Date.now() - check.began >= CHECK_MS && !check.misses) {
       check.openLists.delete(source);
       if (!check.openLists.size) endCheck(check, [NO_SIGN[check.kind](check.name), 'warn']);
     }

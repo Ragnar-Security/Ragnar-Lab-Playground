@@ -136,11 +136,11 @@ function launchFields() {
   const fields = { deployment_group: lab.display_name, request_key: newRequestKey() };
   if (!isStaff || !lab.group_mode) return fields;
   if (!choice) {
-    say('Choose who this lab is for: a student group, or just you.', 'bad');
+    say('Choose who this lab is for: a student group, or just you.', 'warn');
     return null;
   }
   if (choice === 'group' && !groupSlug) {
-    say('Choose the student group this lab is for.', 'bad');
+    say('Choose the student group this lab is for.', 'warn');
     return null;
   }
   return { ...fields, deploy_for: choice, ...(choice === 'group' && { group_slug: groupSlug }) };

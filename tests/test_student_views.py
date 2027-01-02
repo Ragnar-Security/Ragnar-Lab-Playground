@@ -10,7 +10,7 @@ from html import unescape
 
 import pytest
 
-from tests.js_views import render_view
+from tests.js_views import clock_time, render_view
 from tests.lab_api import case, cases
 
 
@@ -200,8 +200,10 @@ def test_only_the_job_that_the_page_chooses_has_the_main_action():
 
 
 def test_an_unconfirmed_launch_says_when_it_can_be_tried_again():
-    assert 'You can launch again when this is settled, usually within 20 minutes.' in _text(
-        _job_view('unconfirmed_restarted'))
+    for name, when in (
+            ('unconfirmed_waits', f", at {clock_time(_job('unconfirmed_waits')['next_look'])} at the earliest"),
+            ('unconfirmed_not_recorded', '')):
+        assert f'You can launch again when this is settled{when}.' in _text(_job_view(name)), name
     assert 'launch again' not in _text(_job_view('destroy_unconfirmed'))
 
 

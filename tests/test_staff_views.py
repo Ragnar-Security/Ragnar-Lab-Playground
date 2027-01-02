@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.js_views import clock_time
 from tests.lab_api import case, cases
 
 VIEWS = Path(__file__).resolve().parent.parent / 'static' / 'js' / 'views'
@@ -550,8 +551,10 @@ def test_unsettled_launches_say_what_is_known_and_can_be_cleared():
     launches = _unsettled('after_restart', 'not_listed', 'hostile_name')
     markup = _run('machines', 'view.unsettledView(input.launches)', launches=launches)
     for text in ('Not settled', 'Proxmox', 'AWS', '9102 on node1', '9103 on node1', 'not looked yet',
-                 'not listed, but it may still appear', 'counts against the machine limit'):
+                 'not listed, but it may still appear', 'counts against the machine limit',
+                 f"settled at {clock_time(launches[1]['next_look'])} at the earliest"):
         assert text in markup
+    assert markup.count('at the earliest') == 1
     assert f'data-deployment="{launches[0]["deployment"]}"' in markup
     assert '<img' not in markup and '&lt;img src=x onerror=' in markup
     assert _run('machines', 'view.unsettledView([])') is None
