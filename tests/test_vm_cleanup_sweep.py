@@ -5,6 +5,14 @@ from app.routes.vm_creation import _cleanup_with_sweep
 from tests.backends.fake_backend import StaticInventoryBackend
 
 
+class OwnGuests(StaticInventoryBackend):
+    """Every listed guest carries the failed deployment's notes, so only the
+    name decides here."""
+
+    def launched(self, ref):
+        return True
+
+
 class ExactCleanupSweepTestCase(unittest.TestCase):
     def _run_sweep(self, inventory, **kwargs):
         captured = []
@@ -14,7 +22,7 @@ class ExactCleanupSweepTestCase(unittest.TestCase):
             return {item['vmid'] for item in payload}
 
         with patch('app.routes.vm_creation.get_backend',
-                   return_value=StaticInventoryBackend(inventory)), \
+                   return_value=OwnGuests(inventory)), \
              patch('app.routes.vm_creation.cleanup_vms',
                    side_effect=cleanup):
             _cleanup_with_sweep([], **kwargs)

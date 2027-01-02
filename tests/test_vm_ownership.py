@@ -27,7 +27,7 @@ from app.proxmox_service import get_next_available_vmid, release_vmid_reservatio
 from app.routes import vm_lifecycle
 from app.untracked_survivors import recover_untracked_survivors
 from tests.test_admin_only_groups import (
-    _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
+    MADE_HERE, _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -97,7 +97,7 @@ def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
 def test_a_reserved_guest_is_nobody_elses_straggler(portal):
     with portal.app.app_context():
         vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
+    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=MADE_HERE)
     member = portal.client('member')
     status, body = _post(member, '/create', deployment_group='Ordinary Lab')
     assert status == 409 and body['success'] is False, body
@@ -111,11 +111,15 @@ def test_a_reserved_guest_is_nobody_elses_straggler(portal):
     assert vmid not in portal.fake.guests
 
 
+# The notes of a guest that the deployment _sweep() cleans up after cloned.
+OWN = f"{MADE_HERE}\nDeployment: {'a' * 32}"
+
+
 # Catches a failed deploy leaving its own reserved clone behind.
 def test_a_failed_deploy_still_sweeps_the_guest_it_reserved_itself(portal):
     with portal.app.app_context():
         vmid = get_next_available_vmid(portal.fake, reservation_id='a' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
+    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=OWN)
     assert _sweep(portal, [machine('entry', entry_point=True)]) == ({vmid}, [vmid])
 
 
@@ -128,7 +132,7 @@ RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
 # gets: its straggler survives, and an unrelated guest blocks the lab.
 def test_preflight_uses_the_name_the_clone_gets(portal):
     portal.set_catalog(catalog(ordinary_lab(machines=[RENAMED])))
-    portal.fake.add_guest(820, 'group-team-a-web', node='node1')
+    portal.fake.add_guest(820, 'group-team-a-web', node='node1', description=MADE_HERE)
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Ordinary Lab')
     assert body['success'] is True, body
@@ -144,7 +148,7 @@ def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
 
 
 def test_a_failed_deploys_sweep_uses_the_name_the_clone_gets(portal):
-    portal.fake.add_guest(822, 'group-team-a-web', node='node1')
+    portal.fake.add_guest(822, 'group-team-a-web', node='node1', description=OWN)
     assert _sweep(portal, [RENAMED]) == ({822}, [822])
 
 

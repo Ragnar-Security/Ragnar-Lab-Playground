@@ -174,6 +174,7 @@ def _reap_proxmox_orphans(proxmox, reports, current_time, grace, is_dry_run,
         .all()
     )
     koth_vmids = {int(vmid) for (vmid,) in koth_vm_rows}
+    claimed_vmids = {int(vmid) for (vmid,) in db.session.query(LaunchClaim.vmid).all()}
 
     for resource in resources:
         vmid, node, name, vm_type = _resource_identity(resource)
@@ -198,6 +199,10 @@ def _reap_proxmox_orphans(proxmox, reports, current_time, grace, is_dry_run,
             continue
         if vmid in tracked_vmids:
             logger.info("Orphan reaper kept VM %s (%s): VMRecord exists", vmid, name)
+            continue
+        if vmid in claimed_vmids:
+            # The expiry pass settles a claimed launch, whatever its age.
+            logger.info("Orphan reaper kept VM %s (%s): its launch is not settled", vmid, name)
             continue
         if vmid in koth_vmids or name in koth_names:
             logger.info("Orphan reaper kept VM %s (%s): KOTH box references it",
@@ -398,7 +403,8 @@ def _has_live_reference(vmid, name):
         .filter(VMRecord.vmid == vmid)
         .first()
     )
-    if vm_record is not None:
+    if (vm_record is not None
+            or db.session.query(LaunchClaim.vmid).filter_by(vmid=vmid).first() is not None):
         return True
     return (
         db.session.query(KothBox.id)

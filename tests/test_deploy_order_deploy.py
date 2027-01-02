@@ -868,8 +868,9 @@ def test_a_returned_backend_starts_a_fresh_lab_not_the_replaced_one(
 
 # --- what a replacement may delete --------------------------------------------------
 
-def lose_commit_answer(monkeypatch, landed=True):
-    """The database connection drops while the deployment's records commit."""
+def lose_commit_answer(monkeypatch, landed=True, error=None):
+    """The database connection drops, or `error` strikes, while the
+    deployment's records commit."""
     real, write_record = db.session.commit, vm_creation.log_vm_to_database
     armed = []
 
@@ -884,7 +885,7 @@ def lose_commit_answer(monkeypatch, landed=True):
         monkeypatch.setattr(vm_creation, 'log_vm_to_database', write_record)
         if landed:
             real()
-        raise OperationalError('COMMIT', {}, Exception('server has gone away'))
+        raise error or OperationalError('COMMIT', {}, Exception('server has gone away'))
     monkeypatch.setattr(vm_creation, 'log_vm_to_database', record)
     monkeypatch.setattr(db.session, 'commit', commit)
 

@@ -40,6 +40,8 @@ GUEST_UNKNOWN = 'unknown'
 LAUNCH_FOUND = 'found'
 LAUNCH_GONE = 'gone'
 LAUNCH_UNSEEN = 'unseen'
+# The request id of a launch that Proxmox answered with an error of its own.
+CREATE_REFUSED = 'refused'
 
 
 class DestroyPolicy(enum.Enum):
@@ -129,6 +131,12 @@ class DestroyRefused(BackendError):
 class LaunchRefused(BackendError):
     """A cloud create that certainly left no machine: the request was answered
     with a refusal. Any other failure after it was sent leaves that open."""
+
+
+class LaunchUnproven(BackendError):
+    """trace_launch() saw that something is at the VMID, or still on its way
+    there, but not that it is the launch. Nothing may be removed, and the
+    launch must not be given up."""
 
 
 class SlotNetworkMissing(BackendError):
@@ -238,6 +246,8 @@ class LaunchedVM:
     location: str
     network_slot: int
     provider_id: Optional[str] = None
+    # False when the start was requested but nobody saw it succeed.
+    started: bool = True
 
 
 @dataclass(frozen=True)
@@ -293,15 +303,17 @@ class VMBackend(Protocol):
         """A cloud also takes `before_send(request_id)`, called right before
         the one request that can start a machine; when it raises, nothing is
         sent. A cloud raises LaunchRefused when the provider's answer proves
-        that nothing was launched."""
+        that nothing was launched. Proxmox, which may try a second VMID,
+        takes `on_claim` and `on_task` instead."""
         ...
 
     def trace_launch(self, ref: VMRef, request_id: str
                      ) -> Tuple[str, Optional[ManagedResource]]:
-        """Clouds only: what became of a launch, from one complete fresh read:
+        """What became of a launch, from one complete fresh read:
         (LAUNCH_FOUND, the live instance), (LAUNCH_GONE, None) when it is
-        known to have ended, or (LAUNCH_UNSEEN, None). Raises BackendError
-        when the inventory cannot be read."""
+        known to have ended, or (LAUNCH_UNSEEN, None). Raises LaunchUnproven
+        when the VMID is taken but not provably by the launch, and another
+        BackendError when the inventory cannot be read."""
         ...
 
     def inspect(self, ref: VMRef) -> str:

@@ -868,10 +868,14 @@ def test_noop_requires_records_of_this_lab(portal):
     assert portal.clones() == [] and portal.deletes() == []
 
 
+# What the notes of every guest the portal finished start with.
+MADE_HERE = 'Expires: 2030-01-01T00:00:00'
+
+
 # Catches the partial path destroying a guest another lab tracks.
 def test_partial_cleanup_destroys_only_untracked_or_same_lab(portal):
     machines = [machine('entry', entry_point=True), machine('web')]
-    portal.fake.add_guest(820, 'group-team-a-entry', node='node1')
+    portal.fake.add_guest(820, 'group-team-a-entry', node='node1', description=MADE_HERE)
     status, existing = _preflight(portal, machines, lab='Ordinary Lab')
     assert status == 'partial' and [vm['vmid'] for vm in existing] == [820]
 
@@ -1085,18 +1089,20 @@ def _sweep(portal, templates, **extra):
     return destroyed, sorted(vm['vmid'] for vm in payload)
 
 
-# Catches a failed deploy's name sweep taking a guest another deployment's
-# record tracks, while still sweeping a stray clone nobody tracks.
+# Catches a failed deploy's name sweep taking a guest whose notes do not name
+# that deployment, while still sweeping a stray clone of its own.
 def test_failure_sweep_never_takes_another_deployments_guest(portal):
     staff_vmid = portal.add_record(
         vmid=802, vm_name='group-team-a-entry', template_name='Staff Lab/entry',
         created_by='admin', student_name='team-a', owner_group='team-a',
         staff_managed=True)
     before = portal.record(staff_vmid)
-    portal.fake.add_guest(803, 'group-team-a-web', node='node1')
+    portal.fake.add_guest(803, 'group-team-a-web', node='node1',
+                          description=f"{MADE_HERE}\nDeployment: {'a' * 32}")
+    portal.fake.add_guest(804, 'group-team-a-web', node='node1', description=MADE_HERE)
     destroyed, swept = _sweep(portal, [machine('entry', entry_point=True),
                                        machine('web')])
-    assert swept == [803] and destroyed == {803}
+    assert swept == [803] and destroyed == {803} and 804 in portal.fake.guests
     assert portal.record(staff_vmid) == before
     assert staff_vmid in portal.fake.guests and 803 not in portal.fake.guests
 
@@ -1123,7 +1129,7 @@ def test_failed_deploy_never_rewrites_another_deployments_record(portal):
 def test_cleanup_revalidates_identity_under_lock(portal, monkeypatch):
     two_machines = [machine('entry', entry_point=True), machine('web')]
     portal.set_catalog(catalog(ordinary_lab(machines=two_machines)))
-    portal.fake.add_guest(830, 'group-team-a-entry', node='node1')
+    portal.fake.add_guest(830, 'group-team-a-entry', node='node1', description=MADE_HERE)
     real_lock = vm_creation.vm_lifecycle_lock
 
     @contextmanager

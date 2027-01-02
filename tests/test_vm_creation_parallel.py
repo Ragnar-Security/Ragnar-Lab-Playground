@@ -302,8 +302,10 @@ class TestParallelVMCreation(unittest.TestCase):
             for offset in range(3)
         ]
         qemu = mock_prox.nodes().qemu
+        # Each guest has the notes its clone was given, as on a real cluster.
         qemu.return_value.config.get.side_effect = lambda: {
-            'name': f'student-testuser-vm{qemu.call_args.args[0] - 399}'}
+            'name': f'student-testuser-vm{qemu.call_args.args[0] - 399}',
+            'description': qemu.return_value.clone.post.call_args.kwargs['description']}
 
         # Configure 3 VMs
         mock_config.return_value = {

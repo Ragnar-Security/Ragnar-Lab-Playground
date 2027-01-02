@@ -169,10 +169,8 @@ def _purge_expired_vmid_reservations(conn, now: float) -> None:
                  .where(_VMID_RESERVATIONS.c.expires_at <= now))
 
 
-def is_vmid_reserved(vmid: int, *, besides: Optional[str] = None) -> bool:
+def is_vmid_reserved(vmid: int) -> bool:
     """Return whether an unexpired create in any worker owns ``vmid``.
-
-    ``besides`` is the caller's own reservation, which does not count.
 
     Fails closed: if the ledger cannot be read, the orphan reaper must keep
     the guest.
@@ -185,8 +183,6 @@ def is_vmid_reserved(vmid: int, *, besides: Optional[str] = None) -> bool:
     query = select(_VMID_RESERVATIONS.c.vmid).where(
         _VMID_RESERVATIONS.c.vmid == normalized_vmid,
         _VMID_RESERVATIONS.c.expires_at > now)
-    if besides is not None:
-        query = query.where(_VMID_RESERVATIONS.c.reservation_id != besides)
     try:
         with coordination.current_engine().connect() as conn:
             row = conn.execute(query).first()
@@ -673,6 +669,28 @@ def is_deployments_own_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str, vm_ty
     made_by, generation = described_generation(config)
     return (deployment_id is not None and made_by == deployment_id
             and (config.get('vmgenid') or None) == generation)
+
+
+def launched_by(config: Dict[str, Any], vm_type: str,
+                deployment_id: Optional[str]) -> Optional[bool]:
+    """Whether the guest with this config is the one `deployment_id` asked for.
+
+    None while nobody can tell: the guest is being created, and Proxmox writes
+    its name and its notes in one step later on. The notes get the vmgenid only
+    once the clone is done, so a guest without one there is still ours; a
+    restored copy, whose vmgenid differs, is not."""
+    made_by, generation = described_generation(config)
+    if deployment_id and made_by == deployment_id:
+        return generation in (None, config.get('vmgenid') or None)
+    named = config.get('hostname' if vm_type == 'lxc' else 'name')
+    return False if named or made_by else None
+
+
+def reservation_backend(node: str) -> str:
+    """The backend an admission reservation is for: a cloud reserves under its
+    own name, Proxmox under the name of a node."""
+    from .config import CLOUD_BACKENDS
+    return node if node in CLOUD_BACKENDS else BACKEND_PROXMOX
 
 
 VM_GUEST_MATCH = 'match'
@@ -1190,14 +1208,12 @@ def _select_node_weighted_random(scored_nodes: List[Dict[str, Any]]) -> Dict[str
 def machines_in_use(backends: Sequence[str]) -> Dict[str, int]:
     """Live machines, open reservations and unsettled launches per backend, as
     admission counts them against max_vms and the caps."""
-    from .config import CLOUD_BACKENDS
-
     from .launch_claims import uncounted
 
     def count(conn):
         reservations = open_reservations(conn, coordination.lease_clock())
         return {name: live_machine_count(conn, name) + sum(
-            (row.node if row.node in CLOUD_BACKENDS else BACKEND_PROXMOX) == name
+            reservation_backend(row.node) == name
             for row in reservations) + uncounted(conn, name, reservations)
             for name in backends}
     return coordination.run_locked(
@@ -1453,8 +1469,11 @@ def plan_bundle_placement(proxmox: ProxmoxAPI,
 
         reservations = open_reservations(conn, now)
         if limits.max_vms is not None:
-            in_use = live_machine_count(conn, BACKEND_PROXMOX) + sum(
-                row.node not in CLOUD_BACKENDS for row in reservations)
+            from .launch_claims import uncounted
+            in_use = (live_machine_count(conn, BACKEND_PROXMOX)
+                      + sum(reservation_backend(row.node) == BACKEND_PROXMOX
+                            for row in reservations)
+                      + uncounted(conn, BACKEND_PROXMOX, reservations))
             if in_use + len(needs) > limits.max_vms:
                 return PlacementResult(
                     None, FULL, f'{in_use} of {limits.max_vms} machines in use')

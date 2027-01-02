@@ -449,7 +449,8 @@ def test_failed_tracking_commit_reports_fixed_text_and_releases_the_bundle_lease
     real_commit = db.session.commit
 
     def commit():
-        if any(isinstance(row, VMRecord) for row in db.session.new):
+        if any(isinstance(row, VMRecord)
+               for row in [*db.session.new, *db.session.identity_map.values()]):
             raise OperationalError(
                 f"INSERT INTO vm_records (lab_address) VALUES ('{GROUP_INTERNAL_ADDRESS}')",
                 {'lab_address': GROUP_INTERNAL_ADDRESS}, Exception('server has gone away'))

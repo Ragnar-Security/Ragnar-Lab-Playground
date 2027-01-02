@@ -230,7 +230,8 @@ class FakeProxmox(_Path):
             if newid in self.guests:
                 raise ResourceException(500, 'Internal Server Error',
                                         f'VM {newid} already exists')
-            self.add_guest(newid, kwargs['name'], node=node)
+            self.add_guest(newid, kwargs['name'], node=node,
+                           description=kwargs.get('description', ''))
             self.guests[newid]['config']['vmgenid'] = str(uuid.uuid4())
             if self.clone_name_lag:
                 reads, listed_as = self.clone_name_lag
