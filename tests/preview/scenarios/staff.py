@@ -7,30 +7,41 @@ cannot:
     ?case=empty     empty lists, and a lab catalog without errors
     ?case=refused   the portal refuses every change
     ?case=lost      every change is made, but its answer gets lost
-    ?case=ask       /preview/signin and /preview/reset-password of a site
-                    without self-service password reset
+    ?case=ask       sign-in and reset pages of a site without self-service
+                    password reset
+
+The preview serves the new account pages at /, /register and /reset-password,
+and under /preview/ as well.
 
 To try registration: login "staff-demo-new", SIS user ID 000000001. To try the
 self-service reset: "staff-demo-sam", SIS user ID 000000002. The password of
 every other demo account is its login.
 """
 
+import json
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
 from flask import jsonify, make_response, redirect, render_template, request
 
 from app.auth import get_authenticated_user
-from app.models import StudentGroup, StudentGroupMember, StudentWhitelist, User, VMRecord, db
+from app.models import StudentGroup, StudentGroupMember, StudentWhitelist, User, db
 from app.page_context import safe_next
 from app.vlan_allocator import allocate_pair
+from tests.preview.account_pages import serve_new_account_pages
 
 LONG_NAME = 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789'
 HOSTILE_NAME = '<img src=x onerror="document.title=\'broken\'"> & "Co" </script>'
 LONG_SLUG = 'staff-demo-' + 'a-very-long-slug-without-an-end-' * 2
+# The group for which the preview pretends that machines run
+WITH_MACHINES, MACHINES = 'staff-demo-blue', 2
 
 # The pages whose requests ?case= changes
-PAGES = {'/people', '/groups', '/settings', '/preview/signin', '/preview/register'}
+PAGES = {'/people', '/groups', '/settings', '/', '/register', '/preview/signin', '/preview/register'}
+
+# The pages that look different without self-service password reset
+WITHOUT_SELF_SERVICE = {'/': 'signin', '/preview/signin': 'signin',
+                        '/reset-password': 'reset_password', '/preview/reset-password': 'reset_password'}
 
 CATALOG_ERRORS = [
     "deployment_groups[0] 'Scan one server': template_vmid is missing",
@@ -80,24 +91,17 @@ def _seed():
             db.session.add(StudentWhitelist(login_id=login, sis_user_id=sis, full_name='Demo Person'))
     db.session.commit()
 
-    blue = _group('staff-demo-blue', 'Blue Team', [sam, robin], 'Two machines run for this group.')
+    _group(WITH_MACHINES, 'Blue Team', [sam, robin], 'This group has two pretend machines.')
     _group('staff-demo-red', 'Red Team', [kim])
     _group('staff-demo-empty', 'Nobody yet')
     _group('staff-demo-markup', HOSTILE_NAME, [markup], HOSTILE_NAME)
     _group(LONG_SLUG, LONG_NAME, [long], LONG_NAME * 3)
-    if blue:
-        db.session.add_all([VMRecord(
-            vmid=990000 + number, vm_name=f'group-staff-demo-blue-{name}', vm_type='qemu',
-            node='node1', template_name=f'lab a/{name}', student_name='staff-demo-blue',
-            created_by_user_id=sam.id, owner_group_id=blue.id,
-            expires_at=now + timedelta(hours=5)) for number, name in enumerate(('attacker', 'files'), 1)])
-        db.session.commit()
 
 
 def _case():
     """The ?case= of the page that asks, or of the page itself."""
     page = urlsplit(request.referrer or '')
-    if request.method == 'GET' and request.path in PAGES | {'/preview/reset-password'}:
+    if request.method == 'GET' and request.path in PAGES | WITHOUT_SELF_SERVICE.keys():
         return request.args.get('case')
     if page.path not in PAGES:
         return None
@@ -120,18 +124,29 @@ def _test_alerts():
     }})
 
 
-def _delete_group(group):
-    """Deleting a group with machines needs a lab server; this only pretends it."""
-    machines = VMRecord.query.filter_by(owner_group_id=group.id, destroyed=False).all()
-    if machines and request.args.get('confirm_destroy') != '1':
-        return jsonify({'error': 'Group has active VMs (or Proxmox orphans).',
-                        'active_vm_count': len(machines), 'stranded_vm_count': 0}), 409
-    for machine in machines:
-        machine.destroyed, machine.destroyed_at = True, datetime.now()
-        machine.owner_group_id = None
+def _group_in_path():
+    """The group that /admin/groups/<id>... names, or None."""
+    parts = request.path.split('/')
+    if parts[1:3] != ['admin', 'groups'] or len(parts) < 4 or not parts[3].isdigit():
+        return None
+    return db.session.get(StudentGroup, int(parts[3]))
+
+
+def _pretend_machines():
+    """What the portal answers about deleting a group, or a member, while two
+    machines of the group run. None for any other request."""
+    group = _group_in_path()
+    if request.method != 'DELETE' or group is None or group.name != WITH_MACHINES:
+        return None
+    is_member = request.path.count('/') > 3
+    if request.args.get('confirm_revoke' if is_member else 'confirm_destroy') != '1':
+        return jsonify({'error': 'Group has active VMs.', 'active_vm_count': MACHINES,
+                        'stranded_vm_count': 0}), 409
+    if is_member:
+        return None
     db.session.delete(group)
     db.session.commit()
-    return jsonify({'deleted': True, 'active_vms_destroyed': len(machines),
+    return jsonify({'deleted': True, 'active_vms_destroyed': MACHINES,
                     'stranded_vms_destroyed': 0})
 
 
@@ -141,9 +156,10 @@ def _before_request():
     if path == '/preview/signin' and get_authenticated_user() is not None:
         # As the real "/" does for whoever is signed in
         return redirect(safe_next(request.args.get('next')) or '/launch')
-    if case == 'ask' and path in ('/preview/signin', '/preview/reset-password'):
-        name = 'signin' if path == '/preview/signin' else 'reset_password'
-        return render_template(f'pages/{name}.html', self_service_password_reset=False)
+    signed_in_at_root = path == '/' and get_authenticated_user() is not None
+    if case == 'ask' and path in WITHOUT_SELF_SERVICE and not signed_in_at_root:
+        return render_template(f'pages/{WITHOUT_SELF_SERVICE[path]}.html',
+                               self_service_password_reset=False)
     if case == 'empty':
         if path == '/admin/students/full':
             return jsonify({'success': True, 'students': []})
@@ -160,14 +176,16 @@ def _before_request():
                         'The preview refuses this change, to show what a refusal looks like.'}), 409
     if path == '/admin/test-alerts':
         return _test_alerts()
-    if request.method == 'DELETE' and path.startswith('/admin/groups/') and path.count('/') == 3:
-        group = db.session.get(StudentGroup, int(path.rsplit('/', 1)[1]))
-        if group and group.name.startswith('staff-demo-'):
-            return _delete_group(group)
-    return None
+    return _pretend_machines()
 
 
 def _after_request(response):
+    group = _group_in_path()
+    if (request.method == 'GET' and response.is_json and group is not None
+            and group.name == WITH_MACHINES and request.path.count('/') == 3):
+        answer = response.get_json()
+        answer['group']['active_vm_count'] = MACHINES
+        response.set_data(json.dumps(answer))
     if request.path == '/preview/reset-password':
         # As the real /reset-password does
         response.headers['Referrer-Policy'] = 'no-referrer'
@@ -178,6 +196,7 @@ def _after_request(response):
 
 def register(app):
     app.config['SELF_SERVICE_PASSWORD_RESET'] = True
+    serve_new_account_pages(app)
     _seed()
     app.before_request(_before_request)
     app.after_request(_after_request)

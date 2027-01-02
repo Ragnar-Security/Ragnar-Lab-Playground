@@ -141,7 +141,9 @@ def test_a_reset_link_is_shown_as_text_once():
     markup = _run('people', 'view.resetLinkView(input.link, input.login, input.expires)',
                   link=link, login=HOSTILE, expires='2027-01-02T12:00:00+00:00')
     assert markup.count('SECRET-TOKEN') == 1
-    assert f'<code>{link}</code>' in markup
+    # A field that can be selected with the keyboard, where copying is not possible.
+    assert '<label class="label" for="reset-link">reset link</label>' in markup
+    assert f'<input id="reset-link" value="{link}" readonly' in markup
     assert 'Shown only now.' in markup and 'works once and expires' in markup
     _assert_text_only(markup)
 
@@ -193,34 +195,46 @@ def test_the_member_table_offers_to_remove_each_member():
     assert 'This group has no members.' in _run('groups', 'view.memberTable([])')
 
 
-# Catches the locked VLAN fields being sent, which the server refuses as a VLAN
-# change while the group has machines.
-def test_a_group_with_machines_is_saved_without_its_vlans():
-    group = _group(active_vm_count=2)
-    fields = {field['name']: field for field in _run('groups', 'view.editFields(input.group)', group=group)}
-    assert fields['entry_vlan_tag']['disabled'] and fields['internal_vlan_tag']['disabled']
-    # A disabled field has no value in the dialog.
-    assert _run('groups', 'view.groupChanges(input.group, input.values)', group=group,
-                values={'display_name': 'New', 'description': ''}) == {
-                    'display_name': 'New', 'description': ''}
+def _form(group):
+    """What the "edit" dialog of `group` shows at the start, as its fields hold it."""
+    return {'display_name': group['display_name'], 'description': group['description'] or '',
+            'entry_vlan_tag': str(group['entry_vlan_tag']),
+            'internal_vlan_tag': str(group['internal_vlan_tag'])}
 
 
-def test_a_group_without_machines_can_change_its_vlans():
-    fields = {field['name']: field for field in _run('groups', 'view.editFields(input.group)', group=_group())}
-    assert not fields['entry_vlan_tag']['disabled'] and fields['entry_vlan_tag']['value'] == 121
-    values = {'display_name': 'Team Seven', 'description': '', 'entry_vlan_tag': '122',
-              'internal_vlan_tag': '321'}
-    assert _run('groups', 'view.groupChanges(input.group, input.values)', group=_group(), values=values
-                ) == {'display_name': 'Team Seven', 'description': '',
-                      'entry_vlan_tag': 122, 'internal_vlan_tag': 321}
+def _changes(shown, values):
+    return _run('groups', 'view.groupChanges(input.shown, input.values)', shown=shown, values=values)
 
 
-# Naming a VLAN at all counts as a change: it would be refused during a deploy.
-def test_unchanged_vlans_are_not_sent():
-    values = {'display_name': 'Renamed', 'description': '', 'entry_vlan_tag': '121',
-              'internal_vlan_tag': '321'}
-    assert _run('groups', 'view.groupChanges(input.group, input.values)', group=_group(), values=values
-                ) == {'display_name': 'Renamed', 'description': ''}
+def test_the_edit_fields_lock_the_vlans_while_machines_run():
+    for running, locked in ((0, False), (2, True)):
+        fields = {field['name']: field for field in _run(
+            'groups', 'view.editFields(input.group)', group=_group(active_vm_count=running))}
+        assert fields['entry_vlan_tag']['disabled'] is locked
+        assert fields['internal_vlan_tag']['disabled'] is locked
+        assert fields['entry_vlan_tag']['value'] == 121
+
+
+# Catches an edit that writes back old values over somebody else's newer ones,
+# and names a VLAN nobody touched, which is refused during a deploy.
+@pytest.mark.parametrize('edited, changes', [
+    ({}, {}),
+    ({'description': 'New'}, {'description': 'New'}),
+    ({'display_name': 'Renamed'}, {'display_name': 'Renamed'}),
+    ({'entry_vlan_tag': '122'}, {'entry_vlan_tag': 122}),
+    ({'internal_vlan_tag': '322'}, {'internal_vlan_tag': 322}),
+    ({'entry_vlan_tag': ''}, {}),
+])
+def test_only_what_was_edited_is_sent(edited, changes):
+    shown = _form(_group(description='Old'))
+    assert _changes(shown, {**shown, **edited}) == changes
+
+
+# A locked field has no value when the form is sent.
+def test_locked_vlans_are_never_sent():
+    shown = _form(_group())
+    values = {'display_name': 'Renamed', 'description': ''}
+    assert _changes(shown, values) == {'display_name': 'Renamed'}
 
 
 @pytest.mark.parametrize('refusal, words', [
@@ -260,6 +274,19 @@ def test_a_plan_with_errors_or_without_changes_cannot_be_applied():
     assert 'No changes' in same
     for markup in (broken, same):
         assert 'data-action="discard"' in markup
+
+
+def test_a_plan_is_the_same_only_if_it_changes_and_warns_the_same():
+    def same(other):
+        return _run('groups', 'view.isSamePlan(input.plan, input.other)',
+                    plan=_plan(updates=[_group()], members={'team-7': ['jdoe']}), other=other)
+
+    assert same(_plan(updates=[_group()], members={'team-7': ['jdoe']})) is True
+    for other in (_plan(updates=[_group(), _group(name='team-8')], members={'team-7': ['jdoe']}),
+                  _plan(updates=[_group()], members={'team-7': ['jdoe', 'rroe']}),
+                  _plan(updates=[_group()], members={'team-7': ['jdoe']}, warnings=['new']),
+                  _plan(updates=[_group()], members={'team-7': ['jdoe']}, errors=['new'])):
+        assert same(other) is False
 
 
 # ---- Settings ----------------------------------------------------------------

@@ -10,7 +10,7 @@ import { formDialog, openDialog } from '../core/dialog.js';
 import { html, render } from '../core/dom.js';
 import { announce, notice } from '../core/ui.js';
 import {
-  destroyText, editFields, groupChanges, groupFacts, groupList, memberTable, planView,
+  destroyText, editFields, groupChanges, groupFacts, groupList, isSamePlan, memberTable, planView,
 } from '../views/groups.js';
 import { loadError } from '../views/load_error.js';
 
@@ -31,6 +31,7 @@ let groups = [];
 let shownId = null;   // the group in the details
 let shown = null;     // its {group, members}, once loaded
 let loads = 0;        // answers of an earlier choice are thrown away
+const adding = new Set();   // groups that a person is being added to
 
 
 /* Loading ================================================================= */
@@ -42,6 +43,11 @@ async function fetchGroups() {
 function idFromAddress() {
   const id = Number(new URLSearchParams(window.location.hash.slice(1)).get('group'));
   return groups.some((group) => group.id === id) ? id : null;
+}
+
+/* The one "add" button stands for the chosen group. */
+function showAddState() {
+  addForm.querySelector('button').disabled = adding.has(shownId);
 }
 
 function markChosen() {
@@ -95,6 +101,7 @@ function choose() {
     addForm.parentElement.hidden = true;
     addForm.reset();
     addError.textContent = '';
+    showAddState();
     render(factsPlace, html`<p class="weak">Loading.</p>`);
     render(membersPlace, html``);
     loadDetail();
@@ -169,14 +176,30 @@ async function newGroup() {
 }
 
 async function editGroup(group) {
+  let before = {};    // what the fields showed when the dialog opened
+  let isSent = false;
   const result = await formDialog({
     title: `Edit ${group.display_name}`,
     text: `The slug ${group.name} is permanent: it is part of every machine name.`,
     action: 'Save',
     fields: editFields(group),
-    send: (values) => put(`/admin/groups/${group.id}`, groupChanges(group, values)),
+    setup: (dialog) => {
+      const { elements } = dialog.element.querySelector('form');
+      before = Object.fromEntries([...elements].filter((field) => field.name)
+        .map((field) => [field.name, field.value]));
+    },
+    send: (values) => {
+      const changes = groupChanges(before, values);
+      if (!Object.keys(changes).length) return null;
+      isSent = true;
+      return put(`/admin/groups/${group.id}`, changes);
+    },
   });
   if (!result) return;
+  if (!isSent) {
+    notice('Nothing was changed.', 'warn');
+    return;
+  }
 
   await reload();
   if (result.lost) notice('The portal did not answer. Check the group before you change it again.', 'warn');
@@ -219,13 +242,24 @@ async function deleteGroup(group) {
     },
     check: () => isGone(group.id),
   });
+  let failure = '';     // why the machines were not all destroyed
   if (result && refusal) {
     result = await openDialog({
       title: 'Destroy its machines too?',
       body: html`<p class="prose">${destroyText(group, refusal)}</p>`,
       action: 'Destroy and delete',
       danger: true,
-      send: () => del(`${url}?confirm_destroy=1`),
+      send: async () => {
+        try {
+          return await del(`${url}?confirm_destroy=1`);
+        } catch (error) {
+          if (error.lost) throw error;
+          /* Some machines may be gone now, so the count above is no longer
+           * true. The dialog closes, and deleting starts again from the top. */
+          failure = error.message;
+          return null;
+        }
+      },
       check: () => isGone(group.id),
     });
   }
@@ -233,7 +267,10 @@ async function deleteGroup(group) {
 
   /* Also after a refusal: machines may have been destroyed on the way. */
   await reload();
-  if (!groups.some((one) => one.id === group.id)) {
+  if (failure) {
+    notice(failure, 'bad');
+    titlePlace.focus();
+  } else if (!groups.some((one) => one.id === group.id)) {
     notice(`Group ${group.display_name} deleted.`);
     /* The button that was pressed went away with the group: on to the next
      * one, to the list on a small screen, or to "New group". */
@@ -247,27 +284,36 @@ async function deleteGroup(group) {
 
 /* Members ================================================================= */
 
+/* The answer belongs to the group that was chosen when the form was sent. By
+ * then another one may be open, with something else typed into the field. */
 async function addMember(event) {
   event.preventDefault();
-  const button = addForm.querySelector('button');
-  const login = addForm.elements.login_id.value.trim().toLowerCase();
-  if (!login || button.disabled) return;
-
   const id = shownId;
-  button.disabled = true;
+  const login = addForm.elements.login_id.value.trim().toLowerCase();
+  if (!login || adding.has(id)) return;
+
+  const name = titlePlace.textContent;
+  adding.add(id);
+  showAddState();
   addError.textContent = '';
+  let problem = null;
   try {
     await post(`/admin/groups/${id}/members`, { login_id: login });
-    addForm.reset();
-    announce(`Added ${login}`);
+    announce(`Added ${login} to ${name}`);
   } catch (error) {
-    addError.textContent = error.message;
-    if (!error.lost) return;
-  } finally {
-    button.disabled = false;
+    problem = error;
   }
+  adding.delete(id);
+  showAddState();
+
+  if (problem && shownId === id) addError.textContent = problem.message;
+  else if (problem) notice(`Adding ${login} to ${name}: ${problem.message}`, 'bad');
+  else if (shownId === id && addForm.elements.login_id.value.trim().toLowerCase() === login) addForm.reset();
+  /* A refusal changed nothing. */
+  if (problem && !problem.lost) return;
+
   await reload();
-  addForm.elements.login_id.focus();
+  if (shownId === id) addForm.elements.login_id.focus();
 }
 
 async function removeMember(userId) {
@@ -317,36 +363,61 @@ function discardPlan() {
   document.querySelector('[data-action="upload"]').focus();
 }
 
+function previewFile(file) {
+  const data = new FormData();
+  data.append('file', file);
+  return post('/admin/groups/yaml/preview', data);
+}
+
+function showPlan(newPlan, file) {
+  plan = newPlan;
+  planFile = file;
+  render(planPlace, planView(plan, file.name));
+  planPlace.hidden = false;
+}
+
 async function upload() {
   await formDialog({
     title: 'Upload YAML',
     text: 'A file with the groups as they should be. Nothing changes until you apply the plan.',
     action: 'Preview',
     fields: [{ name: 'file', label: 'file', type: 'file', required: true, attributes: { accept: '.yaml,.yml' } }],
-    send: async (values) => {
-      const data = new FormData();
-      data.append('file', values.file);
-      plan = await post('/admin/groups/yaml/preview', data);
-      planFile = values.file;
-      render(planPlace, planView(plan, planFile.name));
-      planPlace.hidden = false;
-    },
+    send: async (values) => showPlan(await previewFile(values.file), values.file),
     /* A preview changes nothing, so it can always be asked again. */
     check: () => false,
   });
   if (plan) announce('The plan is shown below the title of the page');
 }
 
+/* The portal works the plan out again when it applies it, from the groups as
+ * they are then. So it is asked for once more first, and if anything differs,
+ * the new plan is shown and has to be confirmed again. A change made between
+ * that question and the apply itself is still applied unseen: only the portal
+ * could close that gap. */
 async function applyPlan() {
-  const { groups_to_add: adds, groups_to_update: updates } = plan.diff;
+  const approved = plan;
+  const file = planFile;
+  let newer = null;
+  const { groups_to_add: adds, groups_to_update: updates } = approved.diff;
   const result = await openDialog({
     title: 'Apply this plan?',
     body: html`<p class="prose">${adds.length} added, ${updates.length} updated. Members of these groups become exactly the ones in the file.</p>`,
     action: 'Apply',
     send: async () => {
+      let now;
+      try {
+        now = await previewFile(file);
+      } catch (error) {
+        /* Not "may have worked": nothing was to be changed yet. */
+        throw new Error(error.lost ? 'The portal did not answer. Nothing was applied.' : error.message);
+      }
+      if (!isSamePlan(approved, now)) {
+        newer = now;
+        return null;
+      }
       const data = new FormData();
-      data.append('file', planFile);
-      data.append('plan_token', plan.plan_token);
+      data.append('file', file);
+      data.append('plan_token', now.plan_token);
       try {
         return await post('/admin/groups/yaml/apply', data);
       } catch (error) {
@@ -358,6 +429,13 @@ async function applyPlan() {
   });
   if (!result) return;
 
+  if (newer) {
+    showPlan(newer, file);
+    await reload();
+    notice('The groups have changed since this preview. Look at the new plan before you apply it.', 'warn');
+    (planPlace.querySelector('[data-action="apply"]') ?? planPlace.querySelector('[data-action="discard"]')).focus();
+    return;
+  }
   discardPlan();
   await reload();
   if (result.lost) {
