@@ -856,7 +856,7 @@ def test_a_lost_answer_to_extend_is_not_repeated(page: Page, portal: Portal):
     expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
     expect(_dialog(page).get_by_role('button', name='Extend')).to_be_disabled()
     _dialog(page).get_by_role('button', name='Close').click()
-    expect(_notice(page)).to_contain_text('The portal did not confirm your request.')
+    expect(_notice(page)).to_contain_text('The portal did not confirm the change.')
     assert len(sent) == 1 and _expiry(portal, 1) == before + timedelta(days=1)
 
 
@@ -1243,3 +1243,132 @@ def test_an_order_that_cannot_be_read_says_why(page: Page, portal: Portal):
     expect(panel).to_contain_text('The lab catalog cannot be read.')
     panel.get_by_role('button', name='Try again').click()
     expect(page.get_by_role('heading', name='Where labs run')).to_have_count(0)
+
+
+# ---- When no answer comes ----------------------------------------------------
+# Red only for what the portal has said. Amber for no answer ("connection") and
+# for what the portal cannot tell ("note").
+
+def _assert_not_red(place):
+    expect(place.locator('.warn').first).to_be_visible()
+    expect(place.locator('.bad')).to_have_count(0)
+
+
+LAST_SEEN = re.compile(r'What you see was last seen at \d\d:\d\d\.')
+
+
+def _choose_sam(page: Page):
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('chosen people').check()
+    _dialog(page).get_by_label('Sam Sample').check()
+
+
+def test_a_change_while_offline_is_not_sent_and_not_called_an_error(page: Page, portal: Portal):
+    _offer(page, 'Pivot')
+    sent = _requests(page, 'PUT', '/admin/assignments/lab')
+    _open(page, portal, '/access')
+    _choose_sam(page)
+    page.context.set_offline(True)
+    _save(page)
+
+    alert = _dialog(page).get_by_role('alert')
+    expect(alert).to_have_text('This device is offline, so nothing was sent.')
+    _assert_not_red(alert)
+    expect(_dialog(page).get_by_role('button', name='Save')).to_be_enabled()
+    assert not sent and _chosen(portal, 'Pivot') == []
+
+
+@pytest.mark.parametrize('can_read_again', [True, False])
+def test_a_lost_change_is_amber_and_says_what_to_do(page: Page, portal: Portal, can_read_again):
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _choose_sam(page)
+    page.route('**/admin/assignments/lab', lambda route: route.fulfill(status=504, body='Gateway Time-out'))
+    if not can_read_again:
+        page.route('**/admin/assignments', lambda route: route.abort())
+    _save(page)
+    alert = _dialog(page).get_by_role('alert')
+    expect(alert).to_contain_text('look before you try again')
+    _assert_not_red(alert)
+    _dialog(page).get_by_role('button', name='Close').click()
+
+    notice = _notice(page)
+    expect(notice).to_contain_text('Check the lab below before you change it again.')
+    _assert_not_red(notice)
+    if can_read_again:
+        expect(notice).to_contain_text('The portal did not confirm the change.')
+        expect(notice.locator('.warn')).to_have_text('note')
+    else:
+        expect(notice).to_contain_text('The portal did not answer. The change may have been made.')
+        expect(notice.locator('.warn')).to_have_text('connection')
+        # The list stays, and says how old it is.
+        expect(page.locator('#access-problem')).to_contain_text(LAST_SEEN)
+        expect(_lab_row(page, 'Pivot')).to_be_visible()
+
+
+def test_people_that_cannot_be_read_again_stay_listed(page: Page, portal: Portal):
+    _open(page, portal, '/people')
+    page.get_by_role('button', name=f'manage {STUDENT[0]}').click()
+    _dialog(page).get_by_label('state').select_option('disabled')
+    page.route('**/admin/students/full', lambda route: route.abort())
+    _dialog(page).get_by_role('button', name='Save').click()
+
+    expect(_notice(page)).to_contain_text(f'Saved {STUDENT[0]}.')
+    problem = page.locator('#people-problem')
+    expect(problem).to_contain_text('The portal did not answer.')
+    expect(problem).to_contain_text(LAST_SEEN)
+    _assert_not_red(problem)
+    expect(_row(page, STUDENT[0])).to_be_visible()
+
+    page.unroute('**/admin/students/full')
+    problem.get_by_role('button', name='Try again').click()
+    expect(problem).to_be_empty()
+    expect(_row(page, STUDENT[0])).to_contain_text('disabled')
+
+
+def test_groups_after_a_lost_change_stay_listed_and_are_amber(page: Page, portal: Portal):
+    portal.group('team-1', 'Team One', members=[STUDENT[0]])
+    _open(page, portal, '/groups')
+    expect(_detail(page).locator('tbody tr')).to_contain_text(STUDENT[0])
+    page.route(re.compile(r'/admin/groups/\d+/members/\d+$'),
+               lambda route: route.fulfill(status=504, body='Gateway Time-out'))
+    page.route('**/admin/groups', lambda route: route.abort())
+    page.get_by_role('button', name=f'remove {STUDENT[0]}').click()
+
+    notice = _notice(page)
+    expect(notice).to_contain_text('The change may have been made. Check the members below.')
+    expect(notice.locator('.warn')).to_have_text('connection')
+    problem = page.locator('#groups-problem')
+    expect(problem).to_contain_text(LAST_SEEN)
+    _assert_not_red(problem)
+    expect(_group_button(page, 'team-1')).to_be_visible()
+
+
+def test_a_test_alert_while_offline_is_not_called_an_error(page: Page, portal: Portal):
+    _open(page, portal, '/settings')
+    expect(page.locator('#catalog')).not_to_contain_text('Loading')
+    page.context.set_offline(True)
+    page.get_by_role('button', name='Send test').click()
+
+    results = page.locator('#alert-results')
+    expect(results).to_have_text('This device is offline, so nothing was sent.')
+    _assert_not_red(results)
+
+
+def test_machines_that_cannot_be_read_again_stay_with_their_time(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    _open(page, portal, '/machines')
+    expect(_machine_row(page, 1)).to_contain_text('student01')
+    problem = page.locator('#machines-problem')
+    expect(problem).to_be_empty()
+
+    page.route('**/admin/vms*', lambda route: route.abort())
+    page.route(JOBS_ALL, lambda route: route.abort())
+    # The browser says the connection changed: the page asks at once.
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+
+    expect(problem).to_contain_text(LAST_SEEN)
+    expect(problem).to_contain_text('This page is checking by itself.')
+    expect(problem.locator('.warn')).to_have_text('connection')
+    _assert_not_red(problem)
+    expect(_machine_row(page, 1)).to_contain_text('student01')

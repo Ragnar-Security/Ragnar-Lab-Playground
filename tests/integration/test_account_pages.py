@@ -50,7 +50,17 @@ def test_a_sign_in_without_an_answer_says_so_and_can_be_tried_again(page: Page, 
     page.goto(portal.url)
     _fill_sign_in(page, *STUDENT)
     expect(_alert(page)).to_have_text('The portal did not answer. Check your connection and try again.')
+    # No answer is no error: amber, not red.
+    expect(_alert(page)).to_have_class(re.compile(r'\bwarn\b'))
     expect(page.get_by_role('button', name='Sign in')).to_be_enabled()
+
+
+def test_a_sign_in_while_offline_is_not_sent(page: Page, portal: Portal):
+    page.goto(portal.url)
+    page.context.set_offline(True)
+    _fill_sign_in(page, *STUDENT)
+    expect(_alert(page)).to_have_text('This device is offline, so nothing was sent.')
+    expect(_alert(page)).to_have_class(re.compile(r'\bwarn\b'))
 
 
 def test_without_self_service_the_sign_in_form_says_whom_to_ask(page: Page, portal: Portal):

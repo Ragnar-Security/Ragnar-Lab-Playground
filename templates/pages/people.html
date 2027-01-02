@@ -11,6 +11,8 @@
 
 {% block content %}
 {{ filter('people-filter', 'filter by name or login') }}
+{# Says so if the accounts could not be loaded again. #}
+<div id="people-problem" role="status"></div>
 {# data-viewer: nobody changes their own role or state here. #}
 <section class="panel" id="people" aria-label="Accounts" data-viewer="{{ viewer.login }}">
   <p class="panel__body weak">Loading.</p>

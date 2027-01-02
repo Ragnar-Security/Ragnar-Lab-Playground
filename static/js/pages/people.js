@@ -2,17 +2,20 @@
  * dialog. The markup comes from views/people.js. */
 
 import { get, post, put } from '../core/api.js';
+import { kindOf, noAnswer } from '../core/connection.js';
 import { confirmDialog, openDialog } from '../core/dialog.js';
 import { html, render } from '../core/dom.js';
 import { copyText, notice } from '../core/ui.js';
-import { loadError } from '../views/load_error.js';
+import { loadError, staleList, unconfirmed } from '../views/load_error.js';
 import { accountChanges, peopleCounts, peopleTable, personView, resetLinkView } from '../views/people.js';
 
 const place = document.getElementById('people');
 const filter = document.getElementById('people-filter');
 const counts = document.getElementById('people-counts');
+const problemPlace = document.getElementById('people-problem');
 
 let people = [];
+let seenAt = null;   // when the accounts were last loaded
 
 function show() {
   render(place, peopleTable(people, filter.value, new Date()));
@@ -22,15 +25,20 @@ async function fetchPeople() {
   return (await get('/admin/students/full')).students;
 }
 
+/* Returns whether the portal has answered. */
 async function load() {
   try {
     people = await fetchPeople();
   } catch (error) {
-    render(place, loadError(error.message));
-    return;
+    if (seenAt) render(problemPlace, staleList(error, seenAt));
+    else render(place, loadError(error.message, kindOf(error)));
+    return false;
   }
+  seenAt = new Date();
+  render(problemPlace, html``);
   counts.textContent = peopleCounts(people);
   show();
+  return true;
 }
 
 
@@ -56,7 +64,7 @@ async function createLink(dialog, person) {
       /* A new link retires the one that may have been made, so asking again
        * does no harm. */
       render(section, html`
-        <p class="hint bad">The portal did not answer. A link may have been made, but it cannot be shown.</p>
+        <p class="hint warn">${noAnswer()} A link may have been made, but it cannot be shown.</p>
         <p class="panel__section"><button class="button" type="button" data-part="create-link">Create a new link</button></p>`);
       return;
     }
@@ -109,9 +117,9 @@ async function manage(person) {
    * that opened the dialog keeps the focus. */
   if (!isSent) return;
 
-  await load();
+  const hasAnswered = await load();
   if (result?.lost) {
-    notice('The portal did not answer. Check the account below before you change it again.', 'warn');
+    notice(...unconfirmed(hasAnswered, 'Check the account below before you change it again.'));
   } else if (result) {
     notice(`Saved ${person.login_id}.`);
   }
@@ -130,6 +138,12 @@ place.addEventListener('click', (event) => {
   }
   const person = people.find((one) => one.id === Number(button.dataset.id));
   if (person) manage(person);
+});
+
+problemPlace.addEventListener('click', async (event) => {
+  if (!event.target.closest('[data-action="retry"]')) return;
+  /* The button goes away with the sentence. */
+  if (await load()) filter.focus();
 });
 
 filter.addEventListener('input', () => {

@@ -9,6 +9,8 @@
 
 {% block content %}
 {{ filter('access-filter', 'filter by lab or person') }}
+{# Says so if the labs could not be loaded again. #}
+<div id="access-problem" role="status"></div>
 <section class="panel" id="access" aria-label="Labs">
   <p class="panel__body weak">Loading.</p>
 </section>
