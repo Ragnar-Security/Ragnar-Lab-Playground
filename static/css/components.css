@@ -844,6 +844,17 @@
   gap: var(--space-6);
 }
 
+/* On a wide screen the details stay in sight while a long list is scrolled. If
+   they are higher than the window, they scroll by themselves. */
+@media (width > 960px) {
+  .launch > .launch__detail {
+    position: sticky;
+    top: var(--space-4);
+    max-height: calc(100dvh - var(--bottombar-height) - 2 * var(--space-4));
+    overflow-y: auto;
+  }
+}
+
 /* One entry per <li>, each with one .lab button */
 .lab {
   display: flex;

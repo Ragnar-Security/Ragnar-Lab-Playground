@@ -9,10 +9,12 @@
  * a second time by itself. */
 
 import { get } from '../core/api.js';
+import { changeUnderCheck, kindOf } from '../core/connection.js';
 import { patch } from '../core/patch.js';
-import { labDetail, labList } from '../views/launch.js';
+import { desktopOf, labDetail, labList } from '../views/launch.js';
 import { loadError } from '../views/load_error.js';
-import { sendLaunch } from './launching.js';
+import { addressOfJob, newRequestKey, sendLaunch } from './launching.js';
+import { repeat } from './polling.js';
 import { fillRdpHelp } from './rdp_help.js';
 
 const place = document.getElementById('launch');
@@ -21,7 +23,7 @@ const detail = document.getElementById('lab-detail');
 const filter = document.getElementById('lab-filter');
 const isStaff = 'staff' in place.dataset;
 
-/* After a lost answer: how long to look for the job, and how often */
+/* After a lost answer: how long to look for the job at least, and how often */
 const CHECK_MS = 30_000;
 const CHECK_EVERY_MS = 2000;
 
@@ -41,8 +43,9 @@ function nameInAddress() {
 }
 
 function draw() {
-  patch(list, labList({ labs: state.labs, filter: filter.value, chosen: state.lab?.display_name }));
-  patch(detail, labDetail(state));
+  const position = state.labs.indexOf(state.lab);
+  patch(list, labList({ labs: state.labs, filter: filter.value, chosen: position }));
+  patch(detail, labDetail({ ...state, position }));
   detail.hidden = state.lab === null;
 }
 
@@ -55,7 +58,7 @@ function choose() {
   if (lab !== state.lab) Object.assign(state, NOTHING_CHOSEN, { lab });
   place.classList.toggle('is-open', inAddress !== undefined);
   draw();
-  if (isStaff && lab?.group_mode) loadStaffFacts();
+  if (isStaff && lab?.group_mode) loadAccount();
 }
 
 /* On a small screen, the button that had the focus is not in sight any more. */
@@ -71,7 +74,7 @@ async function load() {
   try {
     state.labs = (await get('/templates')).deployment_groups;
   } catch (error) {
-    patch(list, loadError(error.message));
+    patch(list, loadError(error.message, kindOf(error)));
     return;
   }
   state.lab = null;
@@ -81,92 +84,109 @@ async function load() {
 
 /* Who a lab is for (staff) ================================================ */
 
-let isLoadingFacts = false;
+let isAccountLoaded = false;
 
-/* What the choice needs: the groups, and whether "just me" is possible. */
-async function loadStaffFacts() {
-  if (state.groups || isLoadingFacts) return;
-  isLoadingFacts = true;
-  state.groupsError = null;
+/* Whether "just me" is possible. If that is not known, the portal still refuses
+ * what is not. */
+async function loadAccount() {
+  if (isAccountLoaded) return;
+  try {
+    const { user } = await get('/auth/me');
+    isAccountLoaded = true;
+    state.hasNetworks = user.entry_vlan_tag !== null && user.internal_vlan_tag !== null;
+  } catch {
+    return;
+  }
   draw();
-  const [groups, account] = await Promise.allSettled([get('/admin/groups'), get('/auth/me')]);
-  isLoadingFacts = false;
-  if (groups.status === 'fulfilled') state.groups = groups.value.groups;
-  else state.groupsError = `The groups could not be loaded. ${groups.reason.message}`;
-  /* If this is not known, the portal still refuses what is not possible. */
-  const user = account.value?.user;
-  if (user) state.hasNetworks = user.entry_vlan_tag !== null && user.internal_vlan_tag !== null;
+}
+
+let groupsRequest = 0;
+
+/* The student groups, each time that somebody is about to choose one: another
+ * administrator may have changed them since. */
+async function loadGroups() {
+  groupsRequest += 1;
+  const request = groupsRequest;
+  Object.assign(state, { groups: null, groupsError: null, groupSlug: '' });
+  draw();
+  let result;
+  try {
+    result = { groups: (await get('/admin/groups')).groups };
+  } catch (error) {
+    result = { groupsError: { text: `The groups could not be loaded. ${error.message}`, kind: kindOf(error) } };
+  }
+  if (request !== groupsRequest) return;
+  Object.assign(state, result);
   draw();
 }
 
 
 /* Launching =============================================================== */
 
-function say(text, kind = 'bad', hasJob = false) {
-  state.message = { text, kind, hasJob };
+function say(text, kind, link = null) {
+  const { message } = state;
+  if (message?.text === text && message.kind === kind) return;
+  state.message = { text, kind, link };
   draw();
 }
 
 /* The fields of the form, or null after saying what is missing */
 function launchFields() {
   const { lab, choice, groupSlug } = state;
-  const fields = { deployment_group: lab.display_name };
+  const fields = { deployment_group: lab.display_name, request_key: newRequestKey() };
   if (!isStaff || !lab.group_mode) return fields;
   if (!choice) {
-    say('Choose who this lab is for: a student group, or just you.');
+    say('Choose who this lab is for: a student group, or just you.', 'bad');
     return null;
   }
   if (choice === 'group' && !groupSlug) {
-    say('Choose the student group this lab is for.');
+    say('Choose the student group this lab is for.', 'bad');
     return null;
   }
   return { ...fields, deploy_for: choice, ...(choice === 'group' && { group_slug: groupSlug }) };
 }
 
-function openJob(job) {
-  window.location.assign(`/labs#job=${encodeURIComponent(job.id)}`);
+/* Looks for the job of a launch whose answer got lost. While the portal does not
+ * answer, it goes on looking. Returns null if the portal answers and still
+ * shows no such job after a while. */
+function findJob(fields) {
+  const began = Date.now();
+  const tell = () => say(changeUnderCheck(`${fields.deployment_group} may have started.`), 'connection', '/labs');
+  return new Promise((resolve) => {
+    const search = repeat('/api/jobs', {
+      timeout: 10_000,
+      pause: () => CHECK_EVERY_MS,
+      fail: tell,
+      take({ jobs }) {
+        const job = jobs.find((one) => one.request_key === fields.request_key) ?? null;
+        if (!job && Date.now() - began < CHECK_MS) return;
+        search.stop();
+        resolve(job);
+      },
+    });
+    tell();
+    search.ask();
+  });
 }
 
-/* Looks for a launch of this lab that was not there before. Returns its job;
- * null if the portal shows none; undefined if it does not answer either. */
-async function findJob(name, knownIds) {
-  const end = Date.now() + CHECK_MS;
-  let found;
-  while (Date.now() < end) {
-    try {
-      const { jobs } = await get('/api/jobs', { timeout: 10_000 });
-      found = jobs.find((job) => job.kind === 'launch' && job.lab === name && !knownIds.has(job.id)) ?? null;
-      if (found) return found;
-    } catch {
-      found = undefined;
-    }
-    await new Promise((resolve) => { setTimeout(resolve, CHECK_EVERY_MS); });
-  }
-  return found;
-}
+/* Whether the last launch was not sent, because this device was offline */
+let isUnsent = false;
 
 /* Sends the launch. Returns the job to show, or null after saying why not. */
 async function startJob(fields) {
-  let knownIds;
-  try {
-    knownIds = new Set((await get('/api/jobs')).jobs.map((job) => job.id));
-  } catch (error) {
-    say(`${error.message} Nothing was launched.`);
-    return null;
-  }
   try {
     return (await sendLaunch(fields))?.job ?? null;
   } catch (error) {
     if (!error.lost) {
-      say(error.message, 'bad', Boolean(error.body?.job));
+      isUnsent = error.unsent === true;
+      say(error.message, kindOf(error), error.body?.job && addressOfJob(error.body.job));
       return null;
     }
   }
-  say('No answer from the portal. Checking whether it worked.', 'warn');
-  const job = await findJob(fields.deployment_group, knownIds);
+  const job = await findJob(fields);
   if (!job) {
-    say(job === null ? 'The portal shows no launch. You can try again.'
-      : 'The portal still does not answer. Look at My labs before you try again.', 'warn');
+    say('The portal answers, but it shows no launch from here. Look at My labs before you try again.',
+      'warn', '/labs');
   }
   return job;
 }
@@ -174,6 +194,7 @@ async function startJob(fields) {
 async function launch() {
   if (state.isSending) return;
   state.message = null;
+  isUnsent = false;
   const fields = launchFields();
   if (!fields) return;
   state.isSending = true;
@@ -181,7 +202,7 @@ async function launch() {
   const job = await startJob(fields);
   if (job) {
     /* The button stays off until the next page is there. */
-    openJob(job);
+    window.location.assign(addressOfJob(job));
     return;
   }
   state.isSending = false;
@@ -194,9 +215,9 @@ async function launch() {
 /* Whether the details were opened from the list, so that Back closes them */
 let cameFromList = false;
 
-function openLab(name) {
+function openLab(lab) {
   cameFromList = true;
-  window.location.hash = new URLSearchParams({ lab: name });
+  window.location.hash = new URLSearchParams({ lab: lab.display_name });
 }
 
 function closeLab() {
@@ -210,12 +231,12 @@ function closeLab() {
 place.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { lab, action, dialog, user } = button.dataset;
-  if (lab !== undefined) openLab(lab);
-  else if (dialog === 'rdp-help') fillRdpHelp({ user: user || null });
+  const { lab: position, action, dialog } = button.dataset;
+  if (position !== undefined) openLab(state.labs[position]);
+  else if (dialog === 'rdp-help') fillRdpHelp({ user: desktopOf(state.lab).connect.username });
   else if (action === 'all-labs') closeLab();
   else if (action === 'launch') launch();
-  else if (action === 'load-groups') loadStaffFacts();
+  else if (action === 'load-groups') loadGroups();
   else if (action === 'retry') load();
 });
 
@@ -224,6 +245,7 @@ detail.addEventListener('change', ({ target }) => {
   else if (target.name === 'group_slug') state.groupSlug = target.value;
   state.message = null;
   draw();
+  if (target.name === 'deploy_for' && state.choice === 'group') loadGroups();
 });
 
 filter.addEventListener('input', () => { if (state.labs) draw(); });
@@ -232,6 +254,15 @@ window.addEventListener('hashchange', () => {
   if (!state.labs) return;
   choose();
   moveFocus();
+});
+
+window.addEventListener('online', () => {
+  if (!state.labs) {
+    load();
+  } else if (isUnsent) {
+    isUnsent = false;
+    say('This device is online again. Nothing was launched, so try again.', 'ok');
+  }
 });
 
 /* The Back button can bring this page back as it was left. */

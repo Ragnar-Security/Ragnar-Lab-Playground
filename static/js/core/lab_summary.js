@@ -8,13 +8,14 @@ import { html, render } from './dom.js';
 import { countdown } from './ui.js';
 
 /** Returns the sentence for the answer of GET /api/labs (scope=mine). Counts
- * like _lab_summary() in app/page_context.py: a game, and labs that are being
- * removed, are left out. */
+ * launches, like _lab_summary() in app/page_context.py, and leaves out a game
+ * and labs that are being removed. */
 export function labSummary(labs) {
   const running = labs.filter((lab) => lab.seconds_left > 0
+    && !lab.until_game_ends && lab.state !== 'being_removed'
     && !lab.notices.some((notice) => notice.kind === 'replaced'));
   if (!running.length) return html`no labs`;
-  const count = new Set(running.map((lab) => JSON.stringify([lab.name, lab.group]))).size;
+  const count = new Set(running.map((lab) => lab.launch)).size;
   const left = Math.min(...running.map((lab) => lab.seconds_left));
   return html`${count} lab${count > 1 && 's'}, next ends in
     <span class="${left < 3600 && 'warn'}">${countdown(left, { short: true })}</span>`;

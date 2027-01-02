@@ -7,6 +7,16 @@ import { linuxCommand } from '../views/rdp.js';
 const dialog = document.getElementById('rdp-help');
 const part = (name) => dialog.querySelector(`[data-rdp="${name}"]`);
 
+export function isRdpHelpOpen() {
+  return dialog.open;
+}
+
+/** Closes the help, because what it says is not true any more. */
+export function closeRdpHelp() {
+  dialog.close();
+  fillRdpHelp({});
+}
+
 /** Takes what rdpAccess() in views/rdp.js returns. Before a launch there is no
  * address yet: give { user } only. */
 export function fillRdpHelp({ target = null, user = null, command = '' }) {
@@ -17,5 +27,7 @@ export function fillRdpHelp({ target = null, user = null, command = '' }) {
   part('copy-target').dataset.copy = target ?? '';
   part('command').textContent = command;
   part('copy-command').dataset.copy = command;
-  part('linux').textContent = linuxCommand(target, user);
+  const linux = linuxCommand(target, user);
+  part('linux').textContent = linux ?? '';
+  part('linux').closest('.command').hidden = linux === null;
 }

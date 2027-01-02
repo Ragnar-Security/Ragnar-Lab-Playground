@@ -10,6 +10,7 @@
  * not left in the page. For a text that is always the same, write a <dialog>
  * into the page and open it with data-dialog, see shell.js. */
 
+import { kindOf } from './connection.js';
 import { html, render } from './dom.js';
 import { addLiveRegion, announce } from './ui.js';
 
@@ -83,8 +84,10 @@ export function openDialog({ title, body, action, danger = false, send, check, s
     if (busy) announce('Please wait');
   }
 
-  function showError(text) {
-    render(errorPlace, text ? html`<p class="hint bad">${text}</p>` : html``);
+  /* Amber if only the answer is missing, or if it is clear now that nothing was
+   * done; red if the portal has refused. */
+  function showError(text, kind = 'bad') {
+    render(errorPlace, text ? html`<p class="hint ${kind === 'bad' ? 'bad' : 'warn'}">${text}</p>` : html``);
   }
 
   const dialog = {
@@ -108,7 +111,7 @@ export function openDialog({ title, body, action, danger = false, send, check, s
         await work();
         return true;
       } catch (error) {
-        showError(error.message);
+        showError(error.message, kindOf(error));
         if (error.lost) {
           isUnclear = true;
           result ??= { values: null, answer: null, lost: true };
@@ -138,7 +141,7 @@ export function openDialog({ title, body, action, danger = false, send, check, s
       cancel.textContent = 'Close';
       cancel.focus();
     } else {
-      showError('This was not done. You can try again.');
+      showError('This was not done. You can try again.', 'warn');
     }
   }
 

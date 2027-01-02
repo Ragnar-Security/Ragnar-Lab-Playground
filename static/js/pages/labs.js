@@ -1,36 +1,36 @@
 /* Page /labs: shows what the portal is doing and which labs run, and sends
  * extend, destroy, try again and hide. The markup comes from views/labs.js.
  *
- * The portal is the only one that knows. The page asks it again and again, more
- * often while something runs, and not at all while the tab is hidden. So a
- * reload, a second device and a lost connection need no code of their own.
+ * The portal is the only one that knows. The page asks it again and again (see
+ * polling.js), so a reload, a second device and a lost connection need no code
+ * of their own. Everything is asked again after a change, so an old answer never
+ * replaces a newer one.
  *
- * - There is one request of each kind at a time. A new one cancels the old one,
- *   and everything is asked again after a change, so an old answer never
- *   replaces a newer one.
- * - If the answer to a change gets lost, the page says so and looks for a sign
- *   that it was made. It never sends a change a second time by itself. */
+ * If the answer to a change gets lost, the page says so and looks for a sign
+ * that it was made. It never sends a change a second time by itself. What is on
+ * the page stays while the portal does not answer, with the time it is from. */
 
-import { get, isCancelled, post } from '../core/api.js';
+import { changeUnderCheck, clockTime, kindOf, listUnderCheck } from '../core/connection.js';
 import { confirmDialog } from '../core/dialog.js';
 import { showLabSummary } from '../core/lab_summary.js';
-import { patch } from '../core/patch.js';
+import { focusTitle, patch } from '../core/patch.js';
 import { announce, copyText, notice } from '../core/ui.js';
 import { doneSentence, jobReport } from '../views/jobs.js';
 import { labsPage } from '../views/labs.js';
 import { rdpAccess } from '../views/rdp.js';
-import { formData, sendLaunch } from './launching.js';
-import { fillRdpHelp } from './rdp_help.js';
+import { newRequestKey, sendChange, sendLaunch } from './launching.js';
+import { repeat } from './polling.js';
+import { closeRdpHelp, fillRdpHelp, isRdpHelpOpen } from './rdp_help.js';
 
 const place = document.getElementById('labs');
 
 /* Milliseconds between two questions */
 const WHILE_RUNNING = 2000;
 const WHILE_RUNNING_LONG = 4000;  // after the first minute
-const WHILE_WAITING = 10_000;     // for an address, or for the portal to answer
+const WHILE_WAITING = 10_000;     // for an address
 const OTHERWISE = 30_000;
 
-/* How long the page looks for a sign of a change whose answer got lost */
+/* After a lost answer: how long the page looks for a sign of it at least */
 const CHECK_MS = 30_000;
 
 
@@ -39,14 +39,19 @@ const CHECK_MS = 30_000;
 let jobs = null;  // the last answer of GET /api/jobs
 let labs = null;  // the last answer of GET /api/labs
 
-/* What went wrong with the last question, by its name; null if nothing did */
+/* For each of the two: the error if the last question got no answer, and when
+ * the last answer came */
 const problems = { jobs: null, labs: null };
+const seenAt = { jobs: null, labs: null };
 
 /* The state in which this page has last seen each job */
 const lastStates = new Map();
 
-/* Jobs that are done, until the labs are loaded again */
-const ending = new Set();
+/* Jobs that are done, by their id, until the labs are loaded again */
+const ending = new Map();
+
+/* The job that the address names, until it has been put in sight */
+let jobInAddress = null;
 
 /* What the page waits for, by the id of a job or the key of a launch */
 const busy = new Map();
@@ -54,10 +59,36 @@ const busy = new Map();
 /* Changes whose answer got lost, see watchFor() */
 const checks = new Set();
 
+function problemLine() {
+  const name = problems.jobs ? 'jobs' : 'labs';
+  const error = problems[name];
+  if (!error) return null;
+  return { kind: kindOf(error), text: error.lost ? listUnderCheck(seenAt[name]) : error.message };
+}
+
+/* The time of the last answer, if the question after it got none */
+function lastSeen(name) {
+  return problems[name]?.lost && seenAt[name] ? clockTime(seenAt[name]) : null;
+}
+
 function draw() {
   patch(place, labsPage({
-    jobs, labs, ending: [...ending], busy: Object.fromEntries(busy), problem: problems.jobs ?? problems.labs,
+    jobs,
+    labs,
+    ending: [...ending.keys()],
+    busy: Object.fromEntries(busy),
+    problem: problemLine(),
+    jobsSeen: lastSeen('jobs'),
+    labsSeen: lastSeen('labs'),
   }));
+  checkHelp();
+}
+
+/* Puts a job in sight, and the focus on its heading. */
+function reveal(jobId) {
+  const heading = document.getElementById(`job-${jobId}`);
+  heading?.focus({ preventScroll: true });
+  heading?.closest('section').scrollIntoView({ block: 'nearest' });
 }
 
 
@@ -89,87 +120,85 @@ function withSteadyEnd(lab) {
 }
 
 
-/* Asking ================================================================== */
+/* Answers of the portal =================================================== */
 
-/* Asks for `path` now and then again and again: `take` gets each answer, and
- * `pause` says how long to wait after it. ask() starts over at once. */
-function repeat(name, path, { timeout, take, pause }) {
-  let current = null;
-  let timer;
-
-  function stop() {
-    clearTimeout(timer);
-    current?.abort();
-    current = null;
-  }
-
-  async function ask() {
-    stop();
-    const mine = new AbortController();
-    current = mine;
-    let answer = null;
-    try {
-      answer = await get(path, { signal: mine.signal, timeout });
-      problems[name] = null;
-    } catch (error) {
-      if (isCancelled(error)) return;
-      problems[name] = error.lost
-        ? 'The portal does not answer. What you see may be old; this page keeps asking.' : error.message;
-    }
-    if (answer) take(answer);
-    draw();
-    if (current === mine && !document.hidden) timer = setTimeout(ask, pause());
-  }
-
-  return { ask, stop };
+/* Whether the page looks for this job, because the answer that should have
+ * named it got lost */
+function isAwaited(job) {
+  return [...checks].some((check) => !check.jobsBefore.has(job.id) && isJobOf(check, job));
 }
 
 function takeJobs(newJobs) {
+  let needsLabs = false;
   jobs = newJobs;
   for (const job of jobs) {
-    const before = lastStates.get(job.id);
+    const before = lastStates.get(job.id) ?? (isAwaited(job) ? 'running' : undefined);
     lastStates.set(job.id, job.state);
     if (before === undefined || before === job.state) continue;
-    /* It has ended, or it is clear now how it has ended. */
-    if (job.state === 'done') {
-      ending.add(job.id);
-      notice(doneSentence(job));
-    } else if (job.message) {
-      announce(job.message);
-    }
-    askForLabs.ask();
+    /* It has ended, or it is clear now how it has ended. What a job that is done
+     * has left behind is only known from the labs, so its sentence waits. */
+    if (job.state === 'done') ending.set(job.id, job);
+    else if (job.message) announce(job.message);
+    needsLabs = true;
   }
-  settleChecks('jobs');
+  if (settleChecks('jobs')) needsLabs = true;
+  if (needsLabs) askForLabs.ask();
 }
 
 function takeLabs(newLabs) {
   labs = newLabs;
+  for (const job of ending.values()) {
+    notice(doneSentence(job, labs.some((lab) => lab.launch === job.launch)));
+  }
   ending.clear();
   showLabSummary(labs);
   settleChecks('labs');
 }
 
-const askForJobs = repeat('jobs', '/api/jobs', {
-  timeout: 10_000,
-  take: (answer) => takeJobs(answer.jobs.map(withSteadyTime)),
-  pause() {
-    if (checks.size) return WHILE_RUNNING;
-    const running = (jobs ?? []).filter((job) => job.state === 'running');
-    if (running.some((job) => job.seconds < 60)) return WHILE_RUNNING;
-    if (running.length) return WHILE_RUNNING_LONG;
-    return problems.jobs ? WHILE_WAITING : OTHERWISE;
-  },
-});
+/* The options of repeat() for one of the two lists */
+function asking(name, { take, ...options }) {
+  const show = () => {
+    draw();
+    tellCheck();
+  };
+  return {
+    ...options,
+    take(answer) {
+      problems[name] = null;
+      seenAt[name] = new Date();
+      take(answer[name]);
+      show();
+      if (name === 'jobs' && jobInAddress) {
+        reveal(jobInAddress);
+        jobInAddress = null;
+      }
+    },
+    fail(error) {
+      problems[name] = error;
+      show();
+    },
+  };
+}
 
-const askForLabs = repeat('labs', '/api/labs', {
-  take: (answer) => takeLabs(answer.labs.map(withSteadyEnd)),
+const askForJobs = repeat('/api/jobs', asking('jobs', {
+  timeout: 10_000,
+  take: (list) => takeJobs(list.map(withSteadyTime)),
   pause() {
     if (checks.size) return WHILE_RUNNING;
-    const isWaiting = problems.labs
-      || labs.some((lab) => lab.hosts.some((host) => host.state === 'no_address'));
+    const running = jobs.filter((job) => job.state === 'running');
+    if (running.some((job) => job.seconds < 60)) return WHILE_RUNNING;
+    return running.length ? WHILE_RUNNING_LONG : OTHERWISE;
+  },
+}));
+
+const askForLabs = repeat('/api/labs', asking('labs', {
+  take: (list) => takeLabs(list.map(withSteadyEnd)),
+  pause() {
+    if (checks.size) return WHILE_RUNNING;
+    const isWaiting = labs.some((lab) => lab.hosts.some((host) => host.state === 'no_address'));
     return isWaiting ? WHILE_WAITING : OTHERWISE;
   },
-});
+}));
 
 function askForAll() {
   askForJobs.ask();
@@ -179,72 +208,107 @@ function askForAll() {
 
 /* Lost answers ============================================================ */
 
-/* A change is `{ kind, key, name, jobsBefore, secondsBefore }`: 'launch',
- * 'destroy' or 'extend', the key it has in `busy`, the name of the lab, and
- * what the page knew before it was sent. Each of these returns the sentence
- * that settles it, '' if the page shows by itself what happened, or null if
- * there is no sign yet. */
-const signs = {
-  /* A job that is new, or that runs now */
-  job({ kind, key, name, jobsBefore }) {
-    const job = jobs?.find((one) => one.kind === kind
-      && (kind === 'launch' ? one.lab === name : one.launch === key)
-      && (one.state === 'running' || !jobsBefore.has(one.id)));
-    if (!job) return null;
-    return job.state === 'done' ? doneSentence(job) : '';
-  },
-  /* The lab is not there any more, or has more time than before */
-  lab({ kind, key, name, secondsBefore }) {
-    const lab = labs?.find((one) => one.launch === key);
-    if (!lab) return `${name} is not in the list any more.`;
-    return kind === 'extend' && lab.seconds_left > secondsBefore + 5 ? `${name} has more time.` : null;
-  },
+/* A change is `{ kind, key, name }`: 'launch', 'destroy' or 'extend', the key
+ * it has in `busy`, and the name of the lab. A launch has its requestKey, and an
+ * extension secondsBefore, the time that was left. */
+
+/* Whether a job is what this change has started. Somebody else may have launched
+ * the same lab, so a launch is known by its request key only. */
+function isJobOf(change, job) {
+  if (job.kind !== change.kind) return false;
+  return change.kind === 'launch' ? job.request_key === change.requestKey : job.launch === change.key;
+}
+
+const MAY_HAVE = {
+  launch: (name) => `${name} may have started.`,
+  destroy: (name) => `The portal may be destroying ${name}.`,
+  extend: (name) => `${name} may have more time.`,
+};
+
+/* What the page says when it has found the job. One that is done gets its
+ * sentence together with the labs. */
+function foundJob(job) {
+  if (job.state === 'done') return ['', 'ok'];
+  if (job.state === 'failed') return [job.message, 'bad'];
+  if (job.state === 'unconfirmed') return [job.message, 'warn'];
+  return [job.kind === 'launch' ? `${job.lab} is starting.` : `${job.lab} is being destroyed.`, 'ok'];
+}
+
+/* For each kind of change: in which lists to look for a sign, and how. Returns
+ * [sentence, kind of notice], or null as long as there is no sign. */
+const jobSign = (change) => {
+  const job = jobs.find((one) => isJobOf(change, one)
+    && (one.state === 'running' || !change.jobsBefore.has(one.id)));
+  return job ? foundJob(job) : null;
+};
+
+const labSign = ({ kind, key, name, secondsBefore }) => {
+  const lab = labs.find((one) => one.launch === key);
+  if (!lab) return [`${name} is not in the list any more.`, 'ok'];
+  return kind === 'extend' && lab.seconds_left > secondsBefore + 5 ? [`${name} has more time.`, 'ok'] : null;
+};
+
+const SIGNS = {
+  launch: { jobs: jobSign },
+  destroy: { jobs: jobSign, labs: labSign },
+  extend: { labs: labSign },
 };
 
 const NO_SIGN = {
-  launch: () => 'The portal shows no launch. You can try again.',
-  destroy: (name) => `The portal still lists ${name} and does not show that it is being destroyed. You can try again.`,
-  extend: (name) => `The portal shows no extra time for ${name}. You can try again.`,
+  launch: () => 'The portal answers, but it shows no launch from here. You can try again.',
+  destroy: (name) => `The portal answers, but it still lists ${name} and is not destroying it. You can try again.`,
+  extend: (name) => `The portal answers, but ${name} has no more time than before. You can try again.`,
 };
 
-function endCheck(check, text, kind) {
-  clearTimeout(check.timer);
+function endCheck(check, [text, kind]) {
   checks.delete(check);
   busy.delete(check.key);
   notice(text, kind);
 }
 
-/* After an answer: has it settled something? `source` is what was loaded. */
+/* After an answer about `source`: has it settled something? Without any sign for
+ * a while, it is over too, but only once every list has been looked at. As long
+ * as the portal does not answer, nothing is over. */
 function settleChecks(source) {
+  let hasFound = false;
   for (const check of checks) {
-    const looks = {
-      launch: { jobs: signs.job }, destroy: { jobs: signs.job, labs: signs.lab }, extend: { labs: signs.lab },
-    }[check.kind];
-    if (!looks[source]) continue;
-    check.hasAnswer = true;
-    const text = looks[source](check);
-    if (text !== null) endCheck(check, text, 'ok');
-    /* The list may be from before that. */
-    if (text !== null && source === 'jobs') askForLabs.ask();
+    const look = SIGNS[check.kind][source];
+    if (!look) continue;
+    const sign = look(check);
+    if (sign) {
+      endCheck(check, sign);
+      hasFound = true;
+    } else if (Date.now() - check.began >= CHECK_MS) {
+      check.openLists.delete(source);
+      if (!check.openLists.size) endCheck(check, [NO_SIGN[check.kind](check.name), 'warn']);
+    }
   }
+  return hasFound;
 }
 
-/* The answer to this change got lost: look for a sign of it for a while. */
+/* While a check is open, the notice says how things are: whether this device is
+ * offline or the portal does not answer can change meanwhile. */
+function tellCheck() {
+  const check = [...checks].at(-1);
+  if (!check) return;
+  const text = changeUnderCheck(MAY_HAVE[check.kind](check.name));
+  if (check.told === text) return;
+  check.told = text;
+  tell(text, 'connection');
+}
+
+/* The answer to this change got lost: look for a sign of it. */
 function watchFor(change) {
-  const check = { ...change, hasAnswer: false };
-  checks.add(check);
-  check.timer = setTimeout(() => {
-    const isSure = check.hasAnswer && !problems.jobs && !problems.labs;
-    endCheck(check, isSure ? NO_SIGN[check.kind](check.name)
-      : 'The portal still does not answer, so nobody knows whether it worked.', 'warn');
-    draw();
-  }, CHECK_MS);
-  tell('No answer from the portal. Checking whether it worked.', 'warn');
+  checks.add({ ...change, began: Date.now(), openLists: new Set(Object.keys(SIGNS[change.kind])) });
+  tellCheck();
   askForAll();
 }
 
 
 /* Changes ================================================================= */
+
+/* Whether the last change was not sent, because this device was offline */
+let isUnsent = false;
 
 /* A message about what the person has just done. They may be further down. */
 function tell(text, kind) {
@@ -252,12 +316,20 @@ function tell(text, kind) {
   document.getElementById('notice').scrollIntoView({ block: 'nearest' });
 }
 
+/* The portal gives the same answer for a launch that is gone and for one that
+ * this person may not see any more. */
+function refusalText(error, change) {
+  return error.status === 404 && change.kind !== 'launch'
+    ? `This launch of ${change.name} is no longer available to you.` : error.message;
+}
+
 /* Sends a change and returns the answer. Returns null if it was refused, which
  * this tells, if the answer got lost, or if the person has thought better. */
 async function send(change, request) {
   if (busy.has(change.key)) return null;
-  const sent = { ...change, jobsBefore: new Set((jobs ?? []).map((job) => job.id)) };
+  const jobsBefore = new Set((jobs ?? []).map((job) => job.id));
   busy.set(change.key, change.kind);
+  isUnsent = false;
   notice('');
   draw();
   try {
@@ -267,10 +339,11 @@ async function send(change, request) {
     return answer;
   } catch (error) {
     if (error.lost) {
-      watchFor(sent);
+      watchFor({ ...change, jobsBefore });
     } else {
       busy.delete(change.key);
-      tell(error.message, 'bad');
+      isUnsent = error.unsent === true;
+      tell(refusalText(error, change), kindOf(error));
       askForAll();
     }
     draw();
@@ -285,9 +358,7 @@ function follow(job) {
   takeJobs([withSteadyTime(job), ...(jobs ?? []).filter((one) => one.id !== job.id)]);
   draw();
   askForJobs.ask();
-  const heading = document.getElementById(`job-${job.id}`);
-  heading?.focus({ preventScroll: true });
-  heading?.closest('section').scrollIntoView({ block: 'nearest' });
+  reveal(job.id);
 }
 
 async function destroy(lab) {
@@ -301,21 +372,23 @@ async function destroy(lab) {
   });
   if (!isWanted) return;
   const answer = await send({ kind: 'destroy', key: lab.launch, name: lab.name },
-    () => post('/destroy', formData({ launch: lab.launch })));
+    () => sendChange('/destroy', { launch: lab.launch }));
   if (answer) follow(answer.job);
 }
 
 async function extend(lab) {
   const answer = await send(
     { kind: 'extend', key: lab.launch, name: lab.name, secondsBefore: lab.seconds_left },
-    () => post('/extend', formData({ launch: lab.launch })));
+    () => sendChange('/extend', { launch: lab.launch }));
   if (!answer) return;
   tell(`${lab.name} has more time.`, 'ok');
   askForLabs.ask();
 }
 
 async function retry(job) {
-  const answer = await send({ kind: 'launch', key: job.id, name: job.lab }, () => sendLaunch(job.retry));
+  const requestKey = newRequestKey();
+  const answer = await send({ kind: 'launch', key: job.id, name: job.lab, requestKey },
+    () => sendLaunch({ ...job.retry, request_key: requestKey }));
   if (answer) follow(answer.job);
 }
 
@@ -323,10 +396,10 @@ async function retry(job) {
  * next list shows whether it is still there. */
 async function dismiss(job) {
   try {
-    await post(`/api/jobs/${encodeURIComponent(job.id)}/dismiss`);
+    await sendChange(`/api/jobs/${encodeURIComponent(job.id)}/dismiss`);
   } catch (error) {
-    if (error.lost) tell('No answer from the portal. If it is still here, hide it again.', 'warn');
-    else if (error.status !== 404) tell(error.message, 'bad');
+    if (error.lost) tell(changeUnderCheck('If it is still here afterwards, hide it again.'), 'connection');
+    else if (error.status !== 404) tell(error.message, kindOf(error));
   }
   askForJobs.ask();
 }
@@ -344,6 +417,38 @@ function download(name, content) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+/* What the open help for Remote Desktop is about: the key of the launch, the
+ * names of lab and host, and the login that it shows. Null if it is closed. */
+let help = null;
+
+function prepareHelp(lab, host) {
+  const { target, user, command } = rdpAccess(host);
+  help = { launch: lab.launch, lab: lab.name, host: host.name, target, user };
+  fillRdpHelp({ target, user, command });
+}
+
+/* The help must not go on naming a machine that is gone, or an address that
+ * belongs to another one now. */
+function checkHelp() {
+  if (!help) return;
+  if (!isRdpHelpOpen()) {
+    help = null;
+    return;
+  }
+  const isShown = document.getElementById(`lab-${help.launch}`) !== null;
+  const host = isShown && labs.find((lab) => lab.launch === help.launch)
+    .hosts.find((one) => one.name === help.host);
+  const access = host && rdpAccess(host);
+  if (access && access.target === help.target && access.user === help.user) return;
+
+  const text = host ? `The login of ${help.host} has changed, so its help was closed. Open it again.`
+    : `${help.host} of ${help.lab} is not there any more, so its help was closed.`;
+  help = null;
+  closeRdpHelp();
+  tell(text, 'warn');
+  focusTitle();
+}
+
 
 /* Events ================================================================== */
 
@@ -357,32 +462,30 @@ const labActions = { extend, destroy };
 place.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { action, job: jobId, launch, host: hostName, dialog } = button.dataset;
+  const { action, job: jobId, launch, host: position, dialog } = button.dataset;
   const job = jobs?.find((one) => one.id === jobId);
   const lab = labs?.find((one) => one.launch === launch);
-  const host = lab?.hosts.find((one) => one.name === hostName);
+  const host = lab?.hosts[position];
   if (job) jobActions[action]?.(job, button);
-  else if (host && dialog === 'rdp-help') fillRdpHelp(rdpAccess(host));
+  else if (host && dialog === 'rdp-help') prepareHelp(lab, host);
   else if (host && action === 'rdp-file') download('lab.rdp', rdpAccess(host).file);
   else if (lab) labActions[action]?.(lab);
 });
 
 document.getElementById('reload').addEventListener('click', askForAll);
 
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    askForJobs.stop();
-    askForLabs.stop();
-  } else {
-    askForAll();
-  }
+window.addEventListener('online', () => {
+  if (!isUnsent) return;
+  isUnsent = false;
+  tell('This device is online again. Nothing was sent, so try again.', 'ok');
 });
 
-/* The launch page names the job it has started. It may be done already. Then
- * this page says so once, and not again after a reload. */
-const startedJob = new URLSearchParams(window.location.hash.slice(1)).get('job');
-if (startedJob) {
-  lastStates.set(startedJob, 'running');
+/* The address can name a job: the one that the launch page has started, or the
+ * one that is in the way of a launch. It may be done already. Then this page
+ * says so once, and not again after a reload. */
+jobInAddress = new URLSearchParams(window.location.hash.slice(1)).get('job');
+if (jobInAddress) {
+  lastStates.set(jobInAddress, 'running');
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 }
 

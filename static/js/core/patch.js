@@ -10,9 +10,14 @@
  *     patch(place, html`${labs.map((lab) => html`
  *       <section data-key="${lab.launch}">...</section>`)}`);
  *
- * Put data-key on everything that is repeated, or that can come and go. A key
- * is unique among its neighbours. All other elements are matched by their
- * position. */
+ * Put data-key on everything that is repeated, or that can come and go: rows,
+ * buttons, the parts of a panel. It says what the element means, for example
+ * the action of a button, and is unique among its neighbours. All other
+ * elements are matched by their position.
+ *
+ * The focus stays on the same element. If that is gone or switched off, the
+ * focus goes to the heading of the closest part that is still there, which
+ * needs tabindex="-1", and in the end to the title of the page. */
 
 import { render } from './dom.js';
 
@@ -77,8 +82,8 @@ function patchChildren(parent, wanted) {
     const isSamePlace = place && keyOf(place) === null && place.nodeName === next.nodeName;
     const old = key === null ? isSamePlace && place : keyed.get(key).shift();
     if (old && old.nodeName === next.nodeName) {
-      /* What is in the way goes, because an element that moves loses the
-       * focus. Only when two keys change their order does one have to move. */
+      /* What is in the way goes, because moving costs an element its focus for a
+       * moment. Only when two keys change their order does one have to move. */
       while (place !== old && place && keyOf(place) === null) place = removeAndNext(place);
       if (old === place) place = place.nextSibling;
       else parent.insertBefore(old, place);
@@ -90,6 +95,27 @@ function patchChildren(parent, wanted) {
   while (place) place = removeAndNext(place);
 }
 
+/** Puts the focus on the title of the page: the place to go on from when
+ * nothing closer is left. */
+export function focusTitle() {
+  const title = document.querySelector('h1');
+  if (!title) return;
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+}
+
+/* `focused` had the focus before, and `parts` are the elements around it, from
+ * the inside to the outside. */
+function restoreFocus(focused, parts) {
+  const isUsable = focused.isConnected && !focused.disabled;
+  if (isUsable && document.activeElement === focused) return;
+  const heading = () => parts.filter((part) => part.isConnected)
+    .map((part) => part.querySelector('[tabindex="-1"]')).find(Boolean);
+  const target = isUsable ? focused : heading();
+  if (target) target.focus({ preventScroll: true });
+  else focusTitle();
+}
+
 /** Makes the content of `element` equal to `markup`, which has to come from
  * html`...`, and changes only what is different. Values that a person has
  * typed or chosen stay, and so do the focus, an open dialog, a running time and
@@ -97,5 +123,10 @@ function patchChildren(parent, wanted) {
 export function patch(element, markup) {
   const wanted = element.cloneNode(false);
   render(wanted, markup);
+
+  const focused = element.contains(document.activeElement) ? document.activeElement : null;
+  const parts = [];
+  for (let part = focused; part && part !== element; part = part.parentElement) parts.push(part.parentElement);
   patchChildren(element, wanted);
+  if (focused && focused !== element) restoreFocus(focused, parts);
 }

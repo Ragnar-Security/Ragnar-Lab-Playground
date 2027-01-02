@@ -46,12 +46,10 @@ function stepText(step) {
 
 const LINE_VARIANTS = { running: ' log__line--now', waiting: ' log__line--next' };
 
-/* data-key says which line is which, so that a page can change a line in
- * place. A step has no number, but its text occurs once in a job. */
-function stepLine(step, job) {
+function stepLine({ step, key }, job) {
   const [word, color] = stepWord(step, job);
   return html`
-    <li class="log__line${LINE_VARIANTS[step.state]}" data-key="${step.text}">
+    <li class="log__line${LINE_VARIANTS[step.state]}" data-key="${key}">
       <time>${step.at !== null && shortTime(step.at)}</time>
       <span class="${color}">${word}</span>
       <span>${stepText(step)}${
@@ -59,13 +57,26 @@ function stepLine(step, job) {
     </li>`;
 }
 
+/* Gives each step a key, so that a page can change its line in place. A step has
+ * no number, and another one can appear in front of it, so the key is its text.
+ * The same text can occur twice, for machines of the same name: then it is the
+ * first, the second and so on. */
+function withKeys(steps) {
+  const counts = new Map();
+  return steps.map((step) => {
+    const number = (counts.get(step.text) ?? 0) + 1;
+    counts.set(step.text, number);
+    return { step, key: `${number} ${step.text}` };
+  });
+}
+
 /* Skipped steps are left out: they did not happen and will not. */
 function logView(job) {
-  const steps = job.steps.filter((step) => step.state !== 'skipped');
+  const steps = withKeys(job.steps).filter(({ step }) => step.state !== 'skipped');
   if (!steps.length) return null;
   return html`
-    <ol class="log" ${job.state === 'running' && html`role="log"`} aria-label="Steps of ${job.lab}">${
-      steps.map((step) => stepLine(step, job))}</ol>`;
+    <ol class="log" data-key="steps" ${job.state === 'running' && html`role="log"`} aria-label="Steps of ${job.lab}">${
+      steps.map((entry) => stepLine(entry, job))}</ol>`;
 }
 
 
@@ -123,7 +134,7 @@ function closing(job) {
 /* Only administrators get this part of a job. */
 function staffFacts({ owner, starter, detail }) {
   return html`
-    <div class="panel__body">
+    <div class="panel__body" data-key="staff">
       <dl class="facts">
         ${owner && html`<dt>owner</dt><dd>${owner}</dd>`}
         <dt>started by</dt><dd>${starter}</dd>
@@ -133,16 +144,18 @@ function staffFacts({ owner, starter, detail }) {
 }
 
 function headButton(text, action, job, { isMain = false, isBusy }) {
-  return html`<button class="button${isMain && ' button--main'}" type="button" data-action="${action}"
+  return html`<button class="button${isMain && ' button--main'}" type="button" data-key="${action}" data-action="${action}"
     data-job="${job.id}" aria-label="${text}: ${job.lab}" ${isMain && html`data-shortcut="Enter"`}
     ${isBusy && 'disabled'}>${text}${isMain && html` <kbd aria-hidden="true">Enter</kbd>`}</button>`;
 }
 
 /** Returns one job as a panel. Options:
  *
- * - isMain  true for the one job of a page whose "Try again" is the main action
- * - isBusy  true while the page sends something for this job */
-export function jobView(job, { isMain = false, isBusy = false } = {}) {
+ * - isMain    true for the one job of a page whose "Try again" is the main action
+ * - isBusy    true while the page sends something for this job
+ * - lastSeen  while the portal does not answer: the time of its last answer,
+ *             such as "21:14" */
+export function jobView(job, { isMain = false, isBusy = false, lastSeen = null } = {}) {
   const text = closing(job);
   const canReport = ['failed', 'unconfirmed'].includes(job.state);
   return html`
@@ -150,7 +163,8 @@ export function jobView(job, { isMain = false, isBusy = false } = {}) {
       <div class="panel__head">
         <div>
           <h2 id="job-${job.id}" tabindex="-1">${job.lab}</h2>
-          <p class="soft">${headline(job)}${job.group && html`, for ${job.group}`}</p>
+          <p class="soft">${headline(job)}${job.group && html`, for ${job.group}`}${
+            lastSeen && html`<span class="warn">, last seen ${lastSeen}</span>`}</p>
         </div>
         ${(job.retry || job.can_dismiss) && html`
           <div class="actions">
@@ -158,11 +172,11 @@ export function jobView(job, { isMain = false, isBusy = false } = {}) {
             ${job.can_dismiss && headButton('Hide', 'dismiss', job, { isBusy })}
           </div>`}
       </div>
-      ${job.hosts.length > 0 && html`<div class="panel__body">${pathView(job.path, job.hosts)}</div>`}
+      ${job.hosts.length > 0 && html`<div class="panel__body" data-key="path">${pathView(job.path, job.hosts)}</div>`}
       ${logView(job)}
       ${job.staff && staffFacts(job.staff)}
       ${(text || canReport) && html`
-        <div class="panel__foot">
+        <div class="panel__foot" data-key="foot">
           <p class="prose">${text}</p>
           ${canReport && html`<button class="button button--inline" type="button" data-action="copy-report"
             data-job="${job.id}" aria-label="copy report of ${job.lab}">copy report</button>`}
@@ -170,12 +184,15 @@ export function jobView(job, { isMain = false, isBusy = false } = {}) {
     </section>`;
 }
 
-/** Returns the sentence for a job that is done, which then leaves the page. */
-export function doneSentence(job) {
+/** Returns the sentence for a job that is done, which then leaves the page.
+ * `isListed` says whether the lab of a launch is in a list that is newer than
+ * the end of the job: it may have been destroyed since, on another device. */
+export function doneSentence(job, isListed) {
   if (job.kind === 'destroy') {
     const left = job.steps.filter((step) => step.reason).map((step) => ` Not done yet: ${stepText(step)}.`);
     return `${job.lab} is gone.${left.join('')}`;
   }
+  if (!isListed) return `The launch of ${job.lab} has finished, but the lab is not in your list any more.`;
   /* Without hosts, the portal has found the lab and created nothing. */
   return job.hosts.length
     ? `${job.lab} is in your list, and its time is running.`

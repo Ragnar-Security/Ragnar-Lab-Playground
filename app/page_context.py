@@ -71,7 +71,8 @@ def _lab_summary(user):
     """How many labs of this person run, and the seconds until the first ends.
 
     Counts what "my labs" shows: labs they started and labs of the groups they
-    are in now. The machines of one launch are one lab. Left out are the
+    are in now. The machines of one launch are one lab; a machine from before
+    launches were recorded is a lab of its own. Left out are the
     machines of a game, which end with the game, and everything that is being
     removed: labs whose time is up, labs their owner has replaced, and what a
     failed launch has left behind.
@@ -87,15 +88,14 @@ def _lab_summary(user):
         # started them (see visible_vm_query).
         started = and_(started, VMRecord.owner_group_id.is_(None))
     rows = db.session.execute(
-        db.select(VMRecord.template_name, VMRecord.owner_group_id, VMRecord.expires_at)
+        db.select(VMRecord.id, VMRecord.deployment_id, VMRecord.expires_at)
         .where(VMRecord.destroyed.is_(False),
                VMRecord.koth_game_id.is_(None),
                VMRecord.expires_at > now,
                VMRecord.replaced_at.is_(None),
                ~VMRecord.template_name.startswith(f'{FAILED_DEPLOY_MARKER}/'),
                or_(started, VMRecord.owner_group_id.in_(groups)))).all()
-    # template_name is "lab/machine".
-    labs = {(name.partition('/')[0], group_id) for name, group_id, _ in rows}
+    labs = {launch or f'record-{number}' for number, launch, _ in rows}
     if not labs:
         return {'labs': 0, 'seconds_left': None}
     next_end = min(expires_at for _, _, expires_at in rows)

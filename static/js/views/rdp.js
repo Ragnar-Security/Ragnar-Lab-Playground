@@ -1,5 +1,7 @@
 /* Remote Desktop: what a person needs to open the Windows desktop of a host. */
 
+import { shellQuote } from './shell.js';
+
 const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 const CONTROL_CHARACTER = /[\x00-\x1f\x7f]/;
 const RDP_PORT = 3389;
@@ -44,7 +46,9 @@ export function rdpAccess(host) {
 }
 
 /** Returns the command for FreeRDP on Linux, with placeholders for what is not
- * known. */
+ * known, or null if a value cannot stand in a command. */
 export function linuxCommand(target, user) {
-  return `xfreerdp3 /u:${user ?? 'USER'} /v:${target ?? 'ADDRESS'} /dynamic-resolution +clipboard`;
+  const [userWord, targetWord] = [shellQuote(user ?? 'USER'), shellQuote(target ?? 'ADDRESS')];
+  if (userWord === null || targetWord === null) return null;
+  return `xfreerdp3 /u:${userWord} /v:${targetWord} /dynamic-resolution +clipboard`;
 }

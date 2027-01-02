@@ -9,8 +9,9 @@ import { html, render } from './dom.js';
 
 /* Tables ================================================================== */
 
-function tableRow(row, columns, rowClass) {
-  return html`<tr role="row" class="${rowClass(row)}">${columns.map((column) => html`
+function tableRow(row, columns, { rowClass, rowKey }) {
+  const key = rowKey(row);
+  return html`<tr role="row" class="${rowClass(row)}"${key !== null && html` data-key="${key}"`}>${columns.map((column) => html`
     <td role="cell" class="${columnClass(column)}" data-label="${column.head}">${column.cell(row)}</td>`)}
   </tr>`;
 }
@@ -45,11 +46,13 @@ function columnClass({ class: name = '', wide = false }) {
  *             with row-actions is only read out.
  * - empty     the sentence to show when there are no rows
  * - rowClass  rowClass(row) returns is-mine, is-off or nothing
+ * - rowKey    rowKey(row) returns what makes this row different from the others,
+ *             for a table that patch() updates
  * - stack     false for two or three short columns that fit on a phone
  * - headless  true if the values explain themselves; the headings are then
  *             only read out */
 export function table({
-  label, columns, rows, empty, rowClass = () => null, stack = true, headless = false,
+  label, columns, rows, empty, rowClass = () => null, rowKey = () => null, stack = true, headless = false,
 }) {
   if (!rows.length) return html`<p class="panel__body prose">${empty}</p>`;
   /* The roles say what the elements are anyway. They are needed because
@@ -64,7 +67,7 @@ export function table({
               : column.head}</th>`)}
         </tr>
       </thead>
-      <tbody role="rowgroup">${rows.map((row) => tableRow(row, columns, rowClass))}</tbody>
+      <tbody role="rowgroup">${rows.map((row) => tableRow(row, columns, { rowClass, rowKey }))}</tbody>
     </table>`;
 }
 
@@ -76,7 +79,7 @@ export function table({
  * With opensDialog, for a button that opens a dialog: screen readers say so,
  * and tests/preview/check_pages.py opens the dialog to check it too. */
 export function rowButton(text, name, data = {}, { opensDialog = false } = {}) {
-  return html`<button class="button button--inline" type="button" aria-label="${text} ${name}"${
+  return html`<button class="button button--inline" type="button" data-key="${text}" aria-label="${text} ${name}"${
     opensDialog && html` aria-haspopup="dialog"`}${dataAttributes(data)}>${text}</button>`;
 }
 
@@ -194,15 +197,21 @@ async function writeToClipboard(text) {
 
 /* Messages ================================================================ */
 
-const NOTICE_WORDS = { ok: 'done', warn: 'note', bad: 'error' };
+/* The word of each kind of message and its color. "connection" is for a missing
+ * answer, which is no error, see connection.js. */
+const NOTICES = {
+  ok: ['done', 'ok'], warn: ['note', 'warn'], bad: ['error', 'bad'], connection: ['connection', 'warn'],
+};
 
 /** Shows the answer to what the person just did, below the title of the page.
- * `kind` is ok, warn or bad. It stays until the next one; notice('') removes
+ * `kind` is ok, warn, bad or connection; kindOf() in connection.js chooses for
+ * an error. It stays until the next one; notice('') removes
  * it. What a page shows all the time is not a notice: put it on the page. */
 export function notice(text, kind = 'ok') {
   const place = document.getElementById('notice');
+  const [word, color] = NOTICES[kind];
   render(place, text ? html`
-    <div class="notice"><span class="${kind}">${NOTICE_WORDS[kind]}</span><p class="prose">${text}</p></div>` : html``);
+    <div class="notice"><span class="${color}">${word}</span><p class="prose">${text}</p></div>` : html``);
 }
 
 /* The dialog on top of all others, if one is open */

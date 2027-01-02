@@ -1,52 +1,73 @@
 /* Page /vpn: shows and copies the command that holds the person's own VPN key.
  *
  * The key works like a password. It is fetched only when somebody presses a
- * button, it is never kept or logged, and it leaves the page again with
- * "hide". */
+ * button, it is never kept or logged, and it leaves the page again with "hide"
+ * and when the page is left. There is one request at a time, and an answer that
+ * comes after that is thrown away. */
 
-import { get } from '../core/api.js';
+import { get, isCancelled } from '../core/api.js';
+import { kindOf } from '../core/connection.js';
 import { copyText } from '../core/ui.js';
+import { shellQuote } from '../views/shell.js';
 
 const command = document.getElementById('vpn-join');
 const keyPlace = command.querySelector('[data-part="key"]');
 const showButton = command.querySelector('[data-part="show"]');
 const copyButton = command.querySelector('[data-part="copy"]');
-const problem = document.getElementById('vpn-problem');
+const problemPlace = document.getElementById('vpn-problem');
 
 const HIDDEN = keyPlace.textContent;
 
-/* Returns the key, or null after saying why there is none. */
-async function fetchKey() {
-  problem.textContent = '';
-  try {
-    const { user } = await get('/auth/me');
-    if (user.headscale_key) return user.headscale_key;
-    problem.textContent = 'Your account has no key any more. Ask your instructor.';
-  } catch (error) {
-    problem.textContent = error.message;
-  }
-  return null;
-}
-
+let request = null;
 let isShown = false;
 
-/* Shows the key, or hides it if `key` is null. */
-function showKey(key) {
-  isShown = key !== null;
-  keyPlace.textContent = key ?? HIDDEN;
+function say(text, color = 'bad') {
+  problemPlace.textContent = text;
+  problemPlace.className = `hint ${color}`;
+}
+
+/* Calls `use` with the key as it stands in the command. */
+async function withKey(use) {
+  if (request) return;
+  const mine = new AbortController();
+  request = mine;
+  say('');
+  try {
+    const { user } = await get('/auth/me', { signal: mine.signal });
+    const word = user.headscale_key && shellQuote(user.headscale_key);
+    if (word) use(word);
+    else say('Your account has no key that works. Ask your instructor.');
+  } catch (error) {
+    if (!isCancelled(error)) say(error.message, kindOf(error) === 'bad' ? 'bad' : 'warn');
+  } finally {
+    if (request === mine) request = null;
+  }
+}
+
+/* Shows the key, or hides it if `word` is null. */
+function showKey(word) {
+  isShown = word !== null;
+  keyPlace.textContent = word ?? HIDDEN;
   keyPlace.classList.toggle('weak', !isShown);
   showButton.textContent = isShown ? 'hide' : 'show';
   showButton.setAttribute('aria-label', `${showButton.textContent} the key`);
 }
 
-showButton.addEventListener('click', async () => showKey(isShown ? null : await fetchKey()));
+function hide() {
+  request?.abort();
+  request = null;
+  showKey(null);
+}
 
-copyButton.addEventListener('click', async () => {
-  const key = await fetchKey();
-  if (!key) return;
-  const [before, after] = [keyPlace.previousSibling, keyPlace.nextSibling].map((text) => text.data);
-  copyText(`${before}${key}${after}`, copyButton);
+showButton.addEventListener('click', () => {
+  if (isShown) hide();
+  else withKey(showKey);
 });
 
-/* A page that comes back with the Back button must not show it again. */
-window.addEventListener('pagehide', () => showKey(null));
+copyButton.addEventListener('click', () => withKey((word) => {
+  const [before, after] = [keyPlace.previousSibling, keyPlace.nextSibling].map((text) => text.data);
+  copyText(`${before}${word}${after}`, copyButton);
+}));
+
+/* The Back button can bring this page back as it was left. */
+window.addEventListener('pagehide', hide);

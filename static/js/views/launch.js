@@ -1,11 +1,13 @@
 /* The launch page: the list of labs, and the one that is chosen.
  *
- * Buttons of the list carry data-lab="<name>". In the details they carry
- * data-action="all-labs", "launch" or "load-groups"; the page listens to them.
- * Both views are functions of the state that the page keeps, so what is on the
- * page never says something else than what will be sent. */
+ * Buttons of the list carry data-lab, the position of the lab in the answer of
+ * the portal. It is not the name, because a name does not always come back from
+ * an attribute as it was. In the details the buttons carry
+ * data-action="all-labs", "launch" or "load-groups". The page listens to all of
+ * them. Both views are functions of the state that the page keeps, so what is
+ * on the page never says something else than what will be sent. */
 
-import { html } from '../core/dom.js';
+import { html, sitePath } from '../core/dom.js';
 import { pathView } from './path.js';
 
 const PLACES = { proxmox: 'Proxmox', qemu: 'Proxmox', lxc: 'Proxmox', aws: 'AWS', gcp: 'Google Cloud' };
@@ -26,19 +28,16 @@ const longTime = (minutes) => timeParts(minutes).map(([number, word]) => count(n
 
 /* List ==================================================================== */
 
-/** Returns the labs whose name or description holds every word of `filter`. */
-export function matchingLabs(labs, filter) {
-  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
-  return labs.filter((lab) => {
-    const text = `${lab.display_name} ${lab.description}`.toLowerCase();
-    return words.every((word) => text.includes(word));
-  });
+/* Whether the name or the description of the lab holds every word */
+function hasWords(lab, words) {
+  const text = `${lab.display_name} ${lab.description}`.toLowerCase();
+  return words.every((word) => text.includes(word));
 }
 
-function labEntry(lab, isChosen) {
+function labEntry(lab, position, isChosen) {
   return html`
-    <li data-key="${lab.display_name}">
-      <button class="lab" type="button" data-lab="${lab.display_name}" ${isChosen && html`aria-current="true"`}>
+    <li data-key="${position}">
+      <button class="lab" type="button" data-lab="${position}" ${isChosen && html`aria-current="true"`}>
         <span class="lab__mark" aria-hidden="true">&gt;</span>
         <span class="lab__about">${lab.display_name}<span class="prose">${lab.description}</span></span>
         <span class="lab__fact soft">${count(lab.template_count, 'host')}</span>
@@ -48,12 +47,14 @@ function labEntry(lab, isChosen) {
     </li>`;
 }
 
-/** Returns the list of labs. `chosen` is the name of the one in the details. */
+/** Returns the labs that hold every word of `filter`. `chosen` is the position
+ * of the one in the details, or -1. */
 export function labList({ labs, filter, chosen }) {
   if (!labs.length) return html`<p class="prose">There is nothing for you to launch yet.</p>`;
-  const found = matchingLabs(labs, filter);
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = [...labs.entries()].filter(([, lab]) => hasWords(lab, words));
   if (!found.length) return html`<p class="prose">No lab matches "${filter.trim()}".</p>`;
-  return html`<ul class="lab-list">${found.map((lab) => labEntry(lab, lab.display_name === chosen))}</ul>`;
+  return html`<ul class="lab-list">${found.map(([position, lab]) => labEntry(lab, position, position === chosen))}</ul>`;
 }
 
 
@@ -85,7 +86,7 @@ const isSingle = (lab) => lab.templates.length === 1 && !lab.templates[0].altern
 function machineList(lab) {
   if (isSingle(lab)) return null;
   return html`
-    <div class="panel__section">
+    <div class="panel__section" data-key="machines">
       <h3 class="label">machines</h3>
       <ul>${lab.templates.map((machine) => html`
         <li>${machine.name} <span class="soft">${machineText(machine)}</span></li>`)}</ul>
@@ -95,9 +96,13 @@ function machineList(lab) {
 
 /* Details ================================================================= */
 
+/** Returns the first machine of a lab that is a Windows desktop, if any. */
+export function desktopOf(lab) {
+  return lab.templates.find((machine) => machine.connect?.protocol === 'rdp');
+}
+
 function facts(lab, isStaff) {
   const place = [lab.runs_on?.name, isSingle(lab) && machineSize(lab.templates[0])].filter(Boolean).join(', ');
-  const desktop = lab.templates.find((machine) => machine.connect?.protocol === 'rdp');
   return html`
     <dl class="facts">
       ${lab.admin_only && html`<dt>open to</dt><dd>staff only</dd>`}
@@ -107,9 +112,8 @@ function facts(lab, isStaff) {
         lab.extend_time_minutes > 0 && html`, <span class="soft">can be extended by ${longTime(lab.extend_time_minutes)}</span>`}</dd>
       ${lab.login && html`<dt>login</dt><dd>${lab.login}</dd>`}
     </dl>
-    ${desktop && html`
-      <p class="panel__section"><button class="button button--inline" type="button" data-dialog="rdp-help"
-        data-user="${desktop.connect.username}">how to connect to a desktop</button></p>`}`;
+    ${desktopOf(lab) && html`
+      <p class="panel__section"><button class="button button--inline" type="button" data-dialog="rdp-help">how to connect to a desktop</button></p>`}`;
 }
 
 /** Why an administrator cannot launch this group lab just for themselves, or
@@ -122,7 +126,7 @@ export function selfLaunchObstacle(lab, hasNetworks) {
 
 function groupSelect({ groups, groupsError, groupSlug }) {
   if (groupsError) {
-    return html`<p class="hint bad">${groupsError}
+    return html`<p class="hint ${groupsError.kind === 'bad' ? 'bad' : 'warn'}">${groupsError.text}
       <button class="button button--inline" type="button" data-action="load-groups">try again</button></p>`;
   }
   return html`
@@ -131,7 +135,7 @@ function groupSelect({ groups, groupsError, groupSlug }) {
       <select id="group-slug" name="group_slug" ${!groups && 'disabled'}>
         <option value="">${groups ? 'choose a group' : 'loading'}</option>
         ${(groups ?? []).map((group) => html`
-          <option value="${group.name}" ${group.name === groupSlug && 'selected'}>${
+          <option value="${group.name}" data-key="${group.name}" ${group.name === groupSlug && 'selected'}>${
             group.display_name} (${group.name})</option>`)}
       </select>
     </div>`;
@@ -151,7 +155,7 @@ function choiceView(state) {
     <label class="choice__option"><input type="radio" name="deploy_for" value="${value}" ${isOff && 'disabled'}
       ${choice === value && 'checked'}>${text}</label>`;
   return html`
-    <div class="panel__section">
+    <div class="panel__section" data-key="choice">
       <h3 class="label" id="deploy-for">launch for</h3>
       <div class="choice" role="radiogroup" aria-labelledby="deploy-for" aria-describedby="deploy-for-note">
         ${option('me', 'just me', obstacle)}
@@ -162,22 +166,27 @@ function choiceView(state) {
     </div>`;
 }
 
+/* The same colors as in notice() */
+const MESSAGE_COLORS = { ok: 'ok', warn: 'warn', connection: 'warn', bad: 'bad' };
+
 /** Returns the chosen lab with everything that launching it needs. `state` has
  *
  * - lab          the lab, as GET /templates sends it, or null
+ * - position     its position in that answer
  * - isStaff      whether an administrator looks at it
  * - hasNetworks  whether their account has lab networks of its own
  * - choice       'me' or 'group' as chosen, or null
  * - groups       the student groups, or null while they are not loaded
- * - groupsError  a sentence if loading them failed
+ * - groupsError  { text, kind } if they could not be loaded
  * - groupSlug    the group that is chosen
- * - message      { text, kind, hasJob } above the button, or null
+ * - message      { text, kind, link } above the button, or null. `kind` as in
+ *                notice(); `link` is the address of My labs, if it helps.
  * - isSending    true from Launch until the answer */
 export function labDetail(state) {
-  const { lab, isStaff, message, isSending } = state;
+  const { lab, position, isStaff, message, isSending } = state;
   if (!lab) return html``;
   return html`
-    <div data-key="${lab.display_name}">
+    <div data-key="${position}">
       <div class="panel__head">
         <h2 tabindex="-1">${lab.display_name}</h2>
         <button class="button only-small" type="button" data-action="all-labs">All labs</button>
@@ -185,16 +194,16 @@ export function labDetail(state) {
       <div class="panel__body">
         <p class="prose only-small launch__about">${lab.description}</p>
         ${facts(lab, isStaff)}
-        <div class="panel__section">
+        <div class="panel__section" data-key="network">
           <h3 class="label">network</h3>
           ${pathView(lab.path)}
         </div>
         ${machineList(lab)}
         ${isStaff && lab.group_mode && choiceView(state)}
-        <div class="panel__section">
+        <div class="panel__section" data-key="launch">
           <div role="alert">${message && html`
-            <p class="hint ${message.kind} launch__message">${message.text}${
-              message.hasJob && html` <a class="link" href="/labs">See it on My labs</a>`}</p>`}</div>
+            <p class="hint ${MESSAGE_COLORS[message.kind]} launch__message">${message.text}${
+              sitePath(message.link) && html` <a class="link" href="${sitePath(message.link)}">Open My labs</a>`}</p>`}</div>
           <button class="button button--main button--wide" type="button" data-action="launch"
             data-shortcut="Enter" ${isSending && 'disabled'}>${isSending ? 'Launching' : 'Launch'}
             <kbd aria-hidden="true">Enter</kbd></button>

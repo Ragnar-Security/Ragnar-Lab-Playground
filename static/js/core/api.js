@@ -9,7 +9,7 @@
  *     } catch (error) {
  *       if (isCancelled(error)) return;            // this page did it
  *       if (error.lost) keepWhatIsOnThePage();
- *       else notice(error.message, 'bad');
+ *       notice(error.message, kindOf(error));      // from connection.js
  *     }
  *
  * A change (post, put, patch, del) is only a success if the portal says so.
@@ -17,14 +17,22 @@
  * change a second time; ask the portal what is true, then let the person
  * decide. */
 
+import { isOffline, noAnswer } from './connection.js';
+
 /* A question can be asked again, so the page stops waiting after this time. */
 const READ_TIMEOUT_MS = 30_000;
 
 /* The portal never answers with these; they come from a proxy in front of it. */
 const GATEWAY_STATUSES = [502, 504];
 
-const NO_ANSWER = 'The portal did not answer. Check your connection.';
-const NOT_CONFIRMED = 'The portal did not confirm this. It may have worked: look before you try again.';
+const NOT_SENT = 'This device is offline, so nothing was sent.';
+
+function lostMessage(isChange) {
+  if (!isChange) return isOffline() ? noAnswer() : `${noAnswer()} Check your connection.`;
+  return isOffline()
+    ? `${noAnswer()} What you sent may have arrived: look before you try again.`
+    : 'The portal did not confirm this. It may have worked: look before you try again.';
+}
 
 /** What went wrong with a request.
  *
@@ -33,14 +41,17 @@ const NOT_CONFIRMED = 'The portal did not confirm this. It may have worked: look
  * - body     the JSON answer, or null. Some answers say more than the
  *            message, for example how many machines are in the way.
  * - lost     true if nobody knows what happened. After a change, never call
- *            that "failed". */
+ *            that "failed".
+ * - unsent   true for a change that was not even sent, because this device is
+ *            offline. Nothing has happened then. */
 export class ApiError extends Error {
-  constructor(message, { status = 0, body = null, lost = false } = {}) {
+  constructor(message, { status = 0, body = null, lost = false, unsent = false } = {}) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.body = body;
     this.lost = lost;
+    this.unsent = unsent;
   }
 }
 
@@ -106,7 +117,9 @@ async function request(method, path, data, { signIn = true, ...limits }) {
     options.body = JSON.stringify(data);
   }
 
-  const lost = (status) => new ApiError(isChange ? NOT_CONFIRMED : NO_ANSWER, { status, lost: true });
+  if (isChange && isOffline()) throw new ApiError(NOT_SENT, { unsent: true });
+
+  const lost = (status) => new ApiError(lostMessage(isChange), { status, lost: true });
   const answer = await exchange(path, options, limits);
   if (!answer) throw lost(0);
 
