@@ -1,5 +1,6 @@
-"""Preview data for the staff pages (people, groups, settings) and the account
-pages (sign in, register, reset password).
+"""Preview data for the staff pages (people, groups, access, settings) and the
+account pages (sign in, register, reset password). /machines shows what
+seed.py and the examples bring.
 
 Sign in as "staff". On these pages, ?case= in the address shows what seeded data
 cannot:
@@ -25,9 +26,11 @@ from urllib.parse import parse_qs, urlsplit
 from flask import jsonify, make_response, redirect, render_template, request
 
 from app.auth import get_authenticated_user
-from app.models import StudentGroup, StudentGroupMember, StudentWhitelist, User, db
+from app.models import (
+    StudentGroup, StudentGroupMember, StudentLabAssignment, StudentWhitelist, User, db)
 from app.page_context import safe_next
 from app.vlan_allocator import allocate_pair
+from tests.lab_api import cases
 from tests.preview.account_pages import serve_new_account_pages
 
 LONG_NAME = 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789'
@@ -37,7 +40,8 @@ LONG_SLUG = 'staff-demo-' + 'a-very-long-slug-without-an-end-' * 2
 WITH_MACHINES, MACHINES = 'staff-demo-blue', 2
 
 # The pages whose requests ?case= changes
-PAGES = {'/people', '/groups', '/settings', '/', '/register', '/preview/signin', '/preview/register'}
+PAGES = {'/people', '/groups', '/access', '/settings', '/', '/register', '/preview/signin',
+         '/preview/register'}
 
 # The pages that look different without self-service password reset
 WITHOUT_SELF_SERVICE = {'/': 'signin', '/preview/signin': 'signin',
@@ -75,6 +79,16 @@ def _group(slug, display_name, members=(), description=None):
     return group
 
 
+def _choose(lab, people):
+    """Opens a lab to `people` only."""
+    if StudentLabAssignment.query.filter_by(deployment_group_name=lab).first():
+        return
+    db.session.flush()
+    db.session.add_all([StudentLabAssignment(user_id=user.id, deployment_group_name=lab)
+                        for user in people])
+    db.session.commit()
+
+
 def _seed():
     now = datetime.now()
     sam = _account('staff-demo-sam', 'Sam Sample', vlan=190, last_login=now)
@@ -96,6 +110,9 @@ def _seed():
     _group('staff-demo-empty', 'Nobody yet')
     _group('staff-demo-markup', HOSTILE_NAME, [markup], HOSTILE_NAME)
     _group(LONG_SLUG, LONG_NAME, [long], LONG_NAME * 3)
+    _choose('Cloud Database', [sam, robin, kim])
+    # A lab that the catalog no longer offers
+    _choose('Last Term: Web Security', [long, markup])
 
 
 def _case():
@@ -106,22 +123,6 @@ def _case():
     if page.path not in PAGES:
         return None
     return parse_qs(page.query).get('case', [None])[0]
-
-
-def _test_alerts():
-    """Pretend results, so that the preview never sends a message, even where
-    mail is configured."""
-    def outcome(channel, result):
-        if request.form.get(f'test_{channel}') != 'true':
-            return {'status': 'skipped', 'sent': False, 'error': 'Not requested'}
-        return result
-
-    return jsonify({'success': False, 'results': {
-        'file': {'status': 'sent', 'logged': True},
-        'database': {'status': 'sent', 'created': True},
-        'email': outcome('email', {'status': 'sent', 'sent': True}),
-        'webhook': outcome('webhook', {'status': 'failed', 'sent': False, 'error': 'HTTPError, HTTP 404'}),
-    }})
 
 
 def _group_in_path():
@@ -165,6 +166,13 @@ def _before_request():
             return jsonify({'success': True, 'students': []})
         if path == '/admin/groups' and request.method == 'GET':
             return jsonify({'groups': []})
+        if path == '/admin/assignments' and request.method == 'GET':
+            return jsonify({'success': True, 'assignments': []})
+        if path == '/templates' and urlsplit(request.referrer or '').path == '/access':
+            return jsonify({'success': True, 'deployment_groups': []})
+    if case != 'empty' and path == '/templates' and urlsplit(request.referrer or '').path == '/access':
+        # The portal's own answer does not say yet which labs are for staff.
+        return jsonify(cases('templates')['staff']['answer'])
     if path == '/templates' and urlsplit(request.referrer or '').path == '/settings':
         errors, notes = ([], []) if case == 'empty' else (CATALOG_ERRORS, CATALOG_NOTES)
         return jsonify({'success': True, 'deployment_groups': [],
@@ -174,8 +182,6 @@ def _before_request():
     if case == 'refused':
         return jsonify({'success': False, 'error':
                         'The preview refuses this change, to show what a refusal looks like.'}), 409
-    if path == '/admin/test-alerts':
-        return _test_alerts()
     return _pretend_machines()
 
 

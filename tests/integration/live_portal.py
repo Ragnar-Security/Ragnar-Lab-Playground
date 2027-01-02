@@ -59,6 +59,16 @@ class Portal:
             db.session.commit()
             return group.id
 
+    def machine(self, record_id, owner, template='Pivot Lab/attacker', **values):
+        """A running machine with the number `record_id`."""
+        with self.app.app_context():
+            db.session.add(VMRecord(
+                id=record_id, vmid=9000 + record_id, vm_name=f'student-{owner}-{record_id}',
+                vm_type='qemu', node='node1', template_name=template, student_name=owner,
+                created_by_user_id=User.query.first().id,
+                expires_at=datetime.now() + timedelta(hours=5), **values))
+            db.session.commit()
+
     def sign_in(self, page, account=STAFF):
         login, password = account
         answer = page.context.request.post(f'{self.url}/auth/login',

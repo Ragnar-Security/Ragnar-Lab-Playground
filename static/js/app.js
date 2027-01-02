@@ -30,8 +30,6 @@ document.querySelectorAll('button.list-group-item').forEach(button => {
         // Handle special cases for admin tabs
         if (tabName === 'test-alerts') {
             tabElement = document.getElementById('test-alerts-tab-content');
-        } else if (tabName === 'assignments') {
-            tabElement = document.getElementById('assignments-tab-content');
         } else if (tabName === 'admin-students') {
             tabElement = document.getElementById('admin-students-tab-content');
         } else if (tabName === 'admin-vms') {
@@ -53,12 +51,6 @@ document.querySelectorAll('button.list-group-item').forEach(button => {
             // Load templates when switching to create tab
             if (tabName === 'create') {
                 loadDeploymentGroups();
-            }
-
-            // Load assignments when switching to assignments tab
-            if (tabName === 'assignments') {
-                loadAssignments();
-                loadAssignmentFormData();
             }
 
             // Load admin tabs

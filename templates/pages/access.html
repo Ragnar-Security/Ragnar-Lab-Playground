@@ -1,8 +1,17 @@
-{# Page /access: who may launch which lab, for staff. #}
+{# Page /access: who may launch which lab, for staff.
+   static/js/pages/access.js fills it and opens the "change" dialog. #}
 {% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import filter %}
 
 {% block title %}Access{% endblock %}
 
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
+
 {% block content %}
-<div id="access"></div>
+{{ filter('access-filter', 'filter by lab or person') }}
+<section class="panel" id="access" aria-label="Labs">
+  <p class="panel__body weak">Loading.</p>
+</section>
 {% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/access.js') }}"></script>{% endblock %}

@@ -4,11 +4,14 @@ A view takes what the portal answered and returns markup or the next request's
 data. It touches no page and asks nothing, so Node can run it."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.lab_api import case, cases
 
 VIEWS = Path(__file__).resolve().parent.parent / 'static' / 'js' / 'views'
 HOSTILE = '<img src=x onerror="alert(1)">'
@@ -22,11 +25,12 @@ def _run(module, call, **values):
     if node is None:
         pytest.skip('node is required to execute static/js')
     script = f"""
+      const Markup = (await import({json.dumps((VIEWS.parent / 'core' / 'dom.js').as_uri())})).html``.constructor;
       const view = await import({json.dumps((VIEWS / f'{module}.js').as_uri())});
       const input = {json.dumps(values)};
       const result = {call};
       process.stdout.write(JSON.stringify(
-        result?.constructor?.name === 'Markup' ? String(result) : result ?? null));"""
+        result instanceof Markup ? String(result) : result ?? null));"""
     done = subprocess.run([node, '--input-type=module', '-e', script], capture_output=True,
                           text=True, encoding='utf-8', timeout=30)
     assert done.returncode == 0, done.stderr
@@ -330,6 +334,461 @@ def test_the_catalog_lists_errors_and_notes_as_text():
     _assert_text_only(markup)
     assert 'tier 2 is off' in markup and 'error' in markup and 'note' in markup
     assert 'The lab catalog has no errors.' in _run('settings', 'view.catalogView([], [])')
+
+
+# ---- Machines ----------------------------------------------------------------
+
+def _record(record_id, template='Pivot Lab/attacker', owner='student01', **values):
+    """A machine as GET /admin/vms has it."""
+    return {'id': record_id, 'vmid': 9000 + record_id, 'vm_name': f'student-{owner}-x', 'node': 'node1',
+            'vm_type': 'qemu', 'backend': 'proxmox', 'template_name': template, 'student_name': owner,
+            'memory': 4096, 'cores': 2, 'destroyed': False, 'destroyed_at': None, **values}
+
+
+def _records(*names):
+    """The records behind examples of labs.json, as seed and portal have them."""
+    records = []
+    for name in names:
+        lab = case('labs', name)['lab']
+        replaced = any(notice['kind'] == 'replaced' for notice in lab['notices'])
+        for host in lab['hosts']:
+            numbers = host['staff']
+            records.append(_record(
+                numbers['record_id'], f"{lab['name']}/{host['name']}", lab['staff']['owner'],
+                vmid=numbers['vmid'], node=numbers['node'], backend=lab['runs_on']['kind'],
+                deploy_tier=numbers['tier'], replaced_at='2027-01-01T09:00:00' if replaced else None,
+                game_managed_expiry=lab['until_game_ends']))
+    return records
+
+
+def _labs(*names):
+    return [case('labs', name)['lab'] for name in names]
+
+
+def _rows(records, labs=None):
+    return _run('machines', 'view.machineRows(input.records, input.labs)', records=records, labs=labs)
+
+
+def _machine_table(records, labs=None, **options):
+    return _run('machines', 'view.machineTable(view.machineRows(input.records, input.labs), input.options)',
+                records=records, labs=labs, options={'selected': [], **options})
+
+
+def _table_row(markup, record_id):
+    [row] = [row for row in markup.split('<tr') if f'data-key="{record_id}"' in row]
+    return row
+
+
+def test_a_machine_is_shown_before_and_after_the_labs_have_arrived():
+    first = _table_row(_machine_table(_records('all_up')), 1)
+    for text in ('>attacker<', '>student<', 'Pivot Lab', 'proxmox node1', 'vmid 9001'):
+        assert text in first
+    assert '10.101.4.12' not in first and 'data-seconds-left' not in first
+
+    later = _table_row(_machine_table(_records('all_up'), _labs('all_up')), 1)
+    assert '10.101.4.12' in later and 'data-seconds-left="14261"' in later
+    assert '2 cores, 4096 MB' in later
+
+
+def test_a_state_other_than_up_is_said_in_words():
+    for name, word in (('all_replaced', 'unknown'), ('all_leftover', 'off')):
+        records, labs = _records(name), _labs(name)
+        assert f'>{word}<' in _machine_table(records, labs), name
+
+
+# A lab whose place does not answer says why, once, with whose lab it is.
+def test_what_the_portal_says_about_a_lab_is_shown():
+    records, labs = _records('all_unreachable'), _labs('all_unreachable')
+    markup = _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+                  records=records, labs=labs)
+    [notice] = labs[0]['notices']
+    assert markup.count(notice['text']) == 1
+    assert f"{labs[0]['name']} of {labs[0]['staff']['owner']}" in markup
+    assert not _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+                    records=_records('all_up'), labs=_labs('all_up'))
+
+
+# The record holds when the machine ends, also while nothing else can be read.
+def test_the_end_of_a_machine_is_shown_without_the_labs():
+    records = [_record(1, expires_at='2027-01-02T14:30:00')]
+    assert 'until Jan 2, 14:30' in _table_row(_machine_table(records), 1)
+
+
+# Today's list names each machine as the place it runs on does.
+def test_the_machine_name_of_the_place_is_shown_and_can_be_searched():
+    records = [_record(1), _record(2, vm_name='student-zed-web01')]
+    assert 'student-zed-web01' in _table_row(_machine_table(records), 2)
+    assert _run('machines', 'view.filterRows(view.machineRows(input.records, null), "zed-web")'
+                '.map((row) => row.id)', records=records) == [2]
+
+
+# Catches words that only the label of a column or a color would carry.
+def test_tier_replaced_and_leftovers_are_words():
+    replaced = _machine_table(_records('all_replaced'), _labs('all_replaced'))
+    assert '>tier 2<' in replaced and '>replaced<' in replaced
+    assert 'data-action="extend"' not in replaced and 'data-action="destroy"' in replaced
+
+    records = _records('all_leftover')
+    records[0]['template_name'] = 'failed-deploy-leftover/' + records[0]['template_name']
+    leftover = _machine_table(records, _labs('all_leftover'))
+    assert '>being removed<' in leftover and 'failed-deploy-leftover' not in leftover
+    assert 'data-action="extend"' not in leftover
+
+
+# The game page runs a game's machines; here they can only be looked at.
+def test_the_machines_of_a_game_have_no_actions_here():
+    markup = _machine_table(_records('all_game'), _labs('all_game'))
+    assert 'until the game ends' in markup and 'href="/admin/koth"' in markup
+    assert 'data-action=' not in markup and 'data-select' not in markup
+
+
+def test_cloud_machines_show_their_region_and_no_invented_size():
+    records = [_record(5, backend='gcp', node='us-east1-b', memory=4096, cores=2)]
+    lab = case('labs', 'all_up')['lab']
+    lab['runs_on'] = {'kind': 'gcp', 'name': 'Google Cloud', 'region': 'us-east1'}
+    lab['hosts'][0]['staff']['record_id'] = 5
+    markup = _machine_table(records, [lab])
+    assert 'gcp us-east1' in markup and 'cores' not in markup
+
+
+def test_names_on_the_machine_list_are_text():
+    records = [_record(1, f'{HOSTILE}/{HOSTILE}', HOSTILE, node=HOSTILE)]
+    _assert_text_only(_machine_table(records))
+
+
+def test_a_ticked_box_follows_the_machine_not_the_row():
+    records = _records('all_up')
+    markup = _machine_table(records, selected=[2])
+    assert 'checked' in _table_row(markup, 2) and 'checked' not in _table_row(markup, 1)
+    assert 'data-select="2"' in _table_row(markup, 2)
+
+
+def _filtered(text):
+    records = _records('all_up', 'all_masked', 'all_game')
+    labs = _labs('all_up', 'all_masked', 'all_game')
+    return _run('machines', 'view.filterRows(view.machineRows(input.records, input.labs), input.text)'
+                '.map((row) => row.id)', records=records, labs=labs, text=text)
+
+
+@pytest.mark.parametrize('text, ids', [
+    ('', [1, 2, 3, 11, 12, 13, 20, 21, 22]),
+    ('owner:student0', [11, 12, 13]),
+    ('owner:STUDENT host:web', [2]),
+    ('lab:pivot', [1, 2, 3]),
+    ('lab:lab', []),
+    ('host:dc', [11]),
+    ('node:node1 on:prox small', [11, 12, 13]),
+    ('10.101.5', [13]),
+    ('9022', [22]),
+    ('on:gcp', []),
+])
+def test_the_machine_filter(text, ids):
+    assert _filtered(text) == ids
+
+
+def test_the_head_counts_machines_that_are_up_and_their_owners():
+    def counts(labs, removed=False):
+        return _run('machines', 'view.headCounts(view.machineRows(input.records, input.labs), input.removed)',
+                    records=_records('all_up', 'all_leftover'), labs=labs, removed=removed)
+
+    assert counts(None) == '4 machines, 2 owners'
+    assert counts(_labs('all_up', 'all_leftover')) == '3 up, 2 owners'
+    assert counts(None, removed=True) == '4 removed, 2 owners'
+
+
+def test_removed_machines_show_when_and_offer_nothing():
+    markup = _machine_table([_record(1, destroyed=True, destroyed_at='2027-01-01T08:30:00')],
+                            isRemoved=True)
+    assert 'Jan 1' in markup
+    assert 'data-action=' not in markup and 'data-select' not in markup
+
+
+def test_an_empty_list_and_a_filter_without_matches_say_so():
+    assert 'No machines are running.' in _machine_table([], total=0)
+    assert 'No machine matches this filter.' in _machine_table([], total=3)
+    assert 'No machine has been removed.' in _machine_table([], total=0, isRemoved=True)
+
+
+# Two buttons of one name cannot be told apart by somebody who hears them.
+def test_the_controls_of_each_machine_have_their_own_name():
+    markup = _machine_table([_record(1), _record(2)])
+    for number in (9001, 9002):
+        for control in ('select', 'extend', 'destroy'):
+            assert markup.count(f'aria-label="{control} attacker of student01, machine {number}"') == 1
+
+
+# A confirmation has to name what it was opened for.
+def test_the_destroy_question_counts_and_names_the_machines():
+    def ask(*records):
+        return _run('machines', '(({ title, body }) => ({ title, body: String(body) }))'
+                    '(view.destroyQuestion(view.machineRows(input.records, null)))', records=records)
+
+    question = ask(_record(1), _record(2, 'Pivot Lab/web01'), _record(3, 'Small Domain/dc01', HOSTILE))
+    assert question['title'] == 'Destroy 3 machines?'
+    assert '3 machines of 2 owners are deleted' in ' '.join(question['body'].split())
+    assert 'attacker of student01' in question['body'] and 'web01 of student01' in question['body']
+    _assert_text_only(question['body'])
+    one = ask(_record(1))
+    assert one['title'] == 'Destroy 1 machine?'
+    assert '1 machine of 1 owner is deleted with everything on it.' in ' '.join(one['body'].split())
+
+
+def test_jobs_that_are_not_done_are_shown_with_their_staff_details():
+    jobs = [case('jobs', name)['job'] for name in ('done', 'staff_failed', 'staff_running')]
+    markup = _run('machines', 'view.jobsView(input.jobs, new Set())', jobs=jobs)
+    assert markup.count('<section class="panel"') == 2
+    assert markup.index(jobs[2]['id']) < markup.index(jobs[1]['id'])  # what runs comes first
+    assert jobs[1]['staff']['starter'] in markup
+    assert jobs[0]['id'] not in markup
+
+
+def _unsettled(*names):
+    return [case('unsettled', name)['unsettled'] for name in names]
+
+
+def test_unsettled_launches_say_what_is_known_and_can_be_cleared():
+    launches = _unsettled('after_restart', 'not_listed', 'hostile_name')
+    markup = _run('machines', 'view.unsettledView(input.launches)', launches=launches)
+    for text in ('Not settled', 'Proxmox', 'AWS', '9102 on node1', '9103 on node1', 'not looked yet',
+                 'looks again in 15 minutes', 'counts against the machine limit'):
+        assert text in markup
+    assert f'data-deployment="{launches[0]["deployment"]}"' in markup
+    assert '<img' not in markup and '&lt;img src=x onerror=' in markup
+    assert _run('machines', 'view.unsettledView([])') is None
+
+
+def test_the_question_before_clearing_names_place_numbers_and_owner():
+    def question(name):
+        return _run('machines', 'view.clearQuestion(input.launch)', launch=_unsettled(name)[0])
+
+    assert question('after_restart') == (
+        'Check at Proxmox that no machine with number 9102 on node1 or 9103 on node1 exists. The '
+        'portal stops looking for them, and student02 can launch again.')
+    assert question('not_listed') == (
+        'Check at AWS that no machine with number 9105 on us-east-1a exists. The portal stops '
+        'looking for it, and student03 can launch again.')
+
+
+# ---- Access ------------------------------------------------------------------
+
+def _lab(name, **values):
+    return {'display_name': name, 'group_mode': False, 'koth_mode': False, 'admin_only': False, **values}
+
+
+def _assignment(number, lab, user, full_name=None):
+    return {'id': number, 'user_id': user, 'deployment_group_name': lab,
+            'user_login_id': f'student{user}', 'user_full_name': full_name,
+            'assigned_at': '2027-01-01T10:00:00'}
+
+
+STUDENTS = [{'id': number, 'login_id': f'student{number}', 'full_name': name, 'is_admin': admin}
+            for number, name, admin in ((1, 'Sam Sample', False), (2, 'Robin Test', False),
+                                        (3, 'Kim Keeper', True), (4, None, False), (5, 'Lee Last', False))]
+
+
+def _access_rows(labs, assignments=()):
+    return _run('access', 'view.accessRows(input.labs, input.assignments)',
+                labs=labs, assignments=list(assignments))
+
+
+def test_who_a_lab_is_open_to():
+    labs = [_lab('Open'), _lab('Team', group_mode=True), _lab('Secret', admin_only=True),
+            _lab('Arena', koth_mode=True, group_mode=True), _lab('Chosen')]
+    assignments = [_assignment(1, 'Chosen', 1, 'Sam Sample'), _assignment(2, 'Chosen', 2, 'Robin Test'),
+                   _assignment(3, 'Chosen', 4), _assignment(4, 'Old Lab', 5, 'Lee Last')]
+    rows = _access_rows(labs, assignments)
+    words = {row['name']: _run('access', 'view.openTo(input.row)', row=row) for row in rows}
+    assert words == {
+        'Open': 'everyone',
+        'Team': 'everyone in a group',
+        'Secret': 'staff only',
+        'Arena': 'staff only, used by the game',
+        'Chosen': 'Sam Sample, Robin Test and 1 more',
+        # Assigned, but no longer on offer: it can still be seen and removed.
+        'Old Lab': 'not offered now; chosen: Lee Last',
+    }
+
+
+# Who can launch a lab depends on groups and accounts that the page does not
+# weigh, so the number is that of the assignments and says so.
+def test_the_access_table_counts_who_is_assigned():
+    rows = _access_rows([_lab('Team', group_mode=True), _lab('Secret', admin_only=True)],
+                        [_assignment(1, 'Secret', 1, 'Sam Sample')])
+    markup = _run('access', 'view.accessTable(input.rows, "")', rows=rows)
+    assert '>assigned</th>' in markup and '>people<' not in markup
+    assert re.findall(r'class="num" data-label="assigned">(\d*)</td>', markup) == ['0', '1']
+
+
+@pytest.mark.parametrize('lab, title, action, says', [
+    (_lab('Recon'), 'Open it to everyone?', 'Open to everyone', 'Everyone can launch Recon again.'),
+    (_lab('Recon', group_mode=True), 'Open it to everyone?', 'Open to everyone',
+     'Everyone in a group can launch Recon again.'),
+    (_lab('Recon', admin_only=True), 'Remove saved assignments?', 'Remove saved assignments',
+     'Recon stays for staff only.'),
+    (_lab('Recon', koth_mode=True), 'Remove saved assignments?', 'Remove saved assignments',
+     'Recon stays for staff only.'),
+    (None, 'Remove saved assignments?', 'Remove saved assignments',
+     'If the catalog offers Recon again, it is open to everyone.'),
+])
+def test_removing_the_assignments_promises_no_more_than_it_does(lab, title, action, says):
+    [row] = _access_rows([lab] if lab else [], [_assignment(1, 'Recon', 1)])
+    question = _run('access', 'view.everyoneQuestion(input.row)', row=row)
+    assert (question['title'], question['action']) == (title, action)
+    assert says in question['text'] and 'The list of 1 chosen person is removed.' in question['text']
+
+
+# A catalog with two labs of one name offers neither; the row stands once.
+def test_a_repeated_lab_name_makes_one_row():
+    assert [row['name'] for row in _access_rows([_lab('Twice'), _lab('Twice'), _lab('Once')])] == [
+        'Twice', 'Once']
+
+
+def test_the_access_table_is_filtered_by_lab_or_person():
+    rows = _access_rows([_lab('Pivot'), _lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
+
+    def table(filter):
+        return _run('access', 'view.accessTable(input.rows, input.filter)', rows=rows, filter=filter)
+
+    assert 'Pivot' in table('') and 'Recon' in table('')
+    assert 'Pivot' not in table('sam') and 'Recon' in table('sam')
+    assert 'Pivot' in table('piv') and 'Recon' not in table('piv')
+    assert 'No lab matches this filter.' in table('zzz')
+    assert 'aria-label="change Pivot" aria-haspopup="dialog"' in table('')
+    assert 'The catalog offers no labs.' in _run('access', 'view.accessTable([], "")')
+
+
+def test_names_on_the_access_page_are_text():
+    rows = _access_rows([_lab(HOSTILE)], [_assignment(1, HOSTILE, 1, HOSTILE)])
+    _assert_text_only(_run('access', 'view.accessTable(input.rows, "")', rows=rows))
+    _assert_text_only(_run('access', 'view.accessDialog(input.row, input.students)', row=rows[0],
+                           students=[{'id': 1, 'login_id': HOSTILE, 'full_name': HOSTILE,
+                                      'is_admin': False}]))
+
+
+def test_the_change_dialog_lists_students_and_whoever_is_chosen():
+    [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 3, 'Kim Keeper')])
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    assert markup.count('type="checkbox"') == 5  # four students, and the chosen staff account
+    assert 'name="person-student3" checked' in markup and 'name="person-student1" >' in markup
+    assert 'value="chosen" checked' in markup
+    [open_row] = _access_rows([_lab('Recon')])
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=open_row,
+                  students=STUDENTS)
+    assert 'value="everyone" checked' in markup and 'person-student3' not in markup
+    assert 'Everyone else stops seeing this lab. Running labs stay.' in markup
+
+
+def test_the_change_dialog_says_since_when_somebody_is_chosen():
+    [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    assert markup.count('chosen Jan 1, 2027') == 1
+
+
+def test_a_lab_for_staff_says_that_choosing_has_no_effect():
+    [row] = _access_rows([_lab('Secret', admin_only=True)])
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    assert 'has no effect' in markup
+    # Nothing there may promise that somebody can or cannot launch it afterwards.
+    assert '>everyone</label>' not in markup and 'stops seeing' not in markup
+
+
+# The portal refuses a disabled account, so the list has to show which one it is.
+def test_the_change_dialog_marks_disabled_accounts():
+    [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
+    students = [{**STUDENTS[0], 'disabled': True}, STUDENTS[1]]
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=students)
+    assert markup.count(', disabled') == 1
+
+
+@pytest.mark.parametrize('values, changes', [
+    ({'open': 'chosen', 'person-student1': True, 'person-student2': True}, {'mode': 'nothing'}),
+    ({'open': 'chosen', 'person-student1': True, 'person-student2': True, 'person-student5': True},
+     {'mode': 'chosen', 'assigned': ['student1', 'student2', 'student5']}),
+    ({'open': 'chosen', 'person-student1': False, 'person-student2': True, 'person-student5': True},
+     {'mode': 'chosen', 'assigned': ['student2', 'student5']}),
+    ({'open': 'everyone', 'person-student1': True}, {'mode': 'everyone'}),
+    # Removing the last person would open the lab to everyone.
+    ({'open': 'chosen'}, {'mode': 'nobody'}),
+])
+def test_what_a_change_of_access_sends(values, changes):
+    [row] = _access_rows([_lab('Recon')], [_assignment(11, 'Recon', 1), _assignment(12, 'Recon', 2)])
+    assert _run('access', 'view.accessChanges(input.row, input.values)', row=row, values=values) == changes
+
+
+def test_an_open_lab_left_open_sends_nothing():
+    [row] = _access_rows([_lab('Recon')])
+    assert _run('access', 'view.accessChanges(input.row, input.values)', row=row,
+                values={'open': 'everyone'}) == {'mode': 'nothing'}
+
+
+# ---- Where labs run ----------------------------------------------------------
+
+def _order_view(**values):
+    data = {'success': True, 'orders': [], 'nodes': None, 'backends': [], 'catalog_errors': [],
+            'catalog_notes': [], 'days': 7, 'counts': [], 'live': [], 'unsettled': [], 'events': [],
+            **values}
+    return _run('deploy_order', 'view.deployOrderView(input.data)', data=data)
+
+
+def _tier(number, backend, state, uses=()):
+    return {'tier': number, 'backend': backend, 'state': state, 'uses': list(uses)}
+
+
+def test_where_labs_run_is_absent_without_a_deploy_order():
+    assert _order_view() is None
+
+
+def test_where_labs_run_shows_order_state_and_use():
+    markup = _order_view(
+        orders=[{'name': None, 'on_unavailable': 'next', 'tiers': [
+            _tier(1, 'Proxmox', 'down', [{'unit': 'percent of the memory of the emptiest node',
+                                          'used': None, 'limit': 80}]),
+            _tier(2, 'Google Cloud', 'up', [{'unit': 'machines', 'used': 3, 'limit': 10}]),
+            _tier(3, 'AWS', 'not checked yet')]}],
+        backends=[{'backend': 'Proxmox', 'state': 'down', 'reason': 'no route to host',
+                   'since': '2027-01-01T08:00:00-05:00'}])
+    for text in ('Where labs run', 'Every lab without its own order', 'Proxmox', 'Google Cloud',
+                 'unknown of 80 % of the memory', '3 of 10 machines', '<meter', 'no limit of its own',
+                 'no route to host', 'since', 'the next one is used'):
+        assert text in markup
+    assert 'class="bad">down<' in markup and 'class="ok">up<' in markup
+
+
+def test_a_lab_that_waits_for_its_first_place_says_so():
+    order = {'name': 'Pivot Lab', 'on_unavailable': 'stop', 'tiers': [_tier(1, 'Proxmox', 'up')]}
+    markup = _order_view(orders=[order])
+    assert 'Pivot Lab' in markup and 'the lab waits for it' in markup
+
+
+def test_labs_past_the_first_place_events_and_problems_are_listed_as_text():
+    markup = _order_view(
+        catalog_errors=[HOSTILE], catalog_notes=['tier 2 has no machine type'],
+        live=[{'owner': HOSTILE, 'deployment_group': 'Lab', 'backend': 'aws', 'tier': 2,
+               'replaced': True, 'machines': 3}],
+        counts=[{'deployment_group': 'Lab', 'outcome': 'placed', 'backend': 'aws', 'count': 4}],
+        events=[{'at': '2027-01-01T08:00:00-05:00', 'owner': 'student01', 'deployment_group': 'Lab',
+                 'outcome': 'no_room', 'backend': None, 'tier': None, 'detail': HOSTILE,
+                 'skipped': [{'tier': 1, 'backend': 'proxmox', 'state': 'full',
+                              'reason': '84 of 80 percent'}]}])
+    _assert_text_only(markup)
+    for text in ('tier 2 has no machine type', 'replaced', 'went to a later place', 'no place had room',
+                 'proxmox full: 84 of 80 percent', 'Last 7 days'):
+        assert text in markup
+
+
+# The launches whose outcome is not known are on the machines page, once.
+def test_unsettled_launches_are_a_link_to_the_machines_page():
+    markup = _order_view(unsettled=[{'vmid': 9001, 'backend': 'aws', 'owner': 'student01',
+                                     'lab': 'Lab/vm', 'since': '2027-01-01T08:00:00-05:00'}])
+    assert 'href="/machines"' in markup and 'not known for 1 machine.' in markup
+    assert '9001' not in markup
+
+
+# The portal answers with one entry per machine, not per launch.
+def test_unsettled_machines_are_not_counted_as_launches():
+    claim = {'backend': 'aws', 'owner': 'student01', 'lab': 'Lab/vm', 'since': '2027-01-01T08:00:00'}
+    markup = _order_view(unsettled=[{**claim, 'vmid': number} for number in (9001, 9002, 9003)])
+    assert 'not known for 3 machines.' in markup and '3 launches' not in markup
 
 
 # ---- Loading -----------------------------------------------------------------

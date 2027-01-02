@@ -37,7 +37,6 @@ TEST_BASE_URL=http://localhost:5099 uv run --no-sync python -m pytest tests/inte
 - Login/logout flow
 - Dashboard loads with all admin tabs
 - The launch form's choice between a student group and "Just me"
-- Assignment tab UI elements
 - Student management tab
 - All VMs tab with filters
 - Admin assignment API access
