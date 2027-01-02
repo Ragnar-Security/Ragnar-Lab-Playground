@@ -31,16 +31,17 @@ bundle carries only `DEPLOY-FROM-RELEASE.md`, `CHANGELOG.md` and the example fil
 - **[CLOUD_BACKENDS.md](CLOUD_BACKENDS.md)**: Amazon EC2 and Google Compute Engine beside Proxmox (the only backends are `proxmox`, `aws` and `gcp`): safety model, address plan, one-time setup, `VPN_MODE` (headscale, another VPN, none), `deploy_order` across backends with thresholds, the per-student Headscale policy, teardown
 - **[KING_OF_THE_HILL.md](KING_OF_THE_HILL.md)**: the competitive arena: admin and player guides, claim modes (`beacon`, `file`, `both`), scoring, protected internal networks, API
 - **[LOAD_BALANCING.md](LOAD_BALANCING.md)**: Proxmox node selection and memory admission (cloud backends use a machine cap instead)
-- **[../TESTING_ALERTS.md](../TESTING_ALERTS.md)**: test the alert channels from the admin dashboard
+- **[../TESTING_ALERTS.md](../TESTING_ALERTS.md)**: test the alert channels from the Settings page
 
 ## For students
 
-- **[STUDENT_GUIDE.md](STUDENT_GUIDE.md)**: connecting, deploying and destroying labs
+- **[STUDENT_GUIDE.md](STUDENT_GUIDE.md)**: connecting, launching and destroying labs
 
 ## Architecture and authentication
 
 - **[AUTHENTICATION.md](AUTHENTICATION.md)**: registration, sessions, admin accounts
 - **[DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md)**: module map, code flow, the backend contract
+- **[FRONTEND.md](FRONTEND.md)**: styles, components and how to add a page
 - **[NFS_LOCK_FIX.md](NFS_LOCK_FIX.md)**: why every Proxmox node keeps its own copy of each template
 - **[../VLAN_MIGRATION_GUIDE.md](../VLAN_MIGRATION_GUIDE.md)**: the per-student VLAN pair and the NICs each machine gets
 

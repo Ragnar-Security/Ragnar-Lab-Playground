@@ -219,6 +219,11 @@ class MachineIdentity(NamedTuple):
     def of(cls, record) -> 'MachineIdentity':
         return cls(record.id, record.vmid, launch_key(record))
 
+    @classmethod
+    def in_job(cls, machine) -> 'MachineIdentity':
+        """Of a machine as LabJob.machines of a destroy has it."""
+        return cls(machine['record_id'], machine['vmid'], machine['launch'])
+
     def live_record(self) -> Optional[VMRecord]:
         """The record of exactly this machine, None once it is gone."""
         record = db.session.get(VMRecord, self.record_id)
@@ -1079,10 +1084,12 @@ class LabJob(db.Model):
     staff_only = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
     policy = db.Column(db.String(16), nullable=True)  # DestroyPolicy of a destroy
     # JSON. Of a launch: [{name, networks, entry, state}]. Of a destroy, written
-    # before the first machine is touched and never changed: record_id and vmid
-    # instead of state, and lab and owner when there are several. For a lab with
-    # a deploy_order also told: what students read instead, which does not tell
-    # the place.
+    # before the first machine is touched: record_id, vmid and launch instead of
+    # state, and lab and owner when there are several. Only one thing is added
+    # later: sent, before the delete of a machine goes out, because from then on
+    # only its record or the provider can tell whether it is still there. For a
+    # lab with a deploy_order also told: what students read instead, which does
+    # not tell the place.
     machines = db.Column(db.Text().with_variant(MEDIUMTEXT(), 'mysql'), nullable=False)
     # Whom staff launched a group lab for: me | group
     choice = db.Column(db.String(8), nullable=True)

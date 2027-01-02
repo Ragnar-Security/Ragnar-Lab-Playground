@@ -21,7 +21,9 @@ from app.models import LabJob, LabJobStep, LaunchClaim, User, VMIDReservation, d
 from tests.test_deploy_order_deploy import (  # noqa: F401
     config, deploy, lose_commit_answer, world,
 )
-from tests.test_lab_job_routes import destroy_dies_half_way
+from tests.test_lab_job_routes import (
+    destroy_dies_half_way, retry_answers_for_the_first_try, sent_delete_outlives_the_process,
+)
 from tests.test_proxmox_launch_claims import site  # noqa: F401
 from tests.test_vm_lab_network_migration_mysql import mysql_url  # noqa: F401
 
@@ -373,3 +375,12 @@ def test_mysql_a_launch_whose_last_commit_gets_no_answer(world, monkeypatch, lan
 
 def test_mysql_a_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F811
     destroy_dies_half_way(site, monkeypatch)
+
+
+def test_mysql_a_sent_delete_outlives_the_process(world, monkeypatch):  # noqa: F811
+    sent_delete_outlives_the_process(world, monkeypatch, loses_right=True)
+
+
+@pytest.mark.parametrize('restarts', [False, True])
+def test_mysql_a_retry_answers_for_the_first_try(world, monkeypatch, restarts):  # noqa: F811
+    retry_answers_for_the_first_try(world, monkeypatch, restarts)

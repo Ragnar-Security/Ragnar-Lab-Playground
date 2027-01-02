@@ -1,6 +1,6 @@
 # Ragnar Lab Playground
 
-A reusable Flask lab portal for deploying, managing, and destroying lab virtual machines on Proxmox and, optionally, Amazon EC2 and Google Compute Engine. Students use a web dashboard while operators control access, lab visibility, and the VM fleet.
+A reusable Flask lab portal for deploying, managing, and destroying lab virtual machines on Proxmox and, optionally, Amazon EC2 and Google Compute Engine. Students use a website while operators control access, lab visibility, and the VM fleet.
 
 Each deployment group runs on one backend, chosen in `templates.yaml` by `backend:` on the group (default `proxmox`) or on a machine. `ENABLED_BACKENDS` lists the backends a portal may use; unset, it is `proxmox` alone and the portal behaves as v1.0.0 did. **`proxmox`, `aws` and `gcp` are the only backends** (`KNOWN_BACKENDS` in `app/backends/base.py`): startup refuses any other name in `ENABLED_BACKENDS`, Azure included, and a group that names one is refused as an unknown backend. Cloud labs need base infrastructure the operator creates once (VPC, subnet router, IAM); [docs/CLOUD_BACKENDS.md](docs/CLOUD_BACKENDS.md) is the runbook for that, the settings, cost, and teardown.
 
@@ -9,25 +9,25 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 ## Features
 
 ### For Students
-- **My Labs tab** -- unified view of active VMs with extend and destroy controls in one place
-- **One-click deployment** -- select a lab, click Create, and the portal provisions all VMs in parallel with automatic retries
-- **Lifecycle management** -- extend VM lifetime when less than 60 minutes remain, or destroy a deployment group when finished
-- **Entry-point address** -- the entry-point VM's address is what a student connects to; the dashboard can also list other machines' addresses
+- **Numbered pages** for launch, my labs, VPN and King of the Hill, on a computer, a phone and with the keyboard (`docs/STUDENT_GUIDE.md`)
+- **One-click launch** -- choose a lab and press Launch; the portal provisions all VMs in parallel with automatic retries and shows every real step, which goes on when the page is closed, on another device and after a restart of the portal
+- **Lifecycle management** -- extend a lab when less than 60 minutes remain, or destroy it when finished
+- **Network path and first command** -- each lab shows how its machines are reached, and a command per machine ready to copy, from the catalog's `connect` and `start_here`; Remote Desktop labs offer an `.rdp` file and instructions
 - **Group labs** -- a `group_mode: true` lab is deployed once per student group, on the group's own VLAN pair; any member can deploy it, and any member can destroy it. Students who are in no group do not see group labs, and an enabled group lab can still be hidden by lab assignments (see "Student groups and group labs")
-- **VPN instructions that match the site** -- the dashboard shows Tailscale/Headscale setup and the student's key under `VPN_MODE=headscale`, a site-written connection guide under `external`, and nothing under `none`
+- **VPN instructions that match the site** -- the vpn page shows Tailscale/Headscale setup and the student's key under `VPN_MODE=headscale`, a site-written connection guide under `external`, and there is no such page under `none`
 
 ### For Admins
-- **Admin Dashboard** -- student management, VM overview, bulk operations, and alert testing from a single panel
+- **Staff pages** -- machines, people, groups, access and settings: bulk extend and destroy, launches that are not settled, accounts, lab catalog problems and alert testing
 - **Lab assignment restrictions** -- control which deployment groups each student can see (unrestricted by default; restrict by assigning specific students)
 - **Student management** -- enable/disable accounts, toggle admin role, view per-student VM counts, issue one-time password reset links
-- **Student groups** -- create groups and set their members in the Groups tab, or preview and apply a YAML file (`examples/groups.yaml`); each group gets its own entry and internal VLAN
-- **Bulk operations** -- extend or destroy many VMs at once
+- **Student groups** -- create groups and set their members on the groups page, or preview and apply a YAML file (`examples/groups.yaml`); each group gets its own entry and internal VLAN
+- **Bulk operations** -- extend or destroy many VMs at once; a bulk destroy runs as a job
 - **CSV import** -- import student whitelist from Canvas CSV exports; VLAN tags and Headscale keys are pre-assigned
 - **Alert system** -- email, webhook (Slack/Discord), database, and file alerts for failed VM deletions and config corruption
 
 ### King of the Hill (KOTH) Mode
 - **Competitive lab arena** -- one shared deployment of a `templates.yaml` group, multiple `StudentGroup`s play as teams, single-active-game enforced at the DB. Proxmox backend only: a `koth_mode` group on a cloud backend is refused, and on Proxmox a game starts only after `scripts/apply_headscale_policy.sh --apply` has recorded its internal VLAN as protected (below)
-- **Live scoreboard + network map** -- Cytoscape.js topology view, scoreboard with rank/score, event log, all updated via Server-Sent Events
+- **Live scoreboard + network map** -- the networks from the outside to the inside with the team that holds each host, scoreboard with rank/score, event log, all updated via Server-Sent Events
 - **Token-authenticated box claims** -- the server pulls ownership every tick; the game's `claim_mode` picks how: `beacon` (a team serves its submission token on a TCP port of a rooted box; the claim read itself makes no Proxmox API call), `file` (the team writes it to the claim file, `/koth/claim` by default, read through the guest agent; a Windows template sets `koth_claim_file`, for example `C:\koth\claim`) or `both` (the default for new games; the beacon wins a conflict); per-team submission tokens are rotatable
 - **Service-uptime scoring** -- in-process port scanner ticks every 12s, awards points for each open service the team owns; exponential late-game multiplier
 - **Admin-defined flags** -- per-game flags entered in the admin UI, submitted on the KOTH page (`/koth/api/flags/submit`, session-authenticated), deduplicated per (flag, team)
@@ -54,8 +54,8 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 | Database | MySQL 8.0 via SQLAlchemy 2, SQLite for tests |
 | Proxmox API | Proxmoxer 2.0 |
 | Cloud APIs | boto3 (AWS EC2), google-auth with the Compute Engine REST API (GCP) |
-| Frontend | HTML5, Bootstrap 5, Vanilla JS (8 modules), Cytoscape.js on the KOTH page |
-| Fonts | DM Sans (UI), JetBrains Mono (code/data) |
+| Frontend | Server templates (Jinja), plain CSS and ES modules, no build step and no third-party requests (`docs/FRONTEND.md`) |
+| Fonts | IBM Plex Sans (sentences), JetBrains Mono (navigation, names, commands), served by the portal |
 | Configuration | `.env` + `templates.yaml` |
 | Deployment | Docker, Docker Compose, Gunicorn (one gevent worker), Caddy |
 | CI/CD | GitHub Actions (unit + integration tests, opt-in Docker Hub push, tag-driven release to GHCR) |
@@ -65,7 +65,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 ```
 Ragnar-Lab-Playground/
 ├── app/                          # Flask application package
-│   ├── __init__.py               # App factory (create_app), KOTH boot recovery
+│   ├── __init__.py               # App factory (create_app); it starts no background work
 │   ├── config.py                 # Configuration from env vars; startup validation
 │   ├── production_policy.py      # Production rules for secrets, VPN and security settings
 │   ├── models.py                 # SQLAlchemy models
@@ -77,6 +77,14 @@ Ragnar-Lab-Playground/
 │   ├── template_manager.py       # templates.yaml loader & validator
 │   ├── vlan_allocator.py         # VLAN pairs for students, groups and KOTH games; the recorded VLAN layout
 │   ├── network_protection.py     # Protected group/KOTH internal VLANs, recorded by apply_headscale_policy.sh
+│   ├── lab_jobs.py               # Launches and destroys that run after the request is answered
+│   ├── lab_destroy.py            # The work of a destroy job
+│   ├── lab_view.py               # The running labs, as the pages show them
+│   ├── lab_job_view.py           # Which jobs a person sees, and in which words
+│   ├── lab_start.py              # Login facts of a machine: connect and start_here
+│   ├── lab_topology.py           # Which networks a machine is on, and the path to it
+│   ├── launch_claims.py          # Launches whose outcome is not settled
+│   ├── page_context.py           # The list of pages, navigation and status bar
 │   ├── orphan_reaper.py          # Sweep of Proxmox guests and cloud resources that have no record
 │   ├── tasks.py                  # Background tasks (expiry, cleanup, idle cloud routers, alerts)
 │   ├── coordination.py           # Admission, VMID and reset-limiter state shared through the database
@@ -95,22 +103,25 @@ Ragnar-Lab-Playground/
 │       ├── student_groups.py     # Student groups and the YAML preview/apply
 │       ├── koth.py               # KOTH blueprint root
 │       ├── koth_admin.py         # KOTH game CRUD, deploy, flags, tokens
-│       ├── koth_player.py        # KOTH scoreboard page, my-team, flag submit, SSE stream
+│       ├── koth_player.py        # KOTH player page, state, my-team, flag submit, SSE stream
+│       ├── labs.py               # /api/labs, /api/jobs, clearing a launch
 │       ├── node_resources.py     # Cluster node monitoring
 │       ├── pages.py              # HTML page rendering
 │       ├── templates.py          # Deployment group listing with restriction filter
 │       ├── utils.py              # Route helper functions
 │       ├── vm_creation.py        # Parallel VM creation (individual, group and KOTH deploys)
 │       ├── vm_lifecycle.py       # Extend & destroy
-│       ├── vm_listing.py         # VM list with orphan cleanup
+│       ├── vm_listing.py         # /api/vms
 │       └── vm_status.py          # Time-remaining queries
 ├── static/
-│   ├── css/                      # style.css (dark SOC-style theme), koth.css
-│   └── js/                       # app, admin, auth, student-groups, utils, vm-operations, koth-admin, koth-player
-├── templates/                    # Jinja2 HTML templates (base, index, login, register, reset_password, koth, koth_admin)
+│   ├── css/                      # tokens, base, layout, components, pages/
+│   ├── js/                       # core/ (shared), views/ (JSON to markup), pages/ (events and requests)
+│   └── fonts/                    # JetBrains Mono and IBM Plex Sans, with their licenses
+├── templates/                    # Jinja2: layout/, partials/, macros/, pages/
 ├── tests/                        # pytest suite (tests/README.md)
 │   ├── backends/                 # Backend contract suite; AWS/GCP adapters against in-memory provider fakes
 │   ├── live/                     # Opt-in runs against real Proxmox, AWS and GCP (tests/live/README.md)
+│   ├── preview/                  # The portal with pretend data, and the page checker
 │   └── integration/              # Playwright browser tests (tests/integration/README.md)
 ├── scripts/                      # Operations, migrations, jumpbox and Headscale tooling (scripts/README.md)
 │   ├── systemd/                  # Database backup service and timer
@@ -127,6 +138,7 @@ Ragnar-Lab-Playground/
 ├── docker-compose.hub.yml        # Deploy from Docker Hub (no source needed)
 ├── docker-compose.local.example.yml  # Override for a local test instance (docs/LOCAL_TEST_INSTANCE.md)
 ├── docker-compose.test.yml       # Integration test environment
+├── docker-compose.preview.yml    # The portal with pretend data, on your own computer
 ├── Caddyfile                     # Reverse proxy configuration
 ├── CHANGELOG.md                  # Release history with upgrade notes
 ├── CONTRIBUTING.md               # Repository rules, conventions and workflow
@@ -297,10 +309,10 @@ These values normally live in `.env`:
 |----------|-------------------|
 | `TEMPLATES_FILE` | Deployment-group YAML path; defaults to `templates.yaml` relative to the app root |
 | `SITE_NAME` | Displayed site title; defaults to `Lab Playground` |
-| `SITE_BRAND_TAG` | Small label above the title; defaults to empty |
-| `SITE_ORG` | Footer organization; defaults to empty |
+| `SITE_BRAND_TAG` | Short label in front of the title; defaults to empty |
+| `SITE_ORG` | Organization, shown on the sign-in form and in the keys help; defaults to empty |
 | `VPN_LOGIN_SERVER` | Optional Tailscale/Headscale login-server URL, including its scheme (`https://vpn.example.edu`), shown in student instructions; when unset, the UI omits the `--login-server` flag |
-| `VPN_MODE` | How students reach labs: `headscale` (default; the dashboard shows Tailscale setup and each student's Headscale key), `external` (a VPN the portal does not run, such as AWS Client VPN or a site-to-site link; needs `VPN_INSTRUCTIONS_URL` or `VPN_INSTRUCTIONS`, never shows a Headscale key) or `none` (students are already on a network routed to the labs; no VPN instructions). Labs stay private in every mode. Anything else fails startup. Outside `headscale`, `AWS_CLIENT_CIDRS` is required when `aws` is enabled (`docs/CLOUD_BACKENDS.md`, "Using another VPN" and "No VPN (internal network)") |
+| `VPN_MODE` | How students reach labs: `headscale` (default; the vpn page shows Tailscale setup and each student's Headscale key), `external` (a VPN the portal does not run, such as AWS Client VPN or a site-to-site link; needs `VPN_INSTRUCTIONS_URL` or `VPN_INSTRUCTIONS`, never shows a Headscale key) or `none` (students are already on a network routed to the labs; no VPN instructions). Labs stay private in every mode. Anything else fails startup. Outside `headscale`, `AWS_CLIENT_CIDRS` is required when `aws` is enabled (`docs/CLOUD_BACKENDS.md`, "Using another VPN" and "No VPN (internal network)") |
 | `VPN_NAME` | `external` mode: the name students see; defaults to `the course VPN` |
 | `VPN_INSTRUCTIONS_URL` / `VPN_INSTRUCTIONS` | `external` mode: an http(s) link to your connection guide and/or a short plain-text note (shown escaped, never as HTML) |
 | `SITE_DOMAIN` | Public hostname consumed by Caddy |
@@ -334,7 +346,7 @@ These values normally live in `.env`:
 | `LAB_SITE_ID` | Ownership marker on every cloud resource this portal creates (a tag or label where the provider has one, a validated site-scoped name for GCP networks and firewall rules); required when `aws` or `gcp` is enabled. The orphan reaper deletes resources carrying it that no record owns, so two portals sharing one value would sweep each other's machines |
 | `VLAN_BANDS` | The one VLAN layout, `name:first-last:offset:third` bands (default `entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4`); VLAN N in a band is `10.<N-offset>.<third>.0/24`. The student pairs, the group pools, the roster cap (the entry band's size), the jumpbox's subnets and the Headscale policy all derive from it; set the same value in `scripts/site.env`. Startup refuses a layout without exactly one `entry`, `internal`, `group-entry` and `group-internal` band, overlapping bands, an `internal` band of a different size than `entry`, a `group-internal` band smaller than `group-entry`, an invalid tag or address, a tag above cloud slot 500 with `aws`/`gcp` enabled, a stored student pair outside the `entry`/`internal` bands, and, while any student pair is stored, a layout different from the one recorded in the database. Change a recorded layout between terms with `scripts/accept_vlan_layout.py` (dry run by default; `docs/JUMPBOX.md`, "Address plan"; `docs/INTERNAL_VLAN_ROLLOUT.md`, section 2). The old `JUMPBOX_VLAN_BANDS` and `GROUP_*_VLAN_*` settings are no longer read |
 | `AWS_*` / `GCP_*` | Region and zone, lab VPC or network, lab CIDR, the mandatory `AWS_MAX_VMS` / `GCP_MAX_VMS` cap, router idle minutes and timeouts; each is described in `.env.example`. `AWS_CLIENT_CIDRS` lists the networks AWS labs admit (default: the tailnet, only under `VPN_MODE=headscale`). `AWS_ROUTER_INSTANCE_ID` and `GCP_ROUTER_INSTANCE` are optional: empty means no subnet router, which the portal then never starts or waits for. Credentials come from boto3's standard chain and Application Default Credentials (`docs/CLOUD_BACKENDS.md`) |
-| `ACCESS_NOTE_PROXMOX` / `ACCESS_NOTE_AWS` / `ACCESS_NOTE_GCP` | Optional line of plain text on every lab card of that backend, for sites where students reach it differently; empty shows nothing |
+| `ACCESS_NOTE_PROXMOX` / `ACCESS_NOTE_AWS` / `ACCESS_NOTE_GCP` | Optional line of plain text on each running lab of that backend on My labs, for sites where students reach it differently; empty shows nothing |
 | `ORPHAN_REAPER_ENABLED` / `ORPHAN_REAPER_DRY_RUN` | The orphan reaper's switch (default `true`) and log-only mode (default `false`); an empty value counts as unset. `ORPHAN_REAPER_GRACE_MINUTES` (default `60`), `ORPHAN_REAPER_MAX_PASS_SECONDS` (`120`) and `ORPHAN_REAPER_MAX_PASS_GUESTS` (`10`) bound a sweep |
 | `ALERT_DISPATCH_MAX_PASS_SECONDS` / `ALERT_DISPATCH_MAX_PASS_ALERTS` | Budget of one alert-delivery pass; defaults `20` and `50` |
 | `KOTH_*` | Defaults for new King of the Hill games and the scoreboard stream (`KOTH_DEFAULT_CLAIM_MODE`, `KOTH_DEFAULT_SCAN_INTERVAL_SEC`, `KOTH_STREAM_REVALIDATE_SEC`, ...); the table is in `docs/KING_OF_THE_HILL.md`, "Configuration reference". Every shipped Compose file passes them from `.env`; one left unset keeps its default |
@@ -412,7 +424,17 @@ NIC rules for QEMU templates. An LXC entry point always gets both NICs, and `int
 
 The disabled `two-machine-individual-example` group in `templates.example.yaml` shows an entry point beside a plain machine.
 
-At startup the portal only requires `templates.yaml` to load as a YAML mapping. `validate_template_config()` (`app/template_manager.py`) checks the groups' structure: a `group_mode` group needs one `entry_point` machine, a group's backend must be known, enabled and the same for every machine, a cloud machine needs its `aws:` or `gcp:` block, `koth_mode` groups stay on Proxmox, node names `aws` and `gcp` are reserved, and unknown top-level group keys are warnings. Admins see the errors as `config_errors` in the `/templates` response. Nothing checks the template VMIDs against Proxmox before a student deploys, so test each group once as a student.
+Optional keys of a machine change only what the portal shows. An older release ignores them.
+
+| Key | Meaning |
+|---|---|
+| `connect` | `{protocol, port, username}`. `protocol` is `ssh`, `rdp`, `http`, `https` or `none` (no login); `port` 1-65535, by default that of the protocol |
+| `start_here` | The first command shown instead of the one that follows from `connect`: one line of at most 200 characters, with `{address}` and `{username}`, for example `nmap -Pn {address}` |
+| `mask_ip` | `true`: students see only the start of the address (`10.101.4.xxx`), and none in a King of the Hill game |
+
+Without `connect` or `start_here` My labs shows the address only; a command is never guessed. Values that cannot be used are reported as `config_errors`.
+
+At startup the portal only requires `templates.yaml` to load as a YAML mapping. `validate_template_config()` (`app/template_manager.py`) checks the groups' structure: a `group_mode` group needs one `entry_point` machine, a group's backend must be known, enabled and the same for every machine, a cloud machine needs its `aws:` or `gcp:` block, `koth_mode` groups stay on Proxmox, node names `aws` and `gcp` are reserved, and unknown top-level group keys are warnings. Admins see the errors on the settings page, and as `config_errors` in the `/templates` response. Nothing checks the template VMIDs against Proxmox before a student deploys, so test each group once as a student.
 
 `deploy_order` at the top of the file (or on one group) lists backends with thresholds, for example Proxmox up to 80 % memory, then AWS up to 30 machines, then Google Cloud. A lab lands as a whole on the first backend that answers and has room. Groups with `backend:` and KoTH groups do not follow it. See "Deploy order" in `docs/CLOUD_BACKENDS.md`.
 
@@ -441,7 +463,7 @@ Admins can disable a student account via `PUT /admin/students/<id>` with `{"disa
 
 ### Student groups and group labs
 
-A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab for a student group, or for themselves (see "Trying a group lab as staff"). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
+A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups on the groups page (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab for a student group, or for themselves (see "Trying a group lab as staff"). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
 
 #### Trying a group lab as staff ("Just me")
 
@@ -485,8 +507,8 @@ land on as a group lab's would, or with "Just me" on the admin's own networks.
 Students do not see an admin's own copy.
 
 **What members see.** A copy that staff launch for a group is meant for its
-members: they see it and reach its entry host. They see the deployment on their
-dashboard, with its machines and time remaining, marked "Managed by staff".
+members: they see it and reach its entry host. They see the lab on My labs,
+with its machines and time remaining, marked "managed by staff".
 Extend and Destroy are not offered, and the server answers 403 "This lab is
 managed by staff." to anyone but an admin. Students outside the group do
 not see it. A staff-only lab does not take the group's own lab slot, so the
@@ -581,8 +603,8 @@ last stage. Details and rollback: "Apply the Headscale policy" in
 ### Password recovery
 
 The recommended path is an admin-issued reset link; it needs no mail server.
-In the admin dashboard's Students tab, the key button on a student's row
-creates a link and shows it once. Hand it to the student out of band (in
+On the people page, "manage" on a person's row and then "Create reset link"
+makes a link and shows it once. Hand it to the student out of band (in
 person, the course messaging system). The link:
 
 - works once, and expires after `PASSWORD_RESET_TOKEN_TTL_MINUTES` (default 60);
@@ -615,20 +637,18 @@ The filtering happens at query time; the database stores only (user_id, deployme
 
 Assignment names match display names exactly, case included. `templates.yaml` must not hold two display names that differ only in case (MySQL compares assignment names ignoring case): the admin template listing reports such a pair as an error, and neither group is listed or deployed, to students or admins, until one is renamed. Assignments name the group by its display name, so **renaming a group in `templates.yaml` requires moving its assignments**: assign the same students to the new name and remove them from the old one. Otherwise the old rows match nothing and the renamed group is unrestricted. For a name that changes only in case, remove the old list first.
 
-**Assignments restrict launching only.** A lab already running is not taken away when it is hidden later: its owner (for a group lab, every member of the group, whoever launched it) still sees it on the dashboard and can extend or destroy it. Extend and Destroy act on the deployment whose group name matches exactly, and never on KoTH machines, which admins run from the KoTH pages.
+**Assignments restrict launching only.** A lab already running is not taken away when it is hidden later: its owner (for a group lab, every member of the group, whoever launched it) still sees it on My labs and can extend or destroy it. Extend and Destroy act on the deployment whose group name matches exactly, and never on KoTH machines, which admins run from the KoTH pages.
 
-## Admin Dashboard
+## Staff pages
 
-The admin dashboard (visible when logged in as an admin) provides:
+Administrators have five pages more than students:
 
-- **Student Management** -- list all users, view active VM counts, toggle admin role, disable/enable accounts, create one-time password reset links
-- **Groups** -- create and edit student groups and members, upload a groups YAML (preview, then apply); see "Student groups and group labs"
-- **King of the Hill** -- the `/admin/koth` page: create, deploy, redeploy and end a game, flags, tokens, claim mode (see [docs/KING_OF_THE_HILL.md](docs/KING_OF_THE_HILL.md))
-- **VM Overview** -- list all VMs across all students with filters by student, group, node, and status
-- **Bulk Destroy** -- select multiple VMs and destroy them in one operation
-- **Bulk Extend** -- select multiple VMs and add time to their expiration
-- **Lab Assignments** -- choose on the Access page who may launch each lab, or open it to everyone again
-- **Alert Testing** -- send test alerts through email, webhook, database, and file channels to verify configuration
+- **machines** -- every machine, with a filter (`owner:`, `lab:`, `host:`, `node:`, `on:` and plain words), extend by 24 hours and destroy one or several at once, removed machines, the jobs of everybody, and "Not settled" launches with "Clear"
+- **people** -- accounts: role, state, and one-time password reset links
+- **groups** -- student groups and their members, and a groups YAML (preview, then apply); see "Student groups and group labs"
+- **access** -- who may launch each lab, or open it to everyone again
+- **settings** -- "Where labs run" (with a `deploy_order`), test alerts through email, webhook, database and file channels, and the problems of the lab catalog
+- **King of the Hill** -- the `/admin/koth` page, reached from **koth**: create, deploy, redeploy and end a game, flags, tokens, claim mode (see [docs/KING_OF_THE_HILL.md](docs/KING_OF_THE_HILL.md))
 
 ## Cross-Node Template Sync
 
@@ -655,7 +675,7 @@ The source node copies the backup to the target itself, so root on the source no
 python -m pytest tests/ -v --ignore=tests/integration
 ```
 
-Unit tests cover models, config validation, template loading, auth and password reset, API routes, admin dashboard, lab assignments, student groups, VLAN layout and allocation, KOTH (scoring, claim modes, scanner, routes), background tasks, the release tooling and the operations scripts, plus documentation guards (`tests/test_cloud_docs.py`, `tests/test_public_repository.py`). Each test gets its own SQLite database file, and the Proxmox API is mocked; the AWS and GCP adapters run against in-memory provider fakes, and one contract suite in `tests/backends/` holds every backend to the same lifecycle. `tests/live/` checks real Proxmox, AWS and GCP accounts and is skipped unless opted in (`LIVE_PROXMOX=1`, `LIVE_AWS=1`, `LIVE_GCP=1`; `tests/live/README.md`). `./run-tests.sh` runs the unit suite through `uv`; CONTRIBUTING.md names the command to use.
+Unit tests cover models, config validation, template loading, auth and password reset, API routes, launch and destroy jobs, the pages and their views (run in Node), the staff pages, lab assignments, student groups, VLAN layout and allocation, KOTH (scoring, claim modes, scanner, routes), background tasks, the release tooling and the operations scripts, plus documentation guards (`tests/test_cloud_docs.py`, `tests/test_public_repository.py`). Each test gets its own SQLite database file, and the Proxmox API is mocked; the AWS and GCP adapters run against in-memory provider fakes, and one contract suite in `tests/backends/` holds every backend to the same lifecycle. `tests/live/` checks real Proxmox, AWS and GCP accounts and is skipped unless opted in (`LIVE_PROXMOX=1`, `LIVE_AWS=1`, `LIVE_GCP=1`; `tests/live/README.md`). `./run-tests.sh` runs the unit suite through `uv`; CONTRIBUTING.md names the command to use.
 
 ### Integration tests
 
@@ -673,7 +693,7 @@ python -m pytest tests/integration/ --base-url http://localhost:5099 -v
 docker compose -f docker-compose.test.yml down
 ```
 
-Integration tests use Playwright to exercise real browser flows (login, registration, VM creation, admin operations) against a containerized instance with a SQLite database and mocked Proxmox host.
+Integration tests use Playwright to exercise real browser flows (sign-in, registration, launching, the staff and game pages) against a containerized instance with a SQLite database and mocked Proxmox host.
 
 ### CI/CD pipeline
 
@@ -705,23 +725,33 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/` | Main dashboard (redirects to login if unauthenticated) |
-| GET | `/register` | Registration page |
-| GET | `/reset-password` | Password reset page |
+| GET | `/` | Sign-in form; signed in, it goes on to `/launch`, or to `?next=<page>` |
+| GET | `/register`, `/reset-password` | Registration, and a new password |
+| GET | `/launch`, `/labs`, `/vpn`, `/koth` | Student pages (`/vpn` redirects to `/launch` with `VPN_MODE=none`) |
+| GET | `/machines`, `/people`, `/groups`, `/access`, `/settings`, `/admin/koth` | Staff pages |
 
-### VM Operations
+### Labs and jobs
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/templates` | List enabled deployment groups (filtered by assignment restrictions) |
-| POST | `/create` | Create VMs for a deployment group |
-| GET | `/list` | List VMs grouped by student and deployment group |
-| POST | `/extend` | Extend one deployment's lifetime (`deployment_scope=individual\|group` and `group_id` pick between same-named deployments; an ambiguous request is refused) |
-| POST | `/destroy` | Destroy one deployment (same `deployment_scope` / `group_id` selection as `/extend`) |
+| GET | `/templates` | Deployment groups you may launch (sign-in required) |
+| POST | `/create` | Launch a lab: `deployment_group`, for staff `deploy_for`/`group_slug`, optional `request_key`. Answers 202 with a job (200 once it has ended) |
+| GET | `/api/labs` | Running labs of you and your groups; `?scope=all` for staff |
+| GET | `/api/jobs` | Launches and destroys that run, are not confirmed, failed in the last day or finished in the last ten minutes; `?scope=all` for staff also lists unsettled launches |
+| POST | `/api/jobs/<id>/dismiss` | Hide a failed job you started |
+| POST | `/extend` | Give one launch more time: `launch`, the key from `/api/labs`; only in the last hour |
+| POST | `/destroy` | Destroy one launch: `launch`; answers with a job |
 | GET | `/time-remaining` | Check VM expiration time |
 | GET | `/api/vms` | List VMs (flat, filterable by active status) |
 | GET | `/api/vms/<vmid>` | Get detailed info for a single VM |
 | GET | `/nodes/resources` | Cluster node resource usage (admin only). Memory fields: `memory_available_gb` (Linux MemAvailable; `total - used` if the node omits it), `memory_linux_free_gb` (Linux MemFree), and `memory_free_gb`, a **deprecated** alias that equals `memory_available_gb`, not MemFree. See [docs/LOAD_BALANCING.md](docs/LOAD_BALANCING.md#monitoring-node-resources) |
+
+A job carries its steps, a state (`running`, `done`, `failed`, `unconfirmed`)
+and the closing sentence of a failed or unconfirmed one. Right after the portal
+starts, requests that change a lab answer 503 until it knows what the last
+process was working on. `/create`, `/destroy` and `/admin/bulk-destroy` answer
+500 with `job_id` and no `error` when the work has begun but its state cannot be
+shown: look at `/api/jobs`.
 
 ### Admin (all require admin role)
 
@@ -734,9 +764,11 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | GET | `/admin/assignments` | List lab assignments (filter by user_id or group) |
 | PUT | `/admin/assignments/lab` | Replace the whole list of one lab: `lab`, `expected` (logins seen), `assigned` (logins wanted), `open_to_everyone` for an empty list; 409 if the list has changed meanwhile |
 | GET | `/admin/vms` | List all VMs with optional filters |
-| POST | `/admin/bulk-destroy` | Destroy multiple VMs by record ID |
-| POST | `/admin/bulk-extend` | Extend expiration for multiple VMs |
+| POST | `/admin/bulk-destroy` | Destroy chosen machines as one job: `{"machines": [{"id", "vmid", "launch"}]}`, the values from `/admin/vms`; 409 with the present list if one is gone |
+| POST | `/admin/bulk-extend` | Extend chosen machines: the same body as `/admin/bulk-destroy` |
 | POST | `/admin/test-alerts` | Send test alert notifications |
+| GET | `/admin/deploy-order` | Use, state and recent events of each `deploy_order` (`?days=` 1-90) |
+| POST | `/admin/unsettled/<deployment_id>/clear` | Staff say that an unsettled launch left no machine |
 | GET, POST | `/admin/groups` | List student groups; create one (`name` slug, `display_name`, optional VLAN pair) |
 | GET, PUT, DELETE | `/admin/groups/<id>` | Read, update or delete a group |
 | GET, POST | `/admin/groups/<id>/members` | List a group's members; add one |
@@ -749,7 +781,7 @@ The full table, with request bodies, is in [docs/KING_OF_THE_HILL.md](docs/KING_
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/koth` | Player scoreboard and map page (session) |
+| GET | `/koth` | Player map and scoreboard page (session) |
 | GET | `/koth/api/state`, `/koth/api/my-team`, `/koth/api/stream` | Player state, own team and token, Server-Sent Events stream |
 | POST | `/koth/api/flags/submit` | Submit a flag (session; team comes from group membership) |
 | GET | `/admin/koth` | Admin page (admin) |

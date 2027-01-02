@@ -63,6 +63,6 @@ def test_init_db_names_the_migration(app, capsys):
 def test_upgrade_instructions_run_the_migration():
     production = (ROOT / 'docs' / 'PRODUCTION_DEPLOYMENT.md').read_text(encoding='utf-8')
     [loop] = re.findall(r'^[ ]*for migration in (.*?); do$', production, re.MULTILINE | re.DOTALL)
-    assert loop.split()[-1] == 'migrate_add_deploy_order.py'
+    assert loop.split()[-2:] == ['migrate_add_deploy_order.py', 'migrate_add_lab_jobs.py']
     release = (ROOT / 'docs' / 'DEPLOY-FROM-RELEASE.md').read_text(encoding='utf-8')
     assert 'migrate_add_deploy_order.py' in release
