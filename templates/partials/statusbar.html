@@ -1,22 +1,15 @@
 {#
-  Status bar of wide screens: who is signed in, how many labs run and when the
-  next one ends, help, "sign out". On small screens the menu has the same.
+  Status bar of wide screens: how many labs run, when the next one ends, and the
+  help for the keys. Small screens have no such bar.
 #}
 <footer class="statusbar only-wide">
-  <div class="statusbar__group">
-    <span class="statusbar__login" title="{{ viewer.login }}">{{ viewer.login }}</span>
-    {% if viewer.is_staff %}<span>staff</span>{% endif %}
-    {# showLabSummary() in static/js/core/lab_summary.js writes it again when the labs change. #}
-    <span id="lab-summary">
-      {%- if summary.labs == 0 %}no labs
-      {%- else %}{{ summary.labs }} lab{{ 's' if summary.labs > 1 }}, next ends in
-      {# The script counts down from data-seconds-left. #}
-      <span {% if summary.seconds_left < 3600 %}class="warn" {% endif %}role="timer" data-short data-seconds-left="{{ summary.seconds_left }}"></span>
-      {%- endif %}
-    </span>
-  </div>
-  <div class="statusbar__group">
-    <button class="statusbar__button" type="button" data-dialog="keys-help"><kbd>?</kbd> keys</button>
-    <button class="statusbar__button" type="button" data-sign-out>sign out</button>
-  </div>
+  {# showLabSummary() in static/js/core/lab_summary.js writes it again when the labs change. #}
+  <span id="lab-summary">
+    {%- if summary.labs == 0 %}no labs
+    {%- else %}{{ summary.labs }} lab{{ 's' if summary.labs > 1 }}, next ends in
+    {# The script counts down from data-seconds-left. #}
+    <span {% if summary.seconds_left < 3600 %}class="warn" {% endif %}role="timer" data-short data-seconds-left="{{ summary.seconds_left }}"></span>
+    {%- endif %}
+  </span>
+  <button class="statusbar__button" type="button" data-dialog="keys-help"><kbd>?</kbd> keys</button>
 </footer>

@@ -77,9 +77,10 @@ them at the bottom.
 
 A site without a VPN has no page 3. The other numbers stay the same.
 
-- On a computer, the bar at the bottom shows your login, how many labs run, and
-  when the next one ends. It also has **? keys** and **sign out**.
-- On a phone, press **menu** for **keys** and **sign out**.
+- On a computer, your login and **sign out** are at the right end of the bar at
+  the top. The bar at the bottom shows how many labs run and when the next one
+  ends, and has **? keys**.
+- On a phone, press **menu** for your login, **keys** and **sign out**.
 
 ### Keys
 

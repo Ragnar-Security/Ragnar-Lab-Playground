@@ -1,6 +1,7 @@
 {#
-  Top bar: name of the site, the pages of this person, and on small screens the
-  menu. `nav` only holds the pages that this person may open.
+  Top bar: name of the site, the pages of this person, who is signed in and
+  "sign out". On small screens everything but the name is in the menu and in the
+  bar at the bottom. `nav` only holds the pages that this person may open.
 #}
 {% macro tab(page) %}
 <a class="tab" href="{{ page.path }}" data-shortcut="{{ page.key }}"{% if page.current %} aria-current="page"{% endif %}>
@@ -24,10 +25,13 @@
       {% for page in nav if page.staff %}{{ tab(page) }}{% endfor %}
     </nav>
     {% endif %}
-    <div class="topbar__account only-small">
-      <p class="soft">{{ viewer.login }}{% if viewer.is_staff %}, staff{% endif %}</p>
-      <button class="button" type="button" data-dialog="keys-help">keys</button>
-      <button class="button" type="button" data-sign-out>sign out</button>
+    <div class="topbar__account">
+      <p class="topbar__who">
+        <span class="topbar__login" title="{{ viewer.login }}">{{ viewer.login }}</span>
+        {% if viewer.is_staff %}<span class="weak">staff</span>{% endif %}
+      </p>
+      <button class="button only-small" type="button" data-dialog="keys-help">keys</button>
+      <button class="button topbar__sign-out" type="button" data-sign-out>sign out</button>
     </div>
   </div>
 </header>

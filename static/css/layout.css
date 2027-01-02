@@ -1,7 +1,8 @@
 /* ==========================================================================
    Layout: the frame around every page.
 
-   Wide screens:   top bar with all pages, the page, status bar at the bottom.
+   Wide screens:   top bar with all pages and "sign out", the page, status bar
+                   at the bottom.
    Small screens:  the pages that everyone has sit at the bottom, in reach of
                    the thumb; staff pages and "sign out" open from "menu".
 
@@ -62,8 +63,8 @@
   flex: none;
 }
 
-/* On a wide screen, the menu is simply the second half of the bar. */
-.topbar__more { display: flex; }
+/* On a wide screen, what is in the menu is simply the rest of the bar. */
+.topbar__more { display: contents; }
 
 /* The line separates the staff pages from the pages that everyone has. */
 .topbar__tabs--staff { border-left: 1px solid var(--line); }
@@ -74,8 +75,9 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  /* Nine tabs and the name of the site must fit on every wide screen. */
-  padding-inline: clamp(var(--space-2), 1vw, var(--space-4));
+  /* Nine tabs, the name of the site and the account must fit on every wide
+     screen. */
+  padding-inline: clamp(var(--space-2), 2vw - var(--space-3), var(--space-4));
   color: var(--text-soft);
   text-decoration: none;
   white-space: nowrap;
@@ -104,6 +106,57 @@
 .tab__key {
   color: var(--text-weak);
   font-size: var(--size-fine);
+}
+
+/* Who is signed in, and "sign out", at the right end of the bar. In a full bar
+   it gives way first, down to the button and a short login, and only then the
+   name of the site: with a smaller number that would break over one pixel. */
+.topbar__account {
+  display: flex;
+  flex-shrink: 99999;
+  justify-content: flex-end;
+  min-width: 10.5rem;
+  margin-left: auto;
+}
+
+/* Login and "staff" stand next to each other, or on two lines where the bar is
+   full. A login that is too long even then is cut; its title has all of it. */
+.topbar__who {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-content: center;
+  column-gap: var(--space-2);
+  min-width: 0;
+  max-width: 26rem;
+  padding-inline: var(--space-2);
+  color: var(--text-soft);
+  font-size: var(--size-small);
+  line-height: 1.25;
+}
+
+.topbar__login {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* On wide screens it looks like the tabs, because it stands in their bar. */
+@media (width > 960px) {
+  .topbar .topbar__sign-out {
+    flex: none;
+    padding-inline: var(--space-3);
+    border-width: 0 0 0 1px;
+    border-color: var(--line);
+    border-radius: 0;
+    color: var(--text-soft);
+  }
+
+  .topbar .topbar__sign-out:hover {
+    background: var(--bg-raised);
+    color: var(--text);
+  }
 }
 
 /* The bar ends at the edge of the window, so the ring goes inside. */
@@ -146,13 +199,14 @@
 
 
 /* Status bar ==============================================================
-   Who is signed in, what ends next, help and "sign out". Wide screens only;
-   on small ones the same is in the menu and on the pages.                   */
+   How many labs run, what ends next, and the help for the keys. Wide screens
+   only: on small ones the page My labs says it, and there are no keys.      */
 
 .statusbar {
   position: fixed;
   inset: auto 0 0;
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-6);
   height: var(--bottombar-height);
@@ -162,19 +216,6 @@
   color: var(--text-soft);
   font-size: var(--size-small);
   white-space: nowrap;
-}
-
-.statusbar__group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-5);
-  min-width: 0;
-}
-
-/* A very long login is cut; the full one is in its title. */
-.statusbar__login {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* Looks like the text around it, but can be clicked. */
@@ -242,6 +283,7 @@
   .topbar__more {
     position: absolute;
     inset: 100% 0 auto;
+    display: flex;
     flex-direction: column;
     max-height: calc(100dvh - var(--topbar-height) - var(--bottombar-height));
     overflow-y: auto;
@@ -269,19 +311,24 @@
     border-left: 2px solid var(--accent);
   }
 
-  /* Who is signed in, and "sign out" */
+  /* The end of the menu, with room for the whole login */
   .topbar__account {
-    display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
+    margin: 0;
     padding: var(--space-3) var(--space-4);
   }
 
-  .topbar__account > p {
+  .topbar__who {
     flex: 1 1 8rem;
-    min-width: 0;
+    padding: 0;
+    font-size: var(--size-body);
+  }
+
+  .topbar__login {
     overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   /* Phones have no keys to press. */
