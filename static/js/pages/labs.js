@@ -27,7 +27,7 @@ const place = document.getElementById('labs');
 /* Milliseconds between two questions */
 const WHILE_RUNNING = 2000;
 const WHILE_RUNNING_LONG = 4000;  // after the first minute
-const WHILE_WAITING = 10_000;     // for an address
+const WHILE_WAITING = 10_000;     // for a machine that is coming up
 const OTHERWISE = 30_000;
 
 /* After a lost answer: how long the page looks for a sign of it at least */
@@ -191,12 +191,18 @@ const askForJobs = repeat('/api/jobs', asking('jobs', {
   },
 }));
 
+/* Whether a machine of the lab will soon say more: it has no address yet, or its
+ * state is not known. That does not count while its whole place is silent. */
+function isComingUp(lab) {
+  return !lab.notices.some((one) => one.kind === 'unreachable')
+    && lab.hosts.some((host) => ['no_address', 'unknown'].includes(host.state));
+}
+
 const askForLabs = repeat('/api/labs', asking('labs', {
   take: (list) => takeLabs(list.map(withSteadyEnd)),
   pause() {
     if (checks.size) return WHILE_RUNNING;
-    const isWaiting = labs.some((lab) => lab.hosts.some((host) => host.state === 'no_address'));
-    return isWaiting ? WHILE_WAITING : OTHERWISE;
+    return labs.some(isComingUp) ? WHILE_WAITING : OTHERWISE;
   },
 }));
 

@@ -186,11 +186,12 @@ export function labsPage({
   const shownJobs = (jobs ?? [])
     .filter((job) => job.state !== 'done' || ending.includes(job.id))
     .sort((one, other) => JOB_ORDER.indexOf(one.state) - JOB_ORDER.indexOf(other.state));
-  /* While a lab is being destroyed, its job says more than its panel. */
-  const beingDestroyed = shownJobs
-    .filter((job) => job.kind === 'destroy' && ['running', 'done'].includes(job.state))
-    .map((job) => job.launch);
-  const shownLabs = (labs ?? []).filter((lab) => !beingDestroyed.includes(lab.launch));
+  /* While the portal still works on a lab, its job says more than its panel. That
+   * is so for a destroy, and for the last moments of a launch: the lab is listed
+   * already, and the job has not ended yet. */
+  const inWork = shownJobs
+    .filter((job) => ['running', 'done'].includes(job.state)).map((job) => job.launch);
+  const shownLabs = (labs ?? []).filter((lab) => !inWork.includes(lab.launch));
   const main = mainAction(shownJobs, shownLabs);
   const isLoading = !problem && (!jobs || !labs);
   const isEmpty = jobs && labs && !shownJobs.length && !shownLabs.length;

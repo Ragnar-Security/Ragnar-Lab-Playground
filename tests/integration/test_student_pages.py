@@ -533,6 +533,19 @@ def test_a_hidden_tab_asks_nothing_and_catches_up(page: Page, portal: Portal):
     expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
 
 
+@pytest.mark.parametrize('name, is_soon', [
+    ('no_address', True), ('unknown', True), ('up', False), ('unreachable', False)])
+def test_a_machine_that_is_coming_up_is_looked_at_more_often(page: Page, portal: Portal, name, is_soon):
+    portal.labs = [_lab(name)]
+    portal.open('/labs')
+    expect(page.locator('#labs .panel')).to_have_count(1)
+    page.wait_for_timeout(100)
+    portal.reads.clear()
+    portal.wait(12)
+    page.wait_for_timeout(100)
+    assert ('/api/labs' in portal.reads) == is_soon
+
+
 # Catches "is in your list" about a lab that another device has destroyed since.
 def test_a_launch_that_is_done_is_only_listed_if_the_list_says_so(page: Page, portal: Portal):
     running = _job('running_create')

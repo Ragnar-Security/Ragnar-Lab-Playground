@@ -34,6 +34,8 @@ function stepWord(step, job) {
     case 'skipped': return ['skipped', null];
     /* Ended, but something is left for the portal to do */
     case 'done': return step.reason ? ['later', 'warn'] : ['done', 'ok'];
+    /* It began, and nobody knows whether it ended */
+    case 'unknown': return ['unclear', 'warn'];
     /* As long as the job itself is not settled, a step without an answer may
      * just as well have worked. */
     default: return job.state === 'unconfirmed' ? ['unclear', 'warn'] : ['failed', 'bad'];

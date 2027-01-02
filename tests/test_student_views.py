@@ -159,6 +159,15 @@ def test_a_job_that_is_not_confirmed_never_says_failed(name):
         assert 'failed' not in text
 
 
+# The job can be done all the same: what it was for has happened.
+def test_a_step_that_nobody_knows_the_end_of_is_unclear():
+    job = _job('destroy_done')
+    job['steps'][-1].update(state='unknown', reason='nobody knows whether this was finished')
+    assert _lines(render_view('jobs', 'jobView', job))[-1] == (
+        'unclear', 'remove the network: nobody knows whether this was finished')
+    assert 'unclear  remove the network' in render_view('jobs', 'jobReport', job)
+
+
 def test_what_the_portal_does_later_is_not_called_done():
     assert _lines(_job_view('destroy_done'))[-1] == (
         'later', 'remove the network: still in use or not answering; the portal removes it later')
@@ -360,6 +369,10 @@ def test_a_page_has_one_main_action():
 def test_a_lab_that_is_destroyed_is_its_job_until_nothing_is_running():
     lab, job = _lab('up'), {**_job('destroy_running'), 'launch': _lab('up')['launch']}
     assert _panels(_labs_page(jobs=[job], labs=[lab])) == [f'job-{job["id"]}']
+    # The same at the end of a launch: the lab is recorded, and its job still runs.
+    launch = _job('running_start_requested')
+    launch['launch'] = lab['launch']
+    assert _panels(_labs_page(jobs=[launch], labs=[lab])) == [f'job-{launch["id"]}']
     unconfirmed = {**job, 'state': 'unconfirmed'}
     assert len(_panels(_labs_page(jobs=[unconfirmed], labs=[lab]))) == 2
     done = {**_job('done')}
