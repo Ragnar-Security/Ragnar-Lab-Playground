@@ -2,6 +2,7 @@
   "running_check": {
     "shows": "It has just begun: one step runs, the others wait.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "a400537ddde939044951752db4ffbc8d",
       "kind": "launch",
@@ -42,8 +43,9 @@
   "running_create": {
     "shows": "Machines are created at the same time: one is done, two steps run at once.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
-      "id": "e534fae71088bae92ca9666179a0a22f",
+      "id": "a400537ddde939044951752db4ffbc8d",
       "kind": "launch",
       "state": "running",
       "lab": "Pivot Lab",
@@ -82,8 +84,9 @@
   "running_start_requested": {
     "shows": "The server took the order to start two machines but did not confirm it: \"start requested\" is not \"started\".",
     "viewer": "student",
+    "scope": "mine",
     "job": {
-      "id": "de282bd786f4661d4877a331a2d5501d",
+      "id": "a400537ddde939044951752db4ffbc8d",
       "kind": "launch",
       "state": "running",
       "lab": "Pivot Lab",
@@ -122,6 +125,7 @@
   "running_clear": {
     "shows": "An earlier try left something behind, which is removed first: a step nobody could foresee.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "55365d29c9cb3ce1c33a6b92f87cd03e",
       "kind": "launch",
@@ -151,6 +155,7 @@
   "running_ordered": {
     "shows": "Machines that start one after the other. One answers already (\"up\"), two are being started.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "ba196e0328a63fdfeb605c3e87c2e004",
       "kind": "launch",
@@ -193,6 +198,7 @@
   "running_ordered_wait": {
     "shows": "The same lab earlier: everything waits for the first machine to answer.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "c81222ff438f14bee962b3af42f1a48c",
       "kind": "launch",
@@ -235,6 +241,7 @@
   "running_cloud": {
     "shows": "A cloud lab: it has a step for the network, and a router.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "690687dbd024a89c6c48218540d765d3",
       "kind": "launch",
@@ -270,6 +277,7 @@
   "running_deploy_order": {
     "shows": "A lab that may run in several places. Nothing tells a student where: no router, no step for the network.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "fcb1c1badcf59211cee845096a6d2029",
       "kind": "launch",
@@ -303,6 +311,7 @@
   "running_deploy_order_differs": {
     "shows": "The same, for a lab whose networks depend on the place: they are \"not known\".",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "b9fd87ad59a85d1a92ae1edc51b02342",
       "kind": "launch",
@@ -333,6 +342,7 @@
   "running_group": {
     "shows": "A launch for the person's group that somebody else started. They can follow it, nothing more.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "33f4f48c6c87a328117563147ba090ae",
       "kind": "launch",
@@ -363,6 +373,7 @@
   "running_cleanup": {
     "shows": "A machine failed, and what was created is being removed. The steps after the failure are skipped.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "3abc815cb3627019a46a1c176c8fe7e8",
       "kind": "launch",
@@ -409,8 +420,9 @@
   "done": {
     "shows": "The lab is recorded, so the job names its launch.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
-      "id": "0a92ae847b6f2b0572817ec37b400528",
+      "id": "a400537ddde939044951752db4ffbc8d",
       "kind": "launch",
       "state": "done",
       "lab": "Pivot Lab",
@@ -446,9 +458,44 @@
       "can_dismiss": false
     }
   },
+  "done_deploy_order": {
+    "shows": "The launch of \"running_deploy_order\" has worked. Still nothing tells a student where it runs.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "fcb1c1badcf59211cee845096a6d2029",
+      "kind": "launch",
+      "state": "done",
+      "lab": "Linux Basics",
+      "group": null,
+      "launch": "e206a54e97690cce50cc872dd70ee896",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 41,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [{"name": "workstation", "state": "started"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
+        {"text": "create workstation and start it", "state": "done", "at": 7, "reason": null},
+        {"text": "save the lab and start its clock", "state": "done", "at": 40, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
   "done_already_there": {
     "shows": "The lab was there already, so nothing was created.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "6e9295200b9156924dc069d40643cc90",
       "kind": "launch",
@@ -477,6 +524,7 @@
   "failed": {
     "shows": "One machine could not be created; everything else was removed again.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "45ba04db266364ee474fe7fbc151d784",
       "kind": "launch",
@@ -519,6 +567,7 @@
   "failed_left": {
     "shows": "The same, but one machine could not be removed. Staff see it on their page until it is gone.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "3a76773f1d7a736fbb05206c60b2e574",
       "kind": "launch",
@@ -566,6 +615,7 @@
   "failed_not_ready": {
     "shows": "A machine started but did not become ready in time.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "d5c0691525367f535c338e8b797050ed",
       "kind": "launch",
@@ -610,6 +660,7 @@
   "failed_no_place": {
     "shows": "There was no room, so nothing was created.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "e378858f901fb9147cd332e24c6c6285",
       "kind": "launch",
@@ -648,6 +699,7 @@
   "failed_name_taken": {
     "shows": "Another lab uses the same machine names. A student does not learn which.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "8974f2c9d6d160328d8937a111f2520a",
       "kind": "launch",
@@ -683,6 +735,7 @@
   "failed_by_a_mate": {
     "shows": "Somebody else's launch for the group: no try again and no hide.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "df88018116789ab77c8e4fa640b06cba",
       "kind": "launch",
@@ -714,6 +767,7 @@
   "failed_restarted": {
     "shows": "The portal restarted during the launch, and has found out that nothing is left.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "fc2ec6a4ddbb5ad036fb9346df68b5a6",
       "kind": "launch",
@@ -743,6 +797,7 @@
   "failed_not_begun": {
     "shows": "The portal could not begin: no step ever ran.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "7b451268dff3f8e6e4056226ab34ac86",
       "kind": "launch",
@@ -771,6 +826,7 @@
   "failed_cleared": {
     "shows": "Nobody could prove what became of it, so staff looked and closed it.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "ebfe9b0b5f95827e15adc6bd3939fad7",
       "kind": "launch",
@@ -810,6 +866,7 @@
   "unconfirmed_restarted": {
     "shows": "The portal restarted during the launch and is finding out what was created. No try again until that is known.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "5213ab9e0844f4ab5859b44c1dd13221",
       "kind": "launch",
@@ -847,6 +904,7 @@
   "unconfirmed_not_recorded": {
     "shows": "The lab was created, but the database did not say whether it took it.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "0d09521692c76d6783ab73f81e4caa1b",
       "kind": "launch",
@@ -888,6 +946,7 @@
   "destroy_running": {
     "shows": "Machines are deleted one after the other.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "6a2b9e147fa1d2392aa22e2fd3adc28e",
       "kind": "destroy",
@@ -921,6 +980,7 @@
   "destroy_running_cloud": {
     "shows": "The last machine is gone, and its network goes as well.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "62e377936e525ea59f4e5c0eb940856f",
       "kind": "destroy",
@@ -953,8 +1013,9 @@
   "destroy_done": {
     "shows": "Everything is gone. The network is still in use by another lab, which is not a failure.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
-      "id": "3926e8b1230e88c194526069b5257e60",
+      "id": "62e377936e525ea59f4e5c0eb940856f",
       "kind": "destroy",
       "state": "done",
       "lab": "Active Recon",
@@ -987,9 +1048,44 @@
       "can_dismiss": false
     }
   },
+  "destroy_done_several": {
+    "shows": "Three machines are gone. There was no network of its own to remove.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "6a2b9e147fa1d2392aa22e2fd3adc28e",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 44,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete attacker", "state": "done", "at": 0, "reason": null},
+        {"text": "delete web01", "state": "done", "at": 14, "reason": null},
+        {"text": "delete files", "state": "done", "at": 33, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
   "destroy_unconfirmed": {
     "shows": "The server did not answer, so the machine may still be there. The lab stays listed.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "f99600619bf99e7bede1f4db19fef92b",
       "kind": "destroy",
@@ -1018,6 +1114,7 @@
   "destroy_not_ours": {
     "shows": "The machine with that number is another one, so it was left alone.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "dcfa63de61c969d5de97d78754b92e33",
       "kind": "destroy",
@@ -1048,6 +1145,7 @@
   "long_name": {
     "shows": "Names without a space that are wider than a phone.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "5fd529e4903137a309a675fbc95c454b",
       "kind": "launch",
@@ -1086,6 +1184,7 @@
   "hostile_name": {
     "shows": "Names with markup in them, also in steps, message and form fields. They stay text.",
     "viewer": "student",
+    "scope": "mine",
     "job": {
       "id": "4b35476d335a63a37cafbcc91b83055b",
       "kind": "launch",
@@ -1125,6 +1224,7 @@
   "staff_running": {
     "shows": "For staff: who owns the lab and who started it, and the places that had no room.",
     "viewer": "staff",
+    "scope": "all",
     "job": {
       "id": "687434ab224bba64f818450db7af5fb3",
       "kind": "launch",
@@ -1161,9 +1261,120 @@
       }
     }
   },
+  "staff_started_running": {
+    "shows": "For staff: a launch of their own for a group.",
+    "viewer": "staff",
+    "scope": "mine",
+    "job": {
+      "id": "60391a2c6c55b74eee78e32c5a7e2ba0",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Staff Demo",
+      "group": "Team One",
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 18,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [{"name": "demo", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {"text": "create demo and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+    }
+  },
+  "staff_started_done": {
+    "shows": "The same launch when it has worked.",
+    "viewer": "staff",
+    "scope": "mine",
+    "job": {
+      "id": "60391a2c6c55b74eee78e32c5a7e2ba0",
+      "kind": "launch",
+      "state": "done",
+      "lab": "Staff Demo",
+      "group": "Team One",
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 35,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [{"name": "demo", "state": "started"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {"text": "create demo and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "done", "at": 34, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+    }
+  },
+  "staff_destroy_running": {
+    "shows": "For staff: they destroy the lab of a group.",
+    "viewer": "staff",
+    "scope": "mine",
+    "job": {
+      "id": "ca06d79c09a8f8cf3e2758ac6f2cc643",
+      "kind": "destroy",
+      "state": "running",
+      "lab": "Staff Demo",
+      "group": "Team One",
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 5,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [{"text": "delete demo", "state": "running", "at": 0, "reason": null}],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+    }
+  },
+  "staff_destroy_done": {
+    "shows": "The same destroy when everything is gone.",
+    "viewer": "staff",
+    "scope": "mine",
+    "job": {
+      "id": "ca06d79c09a8f8cf3e2758ac6f2cc643",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "Staff Demo",
+      "group": "Team One",
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 16,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [{"text": "delete demo", "state": "done", "at": 0, "reason": null}],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+    }
+  },
   "staff_failed": {
     "shows": "For staff: the raw error, and \"try again\" for the same group.",
     "viewer": "staff",
+    "scope": "mine",
     "job": {
       "id": "5bc90149adc6fdbb1b6c5ba170add423",
       "kind": "launch",
@@ -1205,6 +1416,7 @@
   "staff_failed_for_me": {
     "shows": "For staff: \"try again\" for a group lab they launched just for themselves.",
     "viewer": "staff",
+    "scope": "mine",
     "job": {
       "id": "48ab4734dfc0090aa2bbbbd5e469d7df",
       "kind": "launch",
@@ -1241,6 +1453,7 @@
   "staff_unconfirmed": {
     "shows": "For staff: a student's launch that is not settled. Its machines are under \"unsettled\".",
     "viewer": "staff",
+    "scope": "all",
     "job": {
       "id": "c522ea9fe165b48efbdb53441dd7941f",
       "kind": "launch",
@@ -1283,6 +1496,7 @@
   "staff_bulk_running": {
     "shows": "Machines of several labs and owners, chosen by staff. The steps name lab and owner; there is no path and no launch.",
     "viewer": "staff",
+    "scope": "mine",
     "job": {
       "id": "f6d76785615fb1186e46a32f128e769d",
       "kind": "destroy",
@@ -1313,8 +1527,9 @@
   "staff_bulk_done": {
     "shows": "The same when it has ended.",
     "viewer": "staff",
+    "scope": "mine",
     "job": {
-      "id": "3f90fa3062263048a7fe68ae1e2daae8",
+      "id": "f6d76785615fb1186e46a32f128e769d",
       "kind": "destroy",
       "state": "done",
       "lab": "3 machines",
@@ -1343,6 +1558,7 @@
   "staff_bulk_unconfirmed": {
     "shows": "The same when one server did not answer.",
     "viewer": "staff",
+    "scope": "mine",
     "job": {
       "id": "ecbc4f758beee11c44fd41411a060294",
       "kind": "destroy",
@@ -1382,6 +1598,7 @@
   "staff_bulk_failed": {
     "shows": "The person lost the administrator role while it ran: the rest was left alone.",
     "viewer": "staff",
+    "scope": "all",
     "job": {
       "id": "c35ffdae95be72f36b99dd874b4500dd",
       "kind": "destroy",

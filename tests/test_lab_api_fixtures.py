@@ -24,8 +24,11 @@ ANSWERS = {
     'labs': {'success': {True}, 'labs': [LAB]},
     'labs_all': {'success': {True}, 'labs': [STAFF_LAB]},
     'launch_accepted': {'success': {True}, 'job': JOB},
+    'launch_accepted_staff': {'success': {True}, 'job': STAFF_JOB},
+    'replacement_accepted': {'success': {True}, 'job': JOB},
     'launch_done_at_once': {'success': {True}, 'job': JOB},
     'destroy_accepted': {'success': {True}, 'job': JOB},
+    'destroy_accepted_staff': {'success': {True}, 'job': STAFF_JOB},
     'bulk_destroy_accepted': {'success': {True}, 'job': STAFF_JOB},
     'extended': {'success': {True}, 'output': str, 'extended_count': int, 'new_expiration': instant},
     'dismissed': {'success': {True}},
@@ -59,8 +62,9 @@ def test_each_example_has_the_agreed_shape(file, name):
     example = case(file, name)
     check(_example(file, example), _shape(file, name, example))
     assert example['shows'].endswith('.')
-    if file != 'unsettled':
-        assert example['viewer'] in ('student', 'staff')
+    assert example['viewer'] in ('student', 'staff', 'everyone')
+    if file in ('jobs', 'labs'):
+        assert example['scope'] in ('mine', 'all')
     if file in ('answers', 'refusals'):
         for request in example['request']:
             assert re.fullmatch(r'(GET|POST) /\S+', request)
@@ -252,7 +256,7 @@ def test_a_lab_is_the_same_for_its_owner_and_for_staff():
 def test_nothing_for_students_names_a_machine_of_a_server():
     for file in FILES:
         for name, example in cases(file).items():
-            if example.get('viewer') != 'student':
+            if example['viewer'] == 'staff':
                 continue
             told = json.dumps(_example(file, example))
             for secret in (r'vmid', r'\bnode\d', r'"node"', r'"staff"', r'student-\w', r'group-team',
@@ -263,7 +267,7 @@ def test_nothing_for_students_names_a_machine_of_a_server():
 def test_students_see_no_place_of_a_lab_with_a_deploy_order():
     ordered = {name for name, group in _catalog().items() if 'deploy_order' in group}
     told = [example for file in FILES for example in cases(file).values()
-            if example.get('viewer') == 'student'
+            if example['viewer'] != 'staff'
             and any(lab in json.dumps(_example(file, example)) for lab in ordered)]
     assert len(told) > 8
     for example in told:
@@ -292,6 +296,30 @@ def test_networks_that_depend_on_the_place_are_not_known():
         assert stop['joined'] is False and [host['name'] for host in stop['hosts']] == ['service01']
     # Once it runs, staff see what it has.
     assert LABS['all_deploy_order_differs']['hosts'][0]['networks'] == ['entry']
+
+
+# ---- From a change to its end ------------------------------------------------
+
+@pytest.mark.parametrize('name', cases('sequences'))
+def test_a_sequence_is_about_one_change(name):
+    sequence = case('sequences', name)
+    accepted = case('answers', sequence['answer'])
+    assert accepted['status'] == 202 and accepted['viewer'] == sequence['viewer']
+    job = accepted['answer']['job']
+    assert sequence['then'][0]['after'] == 0
+    seconds = -1
+    for frame in sequence['then']:
+        [shown] = [JOBS[name] for name in frame['jobs']]
+        assert shown['id'] == job['id'] and shown['lab'] == job['lab']
+        assert shown['seconds'] >= seconds
+        seconds = shown['seconds']
+        for example in [*(case('jobs', name) for name in frame['jobs']),
+                        *(case('labs', name) for name in frame['labs'])]:
+            assert (example['viewer'], example['scope']) == (sequence['viewer'], 'mine')
+    assert JOBS[sequence['then'][0]['jobs'][0]] == job
+    assert shown['state'] == 'done'
+    launches = [LABS[name]['launch'] for name in frame['labs']]
+    assert shown['launch'] is None or (shown['launch'] in launches) is (job['kind'] == 'launch')
 
 
 def _catalog():

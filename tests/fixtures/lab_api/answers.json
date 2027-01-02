@@ -8,7 +8,7 @@
       "success": true,
       "jobs": [
         {
-          "id": "e534fae71088bae92ca9666179a0a22f",
+          "id": "a400537ddde939044951752db4ffbc8d",
           "kind": "launch",
           "state": "running",
           "lab": "Pivot Lab",
@@ -272,6 +272,78 @@
       }
     }
   },
+  "launch_accepted_staff": {
+    "shows": "Staff launch a lab for a group.",
+    "viewer": "staff",
+    "request": ["POST /create"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "60391a2c6c55b74eee78e32c5a7e2ba0",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Staff Demo",
+        "group": "Team One",
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 18,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+        ],
+        "hosts": [{"name": "demo", "state": "starting"}],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+          {"text": "create demo and start it", "state": "running", "at": 2, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "retry": null,
+        "can_dismiss": false,
+        "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+      }
+    }
+  },
+  "replacement_accepted": {
+    "shows": "The person sent the form again with the confirmation of the offer: the replacement has begun.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "fcb1c1badcf59211cee845096a6d2029",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Linux Basics",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 24,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": true,
+            "hosts": [{"name": "workstation", "entry": true}]
+          }
+        ],
+        "hosts": [{"name": "workstation", "state": "starting"}],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
+          {"text": "create workstation and start it", "state": "running", "at": 7, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "retry": null,
+        "can_dismiss": false
+      }
+    }
+  },
   "launch_done_at_once": {
     "shows": "The job had ended when the answer was sent.",
     "viewer": "student",
@@ -348,6 +420,35 @@
       }
     }
   },
+  "destroy_accepted_staff": {
+    "shows": "Staff destroy a whole lab.",
+    "viewer": "staff",
+    "request": ["POST /destroy"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "ca06d79c09a8f8cf3e2758ac6f2cc643",
+        "kind": "destroy",
+        "state": "running",
+        "lab": "Staff Demo",
+        "group": "Team One",
+        "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 5,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+        ],
+        "hosts": [],
+        "steps": [{"text": "delete demo", "state": "running", "at": 0, "reason": null}],
+        "message": null,
+        "retry": null,
+        "can_dismiss": false,
+        "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+      }
+    }
+  },
   "bulk_destroy_accepted": {
     "shows": "Staff destroy chosen machines.",
     "viewer": "staff",
@@ -390,7 +491,7 @@
   },
   "extended": {
     "shows": "The lab has more time. As today.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /extend"],
     "status": 200,
     "answer": {
@@ -402,7 +503,7 @@
   },
   "dismissed": {
     "shows": "The job is hidden.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /api/jobs/<id>/dismiss"],
     "status": 200,
     "answer": {"success": true}

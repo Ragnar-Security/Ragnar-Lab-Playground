@@ -1,6 +1,7 @@
 {
   "after_restart": {
     "shows": "The portal has just restarted and has not looked yet: last_look is null.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "86865359ad485661e03f6411f2fb3272",
       "machines": [{"vmid": 9102, "node": "node1"}, {"vmid": 9103, "node": "node1"}],
@@ -13,6 +14,7 @@
   },
   "not_listed": {
     "shows": "Looked for once and not found. It takes a second look to be sure.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "337172ee050397bf736ad1506d993346",
       "machines": [{"vmid": 9105, "node": "us-east-1a"}],
@@ -25,6 +27,7 @@
   },
   "not_provable": {
     "shows": "A machine has the number, but nothing proves that it is this one. Only staff can settle it.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "319fb2ddad31328413d9d72224ff9fbf",
       "machines": [{"vmid": 9107, "node": "node2"}],
@@ -37,6 +40,7 @@
   },
   "place_switched_off": {
     "shows": "The portal does not use this place any more, so it cannot look.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "afec81883eff934a96a6b0e18e32c103",
       "machines": [{"vmid": 9109, "node": "us-east1-b"}],
@@ -49,6 +53,7 @@
   },
   "game": {
     "shows": "A machine of a game.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "56a68e8f23006a2a21a632a8695088c5",
       "machines": [{"vmid": 9111, "node": "node1"}],
@@ -61,6 +66,7 @@
   },
   "hostile_name": {
     "shows": "Names with markup in them, and a very long login.",
+    "viewer": "staff",
     "unsettled": {
       "deployment": "4787c216d41dd3ae45d0ad52c22b1868",
       "machines": [{"vmid": 9113, "node": "node1"}],
