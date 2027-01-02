@@ -30,7 +30,7 @@ from app.proxmox_service import ProxmoxConnectionError, ProxmoxUnreachable
 from app.routes import vm_creation
 from tests.backends.fake_backend import FakeBackend
 from tests.backends.proxmox_case import forget_proxmox_caches
-from tests.launches import destroy, extend, job_of, key_of_lab, reason_of
+from tests.launches import chosen, destroy, extend, job_of, key_of_lab, reason_of
 from tests.test_bundle_admission import Cluster
 from tests.test_proxmox_outage import PAGE_SECONDS, outage  # noqa: F401
 
@@ -978,7 +978,7 @@ def test_recovery_deletes_only_the_guest_that_was_replaced(
     with world.app.app_context():
         record_id = VMRecord.query.filter_by(vmid=vmid).one().id
     assert admin.post('/admin/bulk-destroy',
-                      json={'vm_ids': [record_id]}).get_json()['success']
+                      json=chosen(world.app, record_id)).get_json()['success']
     assert vmid not in world.cluster.guests
 
 
@@ -994,6 +994,21 @@ def test_an_extension_keeps_the_proof_of_what_the_guest_is(world, stranded, cloc
     clock['now'] += 60
     expiry_pass(world, monkeypatch)
     assert set(world.cluster.guests) == {TEMPLATE}
+
+
+# Catches a new lab that is marked as the old one and destroyed: the old record
+# went meanwhile, and SQLite gives its number away again.
+def test_a_replacement_never_marks_itself(world, stranded, monkeypatch):
+    offer, create = deploy(stranded)[1], world.aws.create
+
+    def while_the_old_one_goes(*arguments, **options):
+        with world.app.app_context():
+            VMRecord.query.filter_by(backend='proxmox').delete()
+            db.session.commit()
+        return create(*arguments, **options)
+    monkeypatch.setattr(world.aws, 'create', while_the_old_one_goes)
+    assert confirm(stranded, offer)[1]['success']
+    assert world.records() == [('s', 'aws', 2, False)]
 
 
 # An offer for one lab stays open in a tab while the student moves on to another.

@@ -749,6 +749,41 @@ def test_start_new_stalled_call_ends_at_the_deadline(monkeypatch):
     assert error.value.reason == 'deadline' and time.monotonic() - began < 2
 
 
+# Catches a start task holding an ordered lab longer than its own limit while
+# the stage still has time: one status request that hangs, and one that
+# answers late with a success.
+@pytest.mark.parametrize('answer', ['none', 'late'])
+def test_start_new_ends_a_start_task_at_its_own_limit(monkeypatch, answer):
+    import time
+    from types import SimpleNamespace
+
+    import gevent
+
+    from app import guest_agent, lab_readiness
+    from app.lab_readiness import StartOrderFailed
+
+    backend, ref, _held, fresh = _start_case(monkeypatch)
+    monkeypatch.setattr(proxmox_service, 'get_proxmox_connection', lambda: fresh)
+    now = [1000.0]
+    if answer == 'none':
+        monkeypatch.setattr(guest_agent, '_socket_patched', lambda: True)
+        monkeypatch.setattr(type(backend), 'START_TASK_SECONDS', 0.2)
+    else:
+        monkeypatch.setattr(lab_readiness, 'CLOCK', SimpleNamespace(
+            now=lambda: now[0], sleep=lambda seconds: None))
+
+    def wait(*_args, **_kwargs):
+        if answer == 'none':
+            gevent.sleep(5)
+        now[0] += 150
+        return {'success': True, 'status': 'stopped'}
+    monkeypatch.setattr(proxmox_service, 'wait_for_proxmox_task', wait)
+    began = time.monotonic()
+    with pytest.raises(StartOrderFailed) as error:
+        backend.start_new(ref, deadline=lab_readiness.CLOCK.now() + 900, heartbeat=lambda: None)
+    assert error.value.reason == 'start' and time.monotonic() - began < 2
+
+
 # Catches a start confirmed only after the deadline counting as started.
 def test_start_new_rejects_a_confirmation_after_the_deadline(monkeypatch):
     from types import SimpleNamespace

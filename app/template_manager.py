@@ -242,7 +242,8 @@ def requires_group_errors(deployment_group) -> List[str]:
     name = deployment_group.get('display_name', '<unnamed>')
     if not isinstance(value, bool):
         return [f"deployment_group {name!r}: requires_group must be true or false"]
-    if value and not get_group_mode(deployment_group):
+    # Literally true, as for admin_only: a quoted "false" is truthy.
+    if value and deployment_group.get('group_mode') is not True:
         return [f"deployment_group {name!r}: requires_group: true requires "
                 "group_mode: true"]
     return []
@@ -250,9 +251,11 @@ def requires_group_errors(deployment_group) -> List[str]:
 
 def launch_policy(deployment_group) -> tuple:
     """The values of the keys that decide who the lab may be launched for. A
-    missing key counts as false, so writing out the default changes nothing."""
-    return tuple(deployment_group.get(key, False) for key in
-                 ('group_mode', 'admin_only', 'requires_group', 'koth_mode'))
+    missing key counts as false, so writing out the default changes nothing.
+    Each comes with its type: 0 equals False, but is a malformed value."""
+    values = [deployment_group.get(key, False) for key in
+              ('group_mode', 'admin_only', 'requires_group', 'koth_mode')]
+    return tuple((type(value), value) for value in values)
 
 
 def admin_only_group_names(config) -> FrozenSet[str]:

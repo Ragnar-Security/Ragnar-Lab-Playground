@@ -6,8 +6,8 @@
  * under way. The page asks for it every 2 seconds while something runs, every
  * 30 seconds otherwise, and not at all while its tab is hidden.
  *
- * The ticked machines are kept by the number of their record, never by their
- * place in the list, and a machine that leaves the list leaves the selection. */
+ * The ticked machines are kept by machineKey(), never by their place in the
+ * list, and a machine that leaves the list leaves the selection. */
 
 import { get, post } from '../core/api.js';
 import { clockTime, kindOf, listUnderCheck } from '../core/connection.js';
@@ -19,8 +19,8 @@ import { announce, copyText, notice, noticeView } from '../core/ui.js';
 import { jobReport } from '../views/jobs.js';
 import { loadError, unconfirmed } from '../views/load_error.js';
 import {
-  clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineRows, machineTable,
-  namedMachine, noticesView, unsettledView,
+  clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineKey, machineRows,
+  machineTable, namedMachine, noticesView, unsettledView,
 } from '../views/machines.js';
 import { newRequestKey, sendLaunch } from './launching.js';
 
@@ -42,7 +42,7 @@ let labs = null;
 let jobs = [];
 let unsettled = [];
 let rows = [];            // what the table shows
-const selected = new Set();   // record ids
+const selected = new Set();   // machineKey() of each
 const busy = new Set();       // ids of jobs that the page is sending something for
 /* For each of the three lists: {error, trouble} if the last question failed, and
  * when the last answer came */
@@ -91,14 +91,14 @@ function showMachines() {
   if (records === null) return;
   const all = machineRows(records, isRemoved ? null : labs);
   rows = filterRows(all, filter.value);
-  const listed = new Set(rows.filter(canBeTicked).map((row) => row.id));
-  for (const id of selected) {
-    if (!listed.has(id)) selected.delete(id);
+  const listed = new Set(rows.filter(canBeTicked).map((row) => row.key));
+  for (const key of selected) {
+    if (!listed.has(key)) selected.delete(key);
   }
   patch(tablePlace, machineTable(rows, { selected: [...selected], isRemoved, total: all.length }));
   /* patch() leaves what a person has ticked; the selection is the truth. */
   for (const box of tablePlace.querySelectorAll('[data-select]')) {
-    box.checked = selected.has(Number(box.dataset.select));
+    box.checked = selected.has(box.dataset.select);
   }
   counts.textContent = headCounts(all, isRemoved);
   showProblems();
@@ -221,8 +221,19 @@ async function afterChange() {
 
 /* Destroy and extend ====================================================== */
 
-async function activeRecords() {
-  return new Map((await get('/admin/vms?status=active')).vms.map((record) => [record.id, record]));
+/* Sends a change of exactly these machines. If one of them is gone, the portal
+ * does nothing and answers with the present list, which is shown at once. The
+ * answer then is { isStale, error }, and the person chooses again. */
+async function sendFor(chosen, path) {
+  try {
+    return await post(path, { machines: chosen.map(({ id, vmid, launch }) => ({ id, vmid, launch })) });
+  } catch (error) {
+    if (!error.body?.vms) throw error;
+    asked.records += 1;
+    records = error.body.vms;
+    showMachines();
+    return { isStale: true, error: error.message };
+  }
 }
 
 /* A job that the portal has just answered with is shown at once, and stays
@@ -235,16 +246,16 @@ function showAccepted(job) {
 }
 
 /* `chosen` are the rows as they were when the button was pressed: the question
- * names them, and exactly their ids are sent, whatever the list does meanwhile. */
+ * names them, and exactly these are sent, whatever the list does meanwhile. */
 async function destroy(chosen) {
-  const ids = chosen.map((row) => row.id);
+  const keys = chosen.map((row) => row.key);
   const result = await openDialog({
     ...destroyQuestion(chosen),
     action: 'Destroy',
     danger: true,
     send: async () => {
       try {
-        const answer = await post('/admin/bulk-destroy', { vm_ids: ids });
+        const answer = await sendFor(chosen, '/admin/bulk-destroy');
         showAccepted(answer.job);
         return answer;
       } catch (error) {
@@ -253,34 +264,37 @@ async function destroy(chosen) {
       }
     },
     check: async () => {
-      const active = await activeRecords();
-      return ids.every((id) => !active.has(id)) || null;
+      const active = new Set((await get('/admin/vms?status=active')).vms.map(machineKey));
+      return keys.every((key) => !active.has(key)) || null;
     },
   });
   if (!result) return;
 
-  for (const id of ids) selected.delete(id);
-  notice('');
+  const { isStale, error } = result.answer ?? {};
+  if (!isStale) keys.forEach((key) => selected.delete(key));
+  notice(isStale ? error : '', 'warn');
   const hasAnswered = await afterChange();
   if (result.lost) notice(...unconfirmed(hasAnswered, 'Look at the machines before you try again.'));
 }
 
 async function extend(chosen) {
-  const ids = chosen.map((row) => row.id);
-  const machines = `${ids.length} ${ids.length === 1 ? 'machine' : 'machines'}`;
+  const count = chosen.length;
+  const machines = `${count} ${count === 1 ? 'machine' : 'machines'}`;
   const result = await openDialog({
     title: `Extend ${machines} by 24 hours?`,
     body: html`<ul>${chosen.map((row) => html`<li>${namedMachine(row)}</li>`)}</ul>`,
     action: 'Extend',
     /* No check() after a lost answer: a later end may be somebody else's doing,
      * and extending twice adds two days. The person looks at the list. */
-    send: () => post('/admin/bulk-extend', { vm_ids: ids }),
+    send: () => sendFor(chosen, '/admin/bulk-extend'),
   });
   if (!result) return;
 
-  if (!result.lost) {
-    const done = result.answer?.extended ?? ids.length;
-    if (done < ids.length) notice(`Extended ${done} of ${machines} by 24 hours. The others cannot be extended.`, 'warn');
+  if (result.answer?.isStale) {
+    notice(result.answer.error, 'warn');
+  } else if (!result.lost) {
+    const done = result.answer?.extended ?? count;
+    if (done < count) notice(`Extended ${done} of ${machines} by 24 hours. The others cannot be extended.`, 'warn');
     else notice(`Extended ${machines} by 24 hours.`);
   }
   const hasAnswered = await afterChange();
@@ -355,14 +369,14 @@ async function forJob(id, send) {
 
 /* Events ================================================================== */
 
-const rowOf = (id) => rows.find((row) => row.id === Number(id));
+const rowOf = (key) => rows.find((row) => row.key === key);
 
 const ACTIONS = {
-  destroy: (button) => destroy([rowOf(button.dataset.id)]),
-  extend: (button) => extend([rowOf(button.dataset.id)]),
-  'destroy-selected': () => destroy(rows.filter((row) => selected.has(row.id))),
+  destroy: (button) => destroy([rowOf(button.dataset.machine)]),
+  extend: (button) => extend([rowOf(button.dataset.machine)]),
+  'destroy-selected': () => destroy(rows.filter((row) => selected.has(row.key))),
   'extend-selected': () => {
-    const chosen = rows.filter((row) => selected.has(row.id) && !row.isReplaced && !row.isLeftover);
+    const chosen = rows.filter((row) => selected.has(row.key) && !row.isReplaced && !row.isLeftover);
     if (chosen.length) extend(chosen);
     else notice('These machines are to be removed and cannot be extended.', 'warn');
   },
@@ -395,12 +409,12 @@ page.addEventListener('change', (event) => {
   }
   if (target === selectAll) {
     for (const row of rows.filter(canBeTicked)) {
-      if (target.checked) selected.add(row.id);
-      else selected.delete(row.id);
+      if (target.checked) selected.add(row.key);
+      else selected.delete(row.key);
     }
   } else if (target.dataset.select) {
-    if (target.checked) selected.add(Number(target.dataset.select));
-    else selected.delete(Number(target.dataset.select));
+    if (target.checked) selected.add(target.dataset.select);
+    else selected.delete(target.dataset.select);
   } else {
     return;
   }

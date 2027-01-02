@@ -176,12 +176,12 @@ DESTROYS = {
         (8, 'done', 1), (9, 'begin', 2), (26, 'done', 2), (27, 'begin', 3), (40, 'done', 3)],
         Ended('done'), BULK),
     'staff_bulk_unconfirmed': (None, [
-        (8, 'done', 1), (9, 'begin', 2), (63, 'fail', 2, 'unreachable'), (64, 'begin', 3),
+        (8, 'done', 1), (9, 'begin', 2), (63, 'fail', 2, 'error'), (64, 'begin', 3),
         (96, 'done', 3)],
-        Ended('unconfirmed', 'unreachable',
-              'aws: EndpointConnectionError: Could not connect to the endpoint URL'), BULK),
-    'staff_bulk_failed': (None, [(8, 'done', 1), (9, 'begin', 2), (11, 'fail', 2, 'error')],
-                          Ended('failed', 'error', 'staff02 is not an administrator any more'),
+        Ended('unconfirmed', 'error',
+              'aws: UnauthorizedOperation: You are not authorized to perform this operation.'), BULK),
+    'staff_bulk_failed': (None, [(8, 'done', 1), (9, 'begin', 2), (11, 'fail', 2, 'not_allowed')],
+                          Ended('failed', 'not_allowed', 'staff02 is not an administrator any more'),
                           {'is_bulk': True, 'starter': 'staff02'}),
 }
 # Produced in tests/test_lab_job_recovery.py

@@ -324,7 +324,7 @@ def test_a_recovery_thread_that_ends_early_leaves_the_rest_to_the_next(
     portal.write()
     states = portal.run(lambda: {json.loads(job.machines)[0]['record_id']: job.state
                                  for job in LabJob.query})
-    assert states == {1: 'failed', 2: 'done', 3: 'done'}
+    assert states == {1: 'unconfirmed', 2: 'done', 3: 'done'}
 
 
 # Catches "removed" for a cleanup that nobody saw end, of a lab that is there.

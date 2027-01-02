@@ -12,6 +12,7 @@ from typing import Optional
 
 from sqlalchemy import and_, or_
 
+from ..backends.base import FAILED_DEPLOY_MARKER
 from ..models import db, KothBox, KothGame, KothTeam, User, StudentGroupMember, VMRecord
 from ..proxmox_service import is_proxmox_not_found
 
@@ -397,12 +398,18 @@ def _format_time_remaining(time_delta):
     return " ".join(parts)
 
 
+_LEFTOVER = f'{FAILED_DEPLOY_MARKER}/'
+
+
 def user_can_view_vm(user, vm):
     """
     Return True if `user` may see `vm`.
 
     Rules:
         - Admins: always True.
+        - What a failed launch has left: nobody else. It is the portal's
+          business, and the launch may have been of a lab that is hidden from
+          the other members of the group.
         - Group-owned VM (vm.owner_group_id is not None): True iff user is a
           member of that group.
         - Individual VM: True iff user is the creator, and it is not
@@ -414,6 +421,8 @@ def user_can_view_vm(user, vm):
         return False
     if getattr(user, 'is_admin', False):
         return True
+    if vm.template_name.startswith(_LEFTOVER):
+        return False
     if vm.koth_game_id is not None:
         # The generic detail and status routes must honor the arena's map
         # settings as well as team membership.
@@ -466,8 +475,9 @@ def visible_vm_query(user, *, active):
 
     Built from the same rules as user_can_view_vm: an admin sees every
     record; anyone else sees their own individual records and the records of
-    the groups they belong to now. KOTH machines have their own page and are
-    left out for non-admins. `active` keeps only live records.
+    the groups they belong to now. KOTH machines have their own page, and what
+    a failed launch has left is for staff: both are left out for non-admins.
+    `active` keeps only live records.
     """
     query = VMRecord.query
     if active:
@@ -484,4 +494,5 @@ def visible_vm_query(user, *, active):
             own_individual, VMRecord.owner_group_id.in_(member_group_ids)))
     else:
         query = query.filter(own_individual)
-    return query.filter(VMRecord.koth_game_id.is_(None))
+    return query.filter(VMRecord.koth_game_id.is_(None),
+                        ~VMRecord.template_name.startswith(_LEFTOVER, autoescape=True))

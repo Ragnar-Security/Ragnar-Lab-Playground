@@ -21,7 +21,7 @@ from app.backends import proxmox as proxmox_backend
 from app.backends import register_backend_factory
 from app.models import AdminAlert, AlertOutbox, KothBox, KothGame, User, VMRecord, db
 from tests.backends.fake_backend import FakeBackend
-from tests.launches import destroy, extend, job_of, reason_of
+from tests.launches import chosen, destroy, extend, job_of, reason_of
 from tests.test_tasks import _run_one_expiry_pass
 
 # A page may wait this long for a server that does not answer.
@@ -176,7 +176,7 @@ def test_extend_stands_after_one_wait(app, client, no_answer):
 def test_bulk_destroy_keeps_every_record_after_one_wait(app, client, no_answer):
     ids = _lab(app, client, admin=True)
 
-    answer = client.post('/admin/bulk-destroy', json={'vm_ids': ids}).get_json()
+    answer = client.post('/admin/bulk-destroy', json=chosen(app, *ids)).get_json()
 
     assert no_answer.waited <= PAGE_SECONDS
     assert reason_of(app, answer) == 'unreachable'

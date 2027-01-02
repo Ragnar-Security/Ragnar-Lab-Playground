@@ -617,6 +617,35 @@ def test_lock_name_for_a_long_database_name_fits_mysql_limit():
     assert names[0] != names[1]
 
 
+# Catches a wait for a lock that is taken for a server that hangs: the driver
+# gives up a connection that says nothing for longer than MYSQL_LIMITS allow.
+@pytest.mark.parametrize('free_after, waits', [(None, [30, 30, 15]), (2, [30, 30])])
+def test_a_long_wait_for_a_named_lock_is_split(free_after, waits):
+    from app import coordination
+    from app.config import MYSQL_LIMITS
+
+    asked = []
+
+    class Connection(_FakeMySQLConnection):
+        def execute(self, statement, parameters=None):
+            result = super().execute(statement, parameters)
+            if 'GET_LOCK' in str(statement):
+                asked.append(parameters['timeout'])
+                result.scalar = lambda: int(len(asked) == free_after)
+            return result
+
+    def hold():
+        with coordination.mysql_named_lock(_FakeMySQLEngine(Connection()), 'x', 75):
+            return True
+    if free_after is None:
+        with pytest.raises(TimeoutError):
+            hold()
+    else:
+        assert hold()
+    assert asked == waits
+    assert max(waits) < MYSQL_LIMITS['read_timeout']
+
+
 def test_named_lock_refuses_a_name_mysql_would_reject():
     """An over-long name makes GET_LOCK fail, and that failure would be
     mistaken for an outage and silently drop to the process lock."""

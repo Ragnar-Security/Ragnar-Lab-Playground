@@ -684,7 +684,7 @@ def _two_labs(portal: Portal):
     for lab in (up, masked):
         for host in lab['hosts']:
             portal.machine(host['staff']['record_id'], lab['staff']['owner'],
-                           f"{lab['name']}/{host['name']}")
+                           f"{lab['name']}/{host['name']}", deployment_id=lab['launch'])
     return [up, masked]
 
 
@@ -698,11 +698,11 @@ def _under_way(page: Page, labs=(), jobs=(), unsettled=()):
 
 
 def _machine_row(page: Page, record_id: int):
-    return page.locator(f'#machines tr[data-key="{record_id}"]')
+    return page.locator(f'#machines tr[data-key^="{record_id}/"]')
 
 
 def _tick(page: Page, record_id: int):
-    page.locator(f'#machines [data-select="{record_id}"]').check()
+    page.locator(f'#machines [data-select^="{record_id}/"]').check()
 
 
 def _reload_lists(page: Page):
@@ -722,7 +722,7 @@ def _sent_ids(page: Page):
     sent = []
 
     def answer(route):
-        sent.append(json.loads(route.request.post_data)['vm_ids'])
+        sent.append([machine['id'] for machine in json.loads(route.request.post_data)['machines']])
         route.fulfill(status=202, json=case('answers', 'bulk_destroy_accepted')['answer'])
 
     page.route('**/admin/bulk-destroy', answer)
@@ -795,7 +795,7 @@ def test_a_tick_stays_with_its_machine(page: Page, portal: Portal):
     expect(_machine_row(page, 20)).to_be_visible()
     expect(page.locator('#selected-count')).to_have_text('1 selected')
     expect(page.locator('#machines input:checked')).to_have_count(1)
-    expect(page.locator('#machines [data-select="2"]')).to_be_checked()
+    expect(page.locator('#machines [data-select^="2/"]')).to_be_checked()
     page.get_by_role('button', name='Destroy', exact=True).click()
     _dialog(page).get_by_role('button', name='Destroy').click()
     expect(page.get_by_role('dialog')).to_have_count(0)
@@ -826,6 +826,35 @@ def test_a_confirmation_is_about_the_machine_it_was_opened_for(page: Page, porta
     _dialog(page).get_by_role('button', name='Destroy').click()
     expect(page.get_by_role('dialog')).to_have_count(0)
     assert sent == [[1]]
+
+
+def _replace(portal: Portal, record_id: int):
+    """Another lab gets the row of this machine, as after a destroy and a launch."""
+    with portal.app.app_context():
+        record = db.session.get(VMRecord, record_id)
+        record.vmid, record.deployment_id, record.student_name = 9900, 'f' * 32, 'student09'
+        db.session.commit()
+
+
+# Catches a tick or an open question that passes to the machine which has the row
+# of the chosen one now.
+@pytest.mark.parametrize('action', ['destroy', 'extend'])
+def test_a_machine_that_has_taken_the_row_of_another_is_left_alone(page: Page, portal: Portal, action):
+    _under_way(page, _two_labs(portal))
+    _open(page, portal, '/machines')
+    _tick(page, 1)
+    _tick(page, 2)
+    page.locator('#selected-actions').get_by_role('button', name=action.title()).click()
+    _replace(portal, 1)
+    before = _expiry(portal, 1), _expiry(portal, 2)
+    _dialog(page).get_by_role('button', name=action.title()).click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_notice(page)).to_contain_text('1 of 2 is not there any more. Nothing was done.')
+    expect(_machine_row(page, 1)).to_contain_text('student09')
+    expect(page.locator('#selected-count')).to_have_text('1 selected')
+    expect(page.locator('#machines [data-select^="2/"]')).to_be_checked()
+    assert (_expiry(portal, 1), _expiry(portal, 2)) == before
 
 
 def _expiry(portal: Portal, record_id: int):

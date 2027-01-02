@@ -343,7 +343,8 @@ def _record(record_id, template='Pivot Lab/attacker', owner='student01', **value
     """A machine as GET /admin/vms has it."""
     return {'id': record_id, 'vmid': 9000 + record_id, 'vm_name': f'student-{owner}-x', 'node': 'node1',
             'vm_type': 'qemu', 'backend': 'proxmox', 'template_name': template, 'student_name': owner,
-            'memory': 4096, 'cores': 2, 'destroyed': False, 'destroyed_at': None, **values}
+            'memory': 4096, 'cores': 2, 'destroyed': False, 'destroyed_at': None, 'launch': 'a' * 32,
+            **values}
 
 
 def _records(*names):
@@ -356,7 +357,7 @@ def _records(*names):
             numbers = host['staff']
             records.append(_record(
                 numbers['record_id'], f"{lab['name']}/{host['name']}", lab['staff']['owner'],
-                vmid=numbers['vmid'], node=numbers['node'], backend=lab['runs_on']['kind'],
+                vmid=numbers['vmid'], launch=lab['launch'], node=numbers['node'], backend=lab['runs_on']['kind'],
                 deploy_tier=numbers['tier'], replaced_at='2027-01-01T09:00:00' if replaced else None,
                 game_managed_expiry=lab['until_game_ends']))
     return records
@@ -376,7 +377,7 @@ def _machine_table(records, labs=None, **options):
 
 
 def _table_row(markup, record_id):
-    [row] = [row for row in markup.split('<tr') if f'data-key="{record_id}"' in row]
+    [row] = [row for row in markup.split('<tr') if f'data-key="{record_id}/' in row]
     return row
 
 
@@ -447,7 +448,8 @@ def test_cloud_machines_show_their_region_and_no_invented_size():
     records = [_record(5, backend='gcp', node='us-east1-b', memory=4096, cores=2)]
     lab = case('labs', 'all_up')['lab']
     lab['runs_on'] = {'kind': 'gcp', 'name': 'Google Cloud', 'region': 'us-east1'}
-    lab['hosts'][0]['staff']['record_id'] = 5
+    lab['launch'] = records[0]['launch']
+    lab['hosts'][0]['staff'].update(record_id=5, vmid=records[0]['vmid'])
     markup = _machine_table(records, [lab])
     assert 'gcp us-east1' in markup and 'cores' not in markup
 
@@ -459,9 +461,19 @@ def test_names_on_the_machine_list_are_text():
 
 def test_a_ticked_box_follows_the_machine_not_the_row():
     records = _records('all_up')
-    markup = _machine_table(records, selected=[2])
+    key = f"2/{records[1]['vmid']}/{records[1]['launch']}"
+    markup = _machine_table(records, selected=[key])
     assert 'checked' in _table_row(markup, 2) and 'checked' not in _table_row(markup, 1)
-    assert 'data-select="2"' in _table_row(markup, 2)
+    assert f'data-select="{key}"' in _table_row(markup, 2)
+
+
+# Catches the address and the time of a machine at another one, which has got its
+# row or its number since the labs were asked about.
+@pytest.mark.parametrize('now', [{'launch': 'f' * 32}, {'vmid': 9099}])
+def test_facts_about_an_earlier_machine_are_not_shown_at_the_next(now):
+    [record, *_others] = _records('all_up')
+    assert '10.101.4.12' in _machine_table([record], _labs('all_up'))
+    assert '10.101.4.12' not in _machine_table([{**record, **now}], _labs('all_up'))
 
 
 def _filtered(text):

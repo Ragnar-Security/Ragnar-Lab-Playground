@@ -40,7 +40,7 @@ from tests.backends.fake_backend import (
     StaticInventoryBackend, registered_fake_backend,
 )
 from tests.backends.proxmox_case import forget_proxmox_caches
-from tests.launches import destroy, extend
+from tests.launches import chosen, destroy, extend
 from tests.test_live_contract_guards import FakeProxmox, _missing
 
 config = importlib.import_module('app.config')
@@ -272,7 +272,7 @@ def test_admin_bulk_dispatches_best_effort(app, admin_client, memory_backend_cas
     case = memory_backend_case
     record = persist_case_record(case)
     body = admin_client.post(
-        '/admin/bulk-destroy', json={'vm_ids': [record.id]}).get_json()
+        '/admin/bulk-destroy', json=chosen(app, record.id)).get_json()
     assert body['success'] is True, body
     assert case.backend.destroyed[record.vmid] == DestroyPolicy.BEST_EFFORT
 
@@ -697,7 +697,7 @@ def _run_path(path, app, client, admin_client, record):
         login_owner(client, record.created_by_user_id)
         destroy(client, 'Cloud Lab')
     elif path == 'admin':
-        admin_client.post('/admin/bulk-destroy', json={'vm_ids': [record.id]})
+        admin_client.post('/admin/bulk-destroy', json=chosen(app, record.id))
     elif path == 'group':
         group_id = _group_owning(record)
         with patch('app.routes.student_groups.get_backend',

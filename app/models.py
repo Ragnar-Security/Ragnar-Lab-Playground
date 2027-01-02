@@ -7,7 +7,8 @@ import secrets
 from flask import current_app
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
-from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, false
+from typing import NamedTuple, Optional
+from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, and_, false
 from sqlalchemy.dialects.mysql import MEDIUMTEXT, VARCHAR
 from sqlalchemy.orm import validates
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -198,6 +199,37 @@ class VMRecord(db.Model):
     def __repr__(self):
         """String representation of the VM record"""
         return f"<VMRecord {self.vmid}: {self.vm_name} ({self.vm_type})>"
+
+
+def launch_key(record) -> str:
+    """Names one launch, in every request that changes it. Machines from before
+    launches had a number are a lab of their own each."""
+    return record.deployment_id or f'record-{record.id}'
+
+
+class MachineIdentity(NamedTuple):
+    """Which machine somebody has chosen. Rows and VMIDs are used again, for
+    example by the next launch, so whatever is decided now and done later
+    compares all three."""
+    record_id: int
+    vmid: int
+    launch: str
+
+    @classmethod
+    def of(cls, record) -> 'MachineIdentity':
+        return cls(record.id, record.vmid, launch_key(record))
+
+    def live_record(self) -> Optional[VMRecord]:
+        """The record of exactly this machine, None once it is gone."""
+        record = db.session.get(VMRecord, self.record_id)
+        is_it = record is not None and not record.destroyed and self == self.of(record)
+        return record if is_it else None
+
+    def is_live(self):
+        """The same as a condition, for a change in one statement."""
+        deployment = None if self.launch == f'record-{self.record_id}' else self.launch
+        return and_(VMRecord.id == self.record_id, VMRecord.vmid == self.vmid,
+                    VMRecord.deployment_id == deployment, VMRecord.destroyed.is_(False))
 
 
 class User(db.Model):

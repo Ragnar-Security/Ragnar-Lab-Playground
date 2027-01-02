@@ -609,19 +609,30 @@ class ProxmoxBackend:
         if remaining <= 0:
             raise StartOrderFailed(ref.vm_name, 'deadline')
         heartbeat()
+        cut_off = 'deadline'
         try:
             with bounded(remaining), self.session():
                 upid = vm_creation.start_vm(self._api, ref.location, ref.vmid, ref.vm_type)
-                left = deadline - clock.now()
-                task = proxmox_service.wait_for_proxmox_task(
-                    self._api, ref.location, upid,
-                    timeout=max(1, int(min(self.START_TASK_SECONDS, left))), poll_interval=1)
+                begun = clock.now()
+                left = deadline - begun
+                if left > self.START_TASK_SECONDS:
+                    left, cut_off = self.START_TASK_SECONDS, 'start'
+                # The wait looks at its timeout only between two requests, so
+                # a slow answer could still bring a late success.
+                with bounded(left):
+                    task = proxmox_service.wait_for_proxmox_task(
+                        self._api, ref.location, upid,
+                        timeout=max(1, int(left)), poll_interval=1)
+                cut_off = 'deadline'
                 running = (task['success']
+                           and clock.now() - begun <= self.START_TASK_SECONDS
                            and self._endpoint(ref).status.current.get().get('status')
                            == 'running')
         except CallTimedOut:
-            logger.warning("Start of VM %s was cut off at the stage deadline", ref.vmid)
-            raise StartOrderFailed(ref.vm_name, 'deadline') from None
+            logger.warning("Start of VM %s was cut off at the %s", ref.vmid,
+                           'stage deadline' if cut_off == 'deadline' else
+                           f'{self.START_TASK_SECONDS} s limit of its task')
+            raise StartOrderFailed(ref.vm_name, cut_off) from None
         except Exception as error:
             logger.warning("Start of VM %s was not confirmed: %s", ref.vmid, type(error).__name__)
             running = False

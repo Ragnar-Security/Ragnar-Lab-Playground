@@ -3,7 +3,7 @@ VM Creation routes module - REFACTORED FOR CLARITY
 Handles VM creation from deployment groups with parallel processing
 """
 
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, nullcontext, suppress
 import hashlib
 import importlib
 import json
@@ -11,7 +11,6 @@ from flask import Blueprint, request, jsonify, current_app, has_app_context
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import time
-import re
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
@@ -21,7 +20,7 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -61,9 +60,11 @@ from ..template_manager import (
     TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
     launch_policy, load_template_config, needs_student_group, requires_group_errors,
 )
-from ..models import StudentGroup, StudentGroupMember, User
+from ..models import (
+    MachineIdentity, StudentGroup, StudentGroupMember, StudentWhitelist, User, launch_key,
+)
 from ..untracked_survivors import (
-    pending_survivors, record_untracked_survivors, track_survivor,
+    pending_survivors, record_untracked_survivors, track_survivor, unparsed_lab_addresses,
 )
 
 # Create blueprint
@@ -85,6 +86,8 @@ NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of 
                    'Choose a student group, or use an administrator account from the roster.')
 STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
+NETWORKS_OF_ANOTHER = ('The roster gives your lab networks to another person too, who could reach this '
+                       'lab. Nothing was started. An administrator has to correct this first.')
 RESERVATION_HEARTBEAT_SECONDS = 60
 MAX_CONCURRENT_CLONES = 2  # ZFS limitation
 
@@ -424,6 +427,11 @@ def cleanup_vms(vm_list, *, owns=None, conflicts=None):
                     "cleanup_vms: refusing to mutate VM %s without an "
                     "expected guest name", vmid)
                 continue
+            if has_app_context():
+                # No transaction stays open while the provider works. Without
+                # the database, the cleanup goes on all the same.
+                with suppress(SQLAlchemyError):
+                    db.session.rollback()
             try:
                 if _cleanup_one(get_backend(ref.backend), ref):
                     destroyed.add(vmid)
@@ -923,6 +931,16 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     return ('partial', existing)
 
 
+def _any_in_use(guests):
+    """True when a live record of a launched lab tracks one of `guests`, as
+    opposed to a failed deploy's cleanup row, or nothing."""
+    records = VMRecord.query.filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in guests]),
+        VMRecord.destroyed == False,  # noqa: E712
+    ).all()
+    return bool(records) and not _only_failed_deploy_leftovers(records)
+
+
 def _machine_config(template_config, backend_name):
     """(recorded config, create spec) of a catalog machine on one backend."""
     block = backend_block(template_config, backend_name)
@@ -1266,6 +1284,7 @@ def _finalize_failed_deployment(
         # deployment's network. With a survivor or an unsettled launch it
         # stays until that is retired, or for the sweeper.
         try:
+            db.session.rollback()
             get_backend(backend_name).cleanup_deployment(deployment_id)
         except Exception:
             logger.exception("Could not clean up deployment %s of %s; the "
@@ -1343,6 +1362,12 @@ LAB_ADDRESS_CLEANUP = ('A machine from an earlier failed deploy is still being c
                        'try again in a few minutes')
 
 
+LAB_ADDRESS_UNRESOLVED = ('A machine from an earlier failed deploy may still use {address}; '
+                          'an administrator must check it first')
+LAB_ADDRESS_UNREADABLE = ('A failed deploy left a machine whose record cannot be read, so it may use any '
+                          'fixed address and no lab with fixed addresses can start. An administrator '
+                          'must check the lines in the .corrupt file beside the failed-deploy survivor '
+                          'file and delete those of machines that are gone')
 LAB_ADDRESS_UNKNOWN = ('The failed-deploy survivor files cannot be read, so this lab\'s '
                        'addresses cannot be checked; nothing was changed')
 LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
@@ -1387,9 +1412,14 @@ def _lab_address_refusal(addresses):
         return None
     try:
         pending = _unrecorded_guests()
+        unparsed, unknown = unparsed_lab_addresses()
     except OSError:
         logger.exception("Could not read the failed-deploy survivor files")
         return LAB_ADDRESS_UNKNOWN, 'tell_staff'
+    if unparsed & addresses:
+        return LAB_ADDRESS_UNRESOLVED.format(address=min(unparsed & addresses)), 'tell_staff'
+    if unknown:
+        return LAB_ADDRESS_UNREADABLE, 'tell_staff'
     table = VMRecord.__table__
     with db.engine.connect() as connection:
         held = connection.execute(
@@ -1468,7 +1498,7 @@ def _lab_record_facts(templates):
     facts = []
     for template in templates:
         block = lab_order.machine_block(template)
-        name = str(block.get('name'))
+        name = lab_order.machine_label(block)
         ready = None
         if name in named:
             check, _errors = parse_ready(block['ready'])
@@ -1516,9 +1546,9 @@ def deploy_bundle(*, deployment_group_name, templates, owning_identifier,
         tier: the deploy_order tier (app.deploy_order.Tier) being tried, whose
             thresholds admission applies; None for a lab without an order.
         skipped: the tiers passed over before it, for the event log.
-        replaces: ids of the owner's records on a backend that is down, which
-            this deployment replaces: marked in the same commit, so a failed
-            deployment leaves them as they were.
+        replaces: the owner's machines on a backend that is down, as
+            MachineIdentity, which this deployment replaces: marked in the same
+            commit, so a failed deployment leaves them as they were.
         progress: told of each step (lab_jobs.Progress). A game has none.
 
     Returns: list[VMRecord] in the same order the templates were submitted
@@ -1913,7 +1943,7 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
             # expires_at too, so a rollback to a release that does not know
             # replaced_at still destroys them.
             VMRecord.query.filter(
-                VMRecord.id.in_(replaces), VMRecord.destroyed == False,  # noqa: E712
+                or_(*(machine.is_live() for machine in replaces)),
             ).update({'replaced_at': now, 'expires_at': now}, synchronize_session=False)
         if skipped:
             deploy_order_log.stage(
@@ -2018,7 +2048,7 @@ def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_
         backend=backend_name,
         networks=','.join(networks_of(template, backend_name)),
         address_hidden=hides_address(template),
-        catalog_name=str(template.get('name')),
+        catalog_name=str(template.get('name', 'vm')),
         provider_id=vm_info.get('provider_id'),
         deployment_id=vm_info.get('deployment_id'),
         network_slot=vm_info.get('network_slot'),
@@ -2115,10 +2145,14 @@ def _clear_the_way(target, backend_name, progress, *, ordered=False) -> Optional
             "Deploy no-op: %s for %r is already fully deployed (%d VMs present on %s and "
             "tracked in DB).", target.deployment_group_name, target.owning_identifier,
             len(existing), backend_name)
-        # Lazy: lab_view imports app.tasks, which imports the routes.
-        from ..lab_view import launch_key
         return Ended(DONE, launch=launch_key(VMRecord.query.filter_by(
             vmid=existing[0]['vmid'], destroyed=False).one()))
+
+    if status == 'partial' and _any_in_use(existing):
+        # Only an administrator's own copy gets here: every other launch beside
+        # a live lab of its owner was refused before the job began.
+        names = ', '.join(sorted(vm['name'] for vm in existing))
+        return Ended(FAILED, 'copy_incomplete', f'Still there: {names}')
 
     if status == 'partial':
         logger.warning(
@@ -2207,7 +2241,7 @@ def _deploy_in_order(target, order, replaces, progress) -> Ended:
     tiers = {tier.backend: tier for tier in order.tiers}
     # Where the machines this deployment replaces are.
     sources = {backend for (backend,) in db.session.query(VMRecord.backend).filter(
-        VMRecord.id.in_(replaces))} if replaces else set()
+        or_(*(machine.is_live() for machine in replaces)))} if replaces else set()
 
     def stop(tier, detail, *, alert=True, reason='needs_staff'):
         logger.error("Deploy order: %s for %r stopped at tier %d (%s): %s",
@@ -2322,7 +2356,7 @@ def _backends_holding(target, replaces=()):
         VMRecord.replaced_at.is_(None), VMRecord.koth_game_id.is_(None)).all()
     holding = {}
     for record in records:
-        if (record.id not in replaces
+        if (MachineIdentity.of(record) not in replaces
                 and _record_of_lab(record.template_name, target.deployment_group_name)
                 and bool(record.staff_managed) == target.staff_managed):
             finished = not record.template_name.startswith(f'{FAILED_DEPLOY_MARKER}/')
@@ -2357,7 +2391,7 @@ def _replacement_confirmation(user, deployment_group_name, blocking):
     this lab. An offer left open in a tab confirms nothing else."""
     return hashlib.sha256(json.dumps([
         user.id, deployment_group_name,
-        sorted([record.id, record.vmid, record.deployment_id or ''] for record in blocking),
+        sorted(MachineIdentity.of(record) for record in blocking),
     ]).encode('utf-8')).hexdigest()
 
 
@@ -2372,7 +2406,7 @@ def _place_name(backends, *, for_staff):
 def _replacement(user, blocking, order, deployment_group_name, confirmation):
     """Whether this deployment may replace machines the owner cannot reach.
 
-    Returns (record ids to replace, refusal response or None). `blocking` are
+    Returns (machines to replace, refusal response or None). `blocking` are
     the owner's live machines that would refuse the deployment. They may be
     replaced only when every one is on a backend whose labs nobody can reach
     (its API may still answer), the order allows another backend, and the owner
@@ -2414,7 +2448,7 @@ def _replacement(user, blocking, order, deployment_group_name, confirmation):
             'error': (f'{changed}Your lab {labs} cannot be reached because {where} is down. You '
                       'can start a replacement somewhere else. The old lab and any work on '
                       f'it are deleted {when}.')}), 409)
-    return [record.id for record in blocking], None
+    return [MachineIdentity.of(record) for record in blocking], None
 
 
 def _launch_for_self(user, deployment_group, form):
@@ -2459,15 +2493,13 @@ def _refused(error, status, **more):
     return jsonify({'success': False, 'error': error, **more}), status
 
 
-def _answer_of_request(user, job, form):
+def _answer_of_request(job, form):
     """The answer to a request whose key belongs to `job` already: the page that
     sent it twice gets the same job, unless it asks for something else."""
     slug = form.get('group_slug', '').strip() or None
     if lab_jobs.same_launch(job, form.get('deployment_group', '').strip(),
                             _choice_in(form), slug):
-        answer = lab_job_view.answer_for(user, job.id)
-        if answer is not None:
-            return answer
+        return lab_job_view.answer_to_start(job.id)
     return _refused(REQUEST_USED, 409)
 
 
@@ -2501,7 +2533,7 @@ def create_vm():
         return _refused(REQUEST_KEY_WRONG, 400)
     known = lab_jobs.job_of_request(user_id, request_key)
     if known is not None:
-        return _answer_of_request(user, known, request.form)
+        return _answer_of_request(known, request.form)
 
     # KOTH pause-other-deployments gate: if an active KOTH game has the
     # pause flag set, block non-admin deployments until the game ends.
@@ -2650,11 +2682,14 @@ def create_vm():
                                  owner_group_id=owner_group_id)
         deploy_lock = _acquire_deploy_lock(prefix)
         if deploy_lock is None:
-            # Perhaps by this very request, sent twice at the same moment.
+            # Perhaps by this very request, sent twice at the same moment. On
+            # MySQL the transaction so far sees nothing of that.
+            db.session.rollback()
             known = lab_jobs.job_of_request(user_id, request_key)
             if known is not None:
-                return _answer_of_request(user, known, request.form)
-            running = lab_job_view.shown_job(user, lab_jobs.jobs_of_app().running_job(
+                return _answer_of_request(known, request.form)
+            user = get_authenticated_user()
+            running = user and lab_job_view.shown_job(user, lab_jobs.jobs_of_app().running_job(
                 LAUNCH, owner_group_id=owner_group_id, owner_name=owning_identifier))
             return _refused(
                 f"Another deploy for {owning_identifier!r} is already in progress. Please wait "
@@ -2667,6 +2702,10 @@ def create_vm():
             # REPEATABLE READ snapshot may predate a deploy or a membership
             # change committed while this request waited for the lock.
             db.session.rollback()
+            # The same request may have got its lab while this one waited.
+            known = lab_jobs.job_of_request(user_id, request_key)
+            if known is not None:
+                return _answer_of_request(known, request.form)
             replaces, refusal = _locked_deploy_refusal(
                 user_id=user_id, was_admin=was_admin,
                 deployment_group_name=deployment_group_name,
@@ -2716,7 +2755,7 @@ def create_vm():
             is_handed_over = True
         except lab_jobs.SameRequest:
             return _answer_of_request(
-                user, lab_jobs.job_of_request(user_id, request_key), request.form)
+                lab_jobs.job_of_request(user_id, request_key), request.form)
         except lab_jobs.TooManyJobs:
             return _refused(lab_jobs.TOO_MANY, 503)
         except lab_jobs.NotStored:
@@ -2726,13 +2765,24 @@ def create_vm():
             if not is_handed_over:
                 _release_vm_names(vm_names)
                 deploy_lock.release()
-        db.session.rollback()
-        return (lab_job_view.answer_for(get_authenticated_user(), job_id)
-                or _refused(ACCOUNT_CHANGED, 409))
+        return lab_job_view.answer_to_start(job_id)
 
     except Exception as e:
         logger.exception('The launch of %r by %s failed', deployment_group_name, student_name)
         return jsonify({'success': False, 'error': str(e) if is_admin else UNEXPECTED})
+
+
+def _roster_gives_away(user):
+    """True when somebody who has not registered yet is to get one of the
+    networks of `user`. A registered student's account holds their networks,
+    and no two accounts hold the same."""
+    tags = (user.entry_vlan_tag, user.internal_vlan_tag)
+    return db.session.query(StudentWhitelist.id).filter(
+        StudentWhitelist.login_id != user.login_id,
+        or_(StudentWhitelist.entry_vlan_tag.in_(tags),
+            StudentWhitelist.internal_vlan_tag.in_(tags)),
+        ~select(User.id).where(User.login_id == StudentWhitelist.login_id).exists(),
+    ).first() is not None
 
 
 def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
@@ -2742,7 +2792,7 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
 
     Called under the target's deploy lock after the request's transaction
     ended, so it sees every deploy and membership change that committed
-    while the request waited. Returns (ids of the records this deployment
+    while the request waited. Returns (the machines this deployment
     replaces, error response or None to go on); only a lab with a
     deploy_order ever replaces any.
     `policy` (launch_policy) and `target`, which is (owner_group_id,
@@ -2781,6 +2831,11 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         return [], refusal
 
     if not group_mode:
+        if (user.entry_vlan_tag, user.internal_vlan_tag) != (entry_vlan, internal_vlan):
+            # The machines would start on networks the account has lost.
+            return [], (jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409)
+        if _roster_gives_away(user):
+            return [], (jsonify({'success': False, 'error': NETWORKS_OF_ANOTHER}), 409)
         owned = VMRecord.query.filter_by(
             created_by_user_id=user.id, destroyed=False,
             owner_group_id=None,

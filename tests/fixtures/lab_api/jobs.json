@@ -1765,7 +1765,7 @@
     }
   },
   "staff_bulk_unconfirmed": {
-    "shows": "The same when one server did not answer.",
+    "shows": "The same when one place refused the request of the portal.",
     "viewer": "staff",
     "scope": "mine",
     "job": {
@@ -1785,7 +1785,7 @@
           "text": "delete workstation of Linux Basics, student02",
           "state": "failed",
           "at": 9,
-          "reason": "no answer from the server it runs on"
+          "reason": "an error the portal did not expect"
         },
         {
           "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
@@ -1794,7 +1794,7 @@
           "reason": null
         }
       ],
-      "message": "The portal could not confirm that 1 of 3 machines is gone: no answer from the server it runs on. It is still listed.",
+      "message": "The portal could not confirm that 1 of 3 machines is gone: an error the portal did not expect. It is still listed.",
       "next_look": null,
       "retry": null,
       "can_dismiss": false,
@@ -1802,7 +1802,7 @@
       "staff": {
         "owner": "",
         "starter": "staff",
-        "detail": "aws: EndpointConnectionError: Could not connect to the endpoint URL"
+        "detail": "aws: UnauthorizedOperation: You are not authorized to perform this operation."
       }
     }
   },
@@ -1827,7 +1827,7 @@
           "text": "delete workstation of Linux Basics, student02",
           "state": "failed",
           "at": 9,
-          "reason": "an error the portal did not expect"
+          "reason": "whoever started this may not change the lab any more"
         },
         {
           "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",

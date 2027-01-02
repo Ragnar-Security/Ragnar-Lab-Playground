@@ -70,18 +70,22 @@ def _load(name, path):
     return module
 
 
-def roster_max(bands):
-    """How many students the portal can number under the VLAN layout `bands`
-    (a VLAN_BANDS string; empty means the default): one VLAN pair each, so
-    the size of its entry band."""
+def vlan_layout(bands):
+    """The VLAN layout `bands`, a VLAN_BANDS string (empty: the default)."""
     spec = (bands or '').strip()
     if not spec:
         spec = _load('_jumpbox_netgen', SCRIPTS / 'jumpbox_netgen.py').DEFAULT_BANDS
     slots = _load('_lab_network_slots', SCRIPTS.parent / 'app' / 'backends' / 'network_slots.py')
     try:
-        return slots.parse_vlan_layout(spec).roster_max
+        return slots.parse_vlan_layout(spec)
     except ValueError as error:
         sys.exit(f"Error: VLAN_BANDS {error}")
+
+
+def roster_max(bands):
+    """How many students the portal can number under the VLAN layout `bands`:
+    one VLAN pair each, so the size of its entry band."""
+    return vlan_layout(bands).roster_max
 
 
 def site_env_value(path, name):

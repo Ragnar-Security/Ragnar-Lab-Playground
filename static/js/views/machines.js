@@ -21,25 +21,35 @@ const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 /* Rows ==================================================================== */
 
-/* The facts about each record that the labs hold, by the number of the record */
-function factsByRecord(labs) {
+/** Names one machine. Its record and its number may be used again for another
+ * one, so neither of them is enough, and the portal is sent all three. */
+export const machineKey = ({ id, vmid, launch }) => `${id}/${vmid}/${launch}`;
+
+/* The facts about each machine that the labs hold, by its key */
+function factsByMachine(labs) {
   const facts = new Map();
   for (const lab of labs ?? []) {
-    for (const host of lab.hosts) facts.set(host.staff.record_id, { lab, host });
+    for (const host of lab.hosts) {
+      const { record_id: id, vmid } = host.staff;
+      facts.set(machineKey({ id, vmid, launch: lab.launch }), { lab, host });
+    }
   }
   return facts;
 }
 
 /** One row per record. `labs` is null while it has not arrived. */
 export function machineRows(records, labs) {
-  const facts = factsByRecord(labs);
+  const facts = factsByMachine(labs);
   return records.map((record) => {
-    const { lab, host } = facts.get(record.id) ?? {};
+    const key = machineKey(record);
+    const { lab, host } = facts.get(key) ?? {};
     const isLeftover = record.template_name.startsWith(LEFTOVER);
     const name = record.template_name.slice(isLeftover ? LEFTOVER.length : 0);
     const split = name.lastIndexOf('/');
     return {
+      key,
       id: record.id,
+      launch: record.launch,
       host: host?.name ?? name.slice(split + 1),
       lab: lab?.name ?? name.slice(0, split),
       owner: lab?.staff.owner ?? record.student_name,
@@ -138,8 +148,8 @@ function hostCell(row, selected, isRemoved) {
   if (isRemoved || row.isGame) return html`${row.host}${words}`;
   return html`
     <label class="check check--cell">
-      <input type="checkbox" data-select="${row.id}" aria-label="select ${controlName(row)}"
-        ${selected.has(row.id) && 'checked'}>
+      <input type="checkbox" data-select="${row.key}" aria-label="select ${controlName(row)}"
+        ${selected.has(row.key) && 'checked'}>
       <span>${row.host}</span>
     </label>${words}`;
 }
@@ -178,14 +188,14 @@ function actionsCell(row) {
     return html`<a class="button button--inline" href="/admin/koth"
       aria-label="game page, ${controlName(row)}">game page</a>`;
   }
-  const button = (action) => rowButton(action, controlName(row), { action, id: row.id }, { opensDialog: true });
+  const button = (action) => rowButton(action, controlName(row), { action, machine: row.key }, { opensDialog: true });
   /* The portal does not extend a machine that is to be removed. */
   return html`${!row.isReplaced && !row.isLeftover && button('extend')} ${button('destroy')}`;
 }
 
 /** The table of `rows`. Options:
  *
- * - selected   ids of the machines whose box is ticked
+ * - selected   keys of the machines whose box is ticked
  * - isRemoved  true for the list of removed machines, which offers nothing
  * - total      how many machines there are before the filter */
 export function machineTable(rows, { selected = [], isRemoved = false, total = rows.length } = {}) {
@@ -195,7 +205,7 @@ export function machineTable(rows, { selected = [], isRemoved = false, total = r
     label: isRemoved ? 'Removed machines' : 'Running machines',
     rows,
     empty: total ? 'No machine matches this filter.' : nothing,
-    rowKey: (row) => row.id,
+    rowKey: (row) => row.key,
     columns: [
       { head: 'host', cell: (row) => hostCell(row, ticked, isRemoved) },
       {

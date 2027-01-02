@@ -29,7 +29,7 @@ from .lab_jobs import Step
 from .lab_places import router_region, runs_on, same_everywhere
 from .lab_start import connection_of, start_for
 from .lab_topology import path_of, record_networks
-from .models import StudentGroupMember, VMRecord, _iso_local, db
+from .models import StudentGroupMember, VMRecord, _iso_local, db, launch_key
 from .template_manager import get_deployment_group_by_name, load_template_config
 
 logger = logging.getLogger(__name__)
@@ -44,12 +44,6 @@ _MAX_LAST_ADDRESSES = 2000
 
 REPLACED = ('You have started a replacement for this lab. The portal deletes this one and '
             'everything on it as soon as it can be reached again.')
-
-
-def launch_key(record) -> str:
-    """Names one launch, in every request that changes it. Machines from before
-    launches had a number are a lab of their own each."""
-    return record.deployment_id or f'record-{record.id}'
 
 
 def _marker():
@@ -270,10 +264,8 @@ def _told(records, group: Optional[Mapping], places: Sequence[str]) -> List[dict
 
 def hides_place(user, record) -> bool:
     """Whether `user` is not told where this machine runs: a student of a lab
-    that may run in several places. What a failed launch has left does not say
-    whether its lab is one of them."""
-    return not user.is_admin and (record.deploy_tier is not None
-                                  or (record.template_name or '').startswith(_marker()))
+    that may run in several places."""
+    return not user.is_admin and record.deploy_tier is not None
 
 
 # What VMRecord.to_dict() says about the place a machine runs in
