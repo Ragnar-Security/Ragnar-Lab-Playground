@@ -137,20 +137,15 @@ checkout of the same release tag as this portal, as
    your version and the new one.
 2. Back up: `scripts/backup-database.sh`. Your current version is the
    rollback target.
-3. Unpack the new bundle over the directory. It replaces only the files it
+3. Drain and stop the portal, steps 1 to 3 of "Before every change of the image"
+   below, while `.env` still names your current version.
+4. Unpack the new bundle over the directory. It replaces only the files it
    ships; `.env`, `templates.yaml`, `data/` and `backups/` are untouched:
    `tar -xzf lab-playground-<new>-deploy.tar.gz --strip-components=1 -C /opt/lab-playground`.
-4. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
-   `docker compose pull vm-automation`.
-5. Let the portal finish what it is doing. While it serves, run
-   `docker compose exec -T vm-automation python scripts/list_unsettled.py` until
-   it prints nothing; then stop the portal (`docker compose stop vm-automation`)
-   and run it once more in a one-off container
-   (`docker compose run --rm -T vm-automation python scripts/list_unsettled.py`).
-   If it prints something, start the portal again and wait. A release without the
-   script: block new launches at your proxy and wait for running ones. Then run
-   the migrations and commands the upgrade notes list, in their order, from the
-   new image, before it starts serving. Stop at the first one that fails:
+5. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
+   `docker compose pull vm-automation`. Run the migrations and commands the
+   upgrade notes list, in their order, from the new image, before it starts
+   serving. Stop at the first one that fails:
 
    ```bash
    docker compose run --rm -T vm-automation python scripts/<migration>.py
@@ -198,13 +193,34 @@ checkout of the same release tag as this portal, as
    TCP ports. See `docs/MULTI_MACHINE_LABS.md` in the repository at the
    release tag for the complete procedure.
 
+## Before every change of the image
+
+Also when going back to an older one. Do it in this order:
+
+1. While the portal serves:
+   `docker compose exec vm-automation python scripts/list_unsettled.py`.
+   Status 0: go on. Status 1: something is listed; leave the portal running until
+   it has settled that. Status 2: the database could not be read, so nothing is
+   known. Neither 1 nor 2 allows the change.
+2. `docker compose stop vm-automation`
+3. The same check on the **same** image, so before `LAB_PLAYGROUND_VERSION`
+   changes: `docker compose run --rm -T vm-automation python scripts/list_unsettled.py`.
+   Not 0: `docker compose start vm-automation`, wait, and begin again at 1.
+4. Change the version, then `docker compose up -d`.
+
+A release without `scripts/list_unsettled.py`: block new launches at your proxy,
+admin launches included, and wait for the running ones.
+
 ### Rollback
 
 Before rolling back to a version without jobs (any release before the one that
-adds `lab_jobs`), drain the portal as in step 5 above. The older version does not
-continue a destroy that was cut short, and it cannot settle a launch whose
-outcome is unknown. Keep the database: it ignores the added tables and columns.
-"Rollback" under the release's upgrade notes in `CHANGELOG.md` has the details.
+adds `lab_jobs`), follow "Before every change of the image" above. The older
+version does not continue a destroy that was cut short, and it cannot settle a
+launch whose outcome is unknown. Keep the database: it ignores the added tables
+and columns. An emergency rollback without the drain leaves a destroy that the
+newer release finishes when it returns, and machines of a running launch that the
+older release neither shows nor removes before their end time. "Rollback" under
+the release's upgrade notes in `CHANGELOG.md` has the details.
 
 Before rolling back to a version without multi-machine labs:
 

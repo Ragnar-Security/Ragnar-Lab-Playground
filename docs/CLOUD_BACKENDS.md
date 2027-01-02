@@ -1576,8 +1576,8 @@ What the policy grants:
   the roster the portal holds before the reseed; its `--apply` renders again
   after it.
 
-The export runs `create_app(start_background_tasks=False)`: no KOTH boot
-recovery and no scorer start beside the live server.
+The export starts no background work: no KOTH boot recovery and no scorer
+beside the live server.
 
 **Roll back** on the Headscale host, from the backup the apply printed. The
 backup is mode 0600, so only its contents are restored: they go into a copy

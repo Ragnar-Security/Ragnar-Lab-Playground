@@ -236,10 +236,10 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     Credentials come only from boto3's chain and Application Default
     Credentials, never from a tracked file. `docs/CLOUD_BACKENDS.md` is the
     operator runbook.
-15. **One-shot tools run beside the live server.** `create_app()` runs KOTH
-    boot recovery (an active game's scorer starts) unless called with
-    `start_background_tasks=False`.
-    One-shot tools must pass `start_background_tasks=False`.
+15. **One-shot tools run beside the live server.** `create_app()` starts no
+    background work: no scorer, no job supervisor, no expiry loop. `run.py` and
+    `run_prod.py` start it. Keep it that way, so that a one-shot tool never
+    becomes a second server.
 
 16. **A job is a display, never proof.** What may exist at a provider is known
     from `LaunchClaim` and `VMRecord`, and how a job ended is read from them,
@@ -334,7 +334,7 @@ scripts/                    # idempotent migration scripts (migrate_*.py) + ops 
   jumpbox_*.sh/.py          # build and configure the lab jumpbox (docs/JUMPBOX.md)
   term_changeover.sh        # roster changeover (docs/TERM_CHANGEOVER.md)
   accept_vlan_layout.py, audit_vlan_pairs.py  # VLAN_BANDS layout record and pair audit
-  export_network_slots.py   # roster/VLAN/backend export; create_app(start_background_tasks=False)
+  export_network_slots.py   # roster/VLAN/backend export
   headscale_policy.py       # renders the per-student Headscale policy
   apply_headscale_policy.sh # export -> render -> diff -> apply (dry run by default)
 static/                     # css/, js/ (core/, views/, pages/), fonts/; see docs/FRONTEND.md

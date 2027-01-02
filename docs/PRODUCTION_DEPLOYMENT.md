@@ -336,7 +336,7 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User, db
-app = create_app(start_background_tasks=False)
+app = create_app()
 with app.app_context():
     user = User.query.filter_by(login_id='teststudent').first()
     if user is None:
@@ -514,9 +514,9 @@ cp -p /root/backups/site-config-cutover/templates.yaml templates.yaml
 
 **Before you change the image, let the portal finish what it is doing.** Do
 this for every planned change of the image, a rollback included, and for a purge
-or a term changeover:
+or a term changeover. Do it in this order:
 
-1. While the portal serves, run the list until it prints nothing:
+1. While the portal serves, run the list until it exits with status 0:
 
    ```bash
    docker compose exec -T vm-automation python scripts/list_unsettled.py
@@ -530,13 +530,14 @@ or a term changeover:
    docker compose run --rm -T vm-automation python scripts/list_unsettled.py
    ```
 
-3. Nothing: switch the image. Something: start the same image again, wait, and go
-   back to 1.
+3. Status 0: switch the image. Anything else: start the same image again
+   (`docker compose start vm-automation`), wait, and go back to 1.
 
 It prints one line for each launch or destroy that runs or is not confirmed, and
 for each machine that may have been started without a record. Exit status 0:
-nothing; 1: something; 2: the database could not be read, so nothing is known.
-It only reads. A release before this one has no such script: block new launches
+nothing; 1: something, so leave the portal running until it has settled that; 2:
+the database could not be read, so nothing is known. Neither 1 nor 2 allows the
+change. It only reads. A release before this one has no such script: block new launches
 at your proxy, admin launches included, and wait until these are zero, and no
 King of the Hill game is `deploying`:
 
@@ -757,8 +758,8 @@ docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User
-# start_background_tasks=False: no second KOTH scorer beside the live server.
-app = create_app(start_background_tasks=False)
+# create_app() starts no background work, so no second scorer beside the server.
+app = create_app()
 with app.app_context():
     admin = User.query.filter_by(is_admin=True, disabled=False).first()
 c = app.test_client()
@@ -786,10 +787,17 @@ reach any TCP port on the portal's tailnet address. Follow the
 listed. Drain the portal first, as above, and follow "Turn it off or roll back"
 in `docs/CLOUD_BACKENDS.md` if the catalog used `deploy_order`. The database
 stays: the old code ignores the added tables and columns, and its own inserts
-leave the columns empty. An emergency rollback without the drain leaves a
-machine of an unsettled launch to the old orphan reaper, which removes it once
-its end time is over, and its row in `launch_claims` until you delete it ("A
-launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+leave the columns empty. An emergency rollback without the drain leaves:
+
+- **A destroy that had begun.** Part of the lab is gone. The other machines run
+  on, and the older version lists them until somebody destroys them or their time
+  is up. The job stays in `lab_jobs`, which the older version ignores. **When the
+  newer release returns, it goes on with that destroy** and deletes the rest of
+  the launch, even if people have used it meanwhile. Only exactly those machines
+  are deleted: the record, the VMID and the launch are compared.
+- **A launch that was running.** Machines may exist without a record. An older
+  version does not know `launch_claims`, so it neither shows nor removes them
+  before their end time. The newer release finds them when it returns.
 
 Before rolling back to a release without multi-machine lab support:
 

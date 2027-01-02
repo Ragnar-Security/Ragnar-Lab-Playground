@@ -109,6 +109,7 @@ API has breaking changes.
 - AWS lab machines require IMDSv2 session tokens for their metadata.
 - The catalog refuses a key that is written twice in one mapping. The portal log
   names both lines.
+- In production, the portal gives up a database statement after 75 seconds.
 
 ### Fixed
 
@@ -148,8 +149,14 @@ Scripts and other clients of the portal need changes; its own pages do not.
   `deployment_scope`, `group_id` and `vmids`. Without it they answer 400; a
   launch that is gone, unknown or not yours answers 404. `/destroy` answers with
   a job.
-- `POST /admin/bulk-destroy` takes `vm_ids` as before and answers with a job
-  instead of `destroyed`, `errors` and `message`.
+- `POST /admin/bulk-destroy` and `POST /admin/bulk-extend` take
+  `{"machines": [{"id", "vmid", "launch"}, ...]}` instead of `vm_ids`;
+  `GET /admin/vms` gives all three for each machine. If one of them is gone they
+  answer 409 with the present list in `vms`, and do nothing. `bulk-destroy`
+  answers with a job instead of `destroyed`, `errors` and `message`.
+- `POST /create`, `/destroy` and `/admin/bulk-destroy` answer 500 with `job_id`
+  and no `error` when the work has begun but its state cannot be shown: nothing
+  was refused; look at `GET /api/jobs`.
 - `POST /admin/assignments`, `DELETE /admin/assignments/<id>`,
   `POST /admin/assignments/bulk` and `POST /admin/assignments/clear` are
   removed. `PUT /admin/assignments/lab` replaces the whole list of one lab
@@ -159,7 +166,8 @@ Scripts and other clients of the portal need changes; its own pages do not.
 - `GET /time-remaining` and `GET /api/vms/<vmid>` answer 404 for a machine that
   is not yours, as for one that does not exist; before, 403. For a student of a
   lab with a `deploy_order`, `/api/vms` and `/api/vms/<vmid>` give `null` for the
-  node, backend and the other fields of the place.
+  node, backend and the other fields of the place. A student never reads what a
+  failed launch has left: it answers 404 like an unknown number.
 - `GET /koth/api/state` and the `scan` event of the stream have a new shape:
   `game`, `teams`, `scores`, `networks`, `boxes` (with `networks`, `addresses`,
   `masked`, `claim_path`) and `hidden`. Staff read the rest from
@@ -249,14 +257,18 @@ continue a destroy that was cut short, and its lab stays listed. It cannot keep 
 replaced lab apart from its replacement, and it cannot settle a launch whose
 outcome is unknown. Follow "Turn it off or roll back" in
 `docs/CLOUD_BACKENDS.md`, run `scripts/list_unsettled.py` until it prints
-nothing, stop the portal and run it once more. Then run the previous image. Keep
+nothing (exit status 0), stop the portal and run it once more, on the same image.
+Then run the previous image. Keep
 the database: the previous release ignores the added tables and columns, and its
 own inserts leave them empty. It ignores `deploy_order` too and runs those groups
 on Proxmox, so give a group that should stay on a cloud its `backend:`, and keep
-each cloud in `ENABLED_BACKENDS` while it has machines. Without the drain, a
-machine left by an unsettled launch is removed by the previous release's orphan
-reaper once its end time is over, and its row stays in `launch_claims` until you
-delete it ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+each cloud in `ENABLED_BACKENDS` while it has machines. An emergency rollback
+without the drain leaves a begun destroy half done: the rest of the lab runs on
+and stays listed, and the new release **goes on with that destroy when it
+returns**, even if people have used the machines meanwhile. A launch that was
+running may leave machines without a record, which the previous release neither
+shows nor removes before their end time; the new release finds them when it
+returns.
 
 ## [2.3.1] - 2027-01-02
 

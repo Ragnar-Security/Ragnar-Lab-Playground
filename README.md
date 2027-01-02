@@ -749,7 +749,9 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 A job carries its steps, a state (`running`, `done`, `failed`, `unconfirmed`)
 and the closing sentence of a failed or unconfirmed one. Right after the portal
 starts, requests that change a lab answer 503 until it knows what the last
-process was working on.
+process was working on. `/create`, `/destroy` and `/admin/bulk-destroy` answer
+500 with `job_id` and no `error` when the work has begun but its state cannot be
+shown: look at `/api/jobs`.
 
 ### Admin (all require admin role)
 
@@ -762,8 +764,8 @@ process was working on.
 | GET | `/admin/assignments` | List lab assignments (filter by user_id or group) |
 | PUT | `/admin/assignments/lab` | Replace the whole list of one lab: `lab`, `expected` (logins seen), `assigned` (logins wanted), `open_to_everyone` for an empty list; 409 if the list has changed meanwhile |
 | GET | `/admin/vms` | List all VMs with optional filters |
-| POST | `/admin/bulk-destroy` | Destroy multiple VMs by record ID (`vm_ids`), as one job |
-| POST | `/admin/bulk-extend` | Extend expiration for multiple VMs |
+| POST | `/admin/bulk-destroy` | Destroy chosen machines as one job: `{"machines": [{"id", "vmid", "launch"}]}`, the values from `/admin/vms`; 409 with the present list if one is gone |
+| POST | `/admin/bulk-extend` | Extend chosen machines: the same body as `/admin/bulk-destroy` |
 | POST | `/admin/test-alerts` | Send test alert notifications |
 | GET | `/admin/deploy-order` | Use, state and recent events of each `deploy_order` (`?days=` 1-90) |
 | POST | `/admin/unsettled/<deployment_id>/clear` | Staff say that an unsettled launch left no machine |
