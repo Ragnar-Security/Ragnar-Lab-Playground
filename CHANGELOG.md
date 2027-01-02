@@ -22,6 +22,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   roster that does not fit beside them.
 - `/create` refuses an administrator's own lab, with status 409, while the
   roster gives the administrator's networks to a student.
+- Extend and Destroy in My Labs work in a browser view inside another app, as on
+  some tablets. They did nothing there, without a message, because such a view
+  shows no browser dialogs. The question and any error are now part of the page.
 - Launching a lab again no longer deletes the running machines of an
   administrator's own copy when the lab has gained a machine or one is gone.
   `/create` answers with status 409, names the machines that are still there

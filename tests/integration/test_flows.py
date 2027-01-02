@@ -541,6 +541,81 @@ class TestLaunchChoice:
         expect(page.get_by_label('A student group')).to_be_enabled()
 
 
+# ============ EXTEND AND DESTROY IN MY LABS ============
+
+class TestLabQuestion:
+    """Extend and Destroy ask inside the page. A browser view inside another
+    app shows no confirm() and answers it with no, so both did nothing there."""
+
+    LAB = '<b>Lab</b> 1'
+
+    @pytest.fixture(autouse=True)
+    def my_labs(self, page: Page, base_url: str):
+        page.add_init_script('window.confirm = () => false; window.alert = () => {};')
+        self.sent = []
+        self.labs = [('alice', 'individual', None), ('team-a', 'group', 7)]
+
+        def refuse(route):
+            self.sent.append((route.request.url.rsplit('/', 1)[-1], route.request.post_data))
+            route.fulfill(json={'success': False, 'error': 'The portal said <no>'})
+
+        page.route('**/list', lambda route: route.fulfill(json={'success': True, 'students': [{
+            'student_name': owner, 'created_by_user_id': 1, 'deployment_groups': [{
+                'group_name': self.LAB, 'deployment_scope': scope, 'group_id': group_id,
+                'vm_count': 1, 'time_remaining_seconds': 600, 'vms': []}],
+        } for owner, scope, group_id in self.labs]}))
+        page.route('**/destroy', refuse)
+        page.route('**/extend', refuse)
+        page.goto(base_url)
+        page.fill('#loginUsername', 'teststudent')
+        page.fill('#loginPassword', TEST_STUDENT_PASSWORD)
+        page.click('button[type="submit"]')
+        page.wait_for_selector('#userName', timeout=10000)
+        page.click('[data-tab="my-labs"]')
+        expect(page.locator('.lab-card')).to_have_count(2)
+
+    @pytest.mark.parametrize('action', ['Extend', 'Destroy'])
+    def test_the_answer_reaches_the_lab_it_was_asked_for(self, page: Page, action: str):
+        page.locator('.lab-card', has_text='team-a').get_by_role('button', name=action).click()
+        question = page.get_by_role('dialog', name=f'{action} {self.LAB} (team-a)?')
+        expect(question).to_be_visible()
+
+        # The list is drawn again, in another order, while the question is open.
+        self.labs.reverse()
+        page.evaluate('loadVMList()')
+        expect(page.locator('.lab-card').first).to_contain_text('team-a')
+        question.get_by_role('button', name=action).click()
+
+        expect(question).to_be_hidden()
+        card = page.locator('.lab-card', has_text='team-a')
+        expect(card.get_by_role('alert')).to_have_text('Error: The portal said <no>')
+        expect(card.get_by_role('button', name=action)).to_be_enabled()
+        expect(page.locator('.lab-card', has_text='alice').get_by_role('alert')).to_have_count(0)
+        [(url, body)] = self.sent
+        assert url == action.lower()
+        assert 'team-a' in body and 'alice' not in body
+
+    def test_the_keyboard_is_enough(self, page: Page):
+        destroy = page.locator('.lab-card', has_text='alice').get_by_role('button', name='Destroy')
+        question = page.get_by_role('dialog')
+        for leave in ('Escape', 'Enter'):
+            destroy.focus()
+            page.keyboard.press('Enter')
+            # Enter pressed twice does not destroy anything.
+            expect(question.get_by_role('button', name='Cancel')).to_be_focused()
+            page.keyboard.press(leave)
+            expect(question).to_be_hidden()
+            expect(destroy).to_be_focused()
+        assert self.sent == []
+
+        page.keyboard.press('Enter')
+        expect(question.get_by_role('button', name='Cancel')).to_be_focused()
+        page.keyboard.press('Tab')
+        page.keyboard.press('Enter')
+        expect(page.locator('.lab-card').first.get_by_role('alert')).to_be_visible()
+        assert [url for url, _body in self.sent] == ['destroy']
+
+
 # ============ ADMIN-ISSUED RESET LINK ============
 
 class TestAdminResetLink:

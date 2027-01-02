@@ -53,7 +53,7 @@ function card(html) {
   let notice = null;
   const body = {
     querySelector: () => notice,
-    insertAdjacentHTML() { notice = { className: '', textContent: '' }; },
+    insertAdjacentHTML() { notice = { className: '', textContent: '', setAttribute() {} }; },
   };
   const rendered = generation;
   const self = { querySelector: () => body, notice: () => notice, buttons: [] };
@@ -67,7 +67,7 @@ function card(html) {
       kind: match[1], dataset, disabled: false, innerHTML: '', handlers: [],
       get isConnected() { return rendered === generation; },
       closest: () => self,
-      addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); },
+      addEventListener(type, fn) { if (type === 'click') this.handlers.push(fn); }, focus() {},
     });
   }
   return self;
@@ -83,7 +83,7 @@ const buttons = (kind) => renderedCards().flatMap((c) => c.buttons).filter((b) =
 const elements = {};
 function newElement() {
   return { innerHTML: '', value: '', style: {}, handlers: {}, reset() {},
-           addEventListener(type, fn) { this.handlers[type] = fn; },
+           addEventListener(type, fn) { this.handlers[type] = fn; }, focus() {},
            querySelector() { return null; } };
 }
 function element(id) {
@@ -119,6 +119,18 @@ function respond(answer, signal) {
   return Promise.resolve({ json: () => Promise.resolve(answer) });
 }
 
+// Bootstrap's dialog, without the page behind it.
+let question = null;
+const bootstrap = { Modal: { getOrCreateInstance: (dialog) => ({
+  show() {
+    question = { title: element('labQuestionTitle').textContent, text: element('labQuestionText').textContent };
+    dialog.handlers['shown.bs.modal']();
+  },
+  hide() { question = null; dialog.handlers['hidden.bs.modal'](); },
+}) } };
+const answer = (yes) => (yes ? element('labQuestionYes').handlers.click()
+  : bootstrap.Modal.getOrCreateInstance(element('labQuestion')).hide());
+
 const posts = [];
 const alerts = [];
 let lists = 0;
@@ -126,7 +138,8 @@ let listsInFlight = 0;
 let mostListsInFlight = 0;
 const context = {
   console, setTimeout, setInterval() { return 0; }, clearInterval() {},
-  confirm: () => true, alert: (text) => alerts.push(text), FormData, URLSearchParams,
+  // As in a browser view inside another app.
+  confirm: () => false, alert: (text) => alerts.push(text), FormData, URLSearchParams, bootstrap,
   navigator: {},
   Date: class extends Date { static now() { return clock; } },
   AbortSignal: {
@@ -164,7 +177,7 @@ vm.runInContext(fs.readFileSync(opsPath, 'utf8'), context);
 
 function state() {
   return {
-    posts, alerts, lists, mostListsInFlight,
+    posts, alerts, lists, mostListsInFlight, question,
     html: listHtml,
     created: element('create-result').innerHTML,
     labsNotice: element('my-labs-notice')?.innerHTML ?? '',
@@ -185,7 +198,12 @@ function state() {
       const chosen = index === undefined ? buttons(argument) : [buttons(argument)[index]];
       for (const button of chosen) {
         for (const handler of button.handlers) handler.call(button);
+        answer(true);
       }
+    } else if (step === 'ask') {
+      for (const handler of buttons(argument)[index].handlers) handler.call(buttons(argument)[index]);
+    } else if (step === 'answer') {
+      answer(argument);
     } else if (step === 'deploy') {
       element('create-form').handlers.submit({ preventDefault() {} });
     } else if (step === 'reload') {
@@ -220,7 +238,8 @@ def _card(scope, *, student_name, group_id=None):
 def _run(lists, *steps, post='pending'):
     """Load My Labs, take `steps`, and return the page at each snapshot and
     at the end. /list gives `lists` in turn and then repeats the last one;
-    /extend, /destroy and /create give `post`."""
+    /extend, /destroy and /create give `post`. "click" also answers the
+    question that the button asks with yes; "ask" leaves it open."""
     node = shutil.which('node')
     if node is None:
         pytest.skip('node is required to execute static/js')
@@ -465,11 +484,36 @@ def test_only_an_answer_from_the_portal_is_shown_as_an_error(kind, label):
     refused, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post=REFUSED)
     dropped, = _run([_labs(TEAM)], ('click', kind, 0), ('advance', 600), post='reject')
 
-    assert refused['alerts'] == ['Error: the portal said no']
+    assert refused['cards'][0]['notice'] == 'Error: the portal said no'
     assert not refused['cards'][0]['buttons'][kind]['disabled']
     assert refused['cards'][0]['buttons'][kind]['label'].endswith(label)
     assert refused['lists'] == 1
-    assert dropped['alerts'] == []
+    assert refused['alerts'] == dropped['alerts'] == []
+
+
+# Catches an answer acting on another lab than the question named, after the
+# list was drawn again with the labs in another order.
+@pytest.mark.parametrize('kind, title', [
+    ('destroy', 'Destroy homework1 (team1)?'), ('extend', 'Extend homework1 (team1)?')])
+def test_the_answer_is_for_the_lab_the_question_named(kind, title):
+    asked, sent, refused = _run(
+        [_labs(TEAM, OWN), _labs(OWN, TEAM)],
+        ('ask', kind, 0), ('snapshot',), ('reload',),
+        ('answer', True), ('snapshot',), ('advance', 1), post={'after': 1, 'answer': REFUSED})
+
+    assert asked['question']['title'] == title and asked['posts'] == []
+    assert _identities(sent['posts'], f'/{kind}') == [('homework1', 'team1', 'group', '7')]
+    assert [card['buttons'][kind]['disabled'] for card in sent['cards']] == [False, True]
+    assert [card['notice'] for card in refused['cards']] == ['', 'Error: the portal said no']
+
+
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+def test_no_and_a_second_yes_send_nothing(kind):
+    declined, = _run([_labs(TEAM)], ('ask', kind, 0), ('answer', False), ('answer', True))
+    twice, = _run([_labs(TEAM)], ('ask', kind, 0), ('answer', True), ('answer', True))
+
+    assert declined['posts'] == [] and declined['question'] is None
+    assert len(twice['posts']) == 1
 
 
 @pytest.mark.parametrize('drop', NO_ANSWER)
