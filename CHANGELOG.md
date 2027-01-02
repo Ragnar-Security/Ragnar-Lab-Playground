@@ -22,6 +22,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   roster that does not fit beside them.
 - `/create` refuses an administrator's own lab, with status 409, while the
   roster gives the administrator's networks to a student.
+- Launching a lab again no longer deletes the running machines of an
+  administrator's own copy when the lab has gained a machine or one is gone.
+  `/create` answers with status 409, names the machines that are still there
+  and says to destroy the copy first.
 
 ### Upgrade notes
 

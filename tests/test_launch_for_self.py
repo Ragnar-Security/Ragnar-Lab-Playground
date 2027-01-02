@@ -15,7 +15,7 @@ from sqlalchemy import update
 from app.models import StudentGroupMember, StudentWhitelist, User, VMRecord, db
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
-    LAB_CHANGED, NEEDS_GROUP, NETWORKS_OF_ANOTHER, NO_OWN_NETWORKS,
+    LAB_CHANGED, NEEDS_GROUP, NETWORKS_OF_ANOTHER, NO_OWN_NETWORKS, OWN_COPY_INCOMPLETE,
     STAFF_LAB_RUNNING,
 )
 from app.template_manager import validate_template_config
@@ -466,6 +466,51 @@ def test_a_role_lost_before_the_launch_starts_nothing(portal, monkeypatch):  # n
     assert _launch(portal, 'Ordinary Lab') == (
         409, {'success': False, 'error': ACCOUNT_CHANGED})
     assert portal.clones() == []
+
+
+# --- what must survive a second launch ---------------------------------------------------
+
+PAIR_LAB = [machine('target', entry_point=True), machine('helper')]
+
+
+# Catches a repeated launch deleting the machines the administrator works on,
+# because the lab gained a machine or one of them is gone.
+@pytest.mark.parametrize('lab', ['Staff Lab', 'Solo Lab'])
+@pytest.mark.parametrize('change', ['machine added', 'machine lost'])
+def test_launching_an_incomplete_copy_again_keeps_its_machines(
+        portal, lab, change):  # noqa: F811
+    make = staff_lab if lab == 'Staff Lab' else solo_lab
+    first = PAIR_LAB[:1] if change == 'machine added' else PAIR_LAB
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    portal.set_catalog(catalog(make(machines=first)))
+    assert _launch(portal, lab, **form)[1]['success'] is True
+    before = _live(portal)
+    if change == 'machine added':
+        portal.set_catalog(catalog(make(machines=PAIR_LAB)))
+    else:
+        [helper] = [vm['vmid'] for vm in before if vm['name'].endswith('helper')]
+        del portal.fake.guests[helper]
+    running = set(portal.fake.guests)
+    clones = len(portal.clones())
+
+    status, body = _launch(portal, lab, **form)
+
+    assert (status, body) == (409, {
+        'success': False, 'error': OWN_COPY_INCOMPLETE.format(
+            lab=lab, machines='student-admin-target')})
+    assert _live(portal) == before and portal.deletes() == []
+    assert set(portal.fake.guests) == running and len(portal.clones()) == clones
+
+
+# Catches that refusal reaching what a crashed launch left without a record,
+# which the next launch has to clean up by itself.
+def test_a_machine_nobody_recorded_is_still_replaced(portal):  # noqa: F811
+    portal.fake.add_guest(850, 'student-admin-target', node='node1', status='running')
+
+    assert _launch(portal)[1]['success'] is True
+
+    assert 850 not in portal.fake.guests
+    assert [record['name'] for record in _live(portal)] == ['student-admin-target']
 
 
 # --- whose networks they are ---------------------------------------------------------------

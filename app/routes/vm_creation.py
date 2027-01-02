@@ -71,6 +71,8 @@ NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of 
                    'Choose a student group, or use an administrator account from the roster.')
 STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
+OWN_COPY_INCOMPLETE = ('Part of your copy of {lab} is still there: {machines}. Nothing was changed. '
+                       'Destroy that copy first, then launch the lab again.')
 NETWORKS_OF_ANOTHER = ('The roster gives your lab networks to a student, who could reach this lab. '
                        'Choose a student group, or have your account\'s networks changed.')
 # template_name prefix of the promptly-expiring records a failed deploy
@@ -940,6 +942,16 @@ def _preflight_deployment_group(templates, *, owning_identifier,
             deployment_group_name, owning_identifier, len(existing),
             backend_name, sorted(untracked + leftovers))
     return ('partial', existing)
+
+
+def _any_in_use(guests):
+    """True when a live record of a launched lab tracks one of `guests`, as
+    opposed to a failed deploy's cleanup row, or nothing."""
+    records = VMRecord.query.filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in guests]),
+        VMRecord.destroyed == False,  # noqa: E712
+    ).all()
+    return bool(records) and not _only_failed_deploy_leftovers(records)
 
 
 def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name,
@@ -2219,6 +2231,16 @@ def create_vm():
                              'node': vm['node'], 'vm_type': vm['vm_type']}
                             for vm in existing],
                 })
+
+            if status == 'partial' and _any_in_use(existing):
+                # Only an administrator's own copy gets here; the refusals
+                # above stop every other launch beside a live one.
+                return jsonify({
+                    'success': False,
+                    'error': OWN_COPY_INCOMPLETE.format(
+                        lab=deployment_group_name,
+                        machines=', '.join(sorted(vm['name'] for vm in existing))),
+                }), 409
 
             if status == 'partial':
                 logger.warning(
