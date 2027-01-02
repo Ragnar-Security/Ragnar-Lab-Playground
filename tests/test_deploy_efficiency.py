@@ -3,7 +3,7 @@
 D3 — the ZFS clone limit has to be per NODE, across every request. It used
 to be rebuilt inside each one, so it only ever limited a single deploy.
 
-D2 — `/list` used to make two Proxmox round trips per VM. At 25 groups of
+D2 — the list of labs used to make two Proxmox round trips per VM. At 25 groups of
 7 that is ~1,400 calls when a class refreshes together, and every one of
 them is a chance for the transient error that used to delete a VMRecord.
 """
@@ -139,7 +139,7 @@ class ClusterIndexTests(unittest.TestCase):
 
 
 class ListCallCountTests(unittest.TestCase):
-    """D2: a student's /list must not scale Proxmox calls with VM count."""
+    """D2: a student's list of labs must not scale Proxmox calls with VM count."""
 
     def setUp(self):
         proxmox_service._vm_index_cache = None
@@ -160,7 +160,7 @@ class ListCallCountTests(unittest.TestCase):
             db.session.add(VMRecord(
                 vmid=800 + i, vm_name=f'lab-{i}', vm_type='qemu', node='pve',
                 template_name='grp/lab', student_name='eff-user',
-                created_by_user_id=self.user.id,
+                created_by_user_id=self.user.id, deployment_id='d' * 32,
                 expires_at=datetime.now() + timedelta(hours=3)))
         db.session.commit()
         with self.client.session_transaction() as s:
@@ -206,9 +206,9 @@ class ListCallCountTests(unittest.TestCase):
         # so the counts below are what a production render costs.
         with patch('app.proxmox_service.get_proxmox_connection',
                    return_value=proxmox), \
-             patch('app.routes.vm_listing.load_template_config',
+             patch('app.lab_view.load_template_config',
                    return_value={'deployment_groups': []}):
-            return self.client.get('/list')
+            return self.client.get('/api/labs')
 
     def test_seven_vms_cost_one_cluster_call_and_no_per_vm_config_reads(self):
         proxmox, counts = self._proxmox()
@@ -236,14 +236,12 @@ class ListCallCountTests(unittest.TestCase):
         # The call reduction must not cost correctness.
         proxmox, _ = self._proxmox()
         body = self._list(proxmox).get_json()
-        vms = [vm for s in body['students']
-               for g in s['deployment_groups'] for vm in g['vms']]
-        self.assertEqual(len(vms), 7)
-        self.assertTrue(all(vm['ip_address'] == '10.0.0.5' for vm in vms))
+        [lab] = body['labs']
+        self.assertEqual([host['address'] for host in lab['hosts']], ['10.0.0.5'] * 7)
         self.assertEqual(VMRecord.query.count(), 7)
 
     def test_an_outage_costs_one_probe_per_vm_and_keeps_the_cached_ips(self):
-        # Catches /list repeating the failing inventory and config reads for
+        # Catches the list repeating the failing inventory and config reads for
         # a VM it already classified unknown (each one a provider timeout in
         # an outage) before falling back to the cached address.
         proxmox, counts = self._proxmox()
@@ -265,9 +263,8 @@ class ListCallCountTests(unittest.TestCase):
         for i in range(7):
             route_utils._ip_cache_put(('pve', 800 + i), ['10.0.0.5'])
         body = self._list(proxmox).get_json()
-        vms = [vm for s in body['students']
-               for g in s['deployment_groups'] for vm in g['vms']]
-        self.assertEqual([vm['ip_address'] for vm in vms], ['10.0.0.5'] * 7)
+        [lab] = body['labs']
+        self.assertEqual([host['address'] for host in lab['hosts']], ['10.0.0.5'] * 7)
         self.assertEqual(counts, {'config': 7, 'agent': 0})
         # One inventory attempt per render, as before the backend refactor.
         self.assertEqual(proxmox.cluster.resources.get.call_count, 1)

@@ -19,7 +19,8 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from app.models import VMRecord, db
-from app.proxmox_service import _clear_node_reservations, _clear_vmid_reservations
+from app.proxmox_service import (
+    _clear_node_reservations, _clear_vmid_reservations, guest_description)
 from app.routes.vm_creation import deploy_bundle
 from app.tasks import initialize_vm_monitoring
 from tests.test_admission_control import LB_ON, _proxmox
@@ -83,6 +84,7 @@ def _create_result(index, template, vmid, *args, **kwargs):
         'cores': 1,
         'storage': 20,
         'is_entry_point': False,
+        'deployment_id': args[9],
     }
 
 
@@ -342,6 +344,9 @@ def test_expiry_loop_destroys_survivor_recorded_during_outage(
     vmid = _lines(survivors_file)[0]['vmid']
     proxmox, endpoints = _proxmox_with_qemu_endpoints(
         mock_api, [vmid], names={vmid: SURVIVOR_NAME})
+    endpoints[vmid].config.get.return_value = {
+        'name': SURVIVOR_NAME, 'vmgenid': 'g1', 'description': guest_description(
+            datetime.now(), _lines(survivors_file)[0]['deployment_id'], 'g1')}
     endpoints[vmid].delete.return_value = f'delete-{vmid}'
     _set_task_results(proxmox, {})
 

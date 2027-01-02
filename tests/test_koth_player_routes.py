@@ -170,7 +170,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             self.assertEqual(visitor.get('/api/vms/402').status_code, 404)
             self.assertEqual(staff.get('/api/vms/402').status_code, 200)
             self.assertEqual(red.get('/api/vms').json['vms'], [])
-            self.assertEqual(red.get('/list').json['students'], [])
+            self.assertEqual(red.get('/api/labs').json['labs'], [])
 
     def test_hiding_arena_redacts_already_queued_scan_frames(self):
         admin, spectator, _, _ = self._arena()

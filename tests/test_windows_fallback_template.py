@@ -117,7 +117,7 @@ CONNECT_CONFIG = {'deployment_groups': [{
 
 
 class TestConnectOnApi(unittest.TestCase):
-    """The browser reads connect from /templates and from /list."""
+    """The browser reads connect from /templates and from /api/labs."""
 
     def setUp(self):
         self.app = create_app(testing=True)
@@ -148,7 +148,7 @@ class TestConnectOnApi(unittest.TestCase):
         self.assertEqual(by_name['win']['connect']['port'], 3390)
         self.assertIsNone(by_name['legacy']['connect'])
 
-    def test_list_endpoint_exposes_connect_per_vm(self):
+    def test_labs_endpoint_exposes_connect_per_host(self):
         for vmid, name in ((300, 'win'), (301, 'legacy')):
             db.session.add(VMRecord(
                 vmid=vmid, vm_name=f'student-u-{name}', vm_type='qemu',
@@ -157,23 +157,16 @@ class TestConnectOnApi(unittest.TestCase):
                 expires_at=datetime.now() + timedelta(hours=2),
                 created_by_user_id=self.user.id))
         db.session.commit()
-        # The backend's display verdict, which replaced the
-        # `_verify_vm_exists` mock: that mock once fed a stale three-tuple
-        # and /list answered {"success": false, ...}. Use the real constant
-        # rather than a bare truthy value, so this breaks loudly if the
-        # contract changes again.
         with patch('app.routes.vm_listing.backend_for',
                    return_value=StaticDisplayBackend(
                        VM_PRESENT, ips=['10.101.4.56'])), \
-             patch('app.routes.vm_listing.load_template_config',
+             patch('app.lab_view.load_template_config',
                    return_value=CONNECT_CONFIG):
-            data = json.loads(self.client.get('/list').data)
-        self.assertTrue(data.get('success'), data)
-        vms = data['students'][0]['deployment_groups'][0]['vms']
-        by_name = {v['name']: v for v in vms}
-        self.assertEqual(by_name['student-u-win']['connect']['username'], 'student')
-        self.assertEqual(by_name['student-u-win']['connect']['port'], 3390)
-        self.assertIsNone(by_name['student-u-legacy']['connect'])
+            labs = self.client.get('/api/labs').get_json()['labs']
+        connect = {host['name']: host['connect'] for lab in labs for host in lab['hosts']}
+        self.assertEqual(connect['win']['username'], 'student')
+        self.assertEqual(connect['win']['port'], 3390)
+        self.assertIsNone(connect['legacy'])
 
 
 class TestLegacyTemplateIsUnchanged(unittest.TestCase):

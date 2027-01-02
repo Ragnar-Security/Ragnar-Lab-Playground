@@ -15,11 +15,12 @@ logger = logging.getLogger(__name__)
 
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import db, VMRecord, User, StudentLabAssignment, _iso_local
-from .. import deploy_order_view, password_reset_links
-from .. import coordination, proxmox_service, tasks, vm_provisioning
+from .. import (
+    coordination, deploy_order_view, lab_destroy, lab_job_view, lab_jobs,
+    password_reset_links, tasks,
+)
 from ..template_manager import TemplateConfigError, load_template_config
-from ..backends import backend_for
-from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
+from ..backends.base import DestroyPolicy
 from .utils import _config_issue_alerts_sent
 
 # Create admin blueprint
@@ -326,7 +327,7 @@ def list_all_vms():
 
     from .vm_listing import serialize_vm_records
     vms = query.order_by(VMRecord.created_at.desc()).all()
-    return jsonify({'success': True, 'vms': serialize_vm_records(vms)})
+    return jsonify({'success': True, 'vms': serialize_vm_records(vms, get_authenticated_user())})
 
 
 @admin_bp.route('/admin/deploy-order', methods=['GET'])
@@ -344,68 +345,45 @@ def deploy_order_status():
         return jsonify({'success': False, 'error': str(error)}), 503
 
 
+MACHINES_GONE = 'These machines are already gone.'
+
+
 @admin_bp.route('/admin/bulk-destroy', methods=['POST'])
 @login_required
 @admin_required
+@lab_jobs.lab_change
 def bulk_destroy():
-    """Destroy multiple VMs on their backends, then retire their DB records."""
-    data = request.get_json() if request.is_json else {}
-    vm_ids = data.get('vm_ids', [])
+    """Destroy chosen machines, of any owner, as one job (app/lab_destroy.py):
+    JSON {"vm_ids": [record id, ...]}. Only administrators see it."""
+    data = (request.get_json(silent=True) or {}) if request.is_json else {}
+    vm_ids = data.get('vm_ids')
     if not vm_ids:
         return jsonify({'success': False, 'error': 'vm_ids required'}), 400
+    if not isinstance(vm_ids, list) or not all(type(number) is int for number in vm_ids):
+        return jsonify({'success': False, 'error': 'vm_ids must be a list of numbers'}), 400
 
-    destroyed = 0
-    errors = []
-
-    for vm_id in vm_ids:
-        candidate = db.session.get(VMRecord, vm_id)
-        if not candidate:
-            continue
-        vmid = candidate.vmid
-        with proxmox_service.vm_lifecycle_lock(vmid):
-            # End the request's existing REPEATABLE READ snapshot before the
-            # authoritative reread protected by this VMID lock.
-            db.session.rollback()
-            vm = db.session.get(VMRecord, vm_id)
-            if not vm or vm.destroyed:
-                continue
-
-            ref = VMRef.from_record(vm)
-            try:
-                backend = backend_for(ref)
-                with vm_provisioning.provider_session(backend):
-                    identity = backend.inspect(ref)
-                    if identity == GUEST_MATCH:
-                        # Deletes even when the stop fails: an admin clearing
-                        # VMs wants them gone, not retried next pass.
-                        vm_provisioning.destroy_vm(
-                            ref, DestroyPolicy.BEST_EFFORT)
-                    elif identity != GUEST_ABSENT:
-                        errors.append(
-                            f"VM {vm.vmid}: guest identity could not be verified")
-                        continue
-            except Exception as error:
-                errors.append(f"VM {vm.vmid}: {str(error)}")
-                continue
-
-            tasks._retire_vm_record(vm)
-            destroyed += 1
-            db.session.commit()
-            tasks._forget_vm_caches(ref.location, ref.vmid)
-        # After the commit and outside the VMID lock; every path that did
-        # not retire the record has already continued.
-        vm_provisioning.after_record_retired(ref)
-
-    db.session.commit()
-    return jsonify({
-        'success': True, 'destroyed': destroyed, 'errors': errors,
-        'message': f'Destroyed {destroyed} VMs' + (f', {len(errors)} errors' if errors else '')
-    })
+    user_id = get_authenticated_user().id
+    records = VMRecord.query.filter(
+        VMRecord.id.in_(vm_ids), VMRecord.destroyed.is_(False)).order_by(VMRecord.id).all()
+    if not records:
+        return jsonify({'success': False, 'error': MACHINES_GONE}), 404
+    try:
+        # Deletes even when the stop fails: an admin clearing machines wants
+        # them gone, not tried again in the next pass.
+        job_id = lab_destroy.start(records, user_id, DestroyPolicy.BEST_EFFORT, is_bulk=True)
+    except lab_jobs.TooManyJobs:
+        return jsonify({'success': False, 'error': lab_jobs.TOO_MANY}), 503
+    except lab_jobs.NotStored:
+        return jsonify({'success': False, 'error': lab_jobs.NOT_STORED}), 503
+    db.session.rollback()
+    return lab_job_view.answer_for(get_authenticated_user(), job_id) or (
+        jsonify({'success': False, 'error': 'Admin privileges required'}), 403)
 
 
 @admin_bp.route('/admin/bulk-extend', methods=['POST'])
 @login_required
 @admin_required
+@lab_jobs.lab_change
 def bulk_extend():
     """Extend expiration for multiple VMs by a given number of minutes (default 1440 / 24 hours).
     Unlike the student extend endpoint, this has no minimum-remaining-time restriction."""

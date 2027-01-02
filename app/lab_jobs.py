@@ -42,13 +42,14 @@ from sqlalchemy.exc import IntegrityError
 from . import coordination, lab_order
 from .backends.base import (
     BACKEND_PROXMOX, AdmissionRefused, CapacityExhausted, InventoryUnavailable,
-    PlacementUndecided, is_unreachable,
+    PlacementUndecided,
 )
 from .backends.template_spec import machine_name
 from .lab_places import same_everywhere
 from .lab_readiness import StartOrderFailed
 from .lab_topology import common_networks, networks_of
 from .models import LabJob, LabJobStep, LaunchClaim, VMIDReservation, VMRecord, db
+from .proxmox_service import ProxmoxConnectionError, gave_no_answer
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +70,18 @@ REASONS = {
     'no_place': 'all lab capacity is in use right now',
     'undecided': 'the portal could not work out in time whether there is room; try again',
     'needs_staff': 'staff have to fix a problem first; they have been told',
+    'tell_staff': 'staff have to fix a problem first; please tell them',
+    'not_protected': 'the network of your group is not ready; please tell your instructor',
     'unreachable': 'no answer from the server it runs on',
     'not_started': 'it did not start',
     'not_ready': 'it did not become ready in time',
     'name_taken': 'another lab already uses the same machine names',
     'address_taken': 'another lab on your network uses the same address',
+    'network_busy': ('another lab is just being started on the same network; try again when it '
+                     'has started'),
+    'in_the_way': ('a machine from an earlier try could not be removed yet; try again in a few '
+                   'minutes'),
+    'runs_already': 'this lab already runs; destroy it before you launch it again',
     'old_lab_back': ('your old lab can be reached again, so it was kept and no new one was '
                      'started'),
     'restarted': 'the portal restarted',
@@ -83,6 +91,7 @@ REASONS = {
     'cleared': 'staff checked this launch and closed it',
     'left': 'could not be removed yet; the portal keeps trying',
     'later': 'still in use or not answering; the portal removes it later',
+    'not_allowed': 'whoever started this may not change the lab any more',
     'not_ours': ('the machine there is not the one that was launched, so it was left alone'),
     'not_known': 'the portal does not know whether this was finished',
     'error': 'an error the portal did not expect',
@@ -247,9 +256,13 @@ def classify(error: BaseException) -> str:
         return 'no_place'
     if isinstance(error, PlacementUndecided):
         return 'undecided'
-    if isinstance(error, InventoryUnavailable) or is_unreachable(error):
+    # The backends wrap the error of their client library.
+    if isinstance(error, InventoryUnavailable) or any(
+            cause is not None and gave_no_answer(cause) for cause in (error, error.__cause__)):
         return 'unreachable'
-    return 'needs_staff' if isinstance(error, AdmissionRefused) else 'error'
+    # A server that answers and refuses the portal needs an operator.
+    return ('tell_staff' if isinstance(error, (AdmissionRefused, ProxmoxConnectionError))
+            else 'error')
 
 
 # ---- Steps in memory ---------------------------------------------------------
@@ -333,8 +346,9 @@ class NoProgress:
              reason: Optional[str] = None) -> None:
         """`started` False: the start of this machine was requested, not seen."""
 
-    def fail(self, code: str, host: Optional[str] = None, reason: str = 'error') -> None:
-        pass
+    def fail(self, code: str, host: Optional[str] = None, reason: str = 'error', *,
+             error: Optional[BaseException] = None) -> None:
+        """`error` instead of `reason`: see classify()."""
 
     def extra(self, code: str) -> None:
         """A step nobody could foresee begins."""
@@ -445,7 +459,10 @@ class Progress(NoProgress):
                                   'start': 'started', 'ready': 'up'}.get(code))
         self._on(code, host, change)
 
-    def fail(self, code, host=None, reason='error'):
+    def fail(self, code, host=None, reason='error', *, error=None):
+        if error is not None:
+            reason = classify(error)
+
         def change(line, now):
             self._begin(line, now)
             line.end(FAILED, now, reason)
@@ -645,9 +662,12 @@ def _end_deleted(conn, job, lines: List[_Line], now: float) -> Set[str]:
     """End the steps of a destroy whose machine has no record any more: it went,
     if later than somebody could wait. Returns the record numbers that are
     still there. What became of the network, no record tells."""
-    numbers = [machine['record_id'] for machine in json.loads(job.machines)]
-    there = {str(number) for number in conn.execute(select(_RECORDS.c.id).where(
-        _RECORDS.c.id.in_(numbers), _RECORDS.c.destroyed.is_(False))).scalars()}
+    # A row can be used again, for a machine of another launch.
+    launches = {machine['record_id']: machine['launch'] for machine in json.loads(job.machines)}
+    there = {str(row.id) for row in conn.execute(
+        select(_RECORDS.c.id, _RECORDS.c.deployment_id).where(
+            _RECORDS.c.id.in_(launches), _RECORDS.c.destroyed.is_(False)))
+        if (row.deployment_id or f'record-{row.id}') == launches[row.id]}
     for line in lines:
         if (line.code == 'delete' and line.host not in there and line.state != DONE
                 and line.reason != 'not_ours'):
@@ -778,8 +798,8 @@ def same_launch(job: LabJob, lab_name: str, choice: Optional[str], group_slug: O
                 ) -> bool:
     """Whether a request with the key of `job` asks for the same as the first
     one did. If not, it must be refused, not answered with that job."""
-    return (job.lab_name == lab_name and job.choice == choice
-            and (choice != 'group' or job.owner_name == group_slug))
+    return job.lab_name == lab_name and (job.choice is None or (
+        job.choice == choice and (choice != 'group' or job.owner_name == group_slug)))
 
 
 def _refuse_same_request(job: NewJob) -> None:
@@ -938,12 +958,13 @@ class LabJobs:
                           detail=str(error))
         finally:
             progress.close(ended)
+            # First, or whoever gets a lock next would still find this job.
+            self._forget(progress.job_id, key)
             for give_back in release:
                 try:
                     give_back()
                 except Exception:
                     logger.exception('Job %s could not give back a lock', progress.job_id)
-            self._forget(progress.job_id, key)
         with self._app.app_context():
             self._store_end_of(progress)
 

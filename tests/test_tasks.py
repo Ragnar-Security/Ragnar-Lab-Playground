@@ -16,6 +16,7 @@ from app.tasks import (
     VM_DELETION_MAX_RETRIES
 )
 from app.models import VMRecord, AdminAlert, db
+from tests.launches import extend
 
 
 def _listed(vm_record):
@@ -199,6 +200,7 @@ class TestVMStopAndDelete:
             
             mock_proxmox = Mock()
             mock_proxmox.nodes().lxc().delete.side_effect = Exception("does not exist")
+            mock_proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
             
             # Listed for the identity check, then gone when the delete's
             # "does not exist" is confirmed against fresh inventory.
@@ -581,8 +583,7 @@ class TestExpiryExtensionRace:
         try:
             assert selected.wait(timeout=5), "worker never selected the VM"
             _login_student(client)
-            response = client.post(
-                "/extend", data={"deployment_group": "homework"})
+            response = extend(client, "homework")
         finally:
             extended.set()
             worker_thread.join(timeout=10)
@@ -623,8 +624,7 @@ class TestExpiryExtensionRace:
                 _login_student(thread_client)
                 with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
                            side_effect=observed_lock):
-                    response = thread_client.post(
-                        "/extend", data={"deployment_group": "homework"})
+                    response = extend(thread_client, "homework")
                     response_data.update(response.get_json())
 
         worker_thread = threading.Thread(
@@ -806,6 +806,7 @@ class TestManualDeletionReconciliation:
             ]
 
         proxmox.cluster.resources.get.side_effect = read_inventory
+        proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
         reset_cluster_vm_index()
         return proxmox
 

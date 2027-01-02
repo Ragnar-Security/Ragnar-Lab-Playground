@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from flask import Flask
+from proxmoxer.core import ResourceException
 from sqlalchemy import event
 
 from app.models import VMRecord, db
@@ -486,7 +487,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
 
     def test_failed_create_releases_reservation(self):
         def failed_clone(**kwargs):
-            raise RuntimeError('clone failed')
+            raise ResourceException(400, 'Bad Request', 'clone refused')
 
         proxmox = self._proxmox_for_create(failed_clone)
         outcome = {}

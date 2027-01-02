@@ -42,7 +42,7 @@ class TestAdminDashboard(unittest.TestCase):
         db.session.commit()
 
         # Try to access a protected route (login_required)
-        resp = self.client.get('/list')
+        resp = self.client.get('/api/labs')
         self.assertEqual(resp.status_code, 401)
         data = json.loads(resp.data)
         self.assertFalse(data['success'])
@@ -183,14 +183,14 @@ class TestAdminDashboard(unittest.TestCase):
         vms = self._create_test_vms()
         self._set_inventory(mock_proxmox, vms)
         self.login_as('admin', 'adminpass')
+        vm_ids = [vms[0].id, vms[1].id]
 
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [vms[0].id, vms[1].id]}),
+            data=json.dumps({'vm_ids': vm_ids}),
             content_type='application/json')
         data = json.loads(response.data)
 
         self.assertTrue(data['success'])
-        self.assertEqual(data['destroyed'], 2)
 
         # Verify stop was called for both VMs before delete
         nodes = mock_proxmox.nodes
@@ -202,7 +202,7 @@ class TestAdminDashboard(unittest.TestCase):
         nodes('pve2').qemu(101).delete.assert_called()
 
         # Verify DB records are deleted
-        for vm_id in [vms[0].id, vms[1].id]:
+        for vm_id in vm_ids:
             vm = db.session.get(VMRecord, vm_id)
             self.assertIsNone(vm)
 
@@ -220,19 +220,18 @@ class TestAdminDashboard(unittest.TestCase):
         self._set_inventory(mock_proxmox, vms)
         self.login_as('admin', 'adminpass')
 
+        vm_ids = [vm.id for vm in vms]
         # Destroy all 3
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [vms[0].id, vms[1].id, vms[2].id]}),
+            data=json.dumps({'vm_ids': vm_ids}),
             content_type='application/json')
         data = json.loads(response.data)
 
-        self.assertEqual(data['destroyed'], 3)
-        self.assertEqual(len(data['errors']), 0)
+        self.assertTrue(data['success'])
 
         # ALL 3 DB records should be deleted
-        for vm in vms:
-            refreshed = db.session.get(VMRecord, vm.id)
-            self.assertIsNone(refreshed, f"VM {vm.vmid} record should be deleted")
+        for vm_id in vm_ids:
+            self.assertIsNone(db.session.get(VMRecord, vm_id))
 
     @patch('time.sleep')
     @patch('app.proxmox_service.wait_for_proxmox_task',
@@ -254,7 +253,8 @@ class TestAdminDashboard(unittest.TestCase):
         data = json.loads(response.data)
 
         # Only 1 should be destroyed (99999 doesn't exist, skipped)
-        self.assertEqual(data['destroyed'], 1)
+        self.assertTrue(data['success'])
+        self.assertEqual(len(data['job']['steps']), 1)
 
     @patch('time.sleep')
     @patch('app.proxmox_service.wait_for_proxmox_task',
@@ -266,12 +266,15 @@ class TestAdminDashboard(unittest.TestCase):
         mock_proxmox = MagicMock()
         mock_get_proxmox.return_value = mock_proxmox
 
+        mock_proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
+
         # Make delete raise a 404-like error
         mock_proxmox.nodes('pve').qemu(100).delete.side_effect = Exception('VM 100 does not exist')
 
         vms = self._create_test_vms()
         self._set_inventory(mock_proxmox, [])
         self.login_as('admin', 'adminpass')
+        vm_id = vms[0].id
 
         response = self.client.post('/admin/bulk-destroy',
             data=json.dumps({'vm_ids': [vms[0].id]}),
@@ -279,10 +282,8 @@ class TestAdminDashboard(unittest.TestCase):
         data = json.loads(response.data)
 
         # Should count as destroyed (VM gone from Proxmox = success, record deleted)
-        self.assertEqual(data['destroyed'], 1)
-        self.assertEqual(len(data['errors']), 0)
-        vm = db.session.get(VMRecord, vms[0].id)
-        self.assertIsNone(vm)
+        self.assertTrue(data['success'])
+        self.assertIsNone(db.session.get(VMRecord, vm_id))
 
     @patch('time.sleep')
     @patch('app.proxmox_service.wait_for_proxmox_task',
@@ -290,7 +291,7 @@ class TestAdminDashboard(unittest.TestCase):
     @patch('app.proxmox_service.get_proxmox_connection')
     def test_bulk_destroy_reports_real_errors(
             self, mock_get_proxmox, _mock_wait, mock_time):
-        """Non-404 Proxmox errors should be reported in the errors list"""
+        """Non-404 Proxmox errors should be reported to staff"""
         mock_proxmox = MagicMock()
         mock_get_proxmox.return_value = mock_proxmox
 
@@ -307,9 +308,8 @@ class TestAdminDashboard(unittest.TestCase):
         data = json.loads(response.data)
 
         # Should report the error and NOT delete the DB record
-        self.assertEqual(data['destroyed'], 0)
-        self.assertEqual(len(data['errors']), 1)
-        self.assertIn('Permission denied', data['errors'][0])
+        self.assertFalse(data['success'])
+        self.assertIn('Permission denied', data['job']['staff']['detail'])
         vm = db.session.get(VMRecord, vms[0].id)
         self.assertIsNotNone(vm, "DB record should be preserved when Proxmox delete fails")
 
@@ -346,7 +346,7 @@ class TestAdminDashboard(unittest.TestCase):
             content_type='application/json')
         data = json.loads(response.data)
 
-        self.assertEqual(data['destroyed'], 1)
+        self.assertTrue(data['success'])
         # Verify LXC-specific calls (not qemu)
         mock_proxmox.nodes('pve').lxc(200).status.stop.post.assert_called()
         mock_proxmox.nodes('pve').lxc(200).delete.assert_called()

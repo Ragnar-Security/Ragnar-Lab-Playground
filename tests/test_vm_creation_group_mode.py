@@ -15,6 +15,7 @@ from app.models import (
     db, User, StudentGroup, StudentGroupMember, VMIDReservation, VMRecord,
 )
 from tests.backends.fake_backend import registered_fake_backend
+from tests.launches import job_of, reason_of
 from tests.test_live_contract_guards import FakeProxmox
 from tests.test_network_protection import record_verified_protection
 
@@ -126,16 +127,18 @@ class GroupModeCreationTestCase(unittest.TestCase):
         self._login('alice')
         with patch('app.routes.vm_creation.load_template_config', return_value=FAKE_CONFIG):
             r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
-        self.assertEqual(r.status_code, 409)
-        self.assertIn('400', r.json['error'])
-        self.assertIn('apply_headscale_policy.sh', r.json['error'])
+        self.assertEqual(reason_of(self.app, r.json), 'not_protected')
+        detail = job_of(self.app, r.json).detail
+        self.assertIn('400', detail)
+        self.assertIn('apply_headscale_policy.sh', detail)
 
         record_verified_protection([400, 401])
         with patch('app.routes.vm_creation.load_template_config', return_value=FAKE_CONFIG), \
                 patch('app.routes.vm_creation._preflight_deployment_group',
-                      return_value=('already_deployed', [])):
-            r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
-        self.assertTrue(r.json['already_deployed'])
+                      return_value=('fresh', [])), \
+                patch('app.routes.vm_creation.deploy_bundle') as deploy:
+            self.client.post('/create', data={'deployment_group': 'Shared Lab'})
+        deploy.assert_called_once()
 
 
     def test_group_protection_expiring_at_lock_acquisition_refuses_deploy(self):
@@ -153,8 +156,8 @@ class GroupModeCreationTestCase(unittest.TestCase):
                 patch.object(vm_creation, 'load_template_config', return_value=FAKE_CONFIG):
             record_verified_protection([400, 401])
             r = self.client.post('/create', data={'deployment_group': 'Shared Lab'})
-        self.assertEqual(r.status_code, 409)
-        self.assertIn('jumpbox protection check is too old', r.json['error'])
+        self.assertEqual(reason_of(self.app, r.json), 'not_protected')
+        self.assertIn('jumpbox protection check is too old', job_of(self.app, r.json).detail)
 
 
 # --- group-mode cloud deploys: the group's tags are the network slots -------

@@ -13,6 +13,7 @@ from sqlalchemy import event
 
 from app.models import db, KothTeam, StudentLabAssignment, User, VMRecord
 from app.template_manager import validate_template_config
+from tests.launches import key_of_lab
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
     _koth_game, _lock_with, _post, _template_names, catalog, ordinary_lab,
     portal, solo_lab, staff_lab,
@@ -270,22 +271,25 @@ def test_student_cannot_extend_or_destroy_koth_records(lab_portal, url):
     vmid = _own_record(lab_portal, template_name='Arena Lab/box', login='member',
                        koth_game_id=game_id)
     before = lab_portal.record(vmid)
-    status, body = _post(lab_portal.client('member'), url, deployment_group='Arena Lab')
+    status, body = _post(lab_portal.client('member'), url,
+                         launch=key_of_lab(lab_portal.app, 'Arena Lab'))
     assert body['success'] is False, body
     assert lab_portal.record(vmid) == before
     assert vmid in lab_portal.fake.guests and lab_portal.deletes() == []
 
 
-# Catches the submitted name selecting records as a pattern: '_' and '%'
-# match other labs' names.
+# Catches a key that is not exactly the launch's selecting it: as a pattern, in
+# other letters, or as the name of the lab.
 @pytest.mark.parametrize('url', ['/extend', '/destroy'])
-@pytest.mark.parametrize('pattern', ['Open_Lab', 'Open%', 'open lab'])
-def test_lifecycle_selects_exact_group_name(lab_portal, url, pattern):
+@pytest.mark.parametrize('key', ['abcdef%', 'ABCDEF' + '0' * 26, 'Open Lab', 'record-1'])
+def test_a_launch_is_named_by_its_exact_key(lab_portal, url, key):
     vmid = _own_record(lab_portal)
+    with lab_portal.app.app_context():
+        VMRecord.query.filter_by(vmid=vmid).one().deployment_id = 'abcdef' + '0' * 26
+        db.session.commit()
     before = lab_portal.record(vmid)
-    status, body = _post(lab_portal.client('loner'), url, deployment_group=pattern)
-    assert body['success'] is False, body
-    assert 'No VMs found' in body['error']
+    status, body = _post(lab_portal.client('loner'), url, launch=key)
+    assert (status, body) == (404, {'success': False, 'error': 'This lab is already gone.'})
     assert lab_portal.record(vmid) == before
     assert vmid in lab_portal.fake.guests and lab_portal.deletes() == []
 
@@ -299,6 +303,6 @@ def test_extend_uses_the_selected_deployments_group(lab_portal):
     vmid = _own_record(lab_portal)
     before = lab_portal.record(vmid)['expires_at']
     status, body = _post(lab_portal.client('loner'), '/extend',
-                         deployment_group='Open Lab')
+                         launch=key_of_lab(lab_portal.app, 'Open Lab'))
     assert body['success'] is True, body
     assert lab_portal.record(vmid)['expires_at'] - before == timedelta(minutes=45)

@@ -37,6 +37,8 @@ Rules that a shape cannot say:
 - `state` of a step is "unknown" if it began and nobody knows whether it ended, as
   when the portal was restarted. A job can be done all the same: its machines are
   gone, which is what it was for.
+- `next_look` of a launch that is not settled is when the portal can settle it at the
+  earliest. null: it may be settled any minute, or there is nothing to settle.
 - `at` of a step is when it began, in seconds since the job did. `seconds` of the
   job is how long it runs, or ran.
 - `state` of a lab: "up" if every machine runs, "partly" if some do, "off" if
@@ -105,7 +107,7 @@ JOB = {
         'waiting', 'starting', 'start_requested', 'started', 'up', 'failed'}}],
     'steps': [{'text': str, 'state': {'waiting', 'running', 'done', 'failed', 'skipped', 'unknown'},
                'at': NUMBER_OR_NULL, 'reason': TEXT_OR_NULL}],
-    'message': TEXT_OR_NULL,
+    'message': TEXT_OR_NULL, 'next_look': (instant, None),
     'retry': ({'deployment_group': str, 'deploy_for?': {'me', 'group'}, 'group_slug?': str}, None),
     'can_dismiss': bool,
     # What the page that launched sent along, for the person who launched only.
@@ -141,7 +143,8 @@ STAFF_LAB = {
 }
 
 UNSETTLED = {'deployment': str, 'machines': [{'vmid': int, 'node': str}], 'place': str,
-             'owner': str, 'lab': str, 'since': instant, 'last_look': TEXT_OR_NULL}
+             'owner': str, 'lab': str, 'since': instant, 'last_look': TEXT_OR_NULL,
+             'next_look': (instant, None)}
 
 _SIZE = {'name': str, 'type': TEXT_OR_NULL, 'memory': NUMBER_OR_NULL, 'cores': NUMBER_OR_NULL,
          'storage': NUMBER_OR_NULL, 'machine_type?': TEXT_OR_NULL}

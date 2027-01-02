@@ -20,8 +20,8 @@ from typing import Dict, List, NamedTuple, Optional
 from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendNotEnabled,
-    GUEST_UNKNOWN, DestroyPolicy, VMRef, is_unreachable,
+    BACKEND_PROXMOX, FAILED_DEPLOY_MARKER, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
+    GUEST_UNKNOWN, BackendNotEnabled, DestroyPolicy, VMRef, is_unreachable,
 )
 from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
@@ -147,7 +147,7 @@ def reconcile_missing_vm_record(backend, record_id, vmid, node):
     re-confirms the absence through `backend.confirm_absent`, and counts that
     as a sighting; only a sighting that completes the ORPHAN_CONFIRM_SECONDS
     window retires the record, with a `vm_record_reconciled` AdminAlert in
-    the same commit. Shared by the reconcile pass and `/list`. Returns
+    the same commit. Shared by the reconcile pass and the list of labs. Returns
     whether the record was retired.
     """
     # Lazy import: app.routes imports this module.
@@ -273,7 +273,6 @@ def game_controls_vm_lifetime(record, game):
     """Keep live arenas exempt while deployment or timed teardown can run."""
     if record.destroyed or game is None or game.status not in ('active', 'deploying'):
         return False
-    from .routes.vm_creation import FAILED_DEPLOY_MARKER
     if (record.template_name or '').startswith(f'{FAILED_DEPLOY_MARKER}/'):
         return False
     if game.status == 'deploying':
@@ -324,9 +323,6 @@ def check_and_destroy_expired_vms(app):
                 # Backends that do not answer. One that stops answering later
                 # in the pass joins them.
                 skipped = set(outages | _open_pass_sessions(pass_sessions, outages))
-
-                # A launch nobody recorded becomes an expired VM here too.
-                _settle_launches(skipped)
 
                 # Check all active VMs in database for expiration
                 current_time = datetime.now()
@@ -386,7 +382,8 @@ def check_and_destroy_expired_vms(app):
                         # guest its owner gave up. During an outage somebody may
                         # have restored another one in its place.
                         replaced = vm_record.replaced_at is not None
-                        ref = replace(VMRef.from_record(vm_record), exact=replaced)
+                        ref = VMRef.from_record(vm_record)
+                        ref = replace(ref, exact=replaced or ref.exact)
                         try:
                             identity = _destroy_expired(ref)
                         except Exception as error:
@@ -406,6 +403,12 @@ def check_and_destroy_expired_vms(app):
                                 _enqueue_unproven_replacement_alert(vm_record)
                             db.session.commit()
                             continue
+
+                        if ref.exact and identity == GUEST_MISMATCH:
+                            # Another guest has the VMID, so what the failed
+                            # launch left is gone. That guest stays.
+                            _enqueue_superseded_cleanup_alert(vm_record)
+                            deleted = True
 
                         if deleted:
                             node = vm_record.node
@@ -440,6 +443,11 @@ def check_and_destroy_expired_vms(app):
                     time.sleep(1)
 
                 reconcile_missing_vm_records(skip_backends=skipped)
+
+                # After expiry, which must not wait for it. A launch nobody
+                # recorded becomes an expired VM here, and the next pass
+                # destroys it.
+                _settle_launches(skipped)
 
                 # Alert delivery runs after expiry and reconcile and is
                 # time-boxed (ALERT_DISPATCH_MAX_PASS_*): hung SMTP or webhook
@@ -647,6 +655,19 @@ def _destroy_expired(ref):
         logger.error("Error destroying expired VM %s on %s: %s",
                      ref.vmid, ref.backend, error)
         return GUEST_UNKNOWN
+
+
+def _enqueue_superseded_cleanup_alert(vm_record):
+    """In the caller's transaction, which also retires the record."""
+    enqueue_alert(
+        alert_type='cleanup_superseded', severity='warning',
+        title=f'VM {vm_record.vmid} is another machine now',
+        message=(f'A failed launch of {vm_record.student_name} left VM {vm_record.vmid} '
+                 f'({vm_record.vm_name}) on {vm_record.node}. What has that VMID now is another '
+                 'machine, so the portal left it alone and ended its cleanup. Look at the machine '
+                 'in Proxmox, and remove it there if nobody needs it.'),
+        details={'vmid': vm_record.vmid, 'backend': vm_record.backend,
+                 'student': vm_record.student_name, 'lab': vm_record.template_name})
 
 
 def _enqueue_unproven_replacement_alert(vm_record):

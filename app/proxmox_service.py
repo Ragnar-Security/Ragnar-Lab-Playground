@@ -13,6 +13,7 @@ import threading
 import time
 import logging
 import traceback
+from types import SimpleNamespace
 from typing import Optional, Dict, List, Any, Sequence, Tuple
 import requests
 from proxmoxer import ProxmoxAPI
@@ -28,7 +29,7 @@ from .config import (
     DISTRIBUTED_VM_LOCKS, PROXMOX_HOST, PROXMOX_USER, PROXMOX_PASSWORD,
     PROXMOX_TOKEN_ID, PROXMOX_TOKEN_SECRET, proxmox_tls_verify,
 )
-from .models import NodeMemoryReservation, VMIDReservation, VMRecord, db
+from .models import LaunchClaim, NodeMemoryReservation, VMIDReservation, VMRecord, db
 
 logger = logging.getLogger(__name__)
 
@@ -169,10 +170,8 @@ def _purge_expired_vmid_reservations(conn, now: float) -> None:
                  .where(_VMID_RESERVATIONS.c.expires_at <= now))
 
 
-def is_vmid_reserved(vmid: int, *, besides: Optional[str] = None) -> bool:
+def is_vmid_reserved(vmid: int) -> bool:
     """Return whether an unexpired create in any worker owns ``vmid``.
-
-    ``besides`` is the caller's own reservation, which does not count.
 
     Fails closed: if the ledger cannot be read, the orphan reaper must keep
     the guest.
@@ -185,8 +184,6 @@ def is_vmid_reserved(vmid: int, *, besides: Optional[str] = None) -> bool:
     query = select(_VMID_RESERVATIONS.c.vmid).where(
         _VMID_RESERVATIONS.c.vmid == normalized_vmid,
         _VMID_RESERVATIONS.c.expires_at > now)
-    if besides is not None:
-        query = query.where(_VMID_RESERVATIONS.c.reservation_id != besides)
     try:
         with coordination.current_engine().connect() as conn:
             row = conn.execute(query).first()
@@ -324,6 +321,14 @@ def _load_live_vm_records(conn) -> List[Any]:
         select(records.c.vmid, records.c.node, records.c.memory,
                records.c.destroyed)
         .where(records.c.destroyed == False)).all()  # noqa: E712
+
+
+def _unsettled_machines(conn, reservations) -> List[Any]:
+    """Launches nobody confirmed, as _load_live_vm_records() gives machines:
+    they may use their memory although no record says so."""
+    from .launch_claims import uncounted
+    return [SimpleNamespace(vmid=entry['vmid'], node=entry['node'], memory=entry.get('memory'))
+            for entry in uncounted(conn, BACKEND_PROXMOX, reservations)]
 
 
 def is_proxmox_not_found(exc: Exception) -> bool:
@@ -557,7 +562,7 @@ _vm_index_cache: Optional[Dict[int, Dict[str, Any]]] = None
 _vm_index_fetched_at = 0.0
 VM_INDEX_MAX_AGE = 8.0
 # Freshness a caller must demand before acting on "this vmid is absent".
-# Short enough that the answer is current; long enough that one `/list`
+# Short enough that the answer is current; long enough that one list of labs
 # render with several unreadable VMs still costs one cluster call, not one
 # per VM.
 VM_INDEX_DECISION_MAX_AGE = 1.0
@@ -573,7 +578,7 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
                          ) -> Dict[int, Dict[str, Any]]:
     """`{vmid: {vmid, name, node, type, status}}` for every VM in the cluster.
 
-    Cached, because a single `/list` render asks about dozens of VMs.
+    Cached, because a single list of labs asks about dozens of VMs.
 
     Callers deciding whether a VM is GONE must pass
     `max_age=VM_INDEX_DECISION_MAX_AGE, allow_stale=False`. With
@@ -664,15 +669,11 @@ def described_generation(config: Dict[str, Any]) -> Tuple[Optional[str], Optiona
     return match.groups() if match else (None, None)
 
 
-def is_deployments_own_guest(proxmox: ProxmoxAPI, vmid: int, *, node: str, vm_type: str,
-                             deployment_id: Optional[str]) -> bool:
-    """Whether the guest is the very one `deployment_id` created. Proxmox gives
-    a QEMU guest a new vmgenid when it is cloned or restored, so a copy that
-    kept the notes still differs. Raises when the config cannot be read."""
-    config = getattr(proxmox.nodes(node), vm_type)(vmid).config.get()
-    made_by, generation = described_generation(config)
-    return (deployment_id is not None and made_by == deployment_id
-            and (config.get('vmgenid') or None) == generation)
+def reservation_backend(node: str) -> str:
+    """The backend an admission reservation is for: a cloud reserves under its
+    own name, Proxmox under the name of a node."""
+    from .config import CLOUD_BACKENDS
+    return node if node in CLOUD_BACKENDS else BACKEND_PROXMOX
 
 
 VM_GUEST_MATCH = 'match'
@@ -832,8 +833,8 @@ def wait_for_proxmox_task(proxmox: ProxmoxAPI, node: str, upid: str,
                 if exitstatus == 'OK':
                     return {'success': True, 'status': status}
                 else:
-                    error = task_status.get('errors', 'Unknown error')
-                    return {'success': False, 'status': status, 'error': error}
+                    return {'success': False, 'status': status,
+                            'error': exitstatus or 'Unknown error'}
 
             time.sleep(poll_interval)
 
@@ -913,9 +914,11 @@ def get_next_available_vmid(
         # Destroyed rows remain unique-indexed, so the database is part of
         # the allocation namespace even after the Proxmox guest is gone.
         if coordination.is_application_database(engine):
-            db_max = max_in_range(conn, VMRecord.__table__.c.vmid)
-            if db_max is not None:
-                max_vmid = max(max_vmid, int(db_max))
+            # So is a claim: its machine may still appear under that VMID.
+            for known in (VMRecord, LaunchClaim):
+                db_max = max_in_range(conn, known.__table__.c.vmid)
+                if db_max is not None:
+                    max_vmid = max(max_vmid, int(db_max))
         reserved_max = max_in_range(conn, table.c.vmid)
         if reserved_max is not None:
             max_vmid = max(max_vmid, int(reserved_max))
@@ -1190,15 +1193,13 @@ def _select_node_weighted_random(scored_nodes: List[Dict[str, Any]]) -> Dict[str
 def machines_in_use(backends: Sequence[str]) -> Dict[str, int]:
     """Live machines, open reservations and unsettled launches per backend, as
     admission counts them against max_vms and the caps."""
-    from .config import CLOUD_BACKENDS
-
     from .launch_claims import uncounted
 
     def count(conn):
         reservations = open_reservations(conn, coordination.lease_clock())
         return {name: live_machine_count(conn, name) + sum(
-            (row.node if row.node in CLOUD_BACKENDS else BACKEND_PROXMOX) == name
-            for row in reservations) + uncounted(conn, name, reservations)
+            reservation_backend(row.node) == name
+            for row in reservations) + len(uncounted(conn, name, reservations))
             for name in backends}
     return coordination.run_locked(
         coordination.current_engine(), coordination.NODE_ADMISSION, count)
@@ -1213,9 +1214,10 @@ def promised_memory_percent(proxmox: ProxmoxAPI) -> Dict[str, float]:
         raise error
 
     def annotate(conn):
+        reservations = open_reservations(conn, coordination.lease_clock())
         return _apply_memory_admission(
-            nodes, _load_live_vm_records(conn), guests,
-            _reserved_by_node(open_reservations(conn, coordination.lease_clock())))
+            nodes, _load_live_vm_records(conn) + _unsettled_machines(conn, reservations), guests,
+            _reserved_by_node(reservations))
     annotated = coordination.run_locked(
         coordination.current_engine(), coordination.NODE_ADMISSION, annotate)
     return {node['node']: round(promised_memory(node) * 100 / max(1, node['memory_total']), 1)
@@ -1453,13 +1455,17 @@ def plan_bundle_placement(proxmox: ProxmoxAPI,
 
         reservations = open_reservations(conn, now)
         if limits.max_vms is not None:
-            in_use = live_machine_count(conn, BACKEND_PROXMOX) + sum(
-                row.node not in CLOUD_BACKENDS for row in reservations)
+            from .launch_claims import uncounted
+            in_use = (live_machine_count(conn, BACKEND_PROXMOX)
+                      + sum(reservation_backend(row.node) == BACKEND_PROXMOX
+                            for row in reservations)
+                      + len(uncounted(conn, BACKEND_PROXMOX, reservations)))
             if in_use + len(needs) > limits.max_vms:
                 return PlacementResult(
                     None, FULL, f'{in_use} of {limits.max_vms} machines in use')
         annotated = _apply_memory_admission(
-            nodes, _load_live_vm_records(conn), guest_resources,
+            nodes, _load_live_vm_records(conn) + _unsettled_machines(conn, reservations),
+            guest_resources,
             _reserved_by_node(reservations))
         for node in annotated:
             logger.info(

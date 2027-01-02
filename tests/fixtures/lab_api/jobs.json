@@ -36,6 +36,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -78,6 +79,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -120,6 +122,7 @@
         {"text": "save the lab and start its clock", "state": "running", "at": 94, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -151,6 +154,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "8ecc4513b42a0575483b627bd0dcf790"
@@ -195,6 +199,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "a8fcced0b36ac9a5beef83e2e87c1928"
@@ -239,6 +244,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "e2e9605814aa1bb2e29476bd31bbfd19"
@@ -276,6 +282,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "7c80ecfc4341d0fe344ab5ea56109814"
@@ -311,6 +318,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
@@ -343,6 +351,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "a904f3058757bd587721ea1b8fe76147"
@@ -375,6 +384,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -423,6 +433,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "ad688556df7cca2918ee9bc58930e1e0"
@@ -465,6 +476,7 @@
         {"text": "save the lab and start its clock", "state": "running", "at": 96, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -507,6 +519,7 @@
         {"text": "save the lab and start its clock", "state": "done", "at": 96, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -542,6 +555,7 @@
         {"text": "save the lab and start its clock", "state": "done", "at": 40, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
@@ -572,6 +586,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "b9a0dc6f20206b1b9868716980424345"
@@ -616,6 +631,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Pivot Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "Pivot Lab"},
       "can_dismiss": true,
       "request_key": "d8290ae00a4307b4039fed7160e63d78"
@@ -665,6 +681,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Pivot Lab did not start: no answer from the server it runs on. A machine could not be removed yet; the portal keeps trying.",
+      "next_look": null,
       "retry": {"deployment_group": "Pivot Lab"},
       "can_dismiss": true,
       "request_key": "776332b0e0b788f99f81c467e2045b24"
@@ -711,6 +728,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Small Domain did not start: dc01 did not become ready in time. Nothing is left running, so you can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "Small Domain"},
       "can_dismiss": true,
       "request_key": "94db5cf2b85719ca7431d5866f75c3b8"
@@ -751,6 +769,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
+      "next_look": null,
       "retry": {"deployment_group": "Linux Basics"},
       "can_dismiss": true,
       "request_key": "54b31061f6d5d93b52099dfac7ea751a"
@@ -788,6 +807,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Team Lab did not start: another lab already uses the same machine names. Nothing was changed.",
+      "next_look": null,
       "retry": {"deployment_group": "Team Lab"},
       "can_dismiss": true,
       "request_key": "2c56b9e7e73f0592d880a8be8be3021d"
@@ -821,6 +841,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Team Lab did not start: srv01 did not start. Nothing is left running.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -852,6 +873,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Windows Desktop did not start: the portal restarted. Nothing is left running, so you can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
       "can_dismiss": true,
       "request_key": "c7dde18452cedbb59b2507ad489d0919"
@@ -882,6 +904,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "The portal could not start this; nothing was changed. You can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
       "can_dismiss": true,
       "request_key": "3fbb3bc1c5c6e85909e8bf71e7af8481"
@@ -923,6 +946,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Staff checked this launch and closed it. You can launch again.",
+      "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
       "can_dismiss": true,
       "request_key": "f9f91b35814c4775458e52edbf08d77c"
@@ -961,7 +985,48 @@
         {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
-      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
+      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
+      "next_look": null,
+      "retry": null,
+      "can_dismiss": false,
+      "request_key": "81e1ba55209a69355f3a2476dfb862bf"
+    }
+  },
+  "unconfirmed_waits": {
+    "shows": "Nothing was listed at the first look. The portal says when it takes the second one, which settles it.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "0c9de1b7a3f84d52960e7b1c2a5f4e38",
+      "kind": "launch",
+      "state": "unconfirmed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 84,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "create files and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
+      "next_look": "2027-01-01T10:17:00-05:00",
       "retry": null,
       "can_dismiss": false,
       "request_key": "81e1ba55209a69355f3a2476dfb862bf"
@@ -1004,7 +1069,8 @@
           "reason": "the lab was created, but the portal does not know yet whether it was saved"
         }
       ],
-      "message": "Pivot Lab was created, but the portal does not know yet whether it was saved. It finds out by itself.",
+      "message": "Pivot Lab was created, but the portal does not know yet whether it was saved. It finds out by itself, which can take up to 30 minutes.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "c820668ce75b4bdfecc7c458417c9875"
@@ -1040,6 +1106,7 @@
         {"text": "delete files", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1074,6 +1141,7 @@
         {"text": "remove the network", "state": "running", "at": 44, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1113,6 +1181,7 @@
         }
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1152,6 +1221,7 @@
         }
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1187,6 +1257,7 @@
         {"text": "delete files", "state": "done", "at": 33, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1217,6 +1288,7 @@
         {"text": "remove the network", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "The portal could not confirm that Cloud Database is gone: no answer from the server it runs on. It is still listed.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null
@@ -1249,6 +1321,7 @@
         }
       ],
       "message": "Windows Desktop was not removed: the machine there is not the one that was launched, so it was left alone.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": true,
       "request_key": null
@@ -1289,6 +1362,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "33ca84c8db35d7c5c72d3a028672cc20"
@@ -1330,6 +1404,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "<img src=x onerror=\"document.title='broken'\"> & 'Co' did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "<img src=x onerror=\"document.title='broken'\"> & 'Co'"},
       "can_dismiss": true,
       "request_key": "7106a0c0bd1f0d94b6d370e7fbbbab66"
@@ -1366,6 +1441,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1401,6 +1477,7 @@
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "78be52050ae15975e4b72985f346966b",
@@ -1432,6 +1509,7 @@
         {"text": "save the lab and start its clock", "state": "done", "at": 34, "reason": null}
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": "78be52050ae15975e4b72985f346966b",
@@ -1458,6 +1536,7 @@
       "hosts": [],
       "steps": [{"text": "delete demo", "state": "running", "at": 0, "reason": null}],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1484,6 +1563,7 @@
       "hosts": [],
       "steps": [{"text": "delete demo", "state": "done", "at": 0, "reason": null}],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1523,6 +1603,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Team Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "next_look": null,
       "retry": {"deployment_group": "Team Lab", "deploy_for": "group", "group_slug": "team-1"},
       "can_dismiss": true,
       "request_key": "9eddeefc9fc6e5ec141bc0fe6b59c551",
@@ -1565,6 +1646,7 @@
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
       "message": "Team Lab did not start: staff have to fix a problem first; they have been told. Nothing was changed.",
+      "next_look": null,
       "retry": {"deployment_group": "Team Lab", "deploy_for": "me"},
       "can_dismiss": true,
       "request_key": "0f0b318772899634bc0e94b666e45d88",
@@ -1604,7 +1686,8 @@
         {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
         {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
       ],
-      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
+      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1641,6 +1724,7 @@
         }
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1673,6 +1757,7 @@
         }
       ],
       "message": null,
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1710,6 +1795,7 @@
         }
       ],
       "message": "The portal could not confirm that 1 of 3 machines is gone: no answer from the server it runs on. It is still listed.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,
@@ -1751,6 +1837,7 @@
         }
       ],
       "message": "2 of 3 machines were not removed.",
+      "next_look": null,
       "retry": null,
       "can_dismiss": false,
       "request_key": null,

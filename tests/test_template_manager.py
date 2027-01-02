@@ -424,7 +424,7 @@ def test_a_broken_catalog_is_not_described_to_students(app, tmp_path, monkeypatc
     client = app.test_client()
     client.post('/auth/login', json={'login_id': 'student', 'password': 'pw'})
 
-    body = client.get('/list').get_json()
+    body = client.get('/templates').get_json()
 
     assert body['success'] is False and body['error']
     assert 'secret-lab-name' not in body['error']

@@ -185,6 +185,11 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_deploy_order_migration_mysql.py::test_mysql_labs_are_claimed_and_recorded_at_the_same_time"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_lab_jobs_mysql.py::test_mysql_a_class_launches_at_the_same_moment"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
@@ -211,6 +216,26 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 [[skip]]
 tier = "unit"
 test = "tests/test_lab_jobs_mysql.py::test_mysql_closing_a_launch_sees_what_began_after_the_sign_in"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_class_launches_watches_and_destroys"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_launch_whose_last_commit_gets_no_answer[True]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_launch_whose_last_commit_gets_no_answer[False]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_destroy_goes_on_after_a_restart"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]

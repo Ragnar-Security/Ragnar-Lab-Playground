@@ -14,8 +14,10 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+from app.backends import register_backend_factory
 from app import create_app, koth_scorer
 from app.models import db, User, StudentGroup, KothGame, KothTeam, KothBox
+from tests.backends.fake_backend import StaticInventoryBackend
 from tests.backends.fake_backend import StaticInventoryBackend
 
 
@@ -44,6 +46,7 @@ class TimeboxTestCase(unittest.TestCase):
         self.ctx = self.app.app_context()
         self.ctx.push()
         db.create_all()
+        register_backend_factory('proxmox', lambda: StaticInventoryBackend([]))
         from werkzeug.security import generate_password_hash
         self.admin = User(login_id='tb-admin', is_admin=True,
                           password_hash=generate_password_hash('p'))

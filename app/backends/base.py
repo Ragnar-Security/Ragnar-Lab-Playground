@@ -41,6 +41,10 @@ LAUNCH_FOUND = 'found'
 LAUNCH_GONE = 'gone'
 LAUNCH_UNSEEN = 'unseen'
 
+# How the lab name of a cleanup record starts: the expiry pass destroys its
+# machine, which no finished launch recorded.
+FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
+
 
 class DestroyPolicy(enum.Enum):
     STRICT = 'strict'                # expiry: refuse delete when stop fails
@@ -131,6 +135,12 @@ class LaunchRefused(BackendError):
     with a refusal. Any other failure after it was sent leaves that open."""
 
 
+class LaunchUnproven(BackendError):
+    """trace_launch() saw that something is at the VMID, or still on its way
+    there, but not that it is the launch. Nothing may be removed, and the
+    launch must not be given up."""
+
+
 class SlotNetworkMissing(BackendError):
     """A cloud create found its slot network gone (released after ensure_slot).
 
@@ -150,7 +160,8 @@ class VMRef:
     network_slot: Optional[int] = None
     # True where a guest that only looks like this one must not do: inspect()
     # then answers GUEST_MATCH only for the very guest its deployment created,
-    # and GUEST_MISMATCH when that cannot be proven.
+    # and GUEST_MISMATCH when that cannot be proven. Every destroy of a guest
+    # that no finished launch recorded asks for that.
     exact: bool = False
 
     @classmethod
@@ -160,6 +171,8 @@ class VMRef:
         getattr defaults keep pre-migration rows and legacy test objects
         working: they lack the backend columns and are Proxmox guests.
         """
+        on_proxmox = (getattr(record, 'backend', None) or BACKEND_PROXMOX) == BACKEND_PROXMOX
+        lab = getattr(record, 'template_name', None) or ''
         return cls(
             vmid=record.vmid,
             vm_name=record.vm_name,
@@ -169,6 +182,7 @@ class VMRef:
             provider_id=getattr(record, 'provider_id', None),
             deployment_id=getattr(record, 'deployment_id', None),
             network_slot=getattr(record, 'network_slot', None),
+            exact=on_proxmox and lab.startswith(f'{FAILED_DEPLOY_MARKER}/'),
         )
 
 
@@ -238,6 +252,8 @@ class LaunchedVM:
     location: str
     network_slot: int
     provider_id: Optional[str] = None
+    # False when the start was requested but nobody saw it succeed.
+    started: bool = True
 
 
 @dataclass(frozen=True)
@@ -293,15 +309,19 @@ class VMBackend(Protocol):
         """A cloud also takes `before_send(request_id)`, called right before
         the one request that can start a machine; when it raises, nothing is
         sent. A cloud raises LaunchRefused when the provider's answer proves
-        that nothing was launched."""
+        that nothing was launched. Proxmox, which may try a second VMID,
+        takes `on_claim` and `on_task` instead."""
         ...
 
     def trace_launch(self, ref: VMRef, request_id: str
                      ) -> Tuple[str, Optional[ManagedResource]]:
-        """Clouds only: what became of a launch, from one complete fresh read:
+        """What became of a launch, from one complete fresh read:
         (LAUNCH_FOUND, the live instance), (LAUNCH_GONE, None) when it is
-        known to have ended, or (LAUNCH_UNSEEN, None). Raises BackendError
-        when the inventory cannot be read."""
+        known to have ended and to have left nothing, or (LAUNCH_UNSEEN, None).
+        Raises LaunchUnproven when the launch may still be under way, or the
+        VMID is taken but not provably by it, and another BackendError when
+        something that would tell cannot be read. Proxmox has trace_launches()
+        instead, which answers for many launches from one inventory."""
         ...
 
     def inspect(self, ref: VMRef) -> str:

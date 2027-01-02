@@ -56,7 +56,7 @@ class _QemuEndpoint:
         self.config = _Method(lambda **kwargs: {})
         self.status = _VmStatus()
 
-    def _clone(self, *, newid, name, full, storage=None):
+    def _clone(self, *, newid, name, full, description, storage=None):
         return self._cluster.clone(newid, name)
 
     def delete(self):

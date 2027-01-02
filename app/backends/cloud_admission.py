@@ -59,7 +59,7 @@ def reserve_cloud_capacity(backend: str, location: str, max_vms: Optional[int],
         reservations = open_reservations(conn, now)
         in_use = (live_machine_count(conn, backend)
                   + sum(row.node == backend for row in reservations)
-                  + uncounted(conn, backend, reservations))
+                  + len(uncounted(conn, backend, reservations)))
         if in_use + len(reservation_ids) > cap:
             raise CapacityExhausted(
                 f'{backend} is at its cap of {cap} machines ({in_use} in use)'

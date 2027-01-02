@@ -238,7 +238,7 @@ def test_failed_delete_task_is_reported_not_reaped(app):
     boundary = ProxmoxBoundary(
         [_resource()],
         task_results={"UPID:delete:700": {
-            "status": "stopped", "exitstatus": "ERROR", "errors": "locked"
+            "status": "stopped", "exitstatus": "locked"
         }},
     )
     with app.app_context():

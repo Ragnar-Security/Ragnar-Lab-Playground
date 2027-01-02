@@ -344,9 +344,14 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
 - Proxmox VE 9 has no `VM.Monitor`; `VM.GuestAgent.Audit` is what lets the portal read guest
   addresses. `SDN.Use` on a local bridge exists from Proxmox VE 8. Confirm each name with
   `pveum role list` before creating the roles.
+- `Sys.Audit` on the node and `VM.Audit` on each VMID also let the portal settle a launch whose
+  answer was lost. Without one of them it deletes nothing, and the launch stays open on Deploy Order
+  with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+  Without `VM.Audit` on a VMID the portal also keeps the record of a machine that is gone.
 - **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
   destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
-  guest was destroyed answers the portal's next deploy onto it with `403`. Section 7's Reset
+  guest was destroyed answers the portal's next deploy onto it with `403`, and a record whose guest
+  was destroyed by hand stays until the grant is back. Section 7's Reset
   checks that the range is empty, restores every grant and counts them. The loop is idempotent, but
   it hands the token guest privileges on every VMID it names: run it only on a range that is
   reserved for staging and proved empty, never on a VMID that holds a guest.

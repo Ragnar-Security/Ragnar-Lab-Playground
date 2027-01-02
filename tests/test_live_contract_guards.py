@@ -152,10 +152,22 @@ class FakeProxmox(_Path):
                        'template': template, 'description': description},
         }
 
-    def _task(self, exitstatus='OK'):
-        upid = f'UPID:node1:{next(self._upids):08X}:qmtask:'
+    def _task(self, exitstatus='OK', kind='qmtask', about='', node='node1'):
+        upid = f'UPID:{node}:{next(self._upids):08X}:00000001:00000001:{kind}:{about}:portal@pve:'
         self.tasks[upid] = {'status': 'stopped', 'exitstatus': exitstatus}
         return upid
+
+    def _task_list(self, node, kwargs):
+        """GET nodes/<node>/tasks: an entry has an end and the exit status as
+        its `status` once it is over, and only 'RUNNING' before that."""
+        rows = []
+        for upid, task in self.tasks.items():
+            _upid, where, _pid, _pstart, _start, kind, about = (upid.split(':') + [''] * 7)[:7]
+            rows.append({'upid': upid, 'node': where, 'type': kind, 'id': about,
+                         **({'status': 'RUNNING'} if task['status'] == 'running' else
+                            {'status': task['exitstatus'], 'endtime': 1})})
+        return [row for row in rows if row['node'] == node
+                and kwargs.get('typefilter') in (None, row['type'])]
 
     def mutations(self, vmid):
         return [call for call in self.calls
@@ -188,6 +200,8 @@ class FakeProxmox(_Path):
                 raise self.cluster_error
             rows = []
             for g in self.guests.values():
+                if 'VM.Audit' not in self.permissions.get(f"/vms/{g['vmid']}", {'VM.Audit': 1}):
+                    continue  # Proxmox leaves it out and says nothing.
                 row = {k: g[k] for k in ('vmid', 'name', 'node', 'type',
                                          'status', 'template')}
                 if g.get('lag_reads', 0) > 0:
@@ -199,11 +213,16 @@ class FakeProxmox(_Path):
             return dict(self.cluster_options)
         if parts == ('access', 'permissions') and method == 'GET':
             path = kwargs.get('path', '/')
-            return {path: dict(self.permissions.get(path, {}))}
+            # One guest or one node: what the portal needs for its own work.
+            usual = ({'VM.Audit': 1} if path.startswith('/vms/') else
+                     {'Sys.Audit': 1} if path.startswith('/nodes/') else {})
+            return {path: dict(self.permissions.get(path, usual))}
         if method == 'GET':
             answer = self._node_read(parts)
             if answer is not None:
                 return answer
+        if parts[0] == 'nodes' and parts[2:] == ('tasks',):
+            return self._task_list(parts[1], kwargs)
         if parts[0] == 'nodes' and parts[2] == 'tasks':
             return dict(self.tasks[parts[3]])
         if method == 'POST' and parts[0] == 'nodes' and parts[2:] == ('lxc',):
@@ -213,7 +232,7 @@ class FakeProxmox(_Path):
                                         f'CT {vmid} already exists')
             self.add_guest(vmid, kwargs['hostname'], node=parts[1], vm_type='lxc')
             self.guests[vmid]['config'].update(kwargs)
-            return self._task()
+            return self._task(kind='vzcreate', about=vmid, node=parts[1])
         node, vmid, rest = parts[1], int(parts[3]), parts[4:]
         guest = self.guests.get(vmid)
         if method == 'POST' and rest == ('clone',):
@@ -230,12 +249,14 @@ class FakeProxmox(_Path):
             if newid in self.guests:
                 raise ResourceException(500, 'Internal Server Error',
                                         f'VM {newid} already exists')
-            self.add_guest(newid, kwargs['name'], node=node)
+            self.add_guest(newid, kwargs['name'], node=node,
+                           description=kwargs.get('description', ''))
             self.guests[newid]['config']['vmgenid'] = str(uuid.uuid4())
             if self.clone_name_lag:
                 reads, listed_as = self.clone_name_lag
                 self.guests[newid].update(lag_reads=reads, listed_as=listed_as)
-            return self._task()
+            # Proxmox lists a clone under the template's VMID.
+            return self._task(kind='qmclone', about=vmid, node=node)
         if guest is None or guest['node'] != node:
             raise _missing(node, vmid)
         if rest == ('pending',) and method == 'GET':
@@ -311,7 +332,8 @@ class FakeProxmox(_Path):
                 raise ResourceException(500, 'Internal Server Error',
                                         'storage is locked')
             del self.guests[vmid]
-            return self._task()
+            return self._task(kind='vzdestroy' if guest['type'] == 'lxc' else 'qmdestroy',
+                              about=vmid, node=node)
         raise AssertionError(f'unexpected call {method} {parts}')
 
 
