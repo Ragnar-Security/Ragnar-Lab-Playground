@@ -446,6 +446,125 @@ class TestLabAssignments(unittest.TestCase):
         ).first()
         self.assertIsNotNone(assignment)
 
+    # ---- Replacing the list of one lab ----
+
+    def _accounts(self, *logins):
+        for login in logins:
+            user = User(login_id=login, entry_vlan_tag=None, internal_vlan_tag=None)
+            user.set_password('password123')
+            db.session.add(user)
+        db.session.commit()
+
+    def _choose(self, *logins, lab='homework1'):
+        for login in logins:
+            user = User.query.filter_by(login_id=login).one()
+            db.session.add(StudentLabAssignment(user_id=user.id, deployment_group_name=lab))
+        db.session.commit()
+
+    def _chosen(self, lab='homework1'):
+        db.session.expire_all()
+        return sorted(one.user.login_id for one in
+                      StudentLabAssignment.query.filter_by(deployment_group_name=lab))
+
+    def _replace(self, expected, assigned, lab='homework1', **more):
+        return self.client.put('/admin/assignments/lab', json={
+            'lab': lab, 'expected': expected, 'assigned': assigned, **more})
+
+    def test_replacing_the_list_of_a_lab(self):
+        """Who stays keeps the date; the other lab is not touched"""
+        self._accounts('alice', 'bob', 'carol')
+        self._choose('alice', 'bob')
+        self._choose('alice', lab='homework2')
+        bob = User.query.filter_by(login_id='bob').one()
+        before = StudentLabAssignment.query.filter_by(user_id=bob.id).one().assigned_at
+
+        response = self._replace(['bob', 'alice'], ['carol', 'bob'])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {'success': True, 'assigned': ['bob', 'carol']})
+        self.assertEqual(self._chosen(), ['bob', 'carol'])
+        self.assertEqual(self._chosen('homework2'), ['alice'])
+        self.assertEqual(
+            StudentLabAssignment.query.filter_by(user_id=bob.id).one().assigned_at, before)
+        carol = User.query.filter_by(login_id='carol').one()
+        added = StudentLabAssignment.query.filter_by(user_id=carol.id).one()
+        self.assertEqual(added.assigned_by, self.admin_user.id)
+
+    def test_two_who_saw_the_same_list_cannot_empty_it_together(self):
+        """The second one is told what the list is now"""
+        self._accounts('alice', 'bob')
+        self._choose('alice', 'bob')
+
+        self.assertEqual(self._replace(['alice', 'bob'], ['alice']).status_code, 200)
+        response = self._replace(['alice', 'bob'], ['bob'])
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()['assigned'], ['alice'])
+        self.assertEqual(self._chosen(), ['alice'])
+
+    def test_opening_a_lab_that_somebody_was_added_to_meanwhile_is_refused(self):
+        self._accounts('alice', 'bob')
+        self._choose('alice')
+        self._choose('bob')
+
+        response = self._replace(['alice'], [], open_to_everyone=True)
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self._chosen(), ['alice', 'bob'])
+
+    def test_a_lab_is_opened_only_when_that_is_said(self):
+        self._accounts('alice')
+        self._choose('alice')
+
+        for more in ({}, {'open_to_everyone': False}, {'open_to_everyone': 'yes'}):
+            self.assertEqual(self._replace(['alice'], [], **more).status_code, 400)
+        self.assertEqual(self._chosen(), ['alice'])
+
+        self.assertEqual(self._replace(['alice'], [], open_to_everyone=True).status_code, 200)
+        self.assertEqual(self._chosen(), [])
+
+    def test_unknown_and_disabled_logins_are_named_and_change_nothing(self):
+        self._accounts('alice', 'gone')
+        self._choose('alice')
+        User.query.filter_by(login_id='gone').one().disabled = True
+        db.session.commit()
+
+        response = self._replace(['alice'], ['alice', 'gone', 'nobody'])
+
+        self.assertEqual(response.status_code, 400)
+        for login in ('gone', 'nobody'):
+            self.assertIn(login, response.get_json()['error'])
+        self.assertNotIn('alice', response.get_json()['error'])
+        self.assertEqual(self._chosen(), ['alice'])
+
+    def test_requests_that_do_not_say_what_they_mean_are_refused(self):
+        self._accounts('alice')
+        self._choose('alice')
+        whole = {'lab': 'homework1', 'expected': ['alice'], 'assigned': ['alice']}
+        for body in (None, [], {**whole, 'lab': ''}, {**whole, 'lab': 7}, {**whole, 'expected': None},
+                     {**whole, 'assigned': 'alice'}, {**whole, 'assigned': [1]},
+                     {**whole, 'open_to_everyone': True}):
+            self.assertEqual(
+                self.client.put('/admin/assignments/lab', json=body).status_code, 400, body)
+        self.assertEqual(self._chosen(), ['alice'])
+
+    def test_an_error_while_saving_changes_nothing(self):
+        self._accounts('alice', 'bob')
+        self._choose('alice')
+
+        with patch.object(db.session, 'commit', side_effect=RuntimeError('database is gone')):
+            with self.assertRaises(RuntimeError):
+                self._replace(['alice'], ['bob'])
+
+        self.assertEqual(self._chosen(), ['alice'])
+
+    def test_only_staff_may_replace_a_list(self):
+        self._accounts('alice')
+        self.login_as('testuser', 'password123')
+
+        self.assertEqual(self._replace([], ['alice']).status_code, 403)
+        self.assertEqual(self._chosen(), [])
+
 
 if __name__ == '__main__':
     unittest.main()

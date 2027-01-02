@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import db, VMRecord, User, StudentLabAssignment, _iso_local
 from .. import deploy_order_view, password_reset_links
-from .. import proxmox_service, tasks, vm_provisioning
+from .. import coordination, proxmox_service, tasks, vm_provisioning
 from ..template_manager import TemplateConfigError, load_template_config
 from ..backends import backend_for
 from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
@@ -344,6 +344,82 @@ def clear_assignments():
         'deleted': count,
         'message': f'Removed {count} assignments for {deployment_group_name}'
     })
+
+
+def _refused(error, status=400, **more):
+    return jsonify({'success': False, 'error': error, **more}), status
+
+
+def _is_list_of_text(value):
+    return isinstance(value, list) and all(isinstance(one, str) for one in value)
+
+
+@admin_bp.route('/admin/assignments/lab', methods=['PUT'])
+@login_required
+@admin_required
+def replace_lab_assignments():
+    """Replace who is assigned to one lab, in one step.
+
+    Takes JSON:
+
+    - lab                the display name, exactly as the catalog has it
+    - expected           the logins that the caller saw assigned
+    - assigned           the logins that shall be assigned
+    - open_to_everyone   true, and only with an empty `assigned`: a lab nobody
+                         is assigned to is open to every student
+
+    Nothing changes if the list is not `expected` any more (409, with the list
+    as it is), if a login is unknown or disabled (400, naming them), or if
+    anything fails. Who stays assigned keeps the date.
+    """
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    lab, expected, assigned = data.get('lab'), data.get('expected'), data.get('assigned')
+    if not (isinstance(lab, str) and lab
+            and _is_list_of_text(expected) and _is_list_of_text(assigned)):
+        return _refused('lab, expected and assigned are required')
+    is_opening = data.get('open_to_everyone') is True
+    if not assigned and not is_opening:
+        return _refused('An empty list opens the lab to everyone. '
+                        'Send open_to_everyone to mean that.')
+    if assigned and is_opening:
+        return _refused('open_to_everyone goes with an empty list')
+
+    actor_id = get_authenticated_user().id
+    # One change at a time in all workers, also for a lab without a row to lock.
+    with coordination.session_locked(coordination.LAB_ASSIGNMENTS):
+        # MySQL ignores case when it compares names: the query only narrows
+        # the rows down, and Python decides which are this lab's.
+        rows = (StudentLabAssignment.query.filter_by(deployment_group_name=lab)
+                .with_for_update().all())
+        present = {row.user.login_id: row for row in rows if row.deployment_group_name == lab}
+        if set(present) != set(expected):
+            return _refused('Somebody has changed this list meanwhile.', 409,
+                            assigned=sorted(present))
+
+        wanted = set(assigned)
+        users = {user.login_id: user for user in User.query.filter(User.login_id.in_(wanted))}
+        unusable = sorted(login for login in wanted
+                          if login not in users or users[login].disabled)
+        if unusable:
+            return _refused(f'Unknown or disabled accounts: {", ".join(unusable)}')
+        # MySQL's unique key ignores case too, so nobody can have both names.
+        others = {row.user_id for row in rows if row.deployment_group_name != lab}
+        added = wanted - present.keys()
+        taken = sorted(login for login in added if users[login].id in others)
+        if taken:
+            return _refused('Assigned to a lab whose name differs only in case, '
+                            f'remove that first: {", ".join(taken)}')
+
+        for login, row in present.items():
+            if login not in wanted:
+                db.session.delete(row)
+        for login in added:
+            db.session.add(StudentLabAssignment(
+                user_id=users[login].id, deployment_group_name=lab, assigned_by=actor_id))
+        db.session.commit()
+
+    return jsonify({'success': True, 'assigned': sorted(wanted)})
 
 
 @admin_bp.route('/admin/vms', methods=['GET'])

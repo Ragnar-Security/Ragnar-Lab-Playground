@@ -12,6 +12,7 @@ create and drop databases, e.g.
 """
 
 import os
+import threading
 import uuid
 
 import pytest
@@ -95,3 +96,110 @@ def test_restriction_survives_case_variant_assignment(mysql_url, tmp_path, monke
         with app.app_context():
             db.session.remove()
             db.engine.dispose()
+
+
+def _portal_with_staff(mysql_url, *logins):
+    """A portal on the MySQL database, these students, and a client signed in as staff."""
+    from app import create_app
+    from app.models import User, db
+
+    app = create_app(testing=True, test_config={'SQLALCHEMY_DATABASE_URI': mysql_url})
+    with app.app_context():
+        db.create_all()
+        for login in ('staff', *logins):
+            user = User(login_id=login, is_admin=login == 'staff', session_version=1)
+            user.set_password('Correct-Horse-9')
+            db.session.add(user)
+        db.session.commit()
+        staff_id = User.query.filter_by(login_id='staff').one().id
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session['user_id'] = staff_id
+        session['session_version'] = 1
+    return app, client
+
+
+def _choose(app, login, lab):
+    from app.models import StudentLabAssignment, User, db
+
+    with app.app_context():
+        user = User.query.filter_by(login_id=login).one()
+        db.session.add(StudentLabAssignment(user_id=user.id, deployment_group_name=lab))
+        db.session.commit()
+
+
+def _chosen(app):
+    from app.models import StudentLabAssignment
+
+    with app.app_context():
+        return sorted((one.deployment_group_name, one.user.login_id)
+                      for one in StudentLabAssignment.query)
+
+
+def _close(app):
+    from app.models import db
+
+    with app.app_context():
+        db.session.remove()
+        db.engine.dispose()
+
+
+# Catches replacing the list of one lab changing the list of a lab whose name
+# differs only in case, which MySQL's collation takes for the same name.
+def test_replacing_a_list_leaves_a_case_variant_alone(mysql_url):
+    app, client = _portal_with_staff(mysql_url, 'alice', 'bob')
+    try:
+        _choose(app, 'alice', 'Pivot')
+        _choose(app, 'bob', 'pivot')
+
+        # The database cannot hold bob under both names; he is named.
+        refused = client.put('/admin/assignments/lab', json={
+            'lab': 'Pivot', 'expected': ['alice'], 'assigned': ['alice', 'bob']})
+        assert refused.status_code == 400 and 'bob' in refused.get_json()['error']
+
+        opened = client.put('/admin/assignments/lab', json={
+            'lab': 'Pivot', 'expected': ['alice'], 'assigned': [], 'open_to_everyone': True})
+        assert opened.status_code == 200
+        assert _chosen(app) == [('pivot', 'bob')]
+    finally:
+        _close(app)
+
+
+# Catches two gunicorn workers changing one lab at a time: the second must wait
+# for the first and then see what it has saved, not what there was before.
+def test_a_change_waits_for_the_one_in_progress(mysql_url):
+    from app import coordination
+
+    app, client = _portal_with_staff(mysql_url, 'alice', 'bob')
+    other_worker = create_engine(mysql_url)
+    try:
+        _choose(app, 'alice', 'Pivot')
+        _choose(app, 'bob', 'Pivot')
+        # The lock row exists once a change has been made.
+        assert client.put('/admin/assignments/lab', json={
+            'lab': 'Other', 'expected': [], 'assigned': ['alice']}).status_code == 200
+
+        answers = []
+
+        def keep_bob():
+            answers.append(client.put('/admin/assignments/lab', json={
+                'lab': 'Pivot', 'expected': ['alice', 'bob'], 'assigned': ['bob']}))
+
+        with other_worker.begin() as conn:
+            conn.execute(text('SELECT name FROM coordination_state WHERE name = :name FOR UPDATE'),
+                         {'name': coordination.LAB_ASSIGNMENTS})
+            thread = threading.Thread(target=keep_bob)
+            thread.start()
+            thread.join(timeout=2)
+            assert thread.is_alive() and not answers
+            conn.execute(text(
+                "DELETE FROM student_lab_assignments WHERE deployment_group_name = 'Pivot' "
+                "AND user_id = (SELECT id FROM users WHERE login_id = 'bob')"))
+        thread.join(timeout=30)
+
+        assert [answer.status_code for answer in answers] == [409]
+        assert answers[0].get_json()['assigned'] == ['alice']
+        assert ('Pivot', 'alice') in _chosen(app)
+    finally:
+        other_worker.dispose()
+        _close(app)

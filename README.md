@@ -607,6 +607,7 @@ This means admins can progressively lock down labs as the semester progresses:
 2. **At least one assignment exists** -- only assigned students see it.
 3. **Bulk assign** -- use `POST /admin/assignments/bulk` with lists of user IDs and group names.
 4. **Clear restrictions** -- use `POST /admin/assignments/clear` to remove all assignments for a group, making it visible to all again.
+5. **Replace the list of one lab** -- `PUT /admin/assignments/lab` takes the logins that shall be assigned together with those that were assigned when you looked. It changes all of them or nothing, answers 409 with the present list if somebody else has changed it meanwhile, and removes the last one only with `"open_to_everyone": true`. The admin pages use it.
 
 The filtering happens at query time; the database stores only (user_id, deployment_group_name) pairs. `GET /templates` and `POST /create` apply one rule (`app/lab_access.py`): a student may see and deploy a group only when it is enabled, not `admin_only`, unrestricted or assigned to them, not group-mode unless they are in a student group, and not `koth_mode`. A student who posts the name of any other group to `/create` gets 403 "This lab is not available to you.", the same answer as for a name that does not exist, so a guessed name does not reveal a hidden lab. Admins list every enabled group and can deploy any group, disabled ones included. `/create` decides access again after it has waited for the deploy lock, so a lab assigned to others or disabled meanwhile is refused.
 
@@ -733,6 +734,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | DELETE | `/admin/assignments/<id>` | Remove a specific assignment |
 | POST | `/admin/assignments/bulk` | Bulk assign students to groups |
 | POST | `/admin/assignments/clear` | Clear all assignments for a group |
+| PUT | `/admin/assignments/lab` | Replace the whole list of one lab: `lab`, `expected` (logins seen), `assigned` (logins wanted), `open_to_everyone` for an empty list; 409 if the list has changed meanwhile |
 | GET | `/admin/vms` | List all VMs with optional filters |
 | POST | `/admin/bulk-destroy` | Destroy multiple VMs by record ID |
 | POST | `/admin/bulk-extend` | Extend expiration for multiple VMs |
