@@ -116,7 +116,10 @@ def lab_catalog_errors(group: Mapping, *, backend: Optional[str], koth: bool) ->
             if isinstance(mac, str) and netgen.is_lab_mac(mac):
                 errors.append(f"machine {block.get('name')}: static_mac {mac} is a lab network MAC "
                               "(02:4c, 06:4c and 0a:4c are reserved while LAB_FIXED_HOSTS is set)")
-    if not _uses_any_key(group, blocks):
+    # A cloud machine's own block too: a key there would be ignored in silence.
+    cloud = [(template, template[backend]) for template in templates
+             if isinstance(template.get(backend), Mapping)]
+    if not _uses_any_key(group, blocks + cloud):
         return [prefix + error for error in errors]
 
     if koth or group.get('koth_mode'):

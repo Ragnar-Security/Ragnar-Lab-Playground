@@ -17,7 +17,7 @@ import importlib
 from contextlib import contextmanager
 from datetime import datetime
 import logging
-from typing import List, Literal, Optional, Tuple
+from typing import Iterable, List, Literal, Optional, Sequence, Tuple
 
 from sqlalchemy import func, insert, inspect, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -98,6 +98,43 @@ def user_pair_for_index(index: int) -> Tuple[int, int]:
         raise VlanPoolExhausted(
             f"Student index {index} is past the per-student pool of {layout.roster_max}")
     return layout.entry.first + index, layout.internal.first + index
+
+
+def choose_student_pairs(logins: Sequence[str], owner_model) -> List[Tuple[int, int]]:
+    """One (entry, internal) pair for each of `logins`, in their order.
+
+    A login with both tags in `owner_model` (User for roster rows, or
+    StudentWhitelist for accounts) has that pair: one login holds one pair.
+    Every other login gets the lowest index whose two tags are unused anywhere
+    (accounts, whitelist, groups, KOTH games that hold theirs) and not chosen
+    before in this call. Nothing is written, so an exhausted pool, which
+    raises VlanPoolExhausted, leaves nothing half-numbered.
+    """
+    owners = {
+        login.lower(): (entry, internal)
+        for login, entry, internal in db.session.query(
+            owner_model.login_id, owner_model.entry_vlan_tag, owner_model.internal_vlan_tag)
+        if entry is not None and internal is not None}
+    used = _used_tags()
+    free = (pair for pair in map(user_pair_for_index, range(vlan_layout().roster_max))
+            if used.isdisjoint(pair))
+    pairs = []
+    for login in logins:
+        pair = owners.get(login.lower()) or next(free, None)
+        if pair is None:
+            raise VlanPoolExhausted(f"No VLAN pair is free for {login}; nothing was assigned")
+        pairs.append(pair)
+    return pairs
+
+
+def accounts_without_pair(logins: Iterable[str]) -> List[str]:
+    """Which of `logins` have an account that lacks a tag of its pair. The
+    account's own tags win over the roster's, so such a login has no usable
+    networks and the Headscale policy cannot be rendered with it."""
+    wanted = {login.lower() for login in logins}
+    return sorted(login for (login,) in db.session.query(User.login_id).filter(
+        or_(User.entry_vlan_tag.is_(None), User.internal_vlan_tag.is_(None)))
+        if login.lower() in wanted)
 
 
 def validate_vlan_free(tag: int, exclude_group_id: Optional[int] = None) -> None:

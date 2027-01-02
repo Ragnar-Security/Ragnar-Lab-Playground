@@ -60,6 +60,23 @@ def test_the_steps_of_an_ordered_start_are_told(site):  # noqa: F811
     assert [host['state'] for host in answer['job']['hosts']] == ['up', 'started']
 
 
+# Catches a machine without a name, which the start order calls something else
+# than the steps do, ending the launch before it begins.
+def test_an_ordered_lab_may_have_a_machine_without_a_name(site):  # noqa: F811
+    group = add_lab(site, count=3)
+    first, second, nameless = group['templates']
+    first['ready'] = {'agent': True}
+    second['start_after'] = ['lab0']
+    del nameless['name']
+    client = site.user('s')
+    answer = deploy(client)[1]
+    assert told(answer) == done(
+        'check the lab', 'reserve a place for 3 machines', 'create 3 machines', 'start lab0',
+        'start vm', 'wait until lab0 answers', 'start lab1', 'save the lab and start its clock')
+    [lab] = client.get('/api/labs').get_json()['labs']
+    assert [host['name'] for host in lab['hosts']] == ['lab0', 'lab1', 'vm']
+
+
 def test_a_cloud_lab_has_a_network_that_comes_and_goes(world):  # noqa: F811
     world.lab('Cloud', backend='aws')
     client = world.user('s')

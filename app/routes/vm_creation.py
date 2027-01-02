@@ -11,7 +11,6 @@ from flask import Blueprint, request, jsonify, current_app, has_app_context
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import time
-import re
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import threading
@@ -21,7 +20,7 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -61,9 +60,9 @@ from ..template_manager import (
     TemplateConfigError, admin_only_errors, ambiguous_display_names, get_group_mode,
     launch_policy, load_template_config, needs_student_group, requires_group_errors,
 )
-from ..models import StudentGroup, StudentGroupMember, User
+from ..models import StudentGroup, StudentGroupMember, StudentWhitelist, User
 from ..untracked_survivors import (
-    pending_survivors, record_untracked_survivors, track_survivor,
+    pending_survivors, record_untracked_survivors, track_survivor, unparsed_lab_addresses,
 )
 
 # Create blueprint
@@ -85,6 +84,8 @@ NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of 
                    'Choose a student group, or use an administrator account from the roster.')
 STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
+NETWORKS_OF_ANOTHER = ('The roster gives your lab networks to another person too, who could reach this '
+                       'lab. Nothing was started. An administrator has to correct this first.')
 RESERVATION_HEARTBEAT_SECONDS = 60
 MAX_CONCURRENT_CLONES = 2  # ZFS limitation
 
@@ -938,6 +939,16 @@ def _preflight_deployment_group(templates, *, owning_identifier,
     return ('partial', existing)
 
 
+def _any_in_use(guests):
+    """True when a live record of a launched lab tracks one of `guests`, as
+    opposed to a failed deploy's cleanup row, or nothing."""
+    records = VMRecord.query.filter(
+        VMRecord.vmid.in_([vm['vmid'] for vm in guests]),
+        VMRecord.destroyed == False,  # noqa: E712
+    ).all()
+    return bool(records) and not _only_failed_deploy_leftovers(records)
+
+
 def _machine_config(template_config, backend_name):
     """(recorded config, create spec) of a catalog machine on one backend."""
     block = backend_block(template_config, backend_name)
@@ -1358,6 +1369,12 @@ LAB_ADDRESS_CLEANUP = ('A machine from an earlier failed deploy is still being c
                        'try again in a few minutes')
 
 
+LAB_ADDRESS_UNRESOLVED = ('A machine from an earlier failed deploy may still use {address}; '
+                          'an administrator must check it first')
+LAB_ADDRESS_UNREADABLE = ('A failed deploy left a machine whose record cannot be read, so it may use any '
+                          'fixed address and no lab with fixed addresses can start. An administrator '
+                          'must check the lines in the .corrupt file beside the failed-deploy survivor '
+                          'file and delete those of machines that are gone')
 LAB_ADDRESS_UNKNOWN = ('The failed-deploy survivor files cannot be read, so this lab\'s '
                        'addresses cannot be checked; nothing was changed')
 LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
@@ -1402,9 +1419,14 @@ def _lab_address_refusal(addresses):
         return None
     try:
         pending = _unrecorded_guests()
+        unparsed, unknown = unparsed_lab_addresses()
     except OSError:
         logger.exception("Could not read the failed-deploy survivor files")
         return LAB_ADDRESS_UNKNOWN, 'tell_staff'
+    if unparsed & addresses:
+        return LAB_ADDRESS_UNRESOLVED.format(address=min(unparsed & addresses)), 'tell_staff'
+    if unknown:
+        return LAB_ADDRESS_UNREADABLE, 'tell_staff'
     table = VMRecord.__table__
     with db.engine.connect() as connection:
         held = connection.execute(
@@ -1483,7 +1505,7 @@ def _lab_record_facts(templates):
     facts = []
     for template in templates:
         block = lab_order.machine_block(template)
-        name = str(block.get('name'))
+        name = lab_order.machine_label(block)
         ready = None
         if name in named:
             check, _errors = parse_ready(block['ready'])
@@ -2033,7 +2055,7 @@ def log_vm_to_database(vm_info, deployment_group_name, student_name, expiration_
         backend=backend_name,
         networks=','.join(networks_of(template, backend_name)),
         address_hidden=hides_address(template),
-        catalog_name=str(template.get('name')),
+        catalog_name=str(template.get('name', 'vm')),
         provider_id=vm_info.get('provider_id'),
         deployment_id=vm_info.get('deployment_id'),
         network_slot=vm_info.get('network_slot'),
@@ -2134,6 +2156,12 @@ def _clear_the_way(target, backend_name, progress, *, ordered=False) -> Optional
         from ..lab_view import launch_key
         return Ended(DONE, launch=launch_key(VMRecord.query.filter_by(
             vmid=existing[0]['vmid'], destroyed=False).one()))
+
+    if status == 'partial' and _any_in_use(existing):
+        # Only an administrator's own copy gets here: every other launch beside
+        # a live lab of its owner was refused before the job began.
+        names = ', '.join(sorted(vm['name'] for vm in existing))
+        return Ended(FAILED, 'copy_incomplete', f'Still there: {names}')
 
     if status == 'partial':
         logger.warning(
@@ -2750,6 +2778,19 @@ def create_vm():
         return jsonify({'success': False, 'error': str(e) if is_admin else UNEXPECTED})
 
 
+def _roster_gives_away(user):
+    """True when somebody who has not registered yet is to get one of the
+    networks of `user`. A registered student's account holds their networks,
+    and no two accounts hold the same."""
+    tags = (user.entry_vlan_tag, user.internal_vlan_tag)
+    return db.session.query(StudentWhitelist.id).filter(
+        StudentWhitelist.login_id != user.login_id,
+        or_(StudentWhitelist.entry_vlan_tag.in_(tags),
+            StudentWhitelist.internal_vlan_tag.in_(tags)),
+        ~select(User.id).where(User.login_id == StudentWhitelist.login_id).exists(),
+    ).first() is not None
+
+
 def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
                            policy, group_mode, staff_managed, target, order,
                            replacement_confirmation):
@@ -2796,6 +2837,11 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         return [], refusal
 
     if not group_mode:
+        if (user.entry_vlan_tag, user.internal_vlan_tag) != (entry_vlan, internal_vlan):
+            # The machines would start on networks the account has lost.
+            return [], (jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409)
+        if _roster_gives_away(user):
+            return [], (jsonify({'success': False, 'error': NETWORKS_OF_ANOTHER}), 409)
         owned = VMRecord.query.filter_by(
             created_by_user_id=user.id, destroyed=False,
             owner_group_id=None,

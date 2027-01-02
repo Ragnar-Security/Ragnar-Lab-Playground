@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from proxmoxer import ProxmoxAPI  # noqa: E402
 
-from app import create_app, lab_network  # noqa: E402
+from app import create_app, lab_network, production_policy  # noqa: E402
 from app.models import LabNetworkActivation, db  # noqa: E402
 from app.proxmox_service import get_proxmox_connection  # noqa: E402
 
@@ -69,6 +69,12 @@ def audit_connection() -> Optional[ProxmoxAPI]:
     if missing:
         raise BadInput(f'set all of {", ".join(AUDIT_ENV)} for the audit token, or none '
                        f'(missing: {", ".join(missing)})')
+    # Checked before a request: the HTTP library refuses a value with a line
+    # break in an error that quotes the whole Authorization header.
+    problems = production_policy.proxmox_token_problems(*values.values(), production=False)
+    if problems:
+        raise BadInput('; '.join(
+            f'{key} {problem}'.replace('PROXMOX_', 'PROXMOX_AUDIT_') for key, problem in problems))
     config = _config()
     return ProxmoxAPI(config.PROXMOX_HOST, user=values['PROXMOX_AUDIT_USER'],
                       token_name=values['PROXMOX_AUDIT_TOKEN_ID'],

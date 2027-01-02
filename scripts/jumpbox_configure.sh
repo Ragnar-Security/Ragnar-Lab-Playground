@@ -274,7 +274,7 @@ test_dnsmasq_candidate() {
     fi
     rm -rf "$TMP/candidate"
     args="$(python3 "$NETGEN" dnsmasq-candidate --root "$R" --stage "$TMP/candidate" \
-        "${dir_arg[@]}" --opts "$opts" --replace "$DNSMASQ_FILE=$TMP/dnsmasq" \
+        "${dir_arg[@]}" --opts="$opts" --replace "$DNSMASQ_FILE=$TMP/dnsmasq" \
         --replace "$LAB_HOSTS_FILE=$lab_source")" || return 1
     mapfile -t candidate <<<"$args"
     dnsmasq --test "${candidate[@]}"
@@ -994,7 +994,8 @@ if [ "$APPLY" -ne 1 ]; then
     fi
     changed "$DNSMASQ_LIMITS_FILE" && run systemctl daemon-reload
     command -v dnsmasq >/dev/null || run apt-get install -y dnsmasq-base
-    if dnsmasq_changed || ! dnsmasq_service_installed; then
+    if dnsmasq_changed || ! dnsmasq_service_installed || ! systemctl is-active --quiet dnsmasq; then
+        systemctl is-active --quiet dnsmasq || say "dnsmasq is not running"
         say "would test the complete dnsmasq configuration before writing any of it"
         dnsmasq_service_installed || say "would install the dnsmasq package with its start held (policy-rc.d), then test again"
         run systemctl stop dnsmasq
@@ -1047,7 +1048,7 @@ if [ "$QGA_MISSING" -eq 1 ]; then
     run env DEBIAN_FRONTEND=noninteractive apt-get install -y qemu-guest-agent
 fi
 
-if dnsmasq_changed || [ "$SERVICE_MISSING" -eq 1 ]; then
+if dnsmasq_changed || [ "$SERVICE_MISSING" -eq 1 ] || [ "$WAS_ACTIVE" -ne 1 ]; then
     test_dnsmasq_candidate || die "dnsmasq rejected the generated configuration; nothing of it was installed"
     OLD_PID="$(dnsmasq_pid)"
     save_previous "$DNSMASQ_FILE"

@@ -200,8 +200,11 @@ Before rolling back to a version without multi-machine labs:
    `enabled: false` is not enough to prevent direct launch on an older image.
 2. **Drain and fence:** block new launch requests at the ingress, including
    admin launches, without interrupting in-flight requests. Wait for those
-   deploys to finish and both database counts below to be zero, then stop
-   the portal (`docker compose stop vm-automation`).
+   deploys to finish, for both database counts below to be zero, and for the
+   portal to import both pending survivor files (step 4), so that neither
+   exists: the older release would import them without their fixed addresses.
+   Then stop the portal (`docker compose stop vm-automation`) and check both
+   files once more.
 
    ```sql
    SELECT COUNT(*) FROM vmid_reservations;

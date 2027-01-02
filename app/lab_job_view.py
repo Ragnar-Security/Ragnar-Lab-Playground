@@ -54,7 +54,7 @@ _OF_AN_ORDER = ('create_all', 'start', 'ready')
 _CHANGE_NOTHING = ('check', 'reserve')
 
 # Reasons that leave nothing to add: another lab of the person is there.
-_SAY_IT_ALL = ('old_lab_back', 'in_the_way', 'runs_already')
+_SAY_IT_ALL = ('old_lab_back', 'in_the_way', 'runs_already', 'copy_incomplete')
 
 
 def count_machines(number: int) -> str:
