@@ -22,17 +22,25 @@ docker compose -f docker-compose.test.yml down -v
 
 ### Option 2: Against a local Flask server
 
+The tests sign in with the accounts of the test stack, so the server needs the
+same settings as `docker-compose.test.yml`. A relative SQLite path is under
+`instance/`.
+
 ```bash
 # Terminal 1:
-FLASK_ENV=testing DATABASE_URL=sqlite:///instance/test.db SECRET_KEY=test-key PROXMOX_HOST=fake PROXMOX_PASSWORD=fake uv run --no-sync python scripts/init_db.py
-FLASK_ENV=testing DATABASE_URL=sqlite:///instance/test.db SECRET_KEY=test-key PROXMOX_HOST=fake PROXMOX_PASSWORD=fake uv run --no-sync python -m flask run --port 5099
+export FLASK_ENV=development DATABASE_URL=sqlite:///test.db SECRET_KEY=test-key
+export PROXMOX_HOST=fake PROXMOX_PASSWORD=fake
+export ADMIN_LOGIN_ID=admin ADMIN_PASSWORD=testadmin123 ADMIN_USERS=admin
+export SEED_TEST_STUDENT=1 TEST_STUDENT_PASSWORD=student-pass-123
+export TEMPLATES_FILE="$PWD/tests/fixtures/templates.yaml"
+uv run --no-sync python scripts/init_db.py
+uv run --no-sync python -m flask run --port 5099
 
 # Terminal 2:
 TEST_BASE_URL=http://localhost:5099 uv run --no-sync python -m pytest tests/integration/ -q -p no:cacheprovider
 ```
 
-The server must be reachable at that address for every run: the tier waits for
-`/auth/health` before it starts.
+The tests wait for `/auth/health` at that address before they start.
 
 ## What is where
 
