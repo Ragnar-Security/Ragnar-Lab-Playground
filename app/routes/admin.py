@@ -15,8 +15,9 @@ logger = logging.getLogger(__name__)
 
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import db, VMRecord, User, StudentLabAssignment, _iso_local
-from .. import password_reset_links
+from .. import deploy_order_view, password_reset_links
 from .. import proxmox_service, tasks, vm_provisioning
+from ..template_manager import TemplateConfigError, load_template_config
 from ..backends import backend_for
 from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
 from .utils import _config_issue_alerts_sent
@@ -372,6 +373,21 @@ def list_all_vms():
     return jsonify({'success': True, 'vms': serialize_vm_records(vms)})
 
 
+@admin_bp.route('/admin/deploy-order', methods=['GET'])
+@login_required
+@admin_required
+def deploy_order_status():
+    """Live use against each deploy_order threshold, the state of each backend
+    and the labs that went past the first tier in the last ?days= (1-90,
+    default 7)."""
+    days = min(90, max(1, request.args.get('days', 7, type=int)))
+    try:
+        return jsonify({'success': True,
+                        **deploy_order_view.snapshot(load_template_config(), days)})
+    except TemplateConfigError as error:
+        return jsonify({'success': False, 'error': str(error)}), 503
+
+
 @admin_bp.route('/admin/bulk-destroy', methods=['POST'])
 @login_required
 @admin_required
@@ -446,7 +462,7 @@ def bulk_extend():
     extended = 0
     for vm_id in vm_ids:
         vm = db.session.get(VMRecord, vm_id)
-        if not vm or vm.destroyed:
+        if not vm or vm.destroyed or vm.replaced_at is not None:
             continue
         vm.expires_at = vm.expires_at + timedelta(minutes=minutes)
         extended += 1

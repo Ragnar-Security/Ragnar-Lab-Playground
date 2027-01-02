@@ -405,7 +405,10 @@ def user_can_view_vm(user, vm):
         - Admins: always True.
         - Group-owned VM (vm.owner_group_id is not None): True iff user is a
           member of that group.
-        - Individual VM: True iff user is the creator.
+        - Individual VM: True iff user is the creator, and it is not
+          staff-managed: that is the copy of a staff-only lab an
+          administrator launched for themselves, and it stays hidden from
+          an account that is no longer one.
     """
     if user is None or vm is None:
         return False
@@ -428,7 +431,7 @@ def user_can_view_vm(user, vm):
         return db.session.query(StudentGroupMember.id).filter_by(
             group_id=vm.owner_group_id, user_id=user.id,
         ).first() is not None
-    return vm.created_by_user_id == user.id
+    return vm.created_by_user_id == user.id and not vm.staff_managed
 
 
 def user_can_modify_vm(user, vm):
@@ -467,7 +470,8 @@ def visible_vm_query(user, *, active):
     if getattr(user, 'is_admin', False):
         return query
     own_individual = and_(VMRecord.owner_group_id.is_(None),
-                          VMRecord.created_by_user_id == user.id)
+                          VMRecord.created_by_user_id == user.id,
+                          VMRecord.staff_managed == False)  # noqa: E712
     member_group_ids = [row.group_id for row in
                         StudentGroupMember.query.filter_by(user_id=user.id).all()]
     if member_group_ids:

@@ -19,9 +19,10 @@ weigh: its `load_balancing` block, `FIXED_NODE` and the thresholds are not
 read, and every machine launches in the configured `AWS_AVAILABILITY_ZONE` or
 `GCP_ZONE`. What bounds a cloud instead is a machine cap:
 
-- **One reservation per machine against `AWS_MAX_VMS` / `GCP_MAX_VMS`.**
+- **The whole deployment against `AWS_MAX_VMS` / `GCP_MAX_VMS`.**
   Admission counts that backend's live VMRecords plus its unexpired
-  reservations and refuses at the cap (`aws is at its cap of N machines`).
+  reservations, adds every machine of the deployment, and refuses it as a
+  whole above the cap (`aws is at its cap of N machines`).
   A missing or non-positive cap refuses every launch rather than reading as
   unlimited (`app/backends/cloud_admission.py`).
 - **The same ledger and lock as memory admission.** A cloud reservation is a
@@ -36,6 +37,10 @@ read, and every machine launches in the configured `AWS_AVAILABILITY_ZONE` or
   key.
 
 `GET /nodes/resources` reports Proxmox nodes only.
+
+A [`deploy_order`](CLOUD_BACKENDS.md#deploy-order) tries several backends in
+turn. Its `max_memory_percent` and `max_vms` add to the limits described here
+and never relax them.
 
 ## Configuration
 
@@ -137,6 +142,11 @@ When `ENABLE_LOAD_BALANCING=true`:
 4. **Selection**: Weighted-random choice among suitable nodes, favouring
    higher scores. The chosen node's memory is reserved immediately.
 
+A deployment's machines are placed and reserved together, in one step. Each
+machine sees the memory reserved for the ones before it, so they may land on
+different nodes. If one does not fit, nothing is reserved and nothing is
+created.
+
 If no node passes, the deploy fails with "No suitable nodes available". There
 is no fallback to an unsuitable node.
 
@@ -159,6 +169,9 @@ where:
 - **committed.** A guest that has just booted has not touched its RAM yet, so
   `available` overstates headroom for several minutes. Only this app's VMs are
   counted. Instructor VMs started by hand do not shrink student capacity.
+- **max_memory_percent.** With a `deploy_order` threshold, a node is also full
+  when memory in use, `committed`, `reserved` and the new machine together
+  would pass that share of its total memory.
 - **reserved.** A class pressing Deploy together would otherwise all read the
   same snapshot. Selection and reservation happen in one database
   transaction that locks the admission row. A reservation is released when

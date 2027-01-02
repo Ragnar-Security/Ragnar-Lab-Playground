@@ -70,7 +70,6 @@ def _create_result(index, template, vmid, *args, **kwargs):
             'template_name': template['name'],
             'error': 'clone failed',
             'vm_index': index,
-            '_reservation_id': 'failed-reservation',
         }
     return {
         'success': True,
@@ -84,7 +83,6 @@ def _create_result(index, template, vmid, *args, **kwargs):
         'cores': 1,
         'storage': 20,
         'is_entry_point': False,
-        '_reservation_id': 'survivor-reservation',
     }
 
 
@@ -144,7 +142,7 @@ def test_database_outage_records_survivor_in_durable_fallback_file(
     assert stat.S_IMODE(os.stat(survivors_file).st_mode) == 0o600
     # The lease stays held exactly as before: capacity is only released
     # once tracking is durable in the database.
-    assert 'survivor-reservation' not in released
+    assert released == []
     with app.app_context():
         assert VMRecord.query.count() == 0
 

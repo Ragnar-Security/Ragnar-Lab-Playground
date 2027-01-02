@@ -286,6 +286,17 @@ local data.
 3. If the lab appears but entry-point IP shows "N/A", wait another minute for the VM to boot and acquire an IP
 4. Contact instructor if the problem persists
 
+### My Labs Says My Lab Cannot Be Reached
+
+**Problem:** A lab card says that its backend is down
+
+**Solution:**
+1. Wait if you can. The lab is still there and comes back with its backend
+2. If you cannot wait, select the lab under Create New Lab again. If another backend is available, the portal offers a replacement
+3. **A replacement is a new, empty lab.** The old lab and any work on it are deleted as soon as its backend is back
+4. If the portal asks again although you confirmed, your labs changed in the meantime. Read which lab it names before you confirm
+5. You can start one replacement. Another is possible once the replaced lab has been removed
+
 ### Can't Connect to Lab VM via SSH
 
 **Problem:** SSH to the entry-point IP address fails

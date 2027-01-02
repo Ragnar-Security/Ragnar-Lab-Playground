@@ -21,6 +21,7 @@ from sqlalchemy.exc import OperationalError
 from app import proxmox_service
 from app.auth import PasswordResetLimiter, auth
 from app.models import StudentWhitelist, User, db
+from tests.admission import place_one
 
 GIB = 1024 ** 3
 LB_ON = {'enabled': True, 'cpu_threshold': 80.0, 'memory_threshold': 85.0}
@@ -68,7 +69,7 @@ def _admit_worker(db_path, worker, attempts, barrier, results):
     barrier.wait()
     for attempt in range(attempts):
         with application.app_context():
-            node = proxmox_service.select_best_node(
+            node = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -179,7 +180,7 @@ def test_node_reservation_release_frees_capacity_for_another_worker(shared_db):
     proxmox = _proxmox(available_gib=4)
     first_worker = _worker_app(shared_db)
     with first_worker.app_context():
-        assert proxmox_service.select_best_node(
+        assert place_one(
             proxmox, required_memory_mb=3072, required_cores=1,
             load_balancing_config=LB_ON, available_nodes=['pve'],
             reservation_id='held') == 'pve'
@@ -190,7 +191,7 @@ def test_node_reservation_release_frees_capacity_for_another_worker(shared_db):
 
     second_worker = _worker_app(shared_db)
     with second_worker.app_context():
-        assert proxmox_service.select_best_node(
+        assert place_one(
             proxmox, required_memory_mb=3072, required_cores=1,
             load_balancing_config=LB_ON, available_nodes=['pve'],
             reservation_id='next') == 'pve'

@@ -40,6 +40,7 @@ from app.backends.network_slots import cloud_slot_cidr
 from app.models import NodeMemoryReservation, VMRecord, db
 from app.proxmox_service import vm_lifecycle_lock
 from app.routes.vm_creation import named_instances
+from tests.admission import admit_one
 from tests.backends.fake_backend import (
     AWS_TEST_CONFIG, AWS_TEST_ENV, aws_test_spec, register_aws_test_image,
 )
@@ -244,12 +245,12 @@ def _retag(ec2, list_key, id_field, tags):
 def test_admit_counts_live_records_and_unexpired_reservations_atomically(app, aws_instance_backend):
     # Catches concurrent creates exceeding the mandatory AWS_MAX_VMS cap.
     backend, spec, ec2, resources = aws_instance_backend
-    assert backend.admit(spec, reservation_id='r1', load_balancing_config=None) == 'us-east-1a'
+    assert admit_one(backend, spec, reservation_id='r1') == 'us-east-1a'
     assert NodeMemoryReservation.query.filter_by(
         reservation_id='r1', node='aws', memory_bytes=1).one()
-    assert backend.admit(spec, reservation_id='r2', load_balancing_config=None) == 'us-east-1a'
+    assert admit_one(backend, spec, reservation_id='r2') == 'us-east-1a'
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='r3', load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='r3')
     assert backend.renew_admission('r1') is True
     assert backend.release_admission('r1') is True
     assert backend.release_admission('r2') is True
@@ -273,11 +274,9 @@ def test_admit_counts_live_aws_records_but_not_expired_or_other_backend_leases(
                               memory_bytes=1, expires_at=now + 600),
     ])
     db.session.commit()
-    assert backend.admit(spec, reservation_id='live-aws-reservation',
-                         load_balancing_config=None) == 'us-east-1a'
+    assert admit_one(backend, spec, reservation_id='live-aws-reservation') == 'us-east-1a'
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='over-cap',
-                      load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='over-cap')
     assert db.session.get(NodeMemoryReservation, 'expired-aws') is None
     assert db.session.get(NodeMemoryReservation, 'live-gcp') is not None
     assert backend.release_admission('live-aws-reservation') is True
@@ -1077,8 +1076,7 @@ def registered_aws(aws_network_backend, monkeypatch):
 
 def _create_through_the_portal(spec):
     return vm_provisioning.create_vm(
-        spec, reservation_id='r-router-less', load_balancing_config=None,
-        heartbeat=lambda: None)
+        spec, location='us-east-1a', heartbeat=lambda: None)
 
 
 # Catches a router-less site (the VPN routes to the VPC itself) still
@@ -1087,7 +1085,7 @@ def test_router_less_deploy_and_idle_job_never_touch_a_router(registered_aws, mo
     from app.tasks import _reset_router_idle_state_for_tests, _stop_idle_cloud_routers
     backend, spec, ec2, router_id, lookups, config = registered_aws
     monkeypatch.setattr(config, 'AWS_ROUTER_INSTANCE_ID', '')
-    _location, launched = _create_through_the_portal(spec)
+    launched = _create_through_the_portal(spec)
     assert _instance_state(ec2, launched.provider_id) == 'running'
     assert _instance_state(ec2, router_id) == 'stopped'
     vm_provisioning.ensure_router_running('aws')
@@ -1679,3 +1677,60 @@ assert monkey.is_module_patched("socket")
                             env=dict(os.environ, AWS_EC2_METADATA_DISABLED='true'),
                             capture_output=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0, result.stderr
+
+
+# --- what a failed launch proves -----------------------------------------------
+
+def _launch_with(backend, spec, error, monkeypatch):
+    """create() whose RunInstances raises `error`: (what it raised, the
+    request ids announced before it)."""
+    announced = []
+
+    def run_instances(**_request):
+        assert announced, 'the request went out before it was announced'
+        raise error
+    monkeypatch.setattr(backend._ec2, 'run_instances', run_instances)
+    with pytest.raises(BackendError) as failure:
+        backend.create(spec, 'us-east-1a', heartbeat=lambda: None,
+                       before_send=announced.append)
+    return failure.value, announced
+
+
+@pytest.mark.parametrize('code, status, nothing_launched', [
+    ('InvalidAMIID.NotFound', 400, True),
+    ('VcpuLimitExceeded', 400, True),
+    ('UnauthorizedOperation', 403, True),
+    ('InsufficientInstanceCapacity', 500, True),
+    ('InternalError', 500, False),
+    ('IdempotentParameterMismatch', 400, False),
+])
+def test_only_a_refusal_proves_that_nothing_was_launched(
+        aws_instance_backend, monkeypatch, code, status, nothing_launched):
+    from app.backends.base import LaunchRefused
+    backend, spec, *_rest = aws_instance_backend
+    error, announced = _launch_with(backend, spec, ClientError(
+        {'Error': {'Code': code, 'Message': 'm'},
+         'ResponseMetadata': {'HTTPStatusCode': status}}, 'RunInstances'), monkeypatch)
+    assert isinstance(error, LaunchRefused) is nothing_launched
+    assert len(announced) == 1
+
+
+def test_a_launch_is_traced_by_its_tags_until_it_is_terminated(aws_instance_backend):
+    backend, spec, *_rest = aws_instance_backend
+    ref = VMRef(vmid=spec.vmid, vm_name=spec.vm_name, vm_type='aws', location='aws',
+                backend='aws', deployment_id=spec.deployment_id)
+    assert backend.trace_launch(ref, 'token') == ('unseen', None)
+    launched = backend.create(spec, 'us-east-1a', heartbeat=lambda: None)
+    outcome, resource = backend.trace_launch(ref, 'token')
+    assert (outcome, resource.provider_id, resource.location) == (
+        'found', launched.provider_id, 'us-east-1a')
+    backend.destroy(ref, DestroyPolicy.STRICT)
+    assert backend.trace_launch(ref, 'token') == ('gone', None)
+
+
+def test_a_lab_machine_answers_only_session_tokens_for_its_metadata(aws_instance_backend):
+    backend, spec, *_rest = aws_instance_backend
+    launched = backend.create(spec, 'us-east-1a', heartbeat=lambda: None)
+    [reservation] = backend._ec2.describe_instances(
+        InstanceIds=[launched.provider_id])['Reservations']
+    assert reservation['Instances'][0]['MetadataOptions']['HttpTokens'] == 'required'

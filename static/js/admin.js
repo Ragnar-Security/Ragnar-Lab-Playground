@@ -285,12 +285,12 @@ function loadAdminVMs() {
         const nodeSel = document.getElementById('vm-filter-node');
         if (nodeSel && nodeSel.options.length <= 1) nodes.forEach(n => nodeSel.add(new Option(n, n)));
 
-        let html = '<table class="table table-hover table-sm"><thead><tr><th><input type="checkbox" id="select-all-vms"></th><th>VMID</th><th>Name</th><th>Student</th><th>Group</th><th>Node</th><th>Status</th><th>Expires</th></tr></thead><tbody>';
+        let html = '<table class="table table-hover table-sm"><thead><tr><th><input type="checkbox" id="select-all-vms"></th><th>VMID</th><th>Name</th><th>Student</th><th>Group</th><th>Backend</th><th>Node</th><th>Status</th><th>Expires</th></tr></thead><tbody>';
         data.vms.forEach(v => {
             const vmStatus = v.destroyed ? '<span class="badge bg-secondary">Destroyed</span>' : '<span class="badge bg-success">Active</span>';
             const expires = v.destroyed ? '-' : v.game_managed_expiry
                 ? 'Until the game ends' : new Date(v.expires_at).toLocaleString();
-            html += '<tr><td><input type="checkbox" class="vm-checkbox" value="' + escapeHtml(v.id) + '"' + (v.destroyed ? ' disabled' : '') + '></td><td>' + escapeHtml(v.vmid) + '</td><td>' + escapeHtml(v.vm_name) + '</td><td>' + escapeHtml(v.student_name) + '</td><td>' + escapeHtml(v.template_name) + '</td><td>' + escapeHtml(v.node) + '</td><td>' + vmStatus + '</td><td>' + escapeHtml(expires) + '</td></tr>';
+            html += '<tr><td><input type="checkbox" class="vm-checkbox" value="' + escapeHtml(v.id) + '"' + (v.destroyed ? ' disabled' : '') + '></td><td>' + escapeHtml(v.vmid) + '</td><td>' + escapeHtml(v.vm_name) + '</td><td>' + escapeHtml(v.student_name) + '</td><td>' + escapeHtml(v.template_name) + '</td><td>' + escapeHtml(v.backend) + tierBadge(v) + '</td><td>' + escapeHtml(v.node) + '</td><td>' + vmStatus + '</td><td>' + escapeHtml(expires) + '</td></tr>';
         });
         html += '</tbody></table>';
         container.innerHTML = html;
@@ -301,6 +301,91 @@ function loadAdminVMs() {
         });
         document.querySelectorAll('.vm-checkbox').forEach(cb => cb.addEventListener('change', updateBulkActions));
     });
+}
+
+// Marks a machine that did not land on the first tier of its deploy order, or
+// that its owner replaced while its backend was down.
+function tierBadge(v) {
+    return (v.deploy_tier > 1 ? ` <span class="badge bg-info">tier ${escapeHtml(v.deploy_tier)}</span>` : '')
+        + (v.replaced_at ? ' <span class="badge bg-warning text-dark">replaced</span>' : '');
+}
+
+// ---- Deploy Order (Admin) ----
+
+const DEPLOY_ORDER_OUTCOMES = {
+    placed: 'Went to a later tier', no_room: 'No tier had room',
+    stopped: 'Stopped: staff must act', failed: 'Failed while creating',
+};
+
+function deployOrderTable(headings, rows) {
+    return '<table class="table table-sm"><thead><tr>'
+        + headings.map(h => `<th>${escapeHtml(h)}</th>`).join('') + '</tr></thead><tbody>'
+        + rows.map(row => '<tr>' + row.map(cell => `<td>${escapeHtml(cell)}</td>`).join('') + '</tr>').join('')
+        + '</tbody></table>';
+}
+
+function tierUse(use) {
+    const used = use.used === null ? '?' : use.used;
+    return use.unit === 'machines' ? `${used} of ${use.limit} machines`
+        : `${used} of ${use.limit} % memory`;
+}
+
+function deployOrderHtml(data) {
+    let html = '';
+    [...data.catalog_errors, ...data.catalog_notes].forEach(note => {
+        html += `<div class="alert alert-warning py-2">${escapeHtml(note)}</div>`;
+    });
+    if (!data.orders.length) {
+        html += '<p class="text-muted">The catalog has no <code>deploy_order</code>: each lab runs on its one backend.</p>';
+    }
+    data.orders.forEach(order => {
+        html += `<h6>${escapeHtml(order.name === null ? 'Every lab without its own order' : order.name)}</h6>`
+            + deployOrderTable(['Tier', 'Backend', 'State', 'In use'], order.tiers.map(tier => [
+                tier.tier, tier.backend, tier.state,
+                tier.uses.length ? tier.uses.map(tierUse).join(', ') : 'no limit of its own']))
+            + `<p class="small text-muted">A tier that is down: ${order.on_unavailable === 'stop' ? 'wait for it' : 'use the next one'}.</p>`;
+    });
+    const troubled = data.backends.filter(b => b.state !== 'up');
+    if (troubled.length) {
+        html += '<h6>Backends that cannot be used</h6>' + deployOrderTable(
+            ['Backend', 'State', 'Since', 'Reason'],
+            troubled.map(b => [b.backend, b.state, new Date(b.since).toLocaleString(), b.reason]));
+    }
+    if (data.live.length) {
+        html += '<h6>Running past the first tier, or waiting for removal</h6>' + deployOrderTable(
+            ['Owner', 'Lab', 'Backend', 'Tier', 'Machines', ''],
+            data.live.map(l => [l.owner, l.deployment_group, l.backend, l.tier ?? '-', l.machines,
+                l.replaced ? 'replaced; destroyed when its backend is back' : '']));
+    }
+    if (data.unsettled.length) {
+        html += '<h6>Launches whose outcome is not known yet</h6>' + deployOrderTable(
+            ['VMID', 'Backend', 'Owner', 'Lab', 'Since'],
+            data.unsettled.map(c => [c.vmid, c.backend, c.owner, c.lab, new Date(c.since).toLocaleString()]))
+            + '<p class="small text-muted">Each may be a running machine, so it counts against the cap until that is settled.</p>';
+    }
+    if (data.counts.length) {
+        html += `<h6>Last ${escapeHtml(data.days)} days</h6>` + deployOrderTable(
+            ['Lab', 'Outcome', 'Backend', 'Deployments'],
+            data.counts.map(c => [c.deployment_group, DEPLOY_ORDER_OUTCOMES[c.outcome] || c.outcome,
+                c.backend ?? '-', c.count]));
+    }
+    if (data.events.length) {
+        html += '<h6>Most recent</h6>' + deployOrderTable(
+            ['Time', 'Owner', 'Lab', 'Outcome', 'Backend', 'Passed over', 'Detail'],
+            data.events.map(e => [new Date(e.at).toLocaleString(), e.owner, e.deployment_group,
+                DEPLOY_ORDER_OUTCOMES[e.outcome] || e.outcome, e.backend ?? '-',
+                e.skipped.map(s => `${s.backend} ${s.state}: ${s.reason}`).join('; '), e.detail ?? '']));
+    }
+    return html;
+}
+
+function loadDeployOrder() {
+    showLoading('deploy-order-content');
+    fetch('/admin/deploy-order').then(r => r.json()).then(data => {
+        if (!data.success) throw new Error(data.error);
+        document.getElementById('deploy-order-content').innerHTML = deployOrderHtml(data);
+    }).catch(error => showMessage('deploy-order-content',
+        `<strong>Error:</strong> ${escapeHtml(error.message)}`, 'error'));
 }
 
 function updateBulkActions() {

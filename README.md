@@ -334,6 +334,7 @@ These values normally live in `.env`:
 | `LAB_SITE_ID` | Ownership marker on every cloud resource this portal creates (a tag or label where the provider has one, a validated site-scoped name for GCP networks and firewall rules); required when `aws` or `gcp` is enabled. The orphan reaper deletes resources carrying it that no record owns, so two portals sharing one value would sweep each other's machines |
 | `VLAN_BANDS` | The one VLAN layout, `name:first-last:offset:third` bands (default `entry:100-199:0:0 internal:200-299:100:1 group-entry:300-399:200:2 group-internal:400-500:300:4`); VLAN N in a band is `10.<N-offset>.<third>.0/24`. The student pairs, the group pools, the roster cap (the entry band's size), the jumpbox's subnets and the Headscale policy all derive from it; set the same value in `scripts/site.env`. Startup refuses a layout without exactly one `entry`, `internal`, `group-entry` and `group-internal` band, overlapping bands, an `internal` band of a different size than `entry`, a `group-internal` band smaller than `group-entry`, an invalid tag or address, a tag above cloud slot 500 with `aws`/`gcp` enabled, a stored student pair outside the `entry`/`internal` bands, and, while any student pair is stored, a layout different from the one recorded in the database. Change a recorded layout between terms with `scripts/accept_vlan_layout.py` (dry run by default; `docs/JUMPBOX.md`, "Address plan"; `docs/INTERNAL_VLAN_ROLLOUT.md`, section 2). The old `JUMPBOX_VLAN_BANDS` and `GROUP_*_VLAN_*` settings are no longer read |
 | `AWS_*` / `GCP_*` | Region and zone, lab VPC or network, lab CIDR, the mandatory `AWS_MAX_VMS` / `GCP_MAX_VMS` cap, router idle minutes and timeouts; each is described in `.env.example`. `AWS_CLIENT_CIDRS` lists the networks AWS labs admit (default: the tailnet, only under `VPN_MODE=headscale`). `AWS_ROUTER_INSTANCE_ID` and `GCP_ROUTER_INSTANCE` are optional: empty means no subnet router, which the portal then never starts or waits for. Credentials come from boto3's standard chain and Application Default Credentials (`docs/CLOUD_BACKENDS.md`) |
+| `ACCESS_NOTE_PROXMOX` / `ACCESS_NOTE_AWS` / `ACCESS_NOTE_GCP` | Optional line of plain text on every lab card of that backend, for sites where students reach it differently; empty shows nothing |
 | `ORPHAN_REAPER_ENABLED` / `ORPHAN_REAPER_DRY_RUN` | The orphan reaper's switch (default `true`) and log-only mode (default `false`); an empty value counts as unset. `ORPHAN_REAPER_GRACE_MINUTES` (default `60`), `ORPHAN_REAPER_MAX_PASS_SECONDS` (`120`) and `ORPHAN_REAPER_MAX_PASS_GUESTS` (`10`) bound a sweep |
 | `ALERT_DISPATCH_MAX_PASS_SECONDS` / `ALERT_DISPATCH_MAX_PASS_ALERTS` | Budget of one alert-delivery pass; defaults `20` and `50` |
 | `KOTH_*` | Defaults for new King of the Hill games and the scoreboard stream (`KOTH_DEFAULT_CLAIM_MODE`, `KOTH_DEFAULT_SCAN_INTERVAL_SEC`, `KOTH_STREAM_REVALIDATE_SEC`, ...); the table is in `docs/KING_OF_THE_HILL.md`, "Configuration reference". Every shipped Compose file passes them from `.env`; one left unset keeps its default |
@@ -413,7 +414,9 @@ The disabled `two-machine-individual-example` group in `templates.example.yaml` 
 
 At startup the portal only requires `templates.yaml` to load as a YAML mapping. `validate_template_config()` (`app/template_manager.py`) checks the groups' structure: a `group_mode` group needs one `entry_point` machine, a group's backend must be known, enabled and the same for every machine, a cloud machine needs its `aws:` or `gcp:` block, `koth_mode` groups stay on Proxmox, node names `aws` and `gcp` are reserved, and unknown top-level group keys are warnings. Admins see the errors as `config_errors` in the `/templates` response. Nothing checks the template VMIDs against Proxmox before a student deploys, so test each group once as a student.
 
-A group runs on Proxmox unless it, or one of its machines, sets `backend: aws` or `backend: gcp`. Every machine of a group must resolve to the same backend, that backend must be in `ENABLED_BACKENDS`, and `koth_mode` groups stay on Proxmox. A cloud machine takes its image and size only from its own `aws:` (`image_id`, `instance_type`) or `gcp:` (`image`, `machine_type`) block, with `disk_gb` defaulting to 20; `memory`, `cores`, `template_locations` and `load_balancing` apply to Proxmox only. The disabled `multi-backend-example` group in `templates.example.yaml` describes one machine for all three backends. A group that breaks these rules is refused at create, and the admin template listing reports why.
+`deploy_order` at the top of the file (or on one group) lists backends with thresholds, for example Proxmox up to 80 % memory, then AWS up to 30 machines, then Google Cloud. A lab lands as a whole on the first backend that answers and has room. Groups with `backend:` and KoTH groups do not follow it. See "Deploy order" in `docs/CLOUD_BACKENDS.md`.
+
+Without `deploy_order`, a group runs on Proxmox unless it, or one of its machines, sets `backend: aws` or `backend: gcp`. Every machine of a group must resolve to the same backend, that backend must be in `ENABLED_BACKENDS`, and `koth_mode` groups stay on Proxmox. A cloud machine takes its image and size only from its own `aws:` (`image_id`, `instance_type`) or `gcp:` (`image`, `machine_type`) block, with `disk_gb` defaulting to 20; `memory`, `cores`, `template_locations` and `load_balancing` apply to Proxmox only. The disabled `multi-backend-example` group in `templates.example.yaml` describes one machine for all three backends. A group that breaks these rules is refused at create, and the admin template listing reports why.
 
 ## Student Management
 
@@ -438,17 +441,49 @@ Admins can disable a student account via `PUT /admin/students/<id>` with `{"disa
 
 ### Student groups and group labs
 
-A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab on a group's behalf by naming its slug (`group_slug`). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
+A deployment group with `group_mode: true` (it needs exactly one `entry_point` machine) is deployed once per **student group** instead of once per student. Admins create groups in the dashboard's Groups tab (`POST /admin/groups`) or apply a YAML file with preview then apply (`/admin/groups/yaml/preview`, `/admin/groups/yaml/apply`; format in `examples/groups.yaml`). Each group gets an entry and an internal VLAN from the `group-entry` and `group-internal` bands of `VLAN_BANDS`, or explicit tags. A student who belongs to a group sees group labs and deploys one for the group; a group runs one deployment at a time, and any member may destroy it. A student in no group sees no group labs. An admin deploys a group lab for a student group, or for themselves (see "Trying a group lab as staff"). On Proxmox, a group lab starts only once its internal VLAN is recorded as protected (see "Per-student Headscale policy"); players reach it through the entry host.
+
+#### Trying a group lab as staff ("Just me")
+
+When an admin selects a group-mode lab on the launch page, the page asks who it
+is for. Nothing is preselected, and `/create` refuses a request that does not
+say.
+
+| Choice | `/create` | Where it runs | Who sees it |
+|---|---|---|---|
+| A student group | `group_slug=<slug>` | the group's networks | the group's members and admins |
+| Just me | `deploy_for=me` | the admin's own networks | admins |
+
+"Just me" is an ordinary individual lab: machines are named
+`student-<login>-<machine>`, it counts against every capacity limit, it expires
+and can be extended like any lab, and launching it again while it runs changes
+nothing. A group's copy of the same lab is not affected.
+
+- The admin's account needs its own lab networks. The bootstrap admin has none
+  (`docs/AUTHENTICATION.md`, "Lab networks").
+- On your own networks your VPN also reaches the lab's internal machines. On
+  Proxmox, the members of a group reach those only through the entry host; on a
+  cloud they reach them directly.
+- A lab that needs several people sets `requires_group: true`. "Just me" is then
+  not available, and neither is it for a KOTH arena with `group_mode: true`.
+- A student cannot use this: `/create` answers 403 to any request from a
+  student that names a group or sends `deploy_for`.
+- Destroy a person's staff-only labs before you remove their admin role. Their
+  own copy is hidden from the account at once, but the person can reach its
+  machines over the VPN until an admin destroys it or it expires. A group lab
+  that is not staff-only stays with the account as its own lab.
 
 #### Staff-only labs (`admin_only`)
 
 A group-mode lab with `admin_only: true` is deployed by staff, never by
 students. Students do not see it on the launch page, and a direct `/create`
 for it answers 403 "This lab is not available to you." An admin deploys it
-from the launch page by choosing the student group; its machines land on
-that group's networks, as a group lab would.
+from the launch page, either for a student group, whose networks its machines
+land on as a group lab's would, or with "Just me" on the admin's own networks.
+Students do not see an admin's own copy.
 
-**What members see.** The group's members see the deployment on their
+**What members see.** A copy that staff launch for a group is meant for its
+members: they see it and reach its entry host. They see the deployment on their
 dashboard, with its machines and time remaining, marked "Managed by staff".
 Extend and Destroy are not offered, and the server answers 403 "This lab is
 managed by staff." to anyone but an admin. Students outside the group do
@@ -460,13 +495,18 @@ run one live copy of a given staff-only lab per group.
 record carries `staff_managed`, set when staff deploy it and never changed.
 Renaming the group in `templates.yaml`, removing `admin_only` or deleting
 the group leaves live deployments protected until an admin destroys them or
-they expire. The catalog key only decides who can see and deploy the lab.
+they expire. The catalog key only decides who can see and deploy the lab. The
+reverse holds too: a lab that already runs when you add `admin_only` keeps its
+owner, who still sees, extends and destroys it. Destroy the running copies
+before you make a lab staff-only.
 
 **Name rules.** The catalog check (the admin's template listing, and
 `/create`) refuses:
 - a value that is not `true` or `false` (`admin_only: "yes"`, or an empty
   `admin_only:`); until it is fixed, the group is treated as staff-only;
-- `admin_only: true` without `group_mode: true` (literally `true`);
+- `admin_only: true` without `group_mode: true` (literally `true`). A group-mode
+  launch always says where the lab lands; an individual lab would land on the
+  networks of whoever launched it;
 - `admin_only` together with `koth_mode` (a KOTH game shows its lab and
   boxes to every player; KOTH also refuses such a group);
 - a `/` in the display name;

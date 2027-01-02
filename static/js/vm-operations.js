@@ -171,7 +171,12 @@ function loadDeploymentGroups(retryCount = 0) {
                         let templatesHTML = '<strong>VMs to be created:</strong><ul class="mt-1 mb-0">';
                         group.templates.forEach((template, index) => {
                             const vmLabel = template.name || `vm${index + 1}`;
-                            const details = machineDetails(template);
+                            // A lab with a deploy order runs on one of several backends,
+                            // and Proxmox may have its own name for the machine.
+                            const details = [machineDetails(template),
+                                ...(template.alternatives || []).map(other => machineDetails(other)
+                                    + (other.name !== template.name ? `, named ${other.name}` : '')),
+                            ].filter(Boolean).join('; or ');
                             templatesHTML += `<li><code>${escapeHtml(vmLabel)}</code>${details ? ` (${escapeHtml(details)})` : ''}</li>`;
                         });
                         templatesHTML += '</ul>';
@@ -232,21 +237,51 @@ function loadDeploymentGroups(retryCount = 0) {
     });
 }
 
-// Show or hide the admin "deploy on behalf of group" fields based on selected lab.
-// Only renders for admins; for everyone else this is a no-op (the block stays hidden).
+// Why an administrator cannot launch this group lab just for themselves, or ''.
+// The server decides again.
+function selfLaunchObstacle(group) {
+    const user = window.currentUser;
+    if (!group.self_launch) return 'This lab needs a student group.';
+    if (user.entry_vlan_tag == null || user.internal_vlan_tag == null) {
+        return 'Your account has no lab networks of its own.';
+    }
+    return '';
+}
+
+// The administrator's choice on the launch form: 'group', 'me', or '' while
+// nothing is chosen.
+function deployFor() {
+    return ['group', 'me'].find(value => document.getElementById(`deploy_for_${value}`).checked) || '';
+}
+
+function showGroupPicker() {
+    document.getElementById('admin-group-picker').style.display = deployFor() === 'group' ? '' : 'none';
+}
+
+['group', 'me'].forEach(value =>
+    document.getElementById(`deploy_for_${value}`).addEventListener('change', showGroupPicker));
+
+// Ask an administrator who a group-mode lab is for. Every lab starts without
+// an answer: a choice made for one lab must not decide where the next one runs.
+// For everyone else the block stays hidden.
 function toggleAdminGroupModeFields(group) {
     const block = document.getElementById('admin-group-mode-fields');
-    if (!block) return;
+    const slugSelect = document.getElementById('admin_group_slug');
+    const forMe = document.getElementById('deploy_for_me');
+    document.getElementById('deploy_for_group').checked = false;
+    forMe.checked = false;
+    slugSelect.value = '';
+    showGroupPicker();
     const isAdmin = !!(window.currentUser && window.currentUser.is_admin);
-    const needsGroup = !!(group && group.group_mode);
-    if (!isAdmin || !needsGroup) {
+    if (!isAdmin || !group || !group.group_mode) {
         block.style.display = 'none';
-        const slug = document.getElementById('admin_group_slug');
-        if (slug) slug.value = '';
         return;
     }
     block.style.display = '';
-    const slugSelect = document.getElementById('admin_group_slug');
+    const obstacle = selfLaunchObstacle(group);
+    forMe.disabled = obstacle !== '';
+    document.getElementById('deploy_for_me_note').textContent = obstacle
+        || 'It runs under your account, on your own networks. Only administrators see it.';
     if (slugSelect.dataset.populated === 'true') return;
     fetch('/admin/groups')
         .then(r => r.json())
@@ -271,14 +306,15 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         return;
     }
 
-    // For admins deploying a group-mode lab, require a group selection up front.
-    const groupModeFields = document.getElementById('admin-group-mode-fields');
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        const slug = document.getElementById('admin_group_slug').value;
-        if (!slug) {
-            showMessage('create-result', '<strong>Error:</strong> Pick the student group to deploy on behalf of.', 'error');
-            return;
-        }
+    // An administrator says who a group-mode lab is for.
+    const asksWhoFor = document.getElementById('admin-group-mode-fields').style.display !== 'none';
+    const choice = deployFor();
+    const groupSlug = document.getElementById('admin_group_slug').value;
+    if (asksWhoFor && (!choice || (choice === 'group' && !groupSlug))) {
+        showMessage('create-result', `<strong>Error:</strong> ${choice
+            ? 'Choose the student group this lab is for.'
+            : 'Choose who this lab is for: a student group, or just you.'}`, 'error');
+        return;
     }
 
     // Get group details for display
@@ -301,17 +337,25 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
 
     const formData = new FormData();
     formData.append('deployment_group', deploymentGroup);
-    if (groupModeFields && groupModeFields.style.display !== 'none') {
-        formData.append('group_slug', document.getElementById('admin_group_slug').value);
+    if (asksWhoFor) {
+        formData.append('deploy_for', choice);
+        if (choice === 'group') formData.append('group_slug', groupSlug);
     }
 
+    submitDeployment(formData);
+});
+
+function submitDeployment(formData) {
     fetch('/create', {
         method: 'POST',
         body: formData
     })
     .then(response => response.json())
     .then(data => {
-        if (data.success) {
+        if (data.already_deployed) {
+            // The lab runs already; nothing was created.
+            showMessage('create-result', escapeHtml(data.message), 'success');
+        } else if (data.success) {
             let message = `
                 <strong>VM(s) Created Successfully!</strong><br>
                 <small>Deployment Group: <code>${escapeHtml(data.deployment_group)}</code></small><br>
@@ -340,6 +384,17 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
             document.getElementById('deployment-details').style.display = 'none';
             toggleAdminGroupModeFields(null);
             loadDeploymentGroups(); // Reload deployment groups
+        } else if (data.replacement_available) {
+            // The student's lab is on a backend that is down. A second machine
+            // starts only if they ask for it here.
+            showMessage('create-result', `${escapeHtml(data.error)}<br>
+                <button type="button" class="btn btn-warning btn-sm mt-2" id="start-replacement">Start a replacement</button>`, 'warning');
+            document.getElementById('start-replacement').addEventListener('click', function() {
+                // Good for exactly the labs named in the question above.
+                formData.set('replacement_confirmation', data.replacement_confirmation);
+                showLoading('create-result');
+                submitDeployment(formData);
+            });
         } else {
             showMessage('create-result', `<strong>Error:</strong> ${escapeHtml(data.error)}`, 'error');
         }
@@ -348,7 +403,7 @@ document.getElementById('create-form').addEventListener('submit', function(e) {
         // No answer is not a refusal: the server may still be deploying.
         showMessage('create-result', '<strong>Connection lost.</strong> Your lab may still be starting. Check <strong>My Labs</strong> in a few minutes before you deploy it again.', 'warning');
     });
-});
+}
 
 // List requests can be answered out of order; only the newest one draws.
 let listRequests = 0;
@@ -398,13 +453,15 @@ function loadVMList() {
                                 </span>
                             </div>
                             <div class="d-flex align-items-center gap-2">
-                                ${group.game_managed_expiry
+                                ${group.replaced ? '' : group.game_managed_expiry
                                     ? '<span class="badge bg-secondary fs-6">Until the game ends</span>'
                                     : isExpired
                                         ? '<span class="badge bg-danger fs-6">EXPIRED</span>'
                                         : `<span class="countdown-timer badge ${timerClass} fs-6" data-remaining="${escapeHtml(group.time_remaining_seconds)}">...</span>`
                                 }
-                                ${group.read_only
+                                ${group.replaced
+                                    ? '<span class="badge bg-secondary">Replaced</span>'
+                                    : group.read_only
                                     // Staff manage this lab: the server refuses Extend and Destroy from this user.
                                     ? '<span class="badge bg-secondary">Managed by staff</span>'
                                     : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
@@ -418,8 +475,12 @@ function loadVMList() {
                         </div>
                         <div class="lab-card-body">
                             ${group.unreachable
-                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now, so the state of this lab is unknown. The lab is still yours: reload this page later, and do not deploy it again.</div>`
+                                ? `<div class="alert alert-warning py-2">${escapeHtml(group.unreachable)} cannot be reached right now${group.replaced ? '.' : ', so the state of this lab is unknown. The lab is still yours: reload this page later.'}</div>`
                                 : ''}
+                            ${group.replaced
+                                ? '<p class="text-muted small">You started a replacement for this lab. It is deleted as soon as its backend is back.</p>'
+                                : ''}
+                            ${group.access_note ? `<p class="small mb-2">${escapeHtml(group.access_note)}</p>` : ''}
                             <table class="table table-sm table-hover mb-0">
                                 <thead>
                                     <tr><th>VM Name</th><th>VMID</th><th>Type</th><th>Node</th><th>IP Address</th><th>Connect</th><th>Resources</th></tr>

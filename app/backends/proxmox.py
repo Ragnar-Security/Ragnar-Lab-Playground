@@ -16,15 +16,17 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Callable, List, Mapping, Optional, Tuple
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 from app import lab_network, lab_readiness, proxmox_service
 from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
-    AdmissionRefused, BackendError, DestroyPolicy, DestroyRefused, LaunchedVM,
-    ManagedResource, VMRef, VMSpec, is_unreachable,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN, NO_LIMITS,
+    PROBE_TIMEOUT_SECONDS, AdmissionRefused, BackendError, BackendUnreachable,
+    CapacityExhausted, DestroyPolicy, DestroyRefused, InventoryUnavailable,
+    LaunchedVM, MachineNeed, ManagedResource, PlacementUndecided, TierLimits, VMRef,
+    VMSpec, is_unreachable,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,9 @@ TIMEOUT_MEMORY_SECONDS = 15
 # How long the one operation that asks again may take; longer than a connect
 # and a login can.
 RETRY_SECONDS = 30
+
+PLACEMENT_UNDECIDED = ('It could not be worked out in time whether this lab fits on the servers; '
+                       'nothing was changed. Try again in a few minutes.')
 
 STOP_TIMEOUT_SECONDS = 60
 DELETE_TIMEOUT_SECONDS = 120
@@ -183,24 +188,44 @@ class ProxmoxBackend:
 
     # Admission and create
 
-    @_operation
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
-        locations = spec.template.get('template_locations') or {}
+    def probe(self) -> None:
         try:
-            node = proxmox_service.select_best_node(
-                self._api,
-                required_memory_mb=spec.memory_mb,
-                required_cores=spec.cores,
-                load_balancing_config=load_balancing_config,
-                available_nodes=list(locations) if locations else None,
-                reservation_id=reservation_id,
-            )
+            # Not the session's connection, whose timeout suits a clone.
+            api = (self._injected if self._injected is not None else
+                   proxmox_service.get_proxmox_connection(timeout=PROBE_TIMEOUT_SECONDS))
+            nodes = api.nodes.get()
+        except Exception as error:
+            failure = (BackendUnreachable if proxmox_service.gave_no_answer(error)
+                       else BackendError)
+            message = proxmox_service.staff_reason(error)
+        else:
+            if any(node.get('status', 'online') == 'online' for node in nodes):
+                return
+            failure, message = BackendUnreachable, 'no node is online'
+        # Raised outside the handler: the client's exception, unredacted, is
+        # not attached even as context.
+        raise failure(f'Proxmox: {message}')
+
+    @_operation
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
+        try:
+            result = proxmox_service.plan_bundle_placement(
+                self._api, needs, reservation_ids=reservation_ids,
+                load_balancing_config=load_balancing_config, limits=limits)
         except VlanLayoutStale as error:
             raise AdmissionRefused(str(error)) from None
-        if not node:
-            raise AdmissionRefused('No suitable nodes available')
-        return node
+        if result.outcome == proxmox_service.PLACED:
+            return result.placements
+        if result.outcome == proxmox_service.UNDECIDED:
+            raise PlacementUndecided(PLACEMENT_UNDECIDED, result.detail)
+        refusal = {
+            proxmox_service.FULL: CapacityExhausted,
+            proxmox_service.UNAVAILABLE: InventoryUnavailable,
+        }.get(result.outcome, AdmissionRefused)
+        raise refusal('No suitable nodes available', result.detail)
 
     def renew_admission(self, reservation_id: str) -> bool:
         return proxmox_service.renew_node_reservation(reservation_id)
@@ -267,7 +292,8 @@ class ProxmoxBackend:
         def clone(target_vmid):
             return vm_creation.create_qemu_vm(
                 self._api, node, node, target_vmid, spec.vm_name, source_vmid,
-                config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic)
+                config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic,
+                deployment_id=spec.deployment_id)
 
         def clone_with_collision_retry():
             nonlocal vmid
@@ -291,7 +317,8 @@ class ProxmoxBackend:
             create_guest(
                 lambda target_vmid: vm_creation.create_lxc_container(
                     self._api, node, target_vmid, spec.vm_name, config,
-                    spec.expires_at, internal_vlan, entry_vlan),
+                    spec.expires_at, internal_vlan, entry_vlan,
+                    deployment_id=spec.deployment_id),
                 vmid)
         elif config['type'] == 'qemu':
             if not source_vmid:
@@ -396,9 +423,22 @@ class ProxmoxBackend:
 
     @_operation
     def inspect(self, ref: VMRef) -> str:
-        return proxmox_service.inspect_vm_guest(
+        identity = proxmox_service.inspect_vm_guest(
             self._api, ref.vmid, node=ref.location, vm_name=ref.vm_name,
             vm_type=ref.vm_type)
+        if identity != GUEST_MATCH or not ref.exact:
+            return identity
+        try:
+            own = proxmox_service.is_deployments_own_guest(
+                self._api, ref.vmid, node=ref.location, vm_type=ref.vm_type,
+                deployment_id=ref.deployment_id)
+        except Exception as error:
+            if is_unreachable(error):
+                raise
+            logger.warning("Cannot tell which deployment made VM %s: %s", ref.vmid,
+                           proxmox_service.describe_error(error))
+            return GUEST_UNKNOWN
+        return GUEST_MATCH if own else GUEST_MISMATCH
 
     def _wait(self, ref: VMRef, upid, timeout: int):
         # The 60 s stop / 120 s delete, 1 s poll every source path passes.
@@ -633,10 +673,10 @@ class ProxmoxBackend:
         # the orphan reaper would destroy it by that date.
         if not self._still_ours(ref):
             raise BackendError(f'VM {ref.vmid} no longer exists')
-        # The orphan reaper parses exactly this line; naive local time.
         try:
-            self._endpoint(ref).config.put(
-                description=f'Expires: {expires_at.isoformat()}')
+            endpoint = self._endpoint(ref)
+            endpoint.config.put(description=proxmox_service.guest_description(
+                expires_at, *proxmox_service.described_generation(endpoint.config.get())))
         except Exception as error:
             raise BackendError(
                 f'could not write expiry of VM {ref.vmid}: {error}') from error

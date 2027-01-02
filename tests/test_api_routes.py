@@ -21,6 +21,7 @@ from app.routes.utils import VM_PRESENT
 from app.models import (
     db, User, VMIDReservation, VMRecord, StudentGroup, StudentGroupMember,
 )
+from tests.admission import place_all_on
 from tests.backends.fake_backend import StaticDisplayBackend, registered_fake_backend
 from tests.test_live_contract_guards import FakeProxmox
 
@@ -353,10 +354,6 @@ class TestAPIRoutes(unittest.TestCase):
                          'student-testuser-webserver')
 
     @patch(
-        'app.routes.vm_creation.renew_vmid_reservation',
-        new=lambda reservation_id: True,
-    )
-    @patch(
         'app.proxmox_service.renew_vmid_reservation',
         new=lambda reservation_id: True,
     )
@@ -368,12 +365,12 @@ class TestAPIRoutes(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     def test_create_vm_success(self, mock_select_node, mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
         """Test successful VM creation with pre-allocated VMIDs"""
         # Setup mocks
         mock_vmid.return_value = 100  # Base VMID for pre-allocation
-        mock_select_node.return_value = 'pve1'  # Node selection
+        mock_select_node.side_effect = place_all_on('pve1')  # Node selection
         mock_wait_task.return_value = {'success': True, 'status': 'stopped'}  # Task monitoring
         mock_find_vms.return_value = []  # Pre-flight sweep finds no orphans
 
