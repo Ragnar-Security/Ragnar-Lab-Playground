@@ -180,9 +180,9 @@ def test_a_launch_that_finds_its_lab_running_leads_to_it(page: Page, portal: Por
 
 # ---- The terminal ------------------------------------------------------------
 
-def _story(portal, moment, job=None, **changes):
-    """Let the portal tell the life of a lab up to this moment."""
-    portal.boxes = [case('terminals', 'story')['snapshots'][moment - 1]]
+def _story(portal, lines, job=None, **changes):
+    """Let the portal tell the life of a lab up to the moment with so many lines."""
+    portal.boxes = [box for box in case('terminals', 'story')['snapshots'] if len(box['lines']) == lines]
     portal.jobs = [_job(job, launch=_lab('up')['launch'], terminal=_lab('up')['terminal'], **changes)] if job else []
 
 
@@ -198,41 +198,41 @@ def test_the_text_of_a_lab_only_grows(page: Page, portal: Portal, browser):
             assert text[:len(before)] == before
         texts.append(text)
 
-    _story(portal, 1, 'running_check')
+    _story(portal, 6, 'running_create')
     portal.open('/labs')
-    expect_more('checked the lab')
-    page.evaluate("document.querySelectorAll('.terminal__line').forEach((line) => { line.isOld = true; })")
-    _story(portal, 3, 'running_create')
-    portal.wait(3)
     expect_more('create files and start it')
+    page.evaluate("document.querySelectorAll('.terminal__line').forEach((line) => { line.isOld = true; })")
+    _story(portal, 8, 'running_create')
+    portal.wait(5)
+    expect_more('created web01')
     # Not one line was written again, which a screen reader would read again.
     assert page.evaluate("[...document.querySelectorAll('.terminal__line')].map((line) => line.isOld === true)"
-                         ) == [True] * 2 + [False] * 4
-    assert portal.asked_after == [f'{_lab("up")["terminal"]}:2']
+                         ) == [True] * 6 + [False] * 2
+    assert portal.asked_after == [f'{_lab("up")["terminal"]}:6']
     page.reload()
-    expect_more('create files and start it')
+    expect_more('created web01')
     portal.labs = [{**_lab('up'), 'can_extend': True}]
-    _story(portal, 6, 'done')
-    portal.wait(3)
+    _story(portal, 13, 'done')
+    portal.wait(5)
     expect(panel.locator('tbody tr')).to_have_count(3)
     expect_more('web01 has 10.101.4.13')
 
     def extend(route):
-        _story(portal, 8, 'done')
+        _story(portal, 16, 'done')
         route.fulfill(json=case('answers', 'extended')['answer'])
     portal.answers['/extend'] = extend
     page.get_by_role('button', name='Extend Pivot Lab').click()
-    expect_more('extended by 24 hours, runs until')
+    expect_more('extended by 4 hours, runs until')
 
     def destroy(route):
-        _story(portal, 9, 'destroy_running')
+        _story(portal, 18, 'destroy_running')
         route.fulfill(status=202, json={'success': True, 'job': portal.jobs[0]})
     portal.answers['/destroy'] = destroy
     _destroy(page)
     expect(panel).to_contain_text('destroying')
     expect_more('delete attacker')
     portal.labs = []
-    _story(portal, 11, 'destroy_done')
+    _story(portal, 24, 'destroy_done')
     portal.wait(3)
     expect(panel).to_contain_text('destroyed')
     expect_more('Pivot Lab is gone')
@@ -272,7 +272,7 @@ def test_the_text_also_grows_when_a_launch_does_not_work(page: Page, portal: Por
 # away. They are only for this browser.
 def test_a_lost_connection_writes_one_line_and_its_return_another(page: Page, portal: Portal):
     panel = _panel(page, 'Pivot Lab')
-    _story(portal, 3, 'running_create')
+    _story(portal, 6, 'running_create')
     portal.open('/labs')
     expect(_lines(page)).to_have_count(6)
     before = _text(panel)
@@ -283,7 +283,7 @@ def test_a_lost_connection_writes_one_line_and_its_return_another(page: Page, po
     assert lost[:6] == before
     assert re.fullmatch(r' {7}\[wait]  this device is offline since \d\d:\d\d; this page is checking by itself', lost[6])
     _expect_connection(panel)
-    _story(portal, 4, 'running_create')
+    _story(portal, 8, 'running_create')
     portal.come_back()
     expect(_lines(page)).to_have_count(10)
     back = _text(panel)
@@ -302,19 +302,19 @@ def test_the_terminal_follows_its_end_unless_somebody_reads(page: Page, portal: 
 
     def is_at_the_end():
         return lines.evaluate('(box) => box.scrollHeight - box.scrollTop - box.clientHeight < 2')
-    _story(portal, 8, 'done')
+    _story(portal, 16, 'done')
     portal.open('/labs')
     expect(_lines(page)).to_have_count(16)
     assert is_at_the_end()
     expect(to_the_end).to_be_hidden()
-    _story(portal, 9, 'destroy_running')
+    _story(portal, 18, 'destroy_running')
     portal.wait(31)
     expect(_lines(page)).to_have_count(18)
     assert is_at_the_end()
 
     lines.evaluate('(box) => { box.scrollTop = 30; }')
     expect(to_the_end).to_be_visible()
-    _story(portal, 10, 'destroy_running')
+    _story(portal, 20, 'destroy_running')
     portal.wait(5)
     expect(_lines(page)).to_have_count(20)
     assert lines.evaluate('(box) => box.scrollTop') == 30
@@ -322,7 +322,7 @@ def test_the_terminal_follows_its_end_unless_somebody_reads(page: Page, portal: 
     expect(to_the_end).to_be_hidden()
     expect(lines).to_be_focused()
     assert is_at_the_end()
-    _story(portal, 11, 'destroy_done')
+    _story(portal, 24, 'destroy_done')
     portal.wait(5)
     expect(_lines(page)).to_have_count(24)
     assert is_at_the_end()
@@ -333,7 +333,7 @@ def test_the_terminal_follows_its_end_unless_somebody_reads(page: Page, portal: 
 
 def test_the_whole_text_can_be_copied(page: Page, portal: Portal):
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
-    _story(portal, 11)
+    _story(portal, 24)
     portal.open('/labs')
     button = page.get_by_role('button', name='copy of what happened to Pivot Lab')
     button.click()

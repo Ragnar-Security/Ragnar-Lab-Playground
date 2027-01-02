@@ -138,14 +138,20 @@ def test_the_text_of_a_lab():
     text = _lines(_terminal(lines))
     began, extended = lines[0]['at'], lines[14]['at']
     assert text[:4] == [f'{_clock(began)}  student $ launch Pivot Lab',
-                        '00:01  [ ok ]  checked the lab',
-                        '00:02  [ ok ]  reserved a place for 3 machines',
-                        '00:02  [ .. ]  create attacker and start it']
+                        '00:00  [ ok ]  checked the lab',
+                        '00:01  [ ok ]  reserved a place for 3 machines',
+                        '00:01  [ .. ]  create attacker and start it']
     assert text[10] == f'01:37  [ ok ]  Pivot Lab runs until {_clock(lines[10]["until"])}'
     assert text[14] == f'{_clock(extended)}  student $ extend Pivot Lab'
-    # It ends on another day than the line is from, whatever today is.
-    assert re.fullmatch(rf'00:00  \[ ok \]  extended by 24 hours, runs until Jan \d, {_clock(lines[15]["until"])}', text[15])
+    assert text[15] == f'00:00  [ ok ]  extended by 4 hours, runs until {_clock(lines[15]["until"])}'
     assert text[-1] == '00:43  [ ok ]  Pivot Lab is gone'
+
+
+# The day depends on the line, not on today, or the text would change overnight.
+def test_an_end_on_another_day_names_the_day():
+    line = {'n': 1, 'kind': 'ok', 'at': '2027-01-30T12:00:00+00:00', 'seconds': 0, 'who': None,
+            'text': 'runs', 'until': '2027-02-02T12:00:00+00:00'}
+    assert _lines(_terminal([line])) == [f'00:00  [ ok ]  runs until Feb 2, {_clock(line["until"])}']
 
 
 # The promise of the terminal. Catches a word that depends on what comes later.
@@ -397,21 +403,26 @@ def test_a_page_has_one_main_action():
 
 
 def _life():
-    """(job, lab, moment of the story) from the launch of a lab to its end."""
+    """(job, lab, number of lines) from the launch of a lab to its end."""
     lab = _lab('up')
     destroying = {**_job('destroy_running'), 'launch': lab['launch'], 'terminal': lab['terminal']}
-    return [(_job('running_create'), None, 3), (_job('running_recorded'), lab, 4), (_job('done'), None, 5),
-            (_job('done'), lab, 6), (_job('done'), lab, 7), (destroying, lab, 8), (destroying, None, 9),
-            ({**destroying, 'state': 'done', 'seconds': 43}, lab, 11),
-            ({**destroying, 'state': 'done', 'seconds': 43}, None, 11)]
+    return [(_job('running_create'), None, 6), (_job('running_recorded'), lab, 8), (_job('done'), None, 11),
+            (_job('done'), lab, 13), (_job('done'), lab, 16), (destroying, lab, 18), (destroying, None, 20),
+            ({**destroying, 'state': 'done', 'seconds': 43}, lab, 24),
+            ({**destroying, 'state': 'done', 'seconds': 43}, None, 24)]
+
+
+def _story(lines):
+    """The terminal of the example "story" when it has so many lines."""
+    return next(box for box in case('terminals', 'story')['snapshots'] if len(box['lines']) == lines)
 
 
 # Catches a second panel, a text that starts over, and a lab that seems to run after
 # its end, because one of the two lists is older than the other.
 def test_a_lab_has_one_panel_from_its_launch_until_after_its_end():
     heads, tables, before = [], [], []
-    for job, lab, moment in _life():
-        box = case('terminals', 'story')['snapshots'][moment - 1]
+    for job, lab, lines in _life():
+        box = _story(lines)
         markup = _labs_page(jobs=[job], labs=[lab] if lab else [], terminals=[box])
         assert _panels(markup) == [f'lab-{box["id"]}'] and 'class="path"' in markup
         text = _lines(markup)
@@ -425,7 +436,7 @@ def test_a_lab_has_one_panel_from_its_launch_until_after_its_end():
 
 
 def test_the_parts_of_a_panel_are_in_order():
-    markup = _labs_page(jobs=[_job('done')], labs=[_lab('up')], terminals=[case('terminals', 'story')['snapshots'][6]])
+    markup = _labs_page(jobs=[_job('done')], labs=[_lab('up')], terminals=[_story(16)])
     places = [markup.index(part) for part in ('panel__head', 'class="path"', 'class="terminal', '<table')]
     assert places == sorted(places)
 
@@ -440,7 +451,7 @@ def test_an_end_without_a_job_is_an_end():
 
 # Catches "gone" for a lab that one answer has left out.
 def test_a_lab_that_is_only_not_listed_is_not_called_gone():
-    box = case('terminals', 'story')['snapshots'][6]
+    box = _story(16)
     assert _headline(_labs_page(terminals=[box])) == 'not in the list right now'
 
 

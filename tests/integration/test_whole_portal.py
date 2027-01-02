@@ -369,7 +369,11 @@ def test_a_refused_launch_and_a_replacement(page: Page, portal: WholePortal, pro
     expect(page.locator('#labs')).to_contain_text('replaced')
 
     proxmox.switch_on()
-    expect(_panel(page, 'Anywhere')).to_have_count(1, timeout=SOON + 10_000)
+    # The old one leaves no machine, and its text stays until somebody hides it.
+    old = _panel(page, 'Anywhere').filter(has_text='Anywhere was removed')
+    expect(old.locator('.panel__head')).to_contain_text('gone', timeout=2 * SOON)
+    old.get_by_role('button', name='Hide Anywhere').click()
+    expect(_panel(page, 'Anywhere')).to_have_count(1)
     _expect_running(page, 'Anywhere')
     assert proxmox.machines() == []
 
