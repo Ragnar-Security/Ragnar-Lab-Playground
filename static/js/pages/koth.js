@@ -12,7 +12,7 @@ import { html } from '../core/dom.js';
 import { patch } from '../core/patch.js';
 import { colorOf, copyText, countdown, noticeView } from '../core/ui.js';
 import {
-  claimCommands, claimView, eventLine, eventText, flagResult, hostsView, scoreView, teamName,
+  claimCommands, claimView, eventLine, eventText, flagResult, hostsView, scoreView, teamName, tokenView,
 } from '../views/koth.js';
 
 /* After this many errors in a row, the page asks by itself. */
@@ -33,6 +33,7 @@ const nonePlace = part('koth-none');
 const connectionPlace = part('koth-connection');
 const clockPlace = part('koth-clock');
 const claimPlace = part('koth-claim');
+const tokenPlace = part('koth-token');
 const eventList = part('koth-events');
 const flagForm = part('koth-flag-form');
 const flagResultPlace = part('koth-flag-result');
@@ -41,6 +42,15 @@ let state = null;          // the last state of the portal
 let team;                  // the viewer's own team with its token, null without one, undefined until known
 let isOver = false;        // the game on the page has ended
 let isTokenShown = false;
+
+/* How this person claims hosts, for example "file /koth/claim". The browser
+ * remembers it. Where it may not, because storage is blocked, the choice lasts as
+ * long as the page. */
+const CLAIM_WAY = 'koth-claim-way';
+let claimWay = null;
+try {
+  claimWay = localStorage.getItem(CLAIM_WAY);
+} catch { /* Blocked: the first way is shown. */ }
 
 let isFlagUnsent = false;  // the flag in the field was not sent: this device was offline
 
@@ -69,7 +79,10 @@ function showTeam() {
   part('koth-watching').hidden = isOver || team !== null;
   part('koth-team').hidden = !canPlay;
   patch(part('koth-team-name'), team ? teamName(team) : html``);
-  patch(claimPlace, canPlay ? claimView(state, team, { isTokenShown }) : html``);
+  patch(tokenPlace, canPlay ? tokenView(team, { isShown: isTokenShown }) : html``);
+  patch(claimPlace, canPlay ? claimView(state, claimWay) : html``);
+  /* Once somebody has chosen, the browser no longer follows the markup. */
+  for (const radio of claimPlace.querySelectorAll('input')) radio.checked = radio.hasAttribute('checked');
 }
 
 function show() {
@@ -328,14 +341,22 @@ const ACTIONS = {
   },
   'copy-token': (button) => copyText(team.submission_token, button),
   'copy-claim': (button) => {
-    const { before, after } = claimCommands(state)[button.dataset.index];
+    const { before, after } = claimCommands(state).find((one) => one.way === button.dataset.way);
     copyText(before + team.submission_token + after, button);
   },
 };
 
-claimPlace.addEventListener('click', (event) => {
+part('koth-team').addEventListener('click', (event) => {
   const button = event.target.closest('[data-action]');
   if (button) ACTIONS[button.dataset.action](button);
+});
+
+claimPlace.addEventListener('change', (event) => {
+  claimWay = event.target.value;
+  try {
+    localStorage.setItem(CLAIM_WAY, claimWay);
+  } catch { /* Blocked: this page still knows. */ }
+  showTeam();
 });
 
 flagForm.addEventListener('submit', async (event) => {

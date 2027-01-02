@@ -5,25 +5,40 @@
 
 
 /* Page ====================================================================
-   The map over the whole width, and below it events at the left and the score
-   and the own team at the right. Score and team come first in the markup: on
-   a phone they stand above the events, which can be many.                   */
+   The map and the own team over the whole width, and below them the events
+   and the score, side by side and equally high.                             */
 
-.koth {
+.koth-news {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 400px;
-  align-items: start;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: var(--space-5);
   margin-top: var(--space-5);
 }
 
-.koth__side {
+.koth-news > .panel { margin-top: 0; }
+
+.koth-news__score {
   grid-row: 1;
   grid-column: 2;
 }
 
-/* An empty list has no height of its own. */
-.koth .log:empty { display: none; }
+/* High enough for about twelve events. More of them scroll inside, so they never
+   make the page longer. */
+.koth-news__events {
+  display: flex;
+  flex-direction: column;
+  min-height: 24rem;
+}
+
+.koth-news__events > .log {
+  flex: 1 1 0;
+  align-content: start;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* The first event is no reason to draw a line below an empty list. */
+.koth-news__events > .log:empty { border: 0; }
 
 /* Name of the game, connection and clock beside the title of the page */
 .koth-head {
@@ -31,8 +46,51 @@
   overflow-wrap: anywhere;
 }
 
-/* A claim command is long and breaks, so its button stays at the top. */
-.claim { align-items: start; }
+
+/* Own team ================================================================
+   Flag and token at the left, how to claim a host at the right. That column is
+   the wider one, because the commands are long.                             */
+
+.koth-team {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-5) var(--space-6);
+}
+
+/* Free from the start, so that the answer to a flag moves nothing */
+#koth-flag-result { min-height: 1.55em; }
+
+/* What to do, and how, in one line where there is room */
+.claim-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-4);
+  margin-bottom: var(--space-2);
+}
+
+.claim-title > * { margin: 0; }
+
+/* The ways to claim. Their number depends on the game, and the name of a host can
+   stand in one. */
+.claim-ways { grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), auto)); }
+
+/* All commands lie on top of each other and only the chosen one can be seen. So
+   the place is always as high as the longest one needs. */
+.claim-commands {
+  display: grid;
+  margin-top: var(--space-3);
+}
+
+.claim-commands > .command {
+  grid-area: 1 / 1;
+  align-content: start;
+  /* A command is long and breaks, so its button stays at the top. */
+  align-items: start;
+  margin-top: 0;
+}
+
+.claim-commands > .command:not(.is-chosen) { visibility: hidden; }
 
 
 /* Map =====================================================================
@@ -138,6 +196,25 @@
     gap: var(--space-3);
   }
 
+  /* Two lines per host, so that there is room for the rest of the page: name and
+     team, address and where it leads. */
+  .map:not(.map--tall) .host {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(60%);
+    column-gap: var(--space-3);
+  }
+
+  .map:not(.map--tall) .host__address { grid-area: 2 / 1; }
+
+  .map:not(.map--tall) .host__team,
+  .map:not(.map--tall) .host__leads {
+    grid-area: 1 / 2;
+    margin: 0;
+    text-align: right;
+  }
+
+  .map:not(.map--tall) .host__leads { grid-row: 2; }
+
   /* The network */
   .map:not(.map--tall) .zone--network::before {
     content: '';
@@ -167,12 +244,23 @@
 @media (width <= 960px) {
   .extend { flex-grow: 1; }
 
-  .koth { grid-template-columns: minmax(0, 1fr); }
+  .koth-team,
+  .koth-news { grid-template-columns: minmax(0, 1fr); }
 
-  .koth__side {
+  .koth-news__score {
     grid-row: auto;
     grid-column: auto;
   }
+
+  /* Nothing stands beside the events here. */
+  .koth-news__events { min-height: 0; }
+
+  .koth-news__events > .log {
+    flex: none;
+    max-height: 21rem;
+  }
+
+  .koth-news__events > .log:empty { display: none; }
 }
 
 
