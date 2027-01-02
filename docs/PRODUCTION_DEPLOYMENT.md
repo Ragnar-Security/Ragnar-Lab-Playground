@@ -1130,7 +1130,7 @@ Proxmox by hand, and delete its line once the guest is gone. Until then no lab
 can use the fixed address (`lab_address`) that the line names, and no lab with
 fixed addresses can start at all if a cut-off line may have named one. To find
 the guest of a cut-off line, compare the guests in Proxmox with the live records
-under All VMs; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
+on the machines page; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 

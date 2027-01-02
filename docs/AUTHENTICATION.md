@@ -92,13 +92,13 @@ ADMIN_USERS=jsmith,mjones,taname
 
 If `/create` answers that the roster gives your lab networks to another person too, a roster imported with release 2.3.0 or earlier handed out the same pair twice. Until it is corrected, that person cannot register either, and could reach labs on these networks. Correct it in this order, because a machine stays on its networks when the account loses them:
 
-1. Pause launches, so that none starts on these networks meanwhile: block `POST /create` at the ingress, or disable the account in the Students tab (another administrator has to do that). Then wait until no launch is in progress. This query must return 0:
+1. Pause launches, so that none starts on these networks meanwhile: block `POST /create` at the ingress, or disable the account on the people page (another administrator has to do that). Then wait until no launch is in progress. This query must return 0:
 
    ```sql
    SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
    ```
 
-2. Destroy every individual lab of the account under All VMs. This query must return 0:
+2. Destroy every individual lab of the account on the machines page. This query must return 0:
 
    ```sql
    SELECT COUNT(*) FROM vm_records v JOIN users u ON u.id = v.created_by_user_id
