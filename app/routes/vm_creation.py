@@ -2391,6 +2391,9 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
         return jsonify({'success': False, 'error': LAB_CHANGED}), 409
 
     if not group_mode:
+        if (user.entry_vlan_tag, user.internal_vlan_tag) != (entry_vlan, internal_vlan):
+            # The machines would start on networks the account has lost.
+            return jsonify({'success': False, 'error': ACCOUNT_CHANGED}), 409
         if _roster_gives_away(user):
             return jsonify({'success': False, 'error': NETWORKS_OF_ANOTHER}), 409
         if not user.is_admin:

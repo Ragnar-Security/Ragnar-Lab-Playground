@@ -92,21 +92,28 @@ ADMIN_USERS=jsmith,mjones,taname
 
 If `/create` answers that the roster gives your lab networks to another person too, a roster imported with release 2.3.0 or earlier handed out the same pair twice. Until it is corrected, that person cannot register either, and could reach labs on these networks. Correct it in this order, because a machine stays on its networks when the account loses them:
 
-1. Destroy every individual lab of the account under All VMs. This query must return 0:
+1. Pause launches, so that none starts on these networks meanwhile: block `POST /create` at the ingress, or disable the account in the Students tab (another administrator has to do that). Then wait until no launch is in progress. This query must return 0:
+
+   ```sql
+   SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
+   ```
+
+2. Destroy every individual lab of the account under All VMs. This query must return 0:
 
    ```sql
    SELECT COUNT(*) FROM vm_records v JOIN users u ON u.id = v.created_by_user_id
    WHERE u.login_id = '<login>' AND v.owner_group_id IS NULL AND v.koth_game_id IS NULL AND v.destroyed = 0;
    ```
 
-2. Take the networks away from the account:
+3. Take the networks away from the account:
 
    ```sql
    UPDATE users SET entry_vlan_tag = NULL, internal_vlan_tag = NULL WHERE login_id = '<login>';
    ```
 
-   An administrator can then launch labs for student groups only. To give every account without networks a free pair, run `python scripts/migrate_add_vlan.py` in the portal container.
-3. If the site uses Headscale, run `scripts/apply_headscale_policy.sh --apply`, then run it again without `--apply`: it must report `nothing to do`.
+4. If the account is still on the roster, or needs labs of its own, give it a new pair now: `python scripts/migrate_add_vlan.py` in the portal container gives every account without a complete pair a free one. The network policy cannot be rendered while a login on the roster has an account without one. An administrator who is not on the roster can go without, and then launches labs for student groups only.
+5. If the site uses Headscale, run `scripts/apply_headscale_policy.sh --apply`, then run it again without `--apply`: it must report `nothing to do`.
+6. Allow launches again.
 
 **Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it in My Labs and under All VMs and can destroy it. While it runs, the account cannot launch an individual lab of its own.
 

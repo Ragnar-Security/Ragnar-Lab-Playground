@@ -545,6 +545,27 @@ def test_networks_that_belong_to_a_student_take_no_lab(portal, pair, lab):  # no
     assert len(portal.clones()) == clones
 
 
+# Catches a launch on networks that were taken away from the account while the
+# request waited, and that somebody else may have by now.
+@pytest.mark.parametrize('tags', [
+    {'entry_vlan_tag': None, 'internal_vlan_tag': None},
+    {'entry_vlan_tag': 110}, {'internal_vlan_tag': 210}], ids=['none', 'entry', 'internal'])
+@pytest.mark.parametrize('login, lab', [('admin', 'Staff Lab'), ('loner', 'Solo Lab')])
+def test_networks_changed_before_the_lock_start_nothing(
+        portal, monkeypatch, login, lab, tags):  # noqa: F811
+    def change():
+        with db.engine.begin() as conn:
+            conn.execute(update(User.__table__).where(
+                User.__table__.c.id == portal.ids[login]).values(**tags))
+
+    _lock_with(monkeypatch, change)
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    answer = (_launch(portal, lab, login, **form) if login == 'admin'
+              else _launch_plainly(portal, lab, login))
+    assert answer == (409, {'success': False, 'error': ACCOUNT_CHANGED})
+    assert portal.clones() == [] and _live(portal) == []
+
+
 def test_the_own_roster_row_is_no_conflict(portal):  # noqa: F811
     with portal.app.app_context():
         db.session.add(StudentWhitelist(
