@@ -266,7 +266,9 @@ checkout (add `docker-compose.release.yml` to run a release image instead):
 
 ```bash
 ./setup-production.sh          # interactive setup wizard
-docker compose -f docker-compose.prod.yml up -d --build
+# Every later command is then plain `docker compose`.
+grep -q '^COMPOSE_FILE=' .env || printf '\nCOMPOSE_FILE=docker-compose.prod.yml\n' >> .env
+docker compose up -d --build
 curl https://<SITE_DOMAIN>/auth/health    # Caddy serves it; the app's port 5000 is not published
 ```
 
@@ -311,6 +313,7 @@ These values normally live in `.env`:
 | `SITE_NAME` | Displayed site title; defaults to `Lab Playground` |
 | `SITE_BRAND_TAG` | Short label in front of the title; defaults to empty |
 | `SITE_ORG` | Organization, shown on the sign-in form and in the keys help; defaults to empty |
+| `SUPPORT_CONTACT` | Whom to ask for help: one line. An e-mail address becomes a mail link, anything else is shown as text. It appears as "Help: ..." on sign-in, registration and password reset, and on My labs under a launch or destroy that failed or is not confirmed. Defaults to empty, which shows nothing |
 | `VPN_LOGIN_SERVER` | Optional Tailscale/Headscale login-server URL, including its scheme (`https://vpn.example.edu`), shown in student instructions; when unset, the UI omits the `--login-server` flag |
 | `VPN_MODE` | How students reach labs: `headscale` (default; the vpn page shows Tailscale setup and each student's Headscale key), `external` (a VPN the portal does not run, such as AWS Client VPN or a site-to-site link; needs `VPN_INSTRUCTIONS_URL` or `VPN_INSTRUCTIONS`, never shows a Headscale key) or `none` (students are already on a network routed to the labs; no VPN instructions). Labs stay private in every mode. Anything else fails startup. Outside `headscale`, `AWS_CLIENT_CIDRS` is required when `aws` is enabled (`docs/CLOUD_BACKENDS.md`, "Using another VPN" and "No VPN (internal network)") |
 | `VPN_NAME` | `external` mode: the name students see; defaults to `the course VPN` |
@@ -715,8 +718,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | POST | `/auth/register` | Register a new student account (whitelist required) |
 | POST | `/auth/login` | Log in with credentials |
 | POST | `/auth/logout` | Log out current session |
-| POST | `/auth/reset-password` | Self-service reset with login ID and SIS ID (only with `SELF_SERVICE_PASSWORD_RESET=true`) |
-| POST | `/auth/reset-password/link` | Set a new password with an admin-issued link (`{"token", "password"}`) |
+| POST | `/auth/reset-password` | Self-service reset with login ID and SIS ID (only with `SELF_SERVICE_PASSWORD_RESET=true`); success answers `signed_in_as`, the login this browser is signed in as, or `null` |
+| POST | `/auth/reset-password/link` | Set a new password with an admin-issued link (`{"token", "password"}`); answers `signed_in_as` too |
 | GET | `/auth/me` | Get current user info |
 | GET | `/auth/check` | Check authentication status |
 | GET | `/auth/health` | Health check for monitoring |
@@ -735,7 +738,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/templates` | Deployment groups you may launch (sign-in required) |
-| POST | `/create` | Launch a lab: `deployment_group`, for staff `deploy_for`/`group_slug`, optional `request_key`. Answers 202 with a job (200 once it has ended) |
+| POST | `/create` | Launch a lab: `deployment_group`, for staff `deploy_for`/`group_slug`, and `request_key` (32 lowercase hex digits; a repeated request finds its first launch). Answers 202 with a job (200 once it has ended). A request with an `Origin` or `Sec-Fetch-Site` header, as every browser sends, must have the key, or it answers 409 and starts nothing; other clients may leave it out |
 | GET | `/api/labs` | Running labs of you and your groups; `?scope=all` for staff |
 | GET | `/api/jobs` | Launches and destroys that run, are not confirmed, failed in the last day or finished in the last ten minutes; `?scope=all` for staff also lists unsettled launches |
 | POST | `/api/jobs/<id>/dismiss` | Hide a failed job you started |

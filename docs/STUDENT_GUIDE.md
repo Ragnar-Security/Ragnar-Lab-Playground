@@ -37,8 +37,15 @@ connect to the VPN first.
 4. Choose a **password** of at least 8 characters, and type it twice.
 5. Press **Create account**. You are signed in.
 
-There is no approval step. If the portal refuses, your login id or your number
-does not match the roster. Ask your instructor to check the roster entry.
+There is no approval step. If the portal refuses:
+
+- Check your login id and your number.
+- Try to sign in. You may already have an account.
+- After several wrong tries, wait some minutes.
+- If it still refuses, ask your instructor to check the roster entry.
+
+Some sites show a line that starts with **Help:** on these pages. It says whom
+to ask.
 
 ### Sign in
 
@@ -143,7 +150,8 @@ time. Its state is **starting**.
 
 - You may close the page, reload it, or switch to your phone. The lab keeps
   starting. The portal remembers the steps.
-- The lab's time begins when it is ready.
+- The lab's time begins when it appears in **my labs**. A machine may still be
+  starting then.
 - Starting takes a few minutes for a lab with several machines. The first cloud
   lab of a session can take about a minute longer.
 
@@ -166,9 +174,10 @@ The panel says **did not start** and why.
 The portal does not know yet whether machines were made. This happens when an
 answer was lost, or when the portal restarted.
 
-Wait. It can take up to 30 minutes, and the page shows the earliest time. The
-portal finds out by itself, and removes what it created. Until then you cannot
-launch another lab.
+Wait. The portal finds out by itself, and removes what it created. This usually
+takes up to 30 minutes, and longer while the lab server does not answer. When
+the page knows the earliest time, it shows it. Until then you cannot launch
+another lab.
 
 ---
 
@@ -260,7 +269,8 @@ Destroy labs you no longer need. That frees capacity for others.
 If your instructor put you in a group, group labs show on **launch**. One lab is
 shared by the whole group:
 
-- Any member can launch, extend or destroy it.
+- Any member can launch, extend or destroy it. A group lab marked **managed by
+  staff** is different: you can use it, but only staff can change it.
 - A group runs one such lab at a time.
 - Everyone in the group can reach it.
 - In a group lab on a Proxmox site with the Headscale policy, the inner network

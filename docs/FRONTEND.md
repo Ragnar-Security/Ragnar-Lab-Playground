@@ -129,7 +129,9 @@ Three things look alike to a program and not to a person. Keep them apart.
 
 ## Look at it in the preview
 
-The preview is the portal with pretend providers; it keeps nothing.
+The preview is the portal with pretend providers. Its data is new at every start,
+in a temporary folder `portal-preview-*` that it removes when it ends; a preview
+that is killed leaves the folder behind.
 
 ```bash
 docker compose -f docker-compose.preview.yml up --build   # or: uv run python -m tests.preview.app

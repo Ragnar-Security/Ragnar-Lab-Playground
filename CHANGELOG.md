@@ -66,8 +66,12 @@ API has breaking changes.
   launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
   text on the labs of that backend on My labs.
+- `SUPPORT_CONTACT` tells people whom to ask for help, on the sign-in,
+  registration and password pages and under a launch that did not work.
 - `scripts/list_unsettled.py` lists the launches and destroys that still run or
-  are not confirmed, before an image change.
+  are not confirmed, and games that are being deployed, before an image change.
+- A reset link for another account than the one a browser is signed in as says
+  who is signed in, and offers to sign out.
 
 ### Changed
 
@@ -82,6 +86,9 @@ API has breaking changes.
   the job ends as not confirmed, and the lab stays listed.
 - After an internal error of Proxmox (500) during a launch, the owner usually
   waits 15 to 30 minutes before another try, because the clone may have begun.
+- In the first minute after a launch, a Proxmox machine that the inventory does
+  not show as running is asked itself. Until the answer is there, My labs says
+  "unknown" for it.
 - The portal no longer deletes a Proxmox machine because of its name or VMID. A
   launch, a failed launch, the deletion of a group and the end, reset or redeploy
   of a King of the Hill game leave every machine without a record alone. Only a
@@ -119,14 +126,16 @@ API has breaking changes.
   written its notes.
 - The reason why a Proxmox clone or container failed is shown again. Before, the
   message was always "Unknown error".
+- An empty `ADMIN_LOGIN_ID` means `admin`. Before, a new installation got an
+  administrator with an empty login, which could not sign in.
 
 ### Security
 
 - Every page carries a Content-Security-Policy that allows only the portal
   itself: no script, style or font from another site, and no inline script or
   style.
-- Answers about accounts and pages of a signed-in person are not stored by
-  browsers or proxies.
+- Pages and JSON answers of a signed-in person are not stored by browsers or
+  proxies.
 - Players and spectators of a game read less: the state and the events no longer
   carry VLAN tags, internal numbers, services or scoring values, and the
   addresses of a machine with `mask_ip: true` are left out.
@@ -142,8 +151,10 @@ Scripts and other clients of the portal need changes; its own pages do not.
   administrators). Open pages of the old website stop working until reloaded.
 - `POST /create` answers 202 with a `job` while the launch runs, and 200 once it
   has ended; `success` is false, with `error`, for a job that failed or is not
-  confirmed. An optional `request_key` (32 hex digits) makes a repeated request
-  find its first launch.
+  confirmed. A `request_key` (32 lowercase hex digits) makes a repeated request
+  find its first launch. A browser, which sends `Origin` or `Sec-Fetch-Site`,
+  has to send one: without it the answer is 409, "This page is from before an
+  update. Reload it.", and nothing starts. Other clients may leave it out.
 - `POST /destroy` and `POST /extend` take one field, `launch`, the key from
   `GET /api/labs`, instead of `deployment_group`, `student_name`,
   `deployment_scope`, `group_id` and `vmids`. Without it they answer 400; a
@@ -177,29 +188,44 @@ Scripts and other clients of the portal need changes; its own pages do not.
   bulk destroy and bulk extend, clearing a launch, deleting a group, applying a
   groups file, and deploy, redeploy, end, cleanup, force reset and deletion of a
   game.
+- `POST /auth/reset-password` and `/auth/reset-password/link` also answer
+  `signed_in_as`, the login this browser is signed in as, or `null`.
 - New: `POST /api/jobs/<id>/dismiss` and, for administrators,
   `GET /admin/deploy-order` and `POST /admin/unsettled/<deployment_id>/clear`.
 
 ### Upgrade notes
 
 Do these in this order. Only the portal container is replaced. The catalog has
-new optional keys; there is no new required setting.
+new optional keys; there is no new required setting. Every command is plain
+`docker compose`: name your Compose files in `COMPOSE_FILE` in `.env` first
+("Which Compose files" in `docs/PRODUCTION_DEPLOYMENT.md`, which also has the
+whole sequence for a site with Google Cloud only).
 
 1. **Drain, before you stop the old portal.** Let it finish the cleanup of failed
    launches: the notes of their machines do not yet say which launch made them,
    so the new version leaves them alone, removes their records and sends the
-   alert "VM ... is another machine now"; remove such a machine in Proxmox. Block
-   new launches, admin launches included, at your proxy, wait for launches and
-   destroys in progress to finish, and continue when both counts are zero and no
-   King of the Hill game is `deploying`:
+   alert "VM ... is another machine now"; remove such a machine in Proxmox. Close
+   the portal to new requests with `docker compose stop caddy` (with a proxy of
+   your own, block every request that changes something). Requests that are under
+   way go on. Run this until every count is 0, and wait two more minutes for
+   destroys that are under way:
 
-   ```sql
-   SELECT COUNT(*) FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP();
-   SELECT COUNT(*) FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP();
+   ```bash
+   docker compose exec -T db sh -c \
+     'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+   SELECT 'vmid reservations' AS still_open, COUNT(*) AS n
+     FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'node memory reservations', COUNT(*)
+     FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'games being deployed', COUNT(*)
+     FROM koth_games WHERE status = 'deploying';
+   SQL
    ```
 
-2. **Migrate.** Build or pull the new image, stop the old portal and run both
-   migrations from the new image, even if you will not use `deploy_order`:
+   Then `docker compose stop vm-automation` and run the query once more. A count
+   above 0: `docker compose start vm-automation`, wait, and drain again.
+2. **Migrate.** Build or pull the new image and run both migrations from it,
+   even if you will not use `deploy_order`:
 
    ```bash
    (
@@ -217,11 +243,12 @@ new optional keys; there is no new required setting.
    column is missing, and names the migration. Then update the checkout on the operator
    host: the new `term_changeover.sh` needs these tables, and `purge_roster.sql`
    needs the `CREATE TEMPORARY TABLES` right.
-3. **Grant the Proxmox privileges** before you start the new portal: `Sys.Audit`
-   on every node that runs labs, and `VM.Audit` on the VMIDs of the labs, also of
-   those without a machine (grant it on `/vms`; see
-   `docs/PRODUCTION_DEPLOYMENT.md`). Without `VM.Audit` the portal no longer
-   takes a machine for gone and keeps its record.
+3. **Grant the Proxmox privileges** before you start the new portal (a site
+   without the Proxmox backend skips this): `Sys.Audit` on every node that runs
+   labs, and `VM.Audit` on the VMIDs of the labs, also of those without a machine
+   (grant it on `/vms`). Check every node, and `VM.Audit` on a number in the
+   range that no machine has (`docs/PRODUCTION_DEPLOYMENT.md`). Without
+   `VM.Audit` the portal no longer takes a machine for gone and keeps its record.
 4. **Start the new image.** First check the catalog with it. A key written twice
    in one mapping was ignored before and is refused now, for the whole catalog:
 
@@ -233,7 +260,8 @@ new optional keys; there is no new required setting.
    If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
    `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them. If an
    AWS image reads the instance metadata without a session token (IMDSv1),
-   update it. Then start the portal, and tell signed-in people to reload.
+   update it. Then `docker compose up -d`, which starts the proxy again, and
+   tell signed-in people to reload.
 5. **Check.** `/auth/health` answers, `/list` is 404 and `/api/labs` is 401
    without a session. Sign in as a student, launch a lab, watch it reach My labs
    and destroy it. On the Settings page the lab catalog has no errors. Look for
@@ -248,7 +276,7 @@ new optional keys; there is no new required setting.
 
 For every later change of the image, `scripts/list_unsettled.py` must print
 nothing while the portal serves, and again after you stop it, in a one-off
-container (`docs/PRODUCTION_DEPLOYMENT.md`).
+container of the same image (`docs/PRODUCTION_DEPLOYMENT.md`).
 
 #### Rollback
 
@@ -258,7 +286,7 @@ replaced lab apart from its replacement, and it cannot settle a launch whose
 outcome is unknown. Follow "Turn it off or roll back" in
 `docs/CLOUD_BACKENDS.md`, run `scripts/list_unsettled.py` until it prints
 nothing (exit status 0), stop the portal and run it once more, on the same image.
-Then run the previous image. Keep
+Then run the previous image, with the same `COMPOSE_FILE`. Keep
 the database: the previous release ignores the added tables and columns, and its
 own inserts leave them empty. It ignores `deploy_order` too and runs those groups
 on Proxmox, so give a group that should stay on a cloud its `backend:`, and keep

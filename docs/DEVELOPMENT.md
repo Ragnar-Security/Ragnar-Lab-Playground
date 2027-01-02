@@ -37,7 +37,9 @@ relax the production secret rules, anything else is production
 
 The preview is the portal with pretend providers, for work on the pages and for
 showing them. It needs no settings, database or lab server, reaches nothing
-outside your computer, and keeps nothing.
+outside your computer. Its data is new at every start, in a temporary folder
+`portal-preview-*` that it removes when it ends; a preview that is killed leaves
+the folder behind.
 
 ```bash
 docker compose -f docker-compose.preview.yml up --build   # from Windows too
