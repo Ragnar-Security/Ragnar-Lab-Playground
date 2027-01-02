@@ -540,7 +540,7 @@ class KothGame(db.Model):
     entry_vlan_tag = db.Column(db.Integer, nullable=False, index=True)
     internal_vlan_tag = db.Column(db.Integer, nullable=False, index=True)
     # draft -> deploying -> active -> ended (deploying is transient while
-    # Proxmox clones VMs; reverts to draft on failure or stuck-on-boot recovery)
+    # Proxmox clones VMs; reverts to draft on failure or through force-reset)
     status = db.Column(db.String(20), nullable=False, default='draft')
     is_active = db.Column(db.Boolean, nullable=False, default=False, index=True)
     # Sentinel column kept in sync with is_active by @validates below.

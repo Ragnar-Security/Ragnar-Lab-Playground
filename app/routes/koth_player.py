@@ -19,7 +19,7 @@ from ..models import (
 from ..page_context import render_page
 from .koth import koth_bp
 from .pages import page_login_required
-from .. import koth_scorer
+from .. import access_changes, koth_addresses, koth_scorer
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,11 @@ STREAM_KEEPALIVE_SEC = 15
 # selected after the answer, buffered ones included, follows the new settings.
 _stream_policy_lock = threading.Lock()
 _STREAM_POLICY = 'koth_stream_policy'
+
+# When somebody's access changes, every stream looks its viewer up, and all of
+# them at the next tick. This many at a time, so that requests still find a
+# free database connection.
+_viewer_checks = threading.BoundedSemaphore(20)
 
 
 def commit_visibility_settings():
@@ -63,10 +68,11 @@ def _decode_event(frame):
 
 
 @lru_cache(maxsize=64)
-def _scan_for(frame, audience):
+def _scan_for(frame, audience, open_machines):
     """The frame an audience gets instead of a published scan."""
     _, payload = _decode_event(frame)
-    return f'event: scan\ndata: {json.dumps(koth_scorer.state_view(payload, audience))}\n\n'
+    view = koth_scorer.state_view(payload, audience, open_machines)
+    return f'event: scan\ndata: {json.dumps(view)}\n\n'
 
 
 def _active_game():
@@ -103,7 +109,8 @@ def state():
     audience = koth_scorer.Audience.of(_is_admin(user), team.id if team else None,
                                        game.show_scoreboard, game.show_network_map)
     return jsonify(koth_scorer.state_view(
-        koth_scorer.build_state_payload(game, teams, boxes), audience))
+        koth_scorer.build_state_payload(game, teams, boxes), audience,
+        koth_addresses.open_machines(game.deployment_group_name)))
 
 
 @koth_bp.route('/koth/api/my-team', methods=['GET'])
@@ -221,29 +228,36 @@ def stream():
     # follows, for periodic checks after the request context is gone. Each
     # check uses a short-lived application context and returns its
     # connection immediately.
+    #
+    # Count first, then read the viewer again: the sign-in check has read them
+    # before, and a change in between would go unnoticed.
+    seen_changes = access_changes.count()
+    db.session.rollback()
     user = get_authenticated_user()
+    if user is None:
+        return jsonify({'error': 'Authentication required'}), 401
     user_id = user.id
     session_version = user.session_version
     game = _active_game()
     followed_game_id = game.id if game else None
     is_admin = _is_admin(user)
-    team = _user_team(followed_game_id, user_id) if game and not is_admin else None
-    followed_team_id = team.id if team else None
+    team = _user_team(followed_game_id, user_id) if game else None
+    followed_team = (team.id, team.submission_token) if team else (None, None)
     app = current_app._get_current_object()
     db.session.remove()
 
     def revalidate(game_id):
         """Refresh audience and followed game, or close a revoked stream."""
-        with app.app_context():
+        with _viewer_checks, app.app_context():
             account = db.session.get(User, user_id)
             if account is None or account.disabled or account.session_version != session_version:
                 return None
             active = db.session.query(KothGame.id).filter_by(is_active=True).scalar()
             if game_id is not None and active != game_id:
                 return None
-            admin = _is_admin(account)
-            team = _user_team(active, user_id) if active and not admin else None
-            return active, admin, team.id if team else None
+            team = _user_team(active, user_id) if active else None
+            return (active, _is_admin(account),
+                    (team.id, team.submission_token) if team else (None, None))
 
     def gen():
         # Subscribe INSIDE the generator. A WSGI server that closes a
@@ -263,27 +277,37 @@ def stream():
         # the check deadline, so a revoked session or an ended game loses
         # its stream within STREAM_REVALIDATE_SEC even when nothing is
         # published.
-        game_id, admin, team_id = followed_game_id, is_admin, followed_team_id
+        # A change the portal itself makes to somebody's access does not wait
+        # for that: the number in access_changes is compared before every
+        # frame, also between two frames that were buffered together, because
+        # a slow reader may take the second one much later.
+        game_id, admin, own_team, seen = (
+            followed_game_id, is_admin, followed_team, seen_changes)
         next_check = time.monotonic() + random.uniform(0, STREAM_REVALIDATE_SEC)
         try:
             # Tell the browser not to hammer us if the stream drops.
             yield "retry: 5000\n\n"
             while True:
                 wait = min(STREAM_KEEPALIVE_SEC, next_check - time.monotonic())
-                frames = sub.drain(timeout=max(0.0, wait))
-                now = time.monotonic()
-                if now >= next_check:
-                    audience = revalidate(game_id)
-                    if audience is None:
-                        return
-                    game_id, admin, team_id = audience
-                    next_check = now + STREAM_REVALIDATE_SEC
-                if not frames:
-                    yield ": ping\n\n"
-                    continue
-                if game_id is None:
-                    continue
-                for frame in frames:
+                for frame in sub.drain(timeout=max(0.0, wait)) or [None]:
+                    while seen != access_changes.count() or time.monotonic() >= next_check:
+                        seen = access_changes.count()
+                        audience = revalidate(game_id)
+                        if audience is None:
+                            return
+                        team_before, followed_before = own_team, game_id
+                        game_id, admin, own_team = audience
+                        next_check = time.monotonic() + STREAM_REVALIDATE_SEC
+                        if followed_before is not None and own_team != team_before:
+                            # Another team or a new token. The page asks for it;
+                            # a token is never sent over the stream.
+                            yield "event: team\ndata: {}\n\n"
+                    if frame is None:
+                        yield ": ping\n\n"
+                        continue
+                    if game_id is None:
+                        continue
+                    team_id = own_team[0]
                     event, payload = _decode_event(frame)
                     event_game_id = (payload['game']['id'] if event == 'scan'
                                      else payload.get('game_id'))
@@ -294,8 +318,12 @@ def stream():
                         return
                     show_scores, show_map = _stream_policy(app, game_id)
                     if event == 'scan':
-                        yield _scan_for(frame, koth_scorer.Audience.of(
-                            admin, team_id, show_scores, show_map))
+                        if koth_scorer.is_retired(payload):
+                            continue
+                        yield _scan_for(
+                            frame,
+                            koth_scorer.Audience.of(admin, team_id, show_scores, show_map),
+                            koth_addresses.open_machines(payload['lab']))
                     elif admin or payload['team_id'] == team_id:
                         yield frame
                     elif event == 'claim' and show_map:

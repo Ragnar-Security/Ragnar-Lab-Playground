@@ -34,22 +34,26 @@ def teams(count=3, *, long_names=False):
 
 def payload(networks=2, team_count=3, *, long_names=False, minutes=84, claim_mode='both', **game):
     """A running game as build_state_payload() returns it. The first hosts of a
-    network lead to the next one; the last host is held by nobody."""
+    network lead to the next one; the last host is held by nobody. There are no
+    hosts while the game has another status than active."""
     boxes = []
     for index in range(networks):
         for number, name in enumerate(HOSTS[index]):
             on = [index] + ([index + 1] if number < 2 and index + 1 < networks else [])
             boxes.append({
-                'id': len(boxes) + 1, 'name': name, 'owner_team_id': len(boxes) % team_count + 1,
+                'id': len(boxes) + 1, 'machine': name, 'name': name,
+                'owner_team_id': len(boxes) % team_count + 1,
                 'networks': [NETWORKS[one][0] for one in on],
                 'addresses': {NETWORKS[one][0]: f'10.{90 + one}.0.{11 + number}' for one in on},
-                'masked': False,
                 'claim_path': None if claim_mode == 'beacon' else '/koth/claim'})
     boxes[-1]['owner_team_id'] = None
     if long_names:
         boxes[0]['name'] = f'host-{LONG_NAME}'
         boxes[1]['name'] = HOSTILE_NAME
+    if game.get('status', 'active') != 'active':
+        boxes = []
     return {
+        'arena': 0, 'lab': 'Arena',
         'game': {'id': 1, 'name': 'Friday Game', 'status': 'active', 'ends_at': _ends_at(minutes),
                  'scoring_iteration': 180, 'scan_interval_sec': 12, 'claim_mode': claim_mode,
                  'claim_port': 31337, **game},
@@ -63,16 +67,18 @@ def payload(networks=2, team_count=3, *, long_names=False, minutes=84, claim_mod
 
 def state(networks=2, team_count=3, *, scores=True, hosts=True, team_id=1, is_staff=False, **options):
     """What a viewer of that game gets. `scores` and `hosts` are the switches."""
-    return state_view(payload(networks, team_count, **options),
-                      Audience.of(is_staff, team_id, scores, hosts))
+    whole = payload(networks, team_count, **options)
+    return state_view(whole, Audience.of(is_staff, team_id, scores, hosts),
+                      frozenset(box['machine'] for box in whole['boxes']))
 
 
 def own_team(**options):
     return {**teams(**options)[0], 'submission_token': 'example-token-0123456789-abcdefghijklmnop'}
 
 
-def managed(status='active', team_count=3, *, long_names=False, minutes=84, flags=True):
-    """What staff get of their current game."""
+def managed(status='active', team_count=3, *, long_names=False, minutes=84, flags=True, alive=True):
+    """What staff get of their current game. `alive` is for a game that is being
+    deployed: whether something still works on it."""
     running = status == 'active'
     hosts = [name for names in HOSTS[:2] for name in names] if running else []
     if hosts and long_names:
@@ -96,4 +102,5 @@ def managed(status='active', team_count=3, *, long_names=False, minutes=84, flag
                    'box_name': hosts[0] if boxes and number == 1 else None}
                   for number, name in enumerate(names if flags else (), 1)],
         'boxes': boxes,
+        'deploy_is_alive': status == 'deploying' and alive,
     }

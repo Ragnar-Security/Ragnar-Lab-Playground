@@ -38,6 +38,7 @@ GAMES = {
     'none': None,
     'draft': {'status': 'draft'},
     'deploying': {'status': 'deploying'},
+    'cut-off': {'status': 'deploying', 'alive': False},
     'running': {},
     'no-flags': {'flags': False, 'minutes': None},
     'two-teams': {'team_count': 2, 'long_names': True},
@@ -95,7 +96,7 @@ def _state(name, options):
 
 def _events(name, options):
     yield 'retry: 5000\n\n'
-    if options is not None and options.get('hosts', True):
+    if options is not None and options.get('hosts', True) and 'status' not in options:
         state = _state(name, options)
         box = state['boxes'][0]
         for kind, event in (

@@ -34,12 +34,8 @@ from .koth_scanner import (
 )
 from .koth_scoring import compute_team_deltas
 from .lab_network import lab_address
-from .lab_order import machine_block
 from .models import (
     db, KothGame, KothBox, KothTeam, KothScoreSnapshot, KothClaimEvent, VMRecord, _iso_local,
-)
-from .template_manager import (
-    TemplateConfigError, get_deployment_group_by_name, load_template_config,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,9 +53,9 @@ _BACKOFF_MAX_SEC = 300.0
 _last_ip_refresh: Dict[int, float] = {}
 _IP_REFRESH_MIN_INTERVAL_SEC = 60.0
 
-# game_id -> names of the boxes whose addresses players may see. Read from the
-# catalog once per game, not on every tick.
-_open_addresses: Dict[int, FrozenSet[str]] = {}
+# Goes up when the boxes of the game are taken down for a redeploy. A state from
+# before shows boxes that are gone, so it is not sent any more.
+_arena = 0
 
 
 # --- helpers --------------------------------------------------------------
@@ -380,6 +376,7 @@ def run_tick(game_id: int) -> None:
         return
 
     started = time.monotonic()
+    arena = _arena
     boxes = KothBox.query.filter_by(game_id=game.id).all()
     boxes = _maybe_refresh_ips(game, boxes)
 
@@ -416,8 +413,38 @@ def run_tick(game_id: int) -> None:
 
     elapsed = time.monotonic() - started
     _record_tick_duration(elapsed, game)
-    event_bus.publish('scan', build_state_payload(game, teams, boxes),
-                      coalesce_key='scan')
+    # The probes take seconds, and a redeploy does not wait for them.
+    if arena == _arena:
+        _publish_scan(game, teams, boxes)
+
+
+def _publish_scan(game: KothGame, teams, boxes) -> None:
+    event_bus.publish('scan', build_state_payload(game, teams, boxes), coalesce_key='scan')
+
+
+def publish_state(game_id: int) -> None:
+    """Send open pages the state of the running game as it is now, without
+    waiting for a tick: there is none while the boxes are being deployed.
+    Never raises, because what has changed is already stored."""
+    try:
+        game = db.session.get(KothGame, game_id)
+        if game is not None and game.is_active:
+            _publish_scan(game, KothTeam.query.filter_by(game_id=game_id).all(),
+                          KothBox.query.filter_by(game_id=game_id).all())
+    except Exception:
+        logger.exception("KOTH game %d: its state could not be published", game_id)
+        db.session.rollback()
+
+
+def retire_arena() -> None:
+    """The boxes of the game are going: no state from before is sent any more."""
+    global _arena
+    _arena += 1
+
+
+def is_retired(payload: dict) -> bool:
+    """Whether a payload of build_state_payload() shows boxes that are gone."""
+    return payload['arena'] != _arena
 
 
 # --- tick timing (admin diagnostics) --------------------------------------
@@ -466,12 +493,20 @@ class Audience(NamedTuple):
 def build_state_payload(game: KothGame, teams, boxes) -> dict:
     """The state of a game, before anything is taken out of it. It names every
     box and every address, so it never leaves the portal: state_view() makes
-    what a viewer gets, for the state request and for the stream alike."""
+    what a viewer gets, for the state request and for the stream alike.
+
+    Boxes are left out while they are being deployed, and when their machine is
+    gone: who held them and where they were is over."""
     prefixes = _network_prefixes(game)
-    networks = _box_networks(boxes)
-    open_addresses = _boxes_with_open_addresses(game)
+    records = _box_records(boxes)
     has_claim_files = game.claim_mode in ('file', 'both')
+    shown = [] if game.status != 'active' else [
+        box for box in sorted(boxes, key=lambda box: box.id)
+        if box.vm_record_id not in records or not records[box.vm_record_id].destroyed]
+    networks = {box.id: _networks_of(records.get(box.vm_record_id)) for box in shown}
     return {
+        'arena': _arena,
+        'lab': game.deployment_group_name,
         'game': {
             'id': game.id, 'name': game.name, 'status': game.status,
             'ends_at': _iso_local(game.ends_at),
@@ -486,18 +521,20 @@ def build_state_payload(game: KothGame, teams, boxes) -> dict:
                       'subnet': f'{prefix}.0/24' if prefix else None}
                      for key, prefix in prefixes.items()],
         'boxes': [{
-            'id': b.id, 'name': b.display_name or b.name, 'owner_team_id': b.owner_team_id,
-            'networks': networks.get(b.vm_record_id),
-            'addresses': _addresses_by_network(b.ips or [], prefixes),
-            'masked': b.name not in open_addresses,
+            'id': b.id, 'machine': b.name, 'name': b.display_name or b.name,
+            'owner_team_id': b.owner_team_id,
+            'networks': networks[b.id],
+            'addresses': _addresses(b.ips or [], networks[b.id], prefixes),
             'claim_path': b.claim_file_path if has_claim_files else None,
-        } for b in sorted(boxes, key=lambda box: box.id)],
+        } for b in shown],
     }
 
 
-def state_view(payload: dict, audience: Audience) -> dict:
-    """What this audience gets of a payload of build_state_payload()."""
-    boxes = [_box_view(box, audience) for box in payload['boxes']
+def state_view(payload: dict, audience: Audience, open_machines: FrozenSet[str]) -> dict:
+    """What this audience gets of a payload of build_state_payload().
+    `open_machines` is what koth_addresses.open_machines() says now, not when
+    the payload was made: a frame can wait for a slow reader."""
+    boxes = [_box_view(box, audience, open_machines) for box in payload['boxes']
              if audience.sees_all_boxes or (audience.team_id is not None
                                             and box['owner_team_id'] == audience.team_id)]
     # A network is only named when a box in this view is on it.
@@ -518,15 +555,20 @@ def state_view(payload: dict, audience: Audience) -> dict:
     }
 
 
-def _box_view(box, audience):
-    masked = box['masked'] and not audience.is_staff
+def _box_view(box, audience, open_machines):
+    masked = not audience.is_staff and box['machine'] not in open_machines
     addresses = {} if masked else box['addresses']
     networks = box['networks']
     if networks is not None and not audience.sees_all_boxes:
-        # While the boxes are hidden, a team learns no more about the networks
-        # than the addresses of its own boxes say.
-        networks = [key for key in networks if key in addresses]
-    return {**box, 'networks': networks, 'addresses': addresses, 'masked': masked}
+        # While the boxes are hidden, nothing says which of them lead inside. A
+        # team's own box stands in its outermost network, and only once it has
+        # an address there.
+        networks = [key for key in networks if key in addresses][:1]
+    return {
+        'id': box['id'], 'name': box['name'], 'owner_team_id': box['owner_team_id'],
+        'networks': networks, 'addresses': addresses, 'masked': masked,
+        'claim_path': box['claim_path'],
+    }
 
 
 def _network_prefixes(game: KothGame) -> Dict[str, Optional[str]]:
@@ -542,50 +584,32 @@ def _network_prefixes(game: KothGame) -> Dict[str, Optional[str]]:
     return prefixes
 
 
-def _addresses_by_network(ips, prefixes) -> Dict[str, str]:
-    """A box's first address on each network. Others, for example of a container
-    bridge inside the box, are of no use to anybody else and are left out."""
-    addresses = {}
-    for key, prefix in prefixes.items():
-        match = next((ip for ip in ips if ip and ip.rpartition('.')[0] == prefix), None)
-        if match:
-            addresses[key] = match
-    return addresses
+def _addresses(ips, networks, prefixes) -> Dict[str, str]:
+    """A box's first address on each network it is on. Others, for example of a
+    container bridge inside the box, are of no use to anybody else and are left
+    out. An address never says that a box is on a network: if its networks are
+    not known, its first address in the game stands under 'unknown'."""
+    found = {key: next((ip for ip in ips if ip and ip.rpartition('.')[0] == prefix), None)
+             for key, prefix in prefixes.items()}
+    if networks is None:
+        found = {'unknown': next(filter(None, found.values()), None)}
+    else:
+        found = {key: found[key] for key in networks}
+    return {key: address for key, address in found.items() if address}
 
 
-def _box_networks(boxes) -> Dict[int, Optional[List[str]]]:
-    """{id of a VM record: the networks that machine is on, None if not known}."""
+def _box_records(boxes) -> dict:
+    """{id: the VM record of a box}, with one query for all of them."""
     record_ids = [b.vm_record_id for b in boxes if b.vm_record_id is not None]
-    rows = (db.session.query(VMRecord.id, VMRecord.networks)
+    rows = (db.session.query(VMRecord.id, VMRecord.networks, VMRecord.destroyed)
             .filter(VMRecord.id.in_(record_ids)).all())
-    found = {row.id: lab_topology.record_networks(row) for row in rows}
-    return {record_id: list(networks) if networks else None
-            for record_id, networks in found.items()}
+    return {row.id: row for row in rows}
 
 
-def _boxes_with_open_addresses(game: KothGame) -> FrozenSet[str]:
-    """The boxes whose machine in the catalog does not set mask_ip. A box that
-    the catalog does not have (any more) is not among them: nobody can say then
-    that players may see its address."""
-    names = _open_addresses.get(game.id)
-    if names is not None:
-        return names
-    try:
-        group = get_deployment_group_by_name(load_template_config(), game.deployment_group_name)
-    except TemplateConfigError:
-        logger.exception("KOTH game %d: the lab catalog cannot be read; its addresses "
-                         "stay hidden from players", game.id)
-        return frozenset()
-    names = frozenset(
-        template.get('name') for template in (group or {}).get('templates') or []
-        if not template.get('mask_ip') and not machine_block(template).get('mask_ip'))
-    _open_addresses[game.id] = names
-    return names
-
-
-def forget_open_addresses(game_id: int) -> None:
-    """Read the game's machines from the catalog again, after a new deploy."""
-    _open_addresses.pop(game_id, None)
+def _networks_of(record) -> Optional[List[str]]:
+    """The networks a machine is on, None if they are not known."""
+    networks = lab_topology.record_networks(record) if record is not None else None
+    return list(networks) if networks else None
 
 
 def latest_scores(game_id: int, *, teams=None) -> dict:
@@ -658,7 +682,6 @@ def forget_game(game_id: int) -> None:
     accumulate entries across a term's worth of games.
     """
     _last_ip_refresh.pop(game_id, None)
-    forget_open_addresses(game_id)
     box_ids = [b.id for b in KothBox.query.filter_by(game_id=game_id).all()]
     for box_id in box_ids:
         _claim_read_backoff.pop(box_id, None)

@@ -62,7 +62,7 @@ PAGES = {
         'three-teams', 'twelve-teams', 'hidden', 'hidden-own-host', 'watching', 'redeploying',
         'no-limit', 'ends-soon', 'unknown-networks')},
     **{f'koth-manage-{name}': (f'/admin/koth?game={name}', LONG_LOGIN, 200) for name in (
-        'none', 'draft', 'deploying', 'running', 'no-flags', 'two-teams', 'twelve-teams')},
+        'none', 'draft', 'deploying', 'cut-off', 'running', 'no-flags', 'two-teams', 'twelve-teams')},
     # For people who are not signed in.
     **{name: (f'/preview/{name}', None, 200) for name in ('signin', 'register', 'reset-password')},
 }

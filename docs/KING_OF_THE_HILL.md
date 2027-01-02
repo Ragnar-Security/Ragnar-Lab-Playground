@@ -174,7 +174,9 @@ And action buttons:
 - **Redeploy** — clones replacements only after Proxmox confirms the old machines are gone. If any remain, inventory cannot be read, or an earlier failed deploy of the game is still being cleaned up, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears.
 - **Refresh addresses** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
 - **End game** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
-- **Force reset** — shown while a game is `deploying`: puts it back to `draft` and destroys partial VMs (`force-reset`). It is for a deploy that was cut off, for example by a restart of the portal. While a deploy is still working, the portal refuses it with HTTP 409 "This game is still being deployed."
+- **Force reset** — shown while a game is `deploying`: destroys what the deploy has left and puts the game back to `draft` (`force-reset`). It is for a deploy or redeploy that was cut off, for example by a restart of the portal; the page then says **deploy cut off**. Teams, tokens, flags and scores stay, players see that the game has ended, and it no longer pauses other launches. While a deploy is still working, the portal refuses with HTTP 409 "This game is still being deployed." If it cannot confirm that every machine is gone, the game stays as it is, and the answer names what is left; solve that and reset it again.
+
+While a redeploy runs, no page shows a host, who held it or an address: all of that is over as soon as it starts.
 
 `POST /koth/api/games/<id>/cleanup-vms` (API only) destroys any VM of the game that is still alive without ending it, to recover from a partial deploy.
 
@@ -423,22 +425,34 @@ only way to wipe state is **End game → Create new game**.
 Players and spectators can read the raw answers, so the portal leaves out what
 they may not know instead of hiding it on the page. `/koth/api/state` and every
 `scan` event go through the same function (`state_view()` in
-`app/koth_scorer.py`) and are equal for the same viewer. They hold:
+`app/koth_scorer.py`), with the same rules for the same viewer. They hold:
 
 - the game's name, status, end time, round, check interval, claim mode and port, and the two switches;
 - the teams (name and color) and the scores, or only the own team's score while the scoreboard is hidden;
 - per visible host: name, holder, networks, one address per network, and the claim file when files count;
 - the networks those hosts are on, with their subnet.
 
-While the hosts are hidden, a team gets only the hosts it holds, only networks
-on which one of them has an address, and no subnet. The addresses of a machine
-with `mask_ip: true` are for staff only, also when a team holds it; as long as
-the catalog cannot be read or does not have the machine, its addresses count as
-hidden. VLAN tags, services and their state, scoring values and the numbers of
-groups and machines are only in the admin API.
+While the hosts are hidden, a team gets only the hosts it holds, each on its
+outermost network with an address, and no subnet: nothing says which of them
+leads inside. VLAN tags, services and their state, scoring values and the
+numbers of groups and machines are only in the admin API.
 
-Addresses are matched to a network by the game's VLANs, so VLANs outside
-`VLAN_BANDS` have no addresses on the map.
+The addresses of a machine with `mask_ip: true` are for staff only, also when a
+team holds it. `app/koth_addresses.py` decides that for the state, the stream
+and `/api/vms/<vmid>`, from the catalog file as it is at that moment: a change
+counts at once, without a redeploy. While the file cannot be read, or does not
+have the machine, its addresses count as hidden.
+
+Which networks a host is on comes from the record of its machine, never from an
+address. Its addresses are matched to those networks by the game's VLANs, so
+VLANs outside `VLAN_BANDS` have no addresses on the map.
+
+An open stream follows its viewer: when the portal changes a membership, a role,
+an account or a team's token, every stream looks its viewer up again before its
+next frame (`app/access_changes.py`). It sends `event: team`, without data, when
+the viewer's team or its token is another one, and the page then asks for it.
+What another process changes, such as an import script, counts within
+`KOTH_STREAM_REVALIDATE_SEC`.
 
 ### Anonymous students
 
@@ -473,10 +487,10 @@ Admin (session + admin):
 | GET | `/koth/api/games/current` | The latest non-ended game with teams, tokens, flags and boxes (admin view, includes drafts) |
 | POST | `/koth/api/games/<id>/deploy` | Clone VMs, activate game, start scheduler |
 | POST | `/koth/api/games/<id>/redeploy` | Re-clone VMs after confirmed teardown, preserve scores; returns 409 with blockers if teardown cannot be confirmed |
-| POST | `/koth/api/games/<id>/end` | End game, stop scheduler |
+| POST | `/koth/api/games/<id>/end` | End game, stop scheduler; refused for a draft, which is deleted instead |
 | POST | `/koth/api/games/<id>/cleanup-vms` | Destroy any still-alive VM of the game without ending it |
 | POST | `/koth/api/games/<id>/refresh-ips` | Re-read each box's addresses from the guest agent |
-| POST | `/koth/api/games/<id>/force-reset` | Put a game stuck in `deploying` back to `draft` and clean up partial VMs; 409 while the deploy is alive |
+| POST | `/koth/api/games/<id>/force-reset` | Put a game stuck in `deploying` back to `draft` and clean up partial VMs; 409 while the deploy is alive, and with `blockers` while a VM is not confirmed gone |
 | DELETE | `/koth/api/games/<id>` | Delete ended game (only if VMs destroyed) |
 | POST | `/koth/api/games/<id>/flags` | Add a single flag (allowed in draft/deploying/active; rejected on ended) |
 | POST | `/koth/api/games/<id>/flags/upload` | Bulk-add flags from YAML (`Content-Type: application/x-yaml` with the YAML body, or JSON `{yaml: "..."}`). Atomic. |
@@ -494,7 +508,7 @@ Players (session):
 | GET | `/koth/api/state` | The state as this viewer may see it (see "What viewers can read"); 204 without a game |
 | GET | `/koth/api/my-team` | Calling user's team + submission token; `{"team": null}` for everyone else |
 | POST | `/koth/api/flags/submit` | `{"value": "<flag string>"}` — submit a flag; the session determines your team |
-| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `game_ended`; hidden data is filtered per viewer |
+| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `team`, `game_ended`; hidden data is filtered per viewer |
 
 There are no token-authed callback endpoints. Box claims are server-pulled, over a TCP beacon read or the Proxmox guest agent (see "Claim a box" above), never pushed by the box.
 
@@ -512,6 +526,8 @@ There are no token-authed callback endpoints. Box claims are server-pulled, over
 | `app/koth_layout.py` | Stored box positions; only the map of earlier releases uses them |
 | `app/koth_scoring.py` | Pure scoring math (`compute_team_deltas`) |
 | `app/koth_scanner.py` | TCP service probe (`probe_port`, `probe_many`) and claim-beacon read (`probe_beacon`, `probe_beacons`) |
+| `app/koth_addresses.py` | Which machines players may see the addresses of (`mask_ip`) |
+| `app/access_changes.py` | Counts changes of memberships, roles, accounts and tokens, so that open streams notice them |
 | `app/koth_events.py` | SSE pub/sub: frames serialized once per publish, bounded per-subscriber buffer, `scan` snapshots coalesce |
 | `app/concurrency.py` | `map_concurrent()` — bounded fan-out that works under gevent and plain threads. Workers must not touch the DB session. |
 | `app/koth_scorer.py` | Scoring tick (`run_tick`), claim capture (`_poll_claims`, `_apply_claim`), shared state payload (`build_state_payload`, `latest_scores`), what each viewer gets of it (`Audience`, `state_view`), APScheduler lifecycle |

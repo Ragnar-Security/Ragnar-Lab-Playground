@@ -1,19 +1,23 @@
 """What a game tells each viewer: players and spectators read the raw answers,
 so these tests look at the answers and not at the page."""
 
+import io
 import json
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
+import yaml
 from sqlalchemy import event
 
-from app import create_app, koth_scorer
+from app import access_changes, create_app, koth_scorer
 from app.koth_events import EventBus
 from app.models import (
     KothBox, KothGame, KothTeam, StudentGroup, StudentGroupMember, User, VMRecord, db)
+from app.routes import koth_admin, koth_player
 from app.routes.koth_admin import _materialize_koth_boxes
-from app.template_manager import TemplateConfigError
+from app.routes.utils import VM_UNKNOWN
+from app.routes.vm_creation import DeployFailed
 
 GAME_KEYS = {'id', 'name', 'status', 'ends_at', 'scoring_iteration', 'scan_interval_sec',
              'claim_mode', 'claim_port', 'show_scoreboard', 'show_network_map'}
@@ -25,7 +29,7 @@ CATALOG = {'deployment_groups': [{
         {'name': 'web01', 'entry_point': True},
         {'name': 'mail', 'entry_point': True, 'mask_ip': True},
         {'name': 'files', 'koth_claim_file': 'C:\\hill\\claim'},
-        {'name': 'vault', 'proxmox': {'mask_ip': True}},
+        {'name': 'vault', 'proxmox': {'name': 'vault-clone', 'mask_ip': True}},
         {'name': 'old'},
     ]}]}
 # name: holder, networks of the record, addresses, claim file
@@ -61,9 +65,12 @@ class Arena:
             for name, group in groups.items())])
         db.session.flush()
         for number, (name, (holder, networks, ips, claim_file)) in enumerate(BOXES.items()):
+            # A record has the name of the clone.
+            clone = 'vault-clone' if name == 'vault' else name
             record = VMRecord(vmid=4401 + number, vm_name=name, vm_type='qemu', node='node1',
-                              template_name=f'Arena/{name}', student_name='g', koth_game_id=game.id,
-                              networks=networks, expires_at=datetime.now() + timedelta(hours=1))
+                              template_name=f'Arena/{clone}', student_name='g', koth_game_id=game.id,
+                              ip_address=ips[-1] if ips else None, networks=networks,
+                              expires_at=datetime.now() + timedelta(hours=1))
             db.session.add(record)
             db.session.flush()
             db.session.add(KothBox(
@@ -73,6 +80,8 @@ class Arena:
         db.session.commit()
         self.game_id = game.id
         self.team_ids = {name: team.id for name, team in teams.items()}
+        self.user_ids = {name: user.id for name, user in users.items()}
+        self.group_ids = {name: group.id for name, group in groups.items()}
         self.clients = {name: self._client(user) for name, user in users.items()}
 
     def _client(self, user):
@@ -101,27 +110,41 @@ class Arena:
         return streams
 
 
-def _next_scan(stream):
+def _next(stream):
+    """(kind, data) of the next frame, which is a ping when there is no news."""
     kind, _, body = next(stream.response).decode().partition('\n')
-    assert kind == 'event: scan'
-    return json.loads(body.removeprefix('data: '))
+    return kind.removeprefix('event: '), json.loads(body.strip().removeprefix('data: ') or 'null')
+
+
+def _next_scan(stream):
+    kind, data = _next(stream)
+    assert kind == 'scan'
+    return data
 
 
 @pytest.fixture
-def arena(monkeypatch):
+def catalog(monkeypatch, tmp_path):
+    """The file with the lab catalog."""
+    path = tmp_path / 'templates.yaml'
+    path.write_text(yaml.safe_dump(CATALOG), encoding='utf-8')
+    monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(path))
+    return path
+
+
+@pytest.fixture
+def arena(monkeypatch, catalog):
     monkeypatch.setattr(koth_scorer, 'event_bus', EventBus())
-    monkeypatch.setattr(koth_scorer, 'load_template_config', lambda: CATALOG)
+    # An open stream without news answers soon, instead of after 15 seconds.
+    monkeypatch.setattr(koth_player, 'STREAM_KEEPALIVE_SEC', 0.05)
     monkeypatch.setattr(koth_scorer, '_poll_claims', lambda game, boxes: 0)
     monkeypatch.setattr(koth_scorer, '_probe_services', lambda boxes: None)
     monkeypatch.setattr(koth_scorer, '_maybe_refresh_ips', lambda game, boxes: boxes)
-    koth_scorer._open_addresses.clear()
     app = create_app(testing=True)
     with app.app_context():
         db.create_all()
         yield Arena(app)
         db.session.remove()
         db.drop_all()
-    koth_scorer._open_addresses.clear()
 
 
 # ---- One view, however it is asked for ---------------------------------------
@@ -241,21 +264,39 @@ def test_hidden_hosts_are_not_in_the_answer(arena, viewer, held):
     assert '/24' not in text and all(network['subnet'] is None for network in state['networks'])
 
 
-# Catches a hidden map that tells a team which networks there are, or where its
-# own host leads, before one of its hosts has an address there.
-def test_hidden_hosts_name_only_networks_with_an_address_of_the_team(arena):
+# Catches a hidden map that shows the way inside: that a host of the team is on
+# two networks, or a network on which none of its hosts has an address.
+@pytest.mark.parametrize('ips, network', [
+    (['10.150.0.11', '10.150.1.11'], ['entry']), (['10.150.0.11'], ['entry']),
+    (['10.150.1.11'], ['internal']), ([], [])])
+def test_hidden_hosts_lead_nowhere(arena, ips, network):
     arena.switch(True, False)
-    assert [network['key'] for network in arena.state('red')['networks']] == ['entry', 'internal']
+    KothBox.query.filter_by(name='web01').update({'ips': ips})
+    db.session.commit()
+    state = arena.state('red')
+    assert [one['key'] for one in state['networks']] == network
+    assert [box['networks'] for box in state['boxes']] == [network, []]
+    # The team holds the host, so it still learns every address of it.
+    assert list(state['boxes'][0]['addresses'].values()) == ips
+
+
+# Catches an address that puts a host on a network its machine has no card on.
+@pytest.mark.parametrize('hosts', [True, False])
+def test_an_address_alone_never_names_a_network(arena, hosts):
+    arena.switch(True, hosts)
+    VMRecord.query.filter_by(vm_name='web01').update({'networks': 'internal'})
+    VMRecord.query.filter_by(vm_name='mail').update({'networks': 'internal'})
+    VMRecord.query.filter_by(vm_name='old').update({'networks': None})
     KothBox.query.filter_by(name='web01').update({'ips': ['10.150.0.11']})
+    KothBox.query.filter_by(name='old').update(
+        {'ips': ['10.150.0.15'], 'owner_team_id': arena.team_ids['red']})
     db.session.commit()
-    state = arena.state('red')
-    assert [network['key'] for network in state['networks']] == ['entry']
-    assert [box['networks'] for box in state['boxes']] == [['entry'], []]
-    KothBox.query.filter_by(name='web01').update({'ips': []})
-    db.session.commit()
-    state = arena.state('red')
-    assert state['networks'] == []
-    assert state['boxes'][0]['addresses'] == {} and state['boxes'][0]['networks'] == []
+    for viewer in ('red', 'staff'):
+        state = arena.state(viewer)
+        boxes = {box['name']: box for box in state['boxes']}
+        assert 'entry' not in json.dumps([state['networks'], state['boxes']])
+        assert boxes['web01']['addresses'] == {}
+        assert (boxes['old']['networks'], boxes['old']['addresses']) == (None, {'unknown': '10.150.0.15'})
 
 
 def test_a_hidden_scoreboard_has_only_the_own_team(arena):
@@ -283,26 +324,301 @@ def test_masked_addresses_go_to_staff_only(arena, hosts):
     assert not any(box['masked'] for box in staff.values())
 
 
-def test_addresses_stay_hidden_while_the_catalog_cannot_be_read(arena, monkeypatch):
-    def broken():
-        raise TemplateConfigError('broken')
+def _details(arena, viewer, vmid, address):
+    """What /api/vms/<vmid> answers about a machine that has `address`."""
+    with patch('app.routes.vm_listing._RenderBackends.observe',
+               return_value=(None, VM_UNKNOWN, 'running', [address], None)):
+        answer = arena.clients[viewer].get(f'/api/vms/{vmid}')
+    assert answer.status_code == 200, answer.data
+    return answer
 
-    monkeypatch.setattr(koth_scorer, 'load_template_config', broken)
-    assert all(box['masked'] and not box['addresses'] for box in arena.state('red')['boxes'])
-    monkeypatch.setattr(koth_scorer, 'load_template_config', lambda: CATALOG)
-    assert arena.state('red')['boxes'][0]['addresses']
+
+# Catches a second way to the address: the details of a machine, also when the
+# flag stands in the proxmox block and the clone has another name.
+@pytest.mark.parametrize('name, is_masked', [('web01', False), ('mail', True), ('vault', True)])
+def test_the_details_of_a_machine_hide_what_the_game_hides(arena, name, is_masked):
+    vmid, address = 4401 + list(BOXES).index(name), BOXES[name][2][-1]
+    for viewer in ('red', 'blue'):
+        text = _details(arena, viewer, vmid, address).get_data(as_text=True)
+        assert (address in text) != is_masked
+        assert not is_masked or address.rpartition('.')[0] not in text
+    assert address in _details(arena, 'staff', vmid, address).get_data(as_text=True)
 
 
-def test_the_catalog_is_read_once_per_game(arena, monkeypatch):
-    reads = []
-    monkeypatch.setattr(koth_scorer, 'load_template_config', lambda: reads.append(1) or CATALOG)
-    for _ in range(3):
-        arena.state('red')
+def _mask_web01(path):
+    templates = [{**CATALOG['deployment_groups'][0]['templates'][0], 'mask_ip': True}]
+    path.write_text(yaml.safe_dump({'deployment_groups': [
+        {**CATALOG['deployment_groups'][0], 'templates': templates}]}), encoding='utf-8')
+
+
+# Catches an address that stays open because it was open when the game began: in
+# a new answer, in a tick, and in a frame that was made before the change.
+@pytest.mark.parametrize('change', [
+    _mask_web01,
+    lambda path: path.write_text('deployment_groups: []', encoding='utf-8'),
+    lambda path: path.write_text('deployment_groups: [', encoding='utf-8'),
+    lambda path: path.unlink(),
+], ids=['masked', 'machine gone', 'broken', 'file gone'])
+def test_a_changed_catalog_hides_addresses_at_once(arena, catalog, change):
+    assert '10.150.0.11' in json.dumps(arena.state('red'))
+    before = catalog.read_text(encoding='utf-8')
+    streams = arena.streams()
+    try:
         koth_scorer.run_tick(arena.game_id)
-    assert len(reads) == 1
-    koth_scorer.forget_game(arena.game_id)
-    arena.state('red')
-    assert len(reads) == 2
+        change(catalog)
+        state = arena.state('red')
+        assert state['boxes'][0]['masked'] and '10.150.0.11' not in json.dumps(state)
+        assert _next_scan(streams['red']) == state
+        koth_scorer.run_tick(arena.game_id)
+        assert _next_scan(streams['red'])['boxes'][0]['addresses'] == {}
+        assert '10.150.0.11' not in _details(arena, 'red', 4401, '10.150.0.11').get_data(as_text=True)
+        catalog.write_text(before + '\n', encoding='utf-8')
+        assert arena.state('red')['boxes'][0]['addresses']
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def test_the_catalog_is_read_again_only_when_it_has_changed(arena, catalog):
+    from app import template_manager
+    with patch.object(template_manager, 'load_template_config',
+                      wraps=template_manager.load_template_config) as load:
+        for _ in range(3):
+            arena.state('red')
+            koth_scorer.run_tick(arena.game_id)
+        assert load.call_count <= 1
+        catalog.write_text(yaml.safe_dump(CATALOG) + '\n', encoding='utf-8')
+        load.reset_mock()
+        arena.state('red')
+        arena.state('blue')
+        assert load.call_count == 1
+
+
+# ---- A viewer whose access changes ----------------------------------------------
+
+def _yaml_import(client, groups):
+    def form(**fields):
+        return {'file': (io.BytesIO(yaml.safe_dump({'groups': groups}).encode()), 'groups.yaml'), **fields}
+
+    plan = client.post('/admin/groups/yaml/preview', data=form()).get_json()
+    assert not plan['errors'], plan
+    return client.post('/admin/groups/yaml/apply', data=form(plan_token=plan['plan_token']))
+
+
+def _leave(arena):
+    return arena.clients['staff'].delete(
+        f"/admin/groups/{arena.group_ids['red']}/members/{arena.user_ids['red']}?confirm_revoke=1")
+
+
+# Catches an open stream that goes on under the old team, for as long as the
+# next look at the clock takes: with the scan that is already waiting too.
+def test_an_open_stream_leaves_the_old_team_at_once(arena):
+    arena.switch(False, False)
+    streams = arena.streams()
+    try:
+        koth_scorer.run_tick(arena.game_id)
+        assert _leave(arena).status_code == 200
+        assert _next(streams['red']) == ('team', {})
+        scan = _next_scan(streams['red'])
+        assert scan == arena.state('red')
+        assert scan['boxes'] == [] and scan['scores'] == {}
+        # The others do not hear of it.
+        assert _next_scan(streams['blue']) == arena.state('blue')
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+# Catches a slow reader that gets the rest of a batch under the old team.
+def test_each_frame_of_a_batch_is_checked(arena):
+    arena.switch(False, False)
+    streams = arena.streams()
+    claim = {'game_id': arena.game_id, 'team_id': arena.team_ids['red'], 'team_color': 'red',
+             'box_id': 1, 'box_name': 'web01'}
+    try:
+        koth_scorer.event_bus.publish('claim', claim)
+        koth_scorer.event_bus.publish('claim', claim)
+        assert _next(streams['red'])[0] == 'claim'
+        assert _leave(arena).status_code == 200
+        assert [_next(streams['red'])[0] for _ in range(3)] == ['team', ': ping', ': ping']
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def test_an_open_stream_loses_the_role_and_the_account_at_once(arena):
+    arena.switch(False, False)
+    streams = arena.streams()
+    put = arena.clients['staff'].put
+    try:
+        koth_scorer.run_tick(arena.game_id)
+        assert put(f"/admin/students/{arena.user_ids['red']}", json={'disabled': True}).status_code == 200
+        assert list(streams['red'].response) == []
+        # The last act of somebody who is staff
+        assert put(f"/admin/students/{arena.user_ids['staff']}", json={'is_admin': False}).status_code == 200
+        assert _next_scan(streams['staff']) == arena.state('staff')
+        assert arena.state('staff')['boxes'] == []
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def test_a_new_token_is_announced_to_its_team_and_not_sent(arena):
+    streams = arena.streams()
+    try:
+        answer = arena.clients['staff'].post(
+            f"/koth/api/games/{arena.game_id}/teams/{arena.team_ids['red']}/rotate-token")
+        token = answer.get_json()['team']['submission_token']
+        frame = next(streams['red'].response)
+        assert frame == b'event: team\ndata: {}\n\n' and token.encode() not in frame
+        assert _next(streams['blue'])[0] == ': ping'
+        assert arena.clients['red'].get('/koth/api/my-team').get_json()['team']['submission_token'] == token
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def _reset_password(arena):
+    link = arena.clients['staff'].post(
+        f"/admin/students/{arena.user_ids['red']}/reset-link", json={}).get_json()
+    return arena.app.test_client().post('/auth/reset-password/link', json={
+        'token': link['reset_url'].partition('#token=')[2], 'password': 'Correct-Horse-9'})
+
+
+# Catches a way to change somebody's access that open streams do not notice.
+@pytest.mark.parametrize('change', [
+    _leave,
+    lambda arena: arena.clients['staff'].post(
+        f"/admin/groups/{arena.group_ids['red']}/members", json={'login_id': 'spectator'}),
+    lambda arena: _yaml_import(arena.clients['staff'], [
+        {'name': 'blue', 'display_name': 'blue team', 'members': ['red']}]),
+    lambda arena: arena.clients['staff'].delete(f"/admin/groups/{arena.group_ids['spare']}"),
+    lambda arena: arena.clients['staff'].put(
+        f"/admin/students/{arena.user_ids['red']}", json={'is_admin': True}),
+    lambda arena: arena.clients['staff'].put(
+        f"/admin/students/{arena.user_ids['red']}", json={'disabled': True}),
+    lambda arena: arena.clients['red'].post('/auth/logout'),
+    _reset_password,
+    lambda arena: arena.clients['staff'].post(
+        f"/koth/api/games/{arena.game_id}/teams/{arena.team_ids['red']}/rotate-token"),
+], ids=['leave', 'join', 'yaml', 'group deleted', 'role', 'disabled', 'signed out', 'new password',
+        'new token'])
+def test_every_change_of_access_is_counted(arena, change):
+    spare = StudentGroup(name='spare', display_name='Spare')
+    db.session.add(spare)
+    db.session.commit()
+    arena.group_ids['spare'] = spare.id
+    db.session.add(StudentGroupMember(group_id=spare.id, user_id=arena.user_ids['staff']))
+    db.session.commit()
+    before = access_changes.count()
+    with patch('app.routes.student_groups.named_instances', return_value=[]), \
+            patch('app.routes.student_groups.get_backend'):
+        answer = change(arena)
+    assert answer.status_code in (200, 201), answer.data
+    assert access_changes.count() > before
+
+
+# Catches a look at every viewer with every tick, or whenever somebody signs in.
+def test_ordinary_work_is_not_a_change_of_access(arena):
+    user = db.session.get(User, arena.user_ids['spectator'])
+    user.set_password('Correct-Horse-9')
+    db.session.commit()
+    before = access_changes.count()
+    koth_scorer.run_tick(arena.game_id)
+    assert arena.app.test_client().post('/auth/login', data={
+        'login_id': 'spectator', 'password': 'Correct-Horse-9'}).get_json()['success']
+    db.session.add(User(login_id='new', password_hash='x'))
+    db.session.commit()
+    db.session.add(StudentGroupMember(group_id=arena.group_ids['red'], user_id=arena.user_ids['staff']))
+    db.session.flush()
+    assert access_changes.count() == before  # Nobody can read it before the commit.
+    db.session.commit()
+    assert access_changes.count() == before + 1
+
+
+# ---- Redeploy --------------------------------------------------------------------
+
+def _redeploy(arena, deploy_bundle, teardown=lambda game_id, blockers: 0):
+    with patch.object(koth_admin, '_resolve_koth_group',
+                      return_value=(CATALOG['deployment_groups'][0], None)), \
+            patch.object(koth_admin, '_destroy_game_vms', side_effect=teardown), \
+            patch.object(koth_admin, 'deploy_bundle', side_effect=deploy_bundle):
+        return arena.clients['staff'].post(f'/koth/api/games/{arena.game_id}/redeploy')
+
+
+# Catches a page that shows the old hosts and their holders while they are gone.
+@pytest.mark.parametrize('hosts', [True, False])
+def test_old_hosts_are_gone_as_soon_as_a_redeploy_starts(arena, hosts):
+    arena.switch(True, hosts)
+    streams = arena.streams()
+    seen = {}
+
+    def look(where):
+        seen[where] = {viewer: (_next_scan(streams[viewer]), arena.state(viewer)) for viewer in VIEWERS}
+        # web01 belongs to red.
+        assert arena.clients['red'].get('/api/vms/4401').status_code == 403
+
+    def teardown(game_id, blockers):
+        look('teardown')
+        return 0
+
+    def deploy_bundle(**_kwargs):
+        # Staff change what players see while nothing else is sent.
+        arena.clients['staff'].patch(f'/koth/api/games/{arena.game_id}', json={'show_scoreboard': False})
+        look('deploy')
+        return VMRecord.query.filter_by(koth_game_id=arena.game_id).all()
+
+    try:
+        koth_scorer.run_tick(arena.game_id)  # An old state is waiting in every stream.
+        assert _redeploy(arena, deploy_bundle, teardown).status_code == 200
+        for where in ('teardown', 'deploy'):
+            for viewer, (scan, state) in seen[where].items():
+                assert scan == state, (where, viewer)
+                assert (state['game']['status'], state['boxes'], state['networks']) == ('deploying', [], [])
+        assert seen['deploy']['red'][0]['hidden']['scoreboard']
+        for viewer, stream in streams.items():
+            scan = _next_scan(stream)
+            assert scan == arena.state(viewer) and scan['game']['status'] == 'active'
+            assert all(box['owner_team_id'] is None for box in scan['boxes'])
+        assert len(arena.state('staff')['boxes']) == len(BOXES)
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+# Catches old hosts that come back after the redeploy has begun: from a tick
+# that was still probing them, or from a frame a slow reader has not taken.
+def test_a_state_from_before_a_redeploy_is_not_sent(arena, monkeypatch):
+    monkeypatch.setattr(koth_scorer, '_probe_services', lambda boxes: koth_scorer.retire_arena())
+    published = koth_scorer.event_bus.published
+    koth_scorer.run_tick(arena.game_id)
+    assert koth_scorer.event_bus.published == published
+
+    monkeypatch.setattr(koth_scorer, '_probe_services', lambda boxes: None)
+    streams = arena.streams()
+    try:
+        koth_scorer.event_bus.publish('claim', {'game_id': arena.game_id, 'team_id': 1})
+        koth_scorer.run_tick(arena.game_id)
+        assert _next(streams['red'])[0] == 'claim'  # The scan is next in this batch.
+        koth_scorer.retire_arena()
+        assert _next(streams['red'])[0] == ': ping'
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def test_a_failed_redeploy_does_not_bring_the_old_hosts_back(arena):
+    def teardown(game_id, blockers):
+        VMRecord.query.filter_by(koth_game_id=game_id).update({'destroyed': True})
+        db.session.commit()
+        return len(BOXES)
+
+    def deploy_bundle(**_kwargs):
+        raise DeployFailed('no room')
+
+    assert _redeploy(arena, deploy_bundle, teardown).status_code == 500
+    state = arena.state('red')
+    assert (state['game']['status'], state['boxes'], state['networks']) == ('active', [], [])
 
 
 # ---- Claiming and tokens ---------------------------------------------------------

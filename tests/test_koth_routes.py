@@ -658,7 +658,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
                      status='deploying', is_active=False)
         db.session.add(g); db.session.commit()
         lock = koth_admin._acquire_game_lock(g.id)
-        with patch.object(koth_admin, '_destroy_game_vms', return_value=0) as destroy:
+        with patch.object(koth_admin, '_destroy_game_vms') as destroy:
             try:
                 r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
                 self.assertEqual(r.status_code, 409)
@@ -671,12 +671,117 @@ class KothAdminRoutesTestCase(unittest.TestCase):
                 lock.release()
             # The deploy is dead: nobody holds the lock any more. The reset
             # holds it for its own work and gives it back.
-            destroy.side_effect = lambda game_id: int(koth_admin.game_lock_held(game_id))
+            destroy.side_effect = lambda game_id, blockers: int(koth_admin.game_lock_held(game_id))
             r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
             self.assertEqual((r.status_code, r.get_json()['destroyed_vms']), (200, 1))
         db.session.refresh(g)
         self.assertEqual(g.status, 'draft')
         self.assertFalse(koth_admin.game_lock_held(g.id))
+
+    # Catches a reset after a redeploy that was cut off: players kept the game,
+    # it went on pausing other launches, and the next deploy doubled its boxes.
+    def test_force_reset_also_ends_a_redeploy_that_was_cut_off(self):
+        from datetime import datetime, timedelta
+        from unittest.mock import patch
+        from app import koth_scorer
+        from app.koth_events import EventBus
+        from app.models import KothBox, VMRecord
+        from app.routes import koth_admin
+        self._login(self.admin)
+        g = KothGame(name='cut off', deployment_group_name='Proxmox KOTH',
+                     entry_vlan_tag=594, internal_vlan_tag=595, status='deploying', is_active=True,
+                     pause_other_deployments=True, started_at=datetime.now(),
+                     ends_at=datetime.now() + timedelta(hours=1), duration_minutes=60)
+        db.session.add(g)
+        db.session.flush()
+        old = VMRecord(vmid=9501, vm_name='box1', vm_type='qemu', node='pve', student_name='x',
+                       template_name='Proxmox KOTH/box1', koth_game_id=g.id,
+                       expires_at=datetime.now() + timedelta(hours=1))
+        db.session.add(old)
+        db.session.flush()
+        db.session.add(KothBox(game_id=g.id, vm_record_id=old.id, name='box1', ips=['10.0.0.1']))
+        db.session.commit()
+        game_id = g.id
+        self.assertFalse(self.client.get('/koth/api/games/current').get_json()['deploy_is_alive'])
+
+        backend = StaticInventoryBackend([{'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
+                                           'name': f'koth-{game_id}-box1'}])
+        bus = EventBus()
+        listener = bus.subscribe()
+        with patch.object(koth_scorer, 'event_bus', bus), \
+                patch.object(koth_admin, 'get_backend', return_value=backend), \
+                patch.object(koth_admin, 'cleanup_vms', return_value=set()):
+            # The machine does not go away: nothing changes, and it can be tried again.
+            r = self.client.post(f'/koth/api/games/{game_id}/force-reset')
+            self.assertEqual(r.status_code, 409)
+            self.assertIn('VM 9501 not confirmed gone', r.get_json()['error'])
+            db.session.expire_all()
+            self.assertEqual((g.status, g.is_active), ('deploying', True))
+            self.assertEqual(listener.drain(0), [])
+
+            backend.inventory.clear()
+            r = self.client.post(f'/koth/api/games/{game_id}/force-reset')
+            self.assertEqual(r.status_code, 200, r.data)
+        db.session.expire_all()
+        self.assertEqual((g.status, g.is_active, g.started_at, g.ends_at), ('draft', False, None, None))
+        self.assertEqual([frame.partition('\n')[0] for frame in listener.drain(0)], ['event: game_ended'])
+        self.assertEqual(self.client.get('/koth/api/state').status_code, 204)
+
+        record = VMRecord(vmid=9502, vm_name='box1', vm_type='qemu', node='pve', student_name='x',
+                          template_name='Proxmox KOTH/box1', koth_game_id=game_id,
+                          expires_at=datetime.now() + timedelta(hours=1))
+        db.session.add(record)
+        db.session.commit()
+        with patch.object(koth_admin, '_resolve_koth_group',
+                          return_value=(proxmox_koth_catalog()['deployment_groups'][0], None)), \
+                patch.object(koth_admin, 'deploy_bundle', return_value=[record]), \
+                patch.object(koth_admin, '_start_scheduler'):
+            r = self.client.post(f'/koth/api/games/{game_id}/deploy')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(KothBox.query.filter_by(game_id=game_id).count(), 1)
+
+    def test_force_reset_says_so_when_the_cleanup_breaks(self):
+        from unittest.mock import patch
+        from app.routes import koth_admin
+        self._login(self.admin)
+        g = KothGame(name='stuck', deployment_group_name='x', entry_vlan_tag=594,
+                     internal_vlan_tag=595, status='deploying', is_active=False)
+        db.session.add(g); db.session.commit()
+        with patch.object(koth_admin, '_destroy_game_vms', side_effect=RuntimeError('secret detail')):
+            r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
+        self.assertEqual(r.status_code, 409)
+        self.assertNotIn('secret detail', r.get_json()['error'])
+        db.session.expire_all()
+        self.assertEqual(g.status, 'deploying')
+
+    # Catches a question about one game that is answered after the game has
+    # become something else.
+    def test_a_game_in_another_state_refuses_what_was_asked_for(self):
+        from app.models import KothFlag, KothTeam
+        self._login(self.admin)
+        draft = KothGame(name='draft', deployment_group_name='x', entry_vlan_tag=594,
+                         internal_vlan_tag=595, status='draft')
+        ended = KothGame(name='ended', deployment_group_name='x', entry_vlan_tag=596,
+                         internal_vlan_tag=597, status='ended')
+        db.session.add_all([draft, ended])
+        db.session.flush()
+        team = KothTeam(game_id=ended.id, student_group_id=StudentGroup.query.first().id, color='red',
+                        submission_token='old-token', display_name='Red')
+        flag = KothFlag(game_id=ended.id, name='f', value='v', points=1)
+        db.session.add_all([team, flag])
+        db.session.commit()
+        url = '/koth/api/games'
+        for answer in (self.client.post(f'{url}/{draft.id}/end'),
+                       self.client.post(f'{url}/{ended.id}/deploy'),
+                       self.client.post(f'{url}/{ended.id}/redeploy'),
+                       self.client.post(f'{url}/{ended.id}/force-reset'),
+                       self.client.post(f'{url}/{ended.id}/flags', json={'name': 'n', 'value': 'v'}),
+                       self.client.patch(f'{url}/{ended.id}/flags/{flag.id}', json={'points': 9}),
+                       self.client.delete(f'{url}/{ended.id}/flags/{flag.id}'),
+                       self.client.post(f'{url}/{ended.id}/teams/{team.id}/rotate-token')):
+            self.assertEqual(answer.status_code, 409, answer.data)
+        db.session.expire_all()
+        self.assertEqual((draft.status, team.submission_token, flag.points), ('draft', 'old-token', 1))
 
     def test_force_reset_rejects_non_deploying_games(self):
         self._login(self.admin)
@@ -1058,6 +1163,28 @@ def _commit_game(app, name, status='draft'):
 @pytest.fixture
 def cloud_koth_game(app):
     return _commit_game(app, 'Cloud KOTH')
+
+
+# Catches a start of the portal that hides a deploy it has lost: as a draft, the
+# game would be deployed again beside the machines that are still there.
+@pytest.mark.parametrize('is_active', [False, True])
+def test_a_restart_leaves_a_lost_deploy_to_the_reset(tmp_path, is_active):
+    settings = {'SQLALCHEMY_DATABASE_URI': f'sqlite:///{tmp_path}/portal.db'}
+    before = create_app(testing=True, test_config=settings)
+    with before.app_context():
+        db.create_all()
+    game_id = _commit_game(before, 'Lost', status='deploying')
+    with before.app_context():
+        db.session.get(KothGame, game_id).is_active = is_active
+        db.session.commit()
+        db.engine.dispose()
+
+    after = create_app(testing=True, test_config={**settings, 'TESTING': False},
+                       check_vlan_layout=False)
+    with after.app_context():
+        assert db.session.get(KothGame, game_id).status == 'deploying'
+        db.session.remove()
+        db.engine.dispose()
 
 
 # Catches cloud KOTH reaching deploy and guest-agent claim reads.
