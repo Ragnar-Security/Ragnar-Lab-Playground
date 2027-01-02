@@ -12,6 +12,52 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+### Added
+
+- `deploy_order` in the lab catalog: an ordered list of backends (Proxmox, AWS,
+  Google Cloud) with optional thresholds, `max_memory_percent` for Proxmox and
+  `max_vms` for each. A lab lands as a whole on the first backend that answers
+  and has room. It can be set for all labs or for one group. A catalog without
+  it behaves as before. See "Deploy order" in `docs/CLOUD_BACKENDS.md`.
+- When a backend is down, new labs go to the next one in the order, or wait for
+  it with `on_unavailable: stop`. Staff get one alert when it goes down and one
+  when it is back.
+- A student whose lab is on a backend that is down can start one replacement
+  on another backend. The old lab is deleted when its backend is back, but only
+  if it is provably that lab.
+- A cloud launch whose outcome is unknown keeps counting against the cap until
+  the machine is found and removed, or is known not to exist.
+- A Deploy Order page for administrators: live use against each threshold, the
+  state of each backend, and the labs that went past the first backend.
+- `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
+  text on the lab cards of that backend.
+- An administrator can launch a group lab, staff-only labs included, just for
+  themselves. The launch page asks who the lab is for: a student group or "Just
+  me", which runs it on the administrator's own networks. Students do not see
+  that copy. A copy for a group is for its members, as before. See "Trying a
+  group lab as staff" in `README.md`.
+- `requires_group: true` in the lab catalog, for a group lab that needs several
+  people. It removes "Just me" for that lab. `/create` refuses the lab if the
+  value is not `true` or `false`, or if `group_mode: true` is missing.
+
+### Changed
+
+- Room for all machines of a lab is now reserved together, before the first one
+  is created. A lab that does not fit as a whole creates nothing. The error is
+  now "No suitable nodes available" once, not once for each machine.
+- All VMs shows the backend of each machine.
+- AWS lab machines require IMDSv2 session tokens for their metadata.
+- The catalog refuses a key that is written twice in one mapping. The portal log
+  names both lines.
+- `/create` refuses a group lab from an administrator who names neither a group
+  (`group_slug`) nor themselves (`deploy_for=me`) with status 400. Before, the
+  status was 200 with an error.
+- `/create` refuses `group_slug` and `deploy_for` from an account that is not an
+  administrator's, with status 403. Before, it ignored `group_slug` and launched
+  the lab for the account's own group.
+- `/create` refuses a launch when the lab's `group_mode`, `admin_only`,
+  `requires_group` or `koth_mode` changes in the catalog while the request waits.
+
 ### Fixed
 
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
@@ -22,6 +68,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A dropped connection during Destroy, Extend or a lab deployment is no longer
   shown as a failure. The page says that the connection was lost, and after
   Destroy or Extend it reads the lab list again. No request is sent twice.
+- Launching a lab that already runs says so. Before, the page said that machines
+  were created and listed them without a name.
 - With a Proxmox API token, an outage no longer counts as failed deletes or
   raises "failed to delete" alerts. With a token or a password, the same holds
   for an outage that begins while expired machines are being deleted.
@@ -59,15 +107,68 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. There is no migration and no new setting.
-2. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
+1. Stop the old portal. Before starting the new one, run the migration from the
+   new image, even if you will not use `deploy_order`:
+   ```bash
+   (
+     set -e
+     for migration in migrate_add_deploy_order.py; do
+       docker compose run --rm -T vm-automation python scripts/$migration
+     done
+     echo "migrations: ok"
+   )
+   ```
+   It adds `vm_records.deploy_tier` and `replaced_at`, and the `backend_health`,
+   `deploy_order_events` and `launch_claims` tables. The previous release
+   ignores them. Update the checkout on the operator host after the migration:
+   the new `term_changeover.sh` refuses to run without `launch_claims`.
+2. Check the catalog with the new image before you start it. A key written twice
+   in one mapping was ignored before and is refused now, for the whole catalog:
+   ```bash
+   docker compose run --rm -T vm-automation python -c \
+     'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+   ```
+3. If an AWS image has software that reads the instance metadata without a
+   session token (IMDSv1), update it.
+4. To use `deploy_order`, follow "Turn it on" in `docs/CLOUD_BACKENDS.md`. With
+   the default `on_unavailable: next`, an outage of the first backend sends new
+   labs to the next one, which may cost money. `AWS_MAX_VMS` and `GCP_MAX_VMS`
+   remain the upper limit.
+5. If you maintain your own Compose file, pass `ACCESS_NOTE_PROXMOX`,
+   `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` to `vm-automation` to use them.
+6. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
    that starts with `#`. A `.env` copied from an earlier `.env.example` has
    comments there: empty the value, or move the comment to its own line.
-3. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
+7. If you use Google Cloud, narrow the `<site-id>-router-from-labs` firewall
    rule and check that the router has no service account
    (`docs/CLOUD_BACKENDS.md`, "Google Cloud one-time setup", steps 2 and 3).
-4. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
+8. Copy the new `jumpbox_configure.sh` to each jumpbox before you next join
    one. A connected jumpbox needs no run.
+9. Before you add `admin_only: true` to a lab that students could launch, destroy
+   its running copies under All VMs. A copy that already runs is not marked as a
+   staff lab: its owner still sees, extends and destroys it.
+10. Before you remove a person's administrator role, destroy the staff-only labs
+    that they launched with "Just me". The labs are hidden from the account, but
+    the person can reach the machines until they expire.
+
+#### Rollback
+
+**Drain first.** The previous release can keep a replaced lab running. Follow
+"Turn it off or roll back" in `docs/CLOUD_BACKENDS.md`; its query must return no
+row before students use the previous release. That release ignores `deploy_order`
+and runs those groups on Proxmox, so give a group that should stay on a cloud
+its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
+while it has machines.
+
+**Destroy the staff-only labs that administrators launched with "Just me".** The
+previous release shows such a lab to its owner even when the account is no longer
+an administrator's. Let launches in progress finish, destroy the machines under
+All VMs, and continue when this query returns no row:
+
+```sql
+SELECT vmid, vm_name, student_name, template_name, expires_at FROM vm_records
+WHERE staff_managed = 1 AND owner_group_id IS NULL AND koth_game_id IS NULL AND destroyed = 0;
+```
 
 ## [2.2.1] - 2026-12-29
 

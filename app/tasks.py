@@ -12,6 +12,7 @@ import smtplib
 import threading
 import requests
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -19,15 +20,16 @@ from typing import Dict, List, NamedTuple, Optional
 from .proxmox_service import reset_cluster_vm_index, vm_lifecycle_lock
 from .backends import backend_for, enabled_backends, get_backend
 from .backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, BackendNotEnabled,
-    DestroyPolicy, VMRef, is_unreachable,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendNotEnabled,
+    GUEST_UNKNOWN, DestroyPolicy, VMRef, is_unreachable,
 )
 from .backends.cloud_common import router_lock_key
 from .orphan_reaper import maybe_reap_orphaned_vms
 from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
 from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
-from . import coordination, vm_provisioning
+from .template_manager import load_template_config
+from . import backend_health, coordination, deploy_order, launch_claims, vm_provisioning
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +221,14 @@ def _run_durable_step(step):
         logger.exception("%s failed; retrying next pass", step.__name__)
 
 
+def _settle_launches(skipped):
+    try:
+        launch_claims.reconcile(skipped)
+    except Exception:
+        db.session.rollback()
+        logger.exception("Unsettled launches were not checked; retrying next pass")
+
+
 def initialize_vm_monitoring(app):
     """
     Initialize VM monitoring on app startup
@@ -308,9 +318,13 @@ def check_and_destroy_expired_vms(app):
                 # A survivor recorded while the database was down becomes a
                 # tracked, already-expired VM that this pass destroys.
                 _run_durable_step(recover_untracked_survivors)
+                outages = _backends_not_answering()
                 # Backends that do not answer. One that stops answering later
                 # in the pass joins them.
-                skipped = set(_open_pass_sessions(pass_sessions))
+                skipped = set(outages | _open_pass_sessions(pass_sessions, outages))
+
+                # A launch nobody recorded becomes an expired VM here too.
+                _settle_launches(skipped)
 
                 # Check all active VMs in database for expiration
                 current_time = datetime.now()
@@ -324,7 +338,7 @@ def check_and_destroy_expired_vms(app):
                     try:
                         time_remaining = (vm_record.expires_at - current_time).total_seconds()
                         
-                        if current_time > vm_record.expires_at:
+                        if _due(vm_record, current_time):
                             if (vm_record.backend or BACKEND_PROXMOX) in skipped:
                                 # An outage, not a failed delete: no retry
                                 # is counted and no alert raised for it.
@@ -356,7 +370,7 @@ def check_and_destroy_expired_vms(app):
                         # so an extension may have committed since. The
                         # extend route writes expires_at under this same
                         # lock, so this fresh read is the deciding one.
-                        if vm_record.expires_at > datetime.now():
+                        if not _due(vm_record, datetime.now()):
                             logger.info(
                                 f"[Worker {worker_id}] VM {vmid} was extended "
                                 f"to {vm_record.expires_at}; not destroying")
@@ -366,9 +380,13 @@ def check_and_destroy_expired_vms(app):
                             if game_controls_vm_lifetime(vm_record, game):
                                 continue
 
-                        ref = VMRef.from_record(vm_record)
+                        # A replaced lab goes only if this is provably the
+                        # guest its owner gave up. During an outage somebody may
+                        # have restored another one in its place.
+                        replaced = vm_record.replaced_at is not None
+                        ref = replace(VMRef.from_record(vm_record), exact=replaced)
                         try:
-                            deleted = _destroy_expired(ref)
+                            identity = _destroy_expired(ref)
                         except Exception as error:
                             if not is_unreachable(error):
                                 raise
@@ -377,6 +395,14 @@ def check_and_destroy_expired_vms(app):
                             logger.error("%s stopped answering; its VMs wait "
                                          "for the next pass", ref.backend)
                             skipped.add(ref.backend)
+                            continue
+                        deleted = identity == GUEST_ABSENT
+
+                        if replaced and identity == GUEST_MISMATCH:
+                            if not vm_record.deletion_alert_sent:
+                                vm_record.deletion_alert_sent = True
+                                _enqueue_unproven_replacement_alert(vm_record)
+                            db.session.commit()
                             continue
 
                         if deleted:
@@ -449,7 +475,42 @@ def check_and_destroy_expired_vms(app):
                     _run_durable_step(dispatch_pending_alerts)
 
 
-def _open_pass_sessions(stack):
+def _due(vm_record, now):
+    """Whether the pass destroys this machine: it expired, or its owner
+    replaced it while its backend was down."""
+    return vm_record.replaced_at is not None or now >= vm_record.expires_at
+
+
+def _backends_not_answering():
+    """Probe every backend a deploy_order uses; return those whose API gives
+    no answer, so the pass does not wait for each of their machines.
+
+    Once a minute, whether or not anyone deploys: this is what notices an
+    outage and its end, and raises the one alert for each. A catalog without
+    a deploy_order probes nothing.
+    """
+    try:
+        names = set(backend_health.in_trouble())
+        names.update(deploy_order.backends_in_use(
+            load_template_config(), enabled_backends()))
+        names.intersection_update(enabled_backends())
+    except Exception:
+        db.session.rollback()
+        logger.exception("Backend health check skipped")
+        return frozenset()
+    down = set()
+    for name in sorted(names):
+        try:
+            health = backend_health.check(name)
+        except Exception:
+            logger.exception("Could not check the health of %s", name)
+            continue
+        if health.state == backend_health.DOWN and not health.reachable:
+            down.add(name)
+    return frozenset(down)
+
+
+def _open_pass_sessions(stack, outages=frozenset()):
     """Open the expiry pass's Proxmox connection; return backends to skip.
 
     A Proxmox that cannot be reached at the start of a pass is an outage,
@@ -457,7 +518,7 @@ def _open_pass_sessions(stack):
     counted or an alert raised, as when the loop opened its connection
     first. Cloud records and alert delivery go ahead.
     """
-    if BACKEND_PROXMOX not in enabled_backends():
+    if BACKEND_PROXMOX not in enabled_backends() or BACKEND_PROXMOX in outages:
         return frozenset()
     try:
         stack.enter_context(vm_provisioning.provider_session(
@@ -503,7 +564,7 @@ def _stop_idle_cloud_routers(*, now_epoch: Optional[float] = None) -> List[str]:
     config = importlib.import_module('app.config')
     stopped = []
     for name in enabled_backends():
-        if name == BACKEND_PROXMOX:
+        if name == BACKEND_PROXMOX or backend_health.known_unreachable(name):
             continue
         try:
             if not get_backend(name).has_router():
@@ -549,7 +610,8 @@ def _stop_idle_cloud_routers(*, now_epoch: Optional[float] = None) -> List[str]:
 def _destroy_expired(ref):
     """Destroy one expired guest through the backend its record names.
 
-    Returns whether the guest is confirmed gone. Every failure — a provider
+    Returns GUEST_ABSENT once the guest is confirmed gone, GUEST_MISMATCH when
+    another guest has its place, and otherwise GUEST_UNKNOWN. Every failure — a provider
     error, a refused STRICT delete, an identity mismatch, or a backend later
     removed from ENABLED_BACKENDS — keeps the record, which the
     caller counts as a failed attempt so the retry backoff and the deletion
@@ -564,24 +626,38 @@ def _destroy_expired(ref):
     except BackendNotEnabled as error:
         logger.error("VM %s is on %s, which is not enabled (%s); keeping its "
                      "record for retry", ref.vmid, ref.backend, error)
-        return False
+        return GUEST_UNKNOWN
     try:
         with vm_provisioning.provider_session(backend):
             identity = backend.inspect(ref)
             if identity == GUEST_ABSENT:
-                return True
+                return identity
             if identity != GUEST_MATCH:
                 logger.error("VM %s identity is %s; not destroying it",
                              ref.vmid, identity)
-                return False
+                return identity
             vm_provisioning.destroy_vm(ref, DestroyPolicy.STRICT)
-        return True
+        return GUEST_ABSENT
     except Exception as error:
         if is_unreachable(error):
             raise
         logger.error("Error destroying expired VM %s on %s: %s",
                      ref.vmid, ref.backend, error)
-        return False
+        return GUEST_UNKNOWN
+
+
+def _enqueue_unproven_replacement_alert(vm_record):
+    """In the caller's transaction. Asked again every pass, alerted once."""
+    enqueue_alert(
+        alert_type='replaced_lab_unproven', severity='error',
+        title=f'Check VM {vm_record.vmid} by hand',
+        message=(f'{vm_record.student_name} replaced lab {vm_record.template_name} while '
+                 f'{vm_record.backend} was down. VM {vm_record.vmid} ({vm_record.vm_name}) on '
+                 f'{vm_record.node} could not be proven to be that lab, so it was not deleted. '
+                 'If it is, destroy it under All VMs. Until its record is gone, the owner '
+                 'cannot replace another lab.'),
+        details={'vmid': vm_record.vmid, 'backend': vm_record.backend,
+                 'student': vm_record.student_name, 'lab': vm_record.template_name})
 
 
 def _deletion_alert_details(vm_record):
@@ -684,8 +760,12 @@ def _log_alert_to_file(vm_record, message):
     try:
         with open(ALERT_LOG_FILE, 'a') as f:
             timestamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-            f.write(f"[{timestamp}] CRITICAL: {message}\n")
-            f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
+            title = getattr(vm_record, 'alert_title', None)
+            if title is not None:
+                f.write(f"[{timestamp}] {vm_record.alert_severity.upper()}: {title}: {message}\n")
+            else:
+                f.write(f"[{timestamp}] CRITICAL: {message}\n")
+                f.write(f"  Details: VMID={vm_record.vmid}, Type={vm_record.vm_type}, Node={vm_record.node}, Student={vm_record.student_name}\n")
         logger.info(f"Alert logged to {ALERT_LOG_FILE}")
         return ALERT_SENT
     except Exception as e:
@@ -743,9 +823,11 @@ def _send_email_alert(vm_record, message):
         msg = MIMEMultipart()
         msg['From'] = smtp_from
         msg['To'] = ', '.join(admin_emails)
-        msg['Subject'] = f"[CRITICAL] VM Deletion Failed: {vm_record.vm_name}"
+        title = getattr(vm_record, 'alert_title', None)
+        msg['Subject'] = (f"[{vm_record.alert_severity.upper()}] {title}" if title is not None
+                          else f"[CRITICAL] VM Deletion Failed: {vm_record.vm_name}")
         
-        body = f"""
+        body = f"{message}\n" if title is not None else f"""
 VM Deletion Failure Alert
 
 {message}
@@ -793,7 +875,12 @@ def _send_webhook_alert(vm_record, message):
         logger.info("Webhook notifications not configured - skipping webhook alert")
         return AlertOutcome('skipped', 'ALERT_WEBHOOK_URL is not set')
 
-    if alert_webhook_type() == 'discord':
+    title = getattr(vm_record, 'alert_title', None)
+    if title is not None:
+        payload = ({"embeds": [{"title": title, "description": message}]}
+                   if alert_webhook_type() == 'discord'
+                   else {"text": f"*{title}*\n{message}"})
+    elif alert_webhook_type() == 'discord':
         payload = {
             "embeds": [{
                 "title": "🚨 VM Deletion Failed",

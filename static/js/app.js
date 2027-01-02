@@ -36,6 +36,8 @@ document.querySelectorAll('button.list-group-item').forEach(button => {
             tabElement = document.getElementById('admin-students-tab-content');
         } else if (tabName === 'admin-vms') {
             tabElement = document.getElementById('admin-vms-tab-content');
+        } else if (tabName === 'admin-deploy-order') {
+            tabElement = document.getElementById('admin-deploy-order-tab-content');
         } else if (tabName === 'admin-groups') {
             tabElement = document.getElementById('admin-groups-tab-content');
         }
@@ -62,6 +64,7 @@ document.querySelectorAll('button.list-group-item').forEach(button => {
             // Load admin tabs
             if (tabName === 'admin-students') { loadStudentManagement(); }
             if (tabName === 'admin-vms') { loadAdminVMs(); }
+            if (tabName === 'admin-deploy-order') { loadDeployOrder(); }
             if (tabName === 'admin-groups' && window.StudentGroupsAdmin) { window.StudentGroupsAdmin.loadGroups(); }
         }
     });

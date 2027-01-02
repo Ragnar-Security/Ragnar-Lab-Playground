@@ -148,6 +148,14 @@ def verification_problem() -> Optional[str]:
     return _verification_problem(*(state or (None, None)))
 
 
+def jumpbox_unreachable(session) -> bool:
+    """Whether the watchdog, minutes ago, could not reach the jumpbox. Then no
+    Proxmox lab can be reached from the VPN, whatever Proxmox itself says. A
+    watchdog that stopped reporting proves nothing, so that is False."""
+    state = session.get(ProtectedVlanVerification, 1)
+    return state is not None and state.status == 'unreachable' and _fresh(state.observed_at)
+
+
 def deployment_refusal(entry: Optional[int], internal: Optional[int]) -> Optional[str]:
     """Why a Proxmox group or KOTH deployment on this pair may not start yet, or None."""
     # One statement binds the VLAN set to its verification even on a database

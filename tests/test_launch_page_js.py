@@ -157,6 +157,26 @@ def test_a_lab_without_a_usable_backend_shows_the_machine_name_only(portal, clou
     assert texts == {'Mixed': 'a b', 'No block': 'c (Google Cloud)'}
 
 
+# Catches a lab that may land on several backends being described as if it ran
+# on Proxmox, also when its order names clouds only.
+def test_a_lab_with_a_deploy_order_shows_each_machine_it_may_get(portal, clouds):  # noqa: F811
+    box = dict(machine('box', entry_point=True), gcp=GCP, aws=AWS)
+
+    texts = _launch_texts(
+        portal,
+        _lab('Any', box, deploy_order=[{'backend': 'proxmox'}, {'backend': 'gcp'}]),
+        _lab('Clouds', box, deploy_order=[{'backend': 'aws'}, {'backend': 'gcp'}]),
+        _lab('Renamed', dict(box, proxmox={'name': 'renamed'}),
+             deploy_order=[{'backend': 'proxmox'}, {'backend': 'gcp'}]),
+        _lab('Broken', box, deploy_order=[{'backend': 'elsewhere'}]))
+
+    assert texts == {
+        'Any': 'box (QEMU, 1024MB RAM, 1 core; or Google Cloud, e2-medium)',
+        'Clouds': 'box (AWS, t3.medium; or Google Cloud, e2-medium)',
+        'Renamed': 'renamed (QEMU, 1024MB RAM, 1 core; or Google Cloud, e2-medium, named box)',
+        'Broken': 'box'}
+
+
 # Catches a Proxmox-only name being shown for the machine a cloud creates.
 def test_a_proxmox_name_is_not_shown_for_a_cloud_machine(portal, clouds):  # noqa: F811
     box = dict(machine('generic', entry_point=True), gcp=GCP, proxmox={'name': 'renamed'})

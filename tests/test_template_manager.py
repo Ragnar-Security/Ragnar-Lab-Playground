@@ -433,3 +433,28 @@ def test_a_broken_catalog_is_not_described_to_students(app, tmp_path, monkeypatc
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@pytest.mark.parametrize('catalog, key, lines', [
+    ('deploy_order:\n  - backend: aws\n    max_vms: 5\n    max_vms: 50\n', 'max_vms', (3, 4)),
+    ('on_unavailable: stop\ndeploy_order: [{backend: aws}]\non_unavailable: next\n',
+     'on_unavailable', (1, 3)),
+])
+def test_a_key_written_twice_is_refused_with_both_lines(
+        tmp_path, monkeypatch, caplog, catalog, key, lines):
+    path = tmp_path / 'templates.yaml'
+    path.write_text(catalog, encoding='utf-8')
+    monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(path))
+    with pytest.raises(TemplateConfigError):
+        load_template_config()
+    assert repr(key) in caplog.text
+    for line in lines:
+        assert f'line {line}' in caplog.text
+
+
+def test_a_merged_key_may_be_overridden(tmp_path, monkeypatch):
+    path = tmp_path / 'templates.yaml'
+    path.write_text('base: &base {memory: 1, cores: 1}\nlab: {<<: *base, memory: 2}\n',
+                    encoding='utf-8')
+    monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(path))
+    assert load_template_config()['lab'] == {'memory': 2, 'cores': 1}

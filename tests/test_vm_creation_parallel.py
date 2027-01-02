@@ -9,6 +9,7 @@ import threading
 import time
 from app import create_app
 from app.models import db, User
+from tests.admission import place_all_on
 
 
 class TestParallelVMCreation(unittest.TestCase):
@@ -28,11 +29,6 @@ class TestParallelVMCreation(unittest.TestCase):
             return_value=True,
         )
         self._renew_patcher.start()
-        self._renew_vmid_patcher = patch(
-            'app.routes.vm_creation.renew_vmid_reservation',
-            return_value=True,
-        )
-        self._renew_vmid_patcher.start()
         self._create_renew_vmid_patcher = patch(
             'app.proxmox_service.renew_vmid_reservation',
             return_value=True,
@@ -67,7 +63,6 @@ class TestParallelVMCreation(unittest.TestCase):
     def tearDown(self):
         """Clean up test fixtures"""
         self._renew_patcher.stop()
-        self._renew_vmid_patcher.stop()
         self._create_renew_vmid_patcher.stop()
         db.session.remove()
         db.drop_all()
@@ -77,7 +72,7 @@ class TestParallelVMCreation(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     @patch('app.routes.vm_creation.load_template_config')
     def test_vmid_preallocation_sequential(self, mock_config, mock_select_node,
                                           mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
@@ -85,7 +80,7 @@ class TestParallelVMCreation(unittest.TestCase):
         # Setup mocks
         base_vmid = 100
         mock_vmid.return_value = base_vmid
-        mock_select_node.return_value = 'pve1'
+        mock_select_node.side_effect = place_all_on('pve1')
         mock_wait_task.return_value = {'success': True, 'status': 'stopped'}
 
         mock_prox = MagicMock()
@@ -143,14 +138,14 @@ class TestParallelVMCreation(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     @patch('app.routes.vm_creation.load_template_config')
     def test_no_vmid_collisions(self, mock_config, mock_select_node,
                                 mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
         """Test that no two VMs get the same VMID"""
         # Setup mocks
         mock_vmid.return_value = 200
-        mock_select_node.return_value = 'pve1'
+        mock_select_node.side_effect = place_all_on('pve1')
         mock_wait_task.return_value = {'success': True, 'status': 'stopped'}
 
         mock_prox = MagicMock()
@@ -198,14 +193,14 @@ class TestParallelVMCreation(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     @patch('app.routes.vm_creation.load_template_config')
     def test_semaphore_limits_concurrent_clones(self, mock_config, mock_select_node,
                                                 mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
         """Test that semaphore limits concurrent clones to 2"""
         # Setup mocks
         mock_vmid.return_value = 300
-        mock_select_node.return_value = 'pve1'
+        mock_select_node.side_effect = place_all_on('pve1')
 
         mock_prox = MagicMock()
         mock_proxmox.return_value = mock_prox
@@ -265,14 +260,14 @@ class TestParallelVMCreation(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     @patch('app.routes.vm_creation.load_template_config')
     def test_task_monitoring_failure_triggers_cleanup(self, mock_config, mock_select_node,
                                                       mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
         """Test that task monitoring failure triggers cleanup of all VMs"""
         # Setup mocks
         mock_vmid.return_value = 400
-        mock_select_node.return_value = 'pve1'
+        mock_select_node.side_effect = place_all_on('pve1')
 
         # First two clone tasks succeed, third fails. Any subsequent calls
         # (from cleanup_vms's stop+destroy await of the 2 successful clones)
@@ -364,6 +359,9 @@ class TestParallelVMCreation(unittest.TestCase):
             'app.routes.vm_creation.load_template_config',
             return_value=config,
         ), patch(
+            'app.proxmox_service.plan_bundle_placement',
+            side_effect=place_all_on('pve1'),
+        ), patch(
             'app.backends.proxmox.ProxmoxBackend.list_managed',
             return_value=[],
         ), patch(
@@ -373,7 +371,7 @@ class TestParallelVMCreation(unittest.TestCase):
             'app.routes.vm_creation.get_next_available_vmid',
             return_value=500,
         ) as allocate, patch(
-            'app.routes.vm_creation.release_vmid_reservation',
+            'app.proxmox_service.release_vmid_reservation',
         ) as release:
             response = self.client.post(
                 '/create', data={'deployment_group': 'node-failure'})

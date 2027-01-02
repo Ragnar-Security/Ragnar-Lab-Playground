@@ -7,9 +7,11 @@ from flask import Blueprint, request, jsonify
 from datetime import datetime, timedelta
 import logging
 
-from .. import tasks, vm_provisioning
+from .. import backend_health, tasks, vm_provisioning
 from ..backends import backend_for
-from ..backends.base import GUEST_ABSENT, GUEST_MATCH, DestroyPolicy, VMRef
+from ..backends.base import (
+    GUEST_ABSENT, GUEST_MATCH, BackendUnreachable, DestroyPolicy, VMRef,
+)
 from ..models import db, User, VMRecord, StudentGroupMember
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
@@ -70,7 +72,9 @@ def _select_deployment(user, action):
         return refuse(f'Admin must specify student_name to {action} '
                       'deployment group')
 
-    query = VMRecord.query.filter(VMRecord.destroyed == False)  # noqa: E712
+    # A replaced lab is already on its way out; its card has no buttons.
+    query = VMRecord.query.filter(VMRecord.destroyed == False,  # noqa: E712
+                                  VMRecord.replaced_at.is_(None))
     if user.is_admin:
         # Without the student filter, an admin acting on one dashboard row
         # acted on every student's copy of the same lab.
@@ -85,7 +89,11 @@ def _select_deployment(user, action):
             ))
         else:
             query = query.filter(VMRecord.created_by_user_id == user.id)
-        query = query.filter(VMRecord.koth_game_id.is_(None))
+        # An administrator's own copy of a staff-only lab is answered like a
+        # lab that does not exist once the account is no administrator's.
+        query = query.filter(VMRecord.koth_game_id.is_(None),
+                             or_(VMRecord.owner_group_id.isnot(None),
+                                 VMRecord.staff_managed == False))  # noqa: E712
     if deployment_scope == 'individual':
         query = query.filter(VMRecord.owner_group_id.is_(None))
     elif deployment_scope == 'group':
@@ -271,6 +279,8 @@ def _extend_deployment(user, deployment):
             db.session.commit()
 
             try:
+                if backend_health.known_unreachable(ref.backend):
+                    raise BackendUnreachable(f'{ref.backend} cannot be reached')
                 backend_for(ref).set_expiry(ref, new_expiration)
                 extended_count += 1
             except Exception as e:
@@ -358,6 +368,11 @@ def destroy_vm():
                 # running VM's destroy to another provider.
                 ref = VMRef.from_record(vm_record)
                 try:
+                    if backend_health.known_unreachable(ref.backend):
+                        # Without this each machine waits for its own timeout.
+                        raise BackendUnreachable(
+                            f'{backend_health.NAMES[ref.backend]} cannot be reached; '
+                            'try again when it is back')
                     backend = backend_for(ref)
                     with vm_provisioning.provider_session(backend):
                         identity = backend.inspect(ref)

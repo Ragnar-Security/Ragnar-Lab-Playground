@@ -1,0 +1,26 @@
+# The portal with pretend data, to look at its pages on your own computer.
+# It needs no settings, no database and no lab server, and keeps nothing.
+#
+#   docker compose -f docker-compose.preview.yml up --build
+#
+# Then open http://localhost:5098 and sign in as "staff" or "student"; the
+# password is the same word. After a change to the code, restart it.
+name: portal-preview
+
+services:
+  preview:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: python -m tests.preview.app
+    environment:
+      - PREVIEW_HOST=0.0.0.0
+      - PYTHONDONTWRITEBYTECODE=1
+    ports:
+      # Its passwords are no secret, so only this computer may open it.
+      - "127.0.0.1:5098:5098"
+    volumes:
+      - ./app:/app/app:ro
+      - ./templates:/app/templates:ro
+      - ./static:/app/static:ro
+      - ./tests:/app/tests:ro

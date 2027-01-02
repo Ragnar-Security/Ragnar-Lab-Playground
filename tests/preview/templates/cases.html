@@ -1,0 +1,31 @@
+{#
+  All examples in tests/fixtures/lab_api, each with a link to the page that
+  shows it. `files` maps the name of a file to (name, page, example) triples.
+#}
+{% extends 'layout/page.html' %}
+
+{% block title %}Examples{% endblock %}
+
+{% block content %}
+<section class="panel"><p class="panel__body prose">Each link opens a page with one example and nothing else. An example of a refusal shows after you press the button it belongs to. Staff see more than students, so sign in as the account the example is for.</p></section>
+
+{% for file, examples in files.items() %}
+<section class="panel" aria-labelledby="{{ file }}">
+  <div class="panel__head"><h2 id="{{ file }}">{{ file }}</h2></div>
+  <table class="table table--stack" role="table" aria-labelledby="{{ file }}">
+    <thead role="rowgroup">
+      <tr role="row"><th role="columnheader" scope="col">example</th><th role="columnheader" scope="col">for</th><th role="columnheader" scope="col">what it shows</th></tr>
+    </thead>
+    <tbody role="rowgroup">
+      {% for name, page, example in examples %}
+      <tr role="row">
+        <td role="cell" data-label="example"><a class="link" href="{{ page }}?case={{ name }}">{{ name }}</a></td>
+        <td role="cell" data-label="for">{{ example.viewer or 'staff' }}</td>
+        <td role="cell" data-label="what it shows" class="text">{{ example.shows }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endfor %}
+{% endblock %}

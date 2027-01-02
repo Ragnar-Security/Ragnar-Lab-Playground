@@ -290,6 +290,11 @@ app/                        # Flask app (blueprints, models, helpers)
   backends/                 # VMBackend registry + proxmox/aws/gcp adapters,
                             # network slots, cloud admission and names
   vm_provisioning.py        # admit -> router -> slot network -> create; retire cleanup
+  deploy_order.py           # deploy_order in templates.yaml: tiers, thresholds, which labs fit
+  launch_claims.py          # cloud launches whose outcome is not known; they hold their place in the cap
+  backend_health.py         # is a backend up, down or refusing; shared by all workers
+  deploy_order_log.py       # skipped tiers and stopped deployments, for staff
+  deploy_order_view.py      # the Deploy Order admin page's data
   orphan_reaper.py          # Proxmox + cloud leftover sweep
   tasks.py                  # expiry loop: destroy, reconcile, reap, stop idle cloud routers
   template_manager.py       # templates.yaml accessors and validate_template_config()

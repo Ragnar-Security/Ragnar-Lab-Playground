@@ -942,6 +942,8 @@ report_student_deployment_activity() {
                 SELECT reservation_id FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP(NOW(6))
                 UNION
                 SELECT reservation_id FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP(NOW(6))
+                UNION
+                SELECT deployment_id FROM launch_claims
             ) AS reservations)
         UNION ALL
         SELECT 1, COALESCE(NULLIF(SUBSTRING_INDEX(vm.template_name, '/', 1), ''), '(unnamed deployment)')

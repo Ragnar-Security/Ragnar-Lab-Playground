@@ -1,0 +1,74 @@
+{
+  "after_restart": {
+    "shows": "The portal has just restarted and has not looked yet: last_look is null.",
+    "unsettled": {
+      "deployment": "86865359ad485661e03f6411f2fb3272",
+      "machines": [{"vmid": 9102, "node": "node1"}, {"vmid": 9103, "node": "node1"}],
+      "place": "Proxmox",
+      "owner": "student02",
+      "lab": "Pivot Lab",
+      "since": "2027-01-01T09:58:00-05:00",
+      "last_look": null
+    }
+  },
+  "not_listed": {
+    "shows": "Looked for once and not found. It takes a second look to be sure.",
+    "unsettled": {
+      "deployment": "337172ee050397bf736ad1506d993346",
+      "machines": [{"vmid": 9105, "node": "us-east-1a"}],
+      "place": "AWS",
+      "owner": "student03",
+      "lab": "Cloud Database",
+      "since": "2027-01-01T09:41:00-05:00",
+      "last_look": "not listed; the portal looks again in 15 minutes"
+    }
+  },
+  "not_provable": {
+    "shows": "A machine has the number, but nothing proves that it is this one. Only staff can settle it.",
+    "unsettled": {
+      "deployment": "319fb2ddad31328413d9d72224ff9fbf",
+      "machines": [{"vmid": 9107, "node": "node2"}],
+      "place": "Proxmox",
+      "owner": "team-1",
+      "lab": "Team Lab",
+      "since": "2026-12-31T16:20:00-05:00",
+      "last_look": "a machine with this number exists, but its notes do not name this launch"
+    }
+  },
+  "place_switched_off": {
+    "shows": "The portal does not use this place any more, so it cannot look.",
+    "unsettled": {
+      "deployment": "afec81883eff934a96a6b0e18e32c103",
+      "machines": [{"vmid": 9109, "node": "us-east1-b"}],
+      "place": "Google Cloud",
+      "owner": "student",
+      "lab": "Active Recon",
+      "since": "2026-12-30T11:05:00-05:00",
+      "last_look": "this place is switched off in the settings of the portal"
+    }
+  },
+  "game": {
+    "shows": "A machine of a game.",
+    "unsettled": {
+      "deployment": "56a68e8f23006a2a21a632a8695088c5",
+      "machines": [{"vmid": 9111, "node": "node1"}],
+      "place": "Proxmox",
+      "owner": "koth-1",
+      "lab": "Arena",
+      "since": "2027-01-01T08:00:00-05:00",
+      "last_look": "the server does not answer"
+    }
+  },
+  "hostile_name": {
+    "shows": "Names with markup in them, and a very long login.",
+    "unsettled": {
+      "deployment": "4787c216d41dd3ae45d0ad52c22b1868",
+      "machines": [{"vmid": 9113, "node": "node1"}],
+      "place": "Proxmox",
+      "owner": "first.middle.last-name-that-goes-on@students.example.edu",
+      "lab": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+      "since": "2027-01-01T08:30:00-05:00",
+      "last_look": "500 Internal Server Error: <b>can't</b> read & parse"
+    }
+  }
+}

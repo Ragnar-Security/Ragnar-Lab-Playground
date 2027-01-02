@@ -7,7 +7,8 @@ A student, and an anonymous visitor, may use a group only when all of these
 hold:
 
 - it is enabled;
-- it is not admin_only: staff deploy those onto a student group;
+- it is not admin_only: staff deploy those, onto a student group or onto their
+  own networks;
 - it is unrestricted, or assigned to them. A group is unrestricted until the
   first StudentLabAssignment row names it; from then on only the assigned
   students may use it;

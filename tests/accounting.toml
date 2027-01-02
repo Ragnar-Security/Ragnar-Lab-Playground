@@ -175,6 +175,51 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_deploy_order_migration_mysql.py::test_mysql_deploy_order_migration_and_previous_image_insert"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_deploy_order_migration_mysql.py::test_mysql_a_commit_in_progress_is_waited_for"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_upgrade_with_live_labs_and_back_to_the_previous_release"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_an_interrupted_run_is_finished_by_the_next[1]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_an_interrupted_run_is_finished_by_the_next[2]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_the_new_image_started_before_the_migration"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_migration_changes_nothing_on_a_fresh_database"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_jobs_go_with_their_person_and_their_group"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_a_purge_leaves_no_job_behind"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_sign_in_mysql.py::test_only_the_stored_spelling_reaches_an_account"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 

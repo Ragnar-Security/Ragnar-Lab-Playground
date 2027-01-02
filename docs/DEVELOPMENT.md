@@ -105,7 +105,9 @@ curl -b jar -X POST http://localhost:5001/create -F "deployment_group=<display_n
 curl -b jar http://localhost:5001/list
 ```
 
-An admin deploying a group-mode lab also sends `group_slug`.
+An admin deploying a group-mode lab also says who it is for: `group_slug=<slug>`
+for a student group, or `deploy_for=me` for a copy on their own networks. A
+request with neither, or with both, is refused.
 
 ## Database access
 

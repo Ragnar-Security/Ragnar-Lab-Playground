@@ -158,6 +158,27 @@ def verify_schema():
             else:
                 print("✓ Schema verified: lab network columns and activation table exist")
 
+            missing = [name for name in ('deploy_tier', 'replaced_at') if name not in columns]
+            missing += [f'the {table} table' for table in (
+                'backend_health', 'deploy_order_events', 'launch_claims')
+                        if table not in inspector.get_table_names()]
+            if missing:
+                print(f"⚠️  WARNING: deploy order schema missing {', '.join(missing)}")
+                print("   Run migration: docker compose run --rm vm-automation "
+                      "python scripts/migrate_add_deploy_order.py")
+            else:
+                print("✓ Schema verified: deploy order columns and tables exist")
+
+            missing = ['networks'] if 'networks' not in columns else []
+            missing += [f'the {table} table' for table in ('lab_jobs', 'lab_job_steps')
+                        if table not in inspector.get_table_names()]
+            if missing:
+                print(f"⚠️  WARNING: lab job schema missing {', '.join(missing)}")
+                print("   Run migration: docker compose run --rm vm-automation "
+                      "python scripts/migrate_add_lab_jobs.py")
+            else:
+                print("✓ Schema verified: vm_records.networks and the lab job tables exist")
+
             # Migration: vm_name used to be UNIQUE, which blocked re-launching a lab
             # after a previous run left a (soft-deleted or otherwise stale) row behind.
             # Drop the unique constraint if present and replace with a plain index.

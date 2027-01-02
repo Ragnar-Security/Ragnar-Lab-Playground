@@ -12,6 +12,8 @@
 --   * every student group and its membership
 --   * every destroyed VM record, and every VM owned by a non-admin
 --   * every lab assignment
+--   * every launch and destroy the portal shows, staff's too: they name the
+--     lab's owner
 --   * the whole King of the Hill history, which belongs to the outgoing roster
 --
 -- BACK UP FIRST. mysqldump, and keep the file. This deletes rows that no
@@ -57,6 +59,13 @@ DELETE FROM vm_records WHERE destroyed = 1;
 DELETE FROM vm_records
  WHERE created_by_user_id IS NOT NULL
    AND created_by_user_id NOT IN (SELECT id FROM users WHERE is_admin = 1);
+
+-- The deploy order log names each lab's owner.
+DELETE FROM deploy_order_events;
+
+-- So do the launches and destroys. Steps first, then the jobs they belong to.
+DELETE FROM lab_job_steps;
+DELETE FROM lab_jobs;
 
 -- 4. Student groups. Membership first, then the groups, then anything that
 --    still points at a group.

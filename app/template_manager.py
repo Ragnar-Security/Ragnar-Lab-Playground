@@ -32,6 +32,27 @@ def _catalog_unusable(detail):
         'the portal log.')
 
 
+class _CatalogLoader(yaml.SafeLoader):
+    """safe_load that refuses a key written twice in one mapping. YAML keeps
+    the last one, so an operator's earlier max_vms, on_unavailable or backend
+    would be dropped without a word."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = {}
+        for key, _value in node.value:
+            # Written here, not merged in with `<<`, which may be overridden.
+            if not isinstance(key, yaml.ScalarNode) or key.tag == 'tag:yaml.org,2002:merge':
+                continue
+            name = (key.tag, key.value)
+            if name in seen:
+                raise yaml.constructor.ConstructorError(
+                    f'the key {key.value!r} is written twice in one mapping, first here',
+                    seen[name], 'and again here', key.start_mark)
+            seen[name] = key.start_mark
+        return node
+
+
 def load_template_config():
     """Load the operator-supplied VM template catalog.
 
@@ -40,7 +61,7 @@ def load_template_config():
     """
     try:
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+            config = yaml.load(catalog, Loader=_CatalogLoader)
         if config is None:
             raise _catalog_unusable("is empty")
         if not isinstance(config, dict):
@@ -138,6 +159,7 @@ KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
     'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns',
+    'deploy_order', 'on_unavailable', 'requires_group',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -189,6 +211,34 @@ def is_admin_only(deployment_group) -> bool:
     """
     return ('admin_only' in deployment_group
             and deployment_group['admin_only'] is not False)
+
+
+def needs_student_group(deployment_group) -> bool:
+    """True when a group-mode lab makes no sense for one person, so an
+    administrator cannot launch it just for themselves: a KOTH arena, or a
+    lab whose `requires_group` is not false. A malformed value counts as true
+    until it is fixed, as with admin_only."""
+    return (bool(deployment_group.get('koth_mode'))
+            or deployment_group.get('requires_group', False) is not False)
+
+
+def requires_group_errors(deployment_group) -> List[str]:
+    """The requires_group rules for one group."""
+    value = deployment_group.get('requires_group', False)
+    name = deployment_group.get('display_name', '<unnamed>')
+    if not isinstance(value, bool):
+        return [f"deployment_group {name!r}: requires_group must be true or false"]
+    if value and not get_group_mode(deployment_group):
+        return [f"deployment_group {name!r}: requires_group: true requires "
+                "group_mode: true"]
+    return []
+
+
+def launch_policy(deployment_group) -> tuple:
+    """The values of the keys that decide who the lab may be launched for. A
+    missing key counts as false, so writing out the default changes nothing."""
+    return tuple(deployment_group.get(key, False) for key in
+                 ('group_mode', 'admin_only', 'requires_group', 'koth_mode'))
 
 
 def admin_only_group_names(config) -> FrozenSet[str]:
@@ -273,8 +323,10 @@ def admin_only_errors(config, deployment_group) -> List[str]:
     """The admin_only rules for one group; empty when it has no admin_only key.
 
     - the value is a boolean;
-    - a staff-only group is group-mode, so staff deploy it onto a named
-      student group instead of their own networks;
+    - a staff-only group is group-mode, so a launch always says where the lab
+      lands: on a named student group, or, when the administrator asks for it
+      in so many words, on their own networks. An individual lab would land on
+      the networks of whoever pressed the button;
     - it is never a KOTH arena, whose name and boxes are shown to players;
     - its display name has no '/', because records store '<group>/<machine>'
       and split on the first slash;
@@ -323,21 +375,25 @@ def validate_template_config(config):
         - group_mode: true with no template having entry_point: true
         - backend problems (mixed, unknown, not enabled, koth_mode on cloud,
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
+        - deploy_order problems (app/deploy_order.py), the site's own once
         - Proxmox node names that are reserved cloud backend names
-        - admin_only rules (admin_only_errors)
+        - admin_only and requires_group rules, which /create checks too
         - multi-machine lab keys (address, dns, start_after, ready), checked
           with the group's resolved backend and KOTH context
         - display names that repeat, ignoring case (display_name_errors)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
+        - deploy_order thresholds a stricter setting makes meaningless
     """
-    # Lazy: template_spec imports TemplateConfigError from this module.
+    # Lazy: these import TemplateConfigError from this module.
+    from . import deploy_order
     from .backends.template_spec import resolve_group_backend, validate_group_backends
     from .lab_network import lab_catalog_errors
     enabled = enabled_backends()
-    errors = []
-    warnings = []
+    site_order_errors = deploy_order.site_order_errors(config, enabled)
+    errors = list(site_order_errors)
+    warnings = deploy_order.warnings(config, enabled)
     for group in config.get('deployment_groups', []) or []:
         name = group.get('display_name', '<unnamed>')
 
@@ -353,10 +409,19 @@ def validate_template_config(config):
                     "template with entry_point: true"
                 )
 
-        backend_errors = validate_group_backends(group, enabled)
+        ordered = deploy_order.follows_order(config, group)
+        # The site order's own problems are listed once, above.
+        backend_errors = ([] if ordered and site_order_errors
+                          and deploy_order.ORDER_KEY not in group
+                          else deploy_order.evaluate(config, group, enabled)[1])
+        if not ordered:
+            backend_errors = backend_errors + validate_group_backends(group, enabled)
         errors.extend(backend_errors)
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
+        errors.extend(requires_group_errors(group))
+        if ordered:
+            continue  # evaluate() checked the lab keys for each tier.
         backend = None if backend_errors else resolve_group_backend(group)
         errors.extend(lab_catalog_errors(group, backend=backend,
                                          koth=group.get('koth_mode') is True))
