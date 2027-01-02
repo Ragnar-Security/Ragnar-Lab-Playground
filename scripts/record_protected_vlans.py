@@ -90,7 +90,7 @@ def main(argv=()) -> int:
         return 2
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            app = create_app(start_background_tasks=False)
+            app = create_app()
             with app.app_context():
                 message = _run(argv)
     except Exception as exc:

@@ -117,7 +117,7 @@ def init_database():
     
     while retry_count < max_retries:
         try:
-            app = create_app(start_background_tasks=False)
+            app = create_app()
             with app.app_context():
                 # Create all tables
                 db.create_all()

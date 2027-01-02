@@ -69,7 +69,7 @@ def main(argv=None) -> int:
                         help="record the configured VLAN_BANDS (default: dry run)")
     args = parser.parse_args(argv)
 
-    app = create_app(start_background_tasks=False, check_vlan_layout=False)
+    app = create_app(check_vlan_layout=False)
     with app.app_context():
         current = importlib.import_module("app.config").vlan_layout()
         recorded = recorded_vlan_layout()

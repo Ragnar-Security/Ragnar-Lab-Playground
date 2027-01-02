@@ -302,6 +302,8 @@ def release_slot_if_unused(backend: str, slot: int) -> bool:
             ).first()
             if claimed or in_use is not None or admitting is not None:
                 return False
+            # No transaction stays open while the provider works.
+            db.session.rollback()
             get_backend(backend).release_slot(slot)
             return True
     except Exception:
@@ -327,8 +329,11 @@ def after_record_retired(ref: VMRef) -> bool:
                 VMIDReservation.reservation_id == ref.deployment_id,
                 VMIDReservation.expires_at > coordination.lease_clock(),
             ).first()
-            if (live is None and allocating is None
-                    and not launch_claims.of_deployment(ref.deployment_id)):
+            is_unused = (live is None and allocating is None
+                         and not launch_claims.of_deployment(ref.deployment_id))
+            # No transaction stays open while the provider works.
+            db.session.rollback()
+            if is_unused:
                 backend_for(ref).cleanup_deployment(ref.deployment_id)
             else:
                 is_done = False

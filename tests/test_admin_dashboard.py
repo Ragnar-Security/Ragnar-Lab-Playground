@@ -4,6 +4,7 @@ from unittest.mock import patch, MagicMock, call
 from app import create_app
 from app.models import db, User, VMRecord, StudentLabAssignment
 from datetime import datetime, timedelta
+from tests.launches import chosen
 
 
 class TestAdminDashboard(unittest.TestCase):
@@ -159,7 +160,7 @@ class TestAdminDashboard(unittest.TestCase):
         original_expiry = vms[0].expires_at
         self.login_as('admin', 'adminpass')
         response = self.client.post('/admin/bulk-extend',
-            data=json.dumps({'vm_ids': [vms[0].id], 'minutes': 60}),
+            data=json.dumps({**chosen(self.app, vms[0].id), 'minutes': 60}),
             content_type='application/json')
         data = json.loads(response.data)
         self.assertTrue(data['success'])
@@ -186,7 +187,7 @@ class TestAdminDashboard(unittest.TestCase):
         vm_ids = [vms[0].id, vms[1].id]
 
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': vm_ids}),
+            data=json.dumps(chosen(self.app, *vm_ids)),
             content_type='application/json')
         data = json.loads(response.data)
 
@@ -223,7 +224,7 @@ class TestAdminDashboard(unittest.TestCase):
         vm_ids = [vm.id for vm in vms]
         # Destroy all 3
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': vm_ids}),
+            data=json.dumps(chosen(self.app, *vm_ids)),
             content_type='application/json')
         data = json.loads(response.data)
 
@@ -237,9 +238,9 @@ class TestAdminDashboard(unittest.TestCase):
     @patch('app.proxmox_service.wait_for_proxmox_task',
            return_value={'success': True, 'status': 'stopped'})
     @patch('app.proxmox_service.get_proxmox_connection')
-    def test_bulk_destroy_nonexistent_vm_ids_skipped(
+    def test_bulk_destroy_with_an_unknown_machine_does_nothing(
             self, mock_get_proxmox, _mock_wait, mock_time):
-        """Non-existent VM IDs should be skipped gracefully"""
+        """What the list does not have any more cannot be confirmed for the rest either"""
         mock_proxmox = MagicMock()
         mock_get_proxmox.return_value = mock_proxmox
 
@@ -248,13 +249,16 @@ class TestAdminDashboard(unittest.TestCase):
         self.login_as('admin', 'adminpass')
 
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [vms[0].id, 99999]}),
+            data=json.dumps({'machines': [
+                *chosen(self.app, vms[0].id)['machines'],
+                {'id': 99999, 'vmid': 99999, 'launch': 'f' * 32}]}),
             content_type='application/json')
         data = json.loads(response.data)
 
-        # Only 1 should be destroyed (99999 doesn't exist, skipped)
-        self.assertTrue(data['success'])
-        self.assertEqual(len(data['job']['steps']), 1)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('1 of 2 is not there any more', data['error'])
+        self.assertEqual({vm['id'] for vm in data['vms']}, {vm.id for vm in vms})
+        mock_proxmox.nodes('pve').qemu(100).delete.assert_not_called()
 
     @patch('time.sleep')
     @patch('app.proxmox_service.wait_for_proxmox_task',
@@ -277,7 +281,7 @@ class TestAdminDashboard(unittest.TestCase):
         vm_id = vms[0].id
 
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [vms[0].id]}),
+            data=json.dumps(chosen(self.app, vms[0].id)),
             content_type='application/json')
         data = json.loads(response.data)
 
@@ -303,7 +307,7 @@ class TestAdminDashboard(unittest.TestCase):
         self.login_as('admin', 'adminpass')
 
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [vms[0].id]}),
+            data=json.dumps(chosen(self.app, vms[0].id)),
             content_type='application/json')
         data = json.loads(response.data)
 
@@ -313,8 +317,8 @@ class TestAdminDashboard(unittest.TestCase):
         vm = db.session.get(VMRecord, vms[0].id)
         self.assertIsNotNone(vm, "DB record should be preserved when Proxmox delete fails")
 
-    def test_bulk_destroy_requires_vm_ids(self):
-        """POST /admin/bulk-destroy without vm_ids returns 400"""
+    def test_bulk_destroy_requires_machines(self):
+        """POST /admin/bulk-destroy without machines returns 400"""
         self.login_as('admin', 'adminpass')
         response = self.client.post('/admin/bulk-destroy',
             data=json.dumps({}),
@@ -342,7 +346,7 @@ class TestAdminDashboard(unittest.TestCase):
 
         self.login_as('admin', 'adminpass')
         response = self.client.post('/admin/bulk-destroy',
-            data=json.dumps({'vm_ids': [lxc_vm.id]}),
+            data=json.dumps(chosen(self.app, lxc_vm.id)),
             content_type='application/json')
         data = json.loads(response.data)
 
@@ -385,8 +389,8 @@ class TestAdminDashboard(unittest.TestCase):
         self.assertEqual(len(data['vms']), 1)
         self.assertTrue(data['vms'][0]['destroyed'])
 
-    def test_bulk_extend_skips_destroyed(self):
-        """Bulk extend should skip destroyed VMs and only extend active ones"""
+    def test_bulk_extend_with_a_destroyed_machine_extends_nothing(self):
+        """The person chooses again from the list as it is now"""
         vms = self._create_test_vms()
         original_expiry_1 = vms[1].expires_at
         # Destroy first VM
@@ -397,18 +401,17 @@ class TestAdminDashboard(unittest.TestCase):
 
         self.login_as('admin', 'adminpass')
         response = self.client.post('/admin/bulk-extend',
-            data=json.dumps({'vm_ids': [vms[0].id, vms[1].id], 'minutes': 60}),
+            data=json.dumps({**chosen(self.app, vms[0].id, vms[1].id), 'minutes': 60}),
             content_type='application/json')
         data = json.loads(response.data)
 
-        self.assertTrue(data['success'])
-        self.assertEqual(data['extended'], 1)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual({vm['id'] for vm in data['vms']}, {vms[1].id, vms[2].id})
         # Destroyed VM should not be extended
         destroyed_vm = db.session.get(VMRecord, vms[0].id)
         self.assertEqual(destroyed_vm.expires_at, destroyed_expiry)
-        # Active VM should be extended
         active_vm = db.session.get(VMRecord, vms[1].id)
-        self.assertEqual(active_vm.expires_at, original_expiry_1 + timedelta(minutes=60))
+        self.assertEqual(active_vm.expires_at, original_expiry_1)
 
     def test_bulk_extend_default_minutes(self):
         """Bulk extend without specifying minutes should default to 1440"""
@@ -417,7 +420,7 @@ class TestAdminDashboard(unittest.TestCase):
 
         self.login_as('admin', 'adminpass')
         response = self.client.post('/admin/bulk-extend',
-            data=json.dumps({'vm_ids': [vms[0].id]}),
+            data=json.dumps(chosen(self.app, vms[0].id)),
             content_type='application/json')
         data = json.loads(response.data)
 

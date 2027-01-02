@@ -455,6 +455,12 @@ class Config:
 HIDE_PARAMETERS = {'hide_parameters': True}
 
 
+# Seconds that one statement may take on MySQL before its connection is given
+# up, so that a server that hangs cannot hold a request or a launch for ever.
+# Longer than InnoDB waits for a lock by default (50).
+MYSQL_LIMITS = {'connect_timeout': 10, 'read_timeout': 75, 'write_timeout': 75}
+
+
 class DevelopmentConfig(Config):
     """Development configuration"""
     DEBUG = True
@@ -489,6 +495,7 @@ class ProductionConfig(Config):
         'pool_pre_ping': True,
         'pool_recycle': 3600,
         'pool_timeout': 10,
+        'connect_args': MYSQL_LIMITS if DATABASE_URL.startswith('mysql') else {},
         **HIDE_PARAMETERS,
     }
 
