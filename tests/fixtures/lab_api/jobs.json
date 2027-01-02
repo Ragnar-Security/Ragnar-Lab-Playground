@@ -37,7 +37,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
   "running_create": {
@@ -78,7 +79,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
   "running_start_requested": {
@@ -119,7 +121,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
   "running_clear": {
@@ -149,7 +152,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "8ecc4513b42a0575483b627bd0dcf790"
     }
   },
   "running_ordered": {
@@ -192,7 +196,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "a8fcced0b36ac9a5beef83e2e87c1928"
     }
   },
   "running_ordered_wait": {
@@ -235,7 +240,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "e2e9605814aa1bb2e29476bd31bbfd19"
     }
   },
   "running_cloud": {
@@ -271,7 +277,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "7c80ecfc4341d0fe344ab5ea56109814"
     }
   },
   "running_deploy_order": {
@@ -305,7 +312,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
     }
   },
   "running_deploy_order_differs": {
@@ -336,7 +344,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "a904f3058757bd587721ea1b8fe76147"
     }
   },
   "running_group": {
@@ -367,7 +376,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "running_cleanup": {
@@ -414,7 +424,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "ad688556df7cca2918ee9bc58930e1e0"
     }
   },
   "done": {
@@ -455,7 +466,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
   "done_deploy_order": {
@@ -489,7 +501,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
     }
   },
   "done_already_there": {
@@ -518,7 +531,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "b9a0dc6f20206b1b9868716980424345"
     }
   },
   "failed": {
@@ -561,7 +575,8 @@
       ],
       "message": "Pivot Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "retry": {"deployment_group": "Pivot Lab"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "d8290ae00a4307b4039fed7160e63d78"
     }
   },
   "failed_left": {
@@ -609,7 +624,8 @@
       ],
       "message": "Pivot Lab did not start: no answer from the server it runs on. A machine could not be removed yet; the portal keeps trying.",
       "retry": {"deployment_group": "Pivot Lab"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "776332b0e0b788f99f81c467e2045b24"
     }
   },
   "failed_not_ready": {
@@ -654,7 +670,8 @@
       ],
       "message": "Small Domain did not start: dc01 did not become ready in time. Nothing is left running, so you can try again.",
       "retry": {"deployment_group": "Small Domain"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "94db5cf2b85719ca7431d5866f75c3b8"
     }
   },
   "failed_no_place": {
@@ -693,7 +710,8 @@
       ],
       "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
       "retry": {"deployment_group": "Linux Basics"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "54b31061f6d5d93b52099dfac7ea751a"
     }
   },
   "failed_name_taken": {
@@ -729,7 +747,8 @@
       ],
       "message": "Team Lab did not start: another lab already uses the same machine names. Nothing was changed.",
       "retry": {"deployment_group": "Team Lab"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "2c56b9e7e73f0592d880a8be8be3021d"
     }
   },
   "failed_by_a_mate": {
@@ -761,7 +780,8 @@
       ],
       "message": "Team Lab did not start: srv01 did not start. Nothing is left running.",
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "failed_restarted": {
@@ -791,7 +811,8 @@
       ],
       "message": "Windows Desktop did not start: the portal restarted. Nothing is left running, so you can try again.",
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "c7dde18452cedbb59b2507ad489d0919"
     }
   },
   "failed_not_begun": {
@@ -820,7 +841,8 @@
       ],
       "message": "The portal could not start this; nothing was changed. You can try again.",
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "3fbb3bc1c5c6e85909e8bf71e7af8481"
     }
   },
   "failed_cleared": {
@@ -860,7 +882,8 @@
       ],
       "message": "Staff checked this launch and closed it. You can launch again.",
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "f9f91b35814c4775458e52edbf08d77c"
     }
   },
   "unconfirmed_restarted": {
@@ -898,7 +921,8 @@
       ],
       "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "81e1ba55209a69355f3a2476dfb862bf"
     }
   },
   "unconfirmed_not_recorded": {
@@ -940,7 +964,8 @@
       ],
       "message": "Pivot Lab was created, but the portal does not know yet whether it was saved. It finds out by itself.",
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "c820668ce75b4bdfecc7c458417c9875"
     }
   },
   "destroy_running": {
@@ -974,7 +999,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "destroy_running_cloud": {
@@ -1007,7 +1033,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "destroy_done": {
@@ -1045,7 +1072,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "destroy_done_several": {
@@ -1079,7 +1107,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "destroy_unconfirmed": {
@@ -1108,7 +1137,8 @@
       ],
       "message": "The portal could not confirm that Cloud Database is gone: no answer from the server it runs on. It is still listed.",
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": null
     }
   },
   "destroy_not_ours": {
@@ -1139,7 +1169,8 @@
       ],
       "message": "Windows Desktop was not removed: the machine there is not the one that was launched, so it was left alone.",
       "retry": null,
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": null
     }
   },
   "long_name": {
@@ -1178,7 +1209,8 @@
       ],
       "message": null,
       "retry": null,
-      "can_dismiss": false
+      "can_dismiss": false,
+      "request_key": "33ca84c8db35d7c5c72d3a028672cc20"
     }
   },
   "hostile_name": {
@@ -1218,7 +1250,8 @@
       ],
       "message": "<img src=x onerror=\"document.title='broken'\"> & 'Co' did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "retry": {"deployment_group": "<img src=x onerror=\"document.title='broken'\"> & 'Co'"},
-      "can_dismiss": true
+      "can_dismiss": true,
+      "request_key": "7106a0c0bd1f0d94b6d370e7fbbbab66"
     }
   },
   "staff_running": {
@@ -1254,6 +1287,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {
         "owner": "student02",
         "starter": "student02",
@@ -1288,6 +1322,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": "78be52050ae15975e4b72985f346966b",
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
   },
@@ -1318,6 +1353,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": "78be52050ae15975e4b72985f346966b",
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
   },
@@ -1343,6 +1379,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
   },
@@ -1368,6 +1405,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
   },
@@ -1406,6 +1444,7 @@
       "message": "Team Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "retry": {"deployment_group": "Team Lab", "deploy_for": "group", "group_slug": "team-1"},
       "can_dismiss": true,
+      "request_key": "9eddeefc9fc6e5ec141bc0fe6b59c551",
       "staff": {
         "owner": "team-1",
         "starter": "staff",
@@ -1447,6 +1486,7 @@
       "message": "Team Lab did not start: staff have to fix a problem first; they have been told. Nothing was changed.",
       "retry": {"deployment_group": "Team Lab", "deploy_for": "me"},
       "can_dismiss": true,
+      "request_key": "0f0b318772899634bc0e94b666e45d88",
       "staff": {"owner": "staff", "starter": "staff", "detail": "no node has a template for machine srv01"}
     }
   },
@@ -1486,6 +1526,7 @@
       "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {
         "owner": "student02",
         "starter": "student02",
@@ -1521,6 +1562,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {"owner": "", "starter": "staff", "detail": null}
     }
   },
@@ -1552,6 +1594,7 @@
       "message": null,
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {"owner": "", "starter": "staff", "detail": null}
     }
   },
@@ -1588,6 +1631,7 @@
       "message": "The portal could not confirm that 1 of 3 machines is gone: no answer from the server it runs on. It is still listed.",
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {
         "owner": "",
         "starter": "staff",
@@ -1628,6 +1672,7 @@
       "message": "2 of 3 machines were not removed.",
       "retry": null,
       "can_dismiss": false,
+      "request_key": null,
       "staff": {"owner": "", "starter": "staff02", "detail": "staff02 is not an administrator any more"}
     }
   }

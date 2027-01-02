@@ -8,7 +8,7 @@ from flask import current_app
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
 from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, false
-from sqlalchemy.dialects.mysql import MEDIUMTEXT
+from sqlalchemy.dialects.mysql import MEDIUMTEXT, VARCHAR
 from sqlalchemy.orm import validates
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -1035,9 +1035,10 @@ class LabJob(db.Model):
     # Labs that staff manage, and machines destroyed from the staff page.
     staff_only = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
     policy = db.Column(db.String(16), nullable=True)  # DestroyPolicy of a destroy
-    # JSON. Of a launch: [{name, networks, entry}]. Of a destroy, written before
-    # the first machine is touched and never changed: also record_id and vmid,
-    # and lab and owner when there are several.
+    # JSON. Of a launch: [{name, networks, entry, state}]. Of a destroy, written
+    # before the first machine is touched and never changed: record_id and vmid
+    # instead of state, and lab and owner when there are several. For a lab with
+    # a deploy_order also common: the networks that do not tell the place.
     machines = db.Column(db.Text().with_variant(MEDIUMTEXT(), 'mysql'), nullable=False)
     # Whom staff launched a group lab for: me | group
     choice = db.Column(db.String(8), nullable=True)
@@ -1051,6 +1052,14 @@ class LabJob(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
     finished_at = db.Column(db.DateTime, nullable=True)
     dismissed_at = db.Column(db.DateTime, nullable=True)
+    # Made by the page for each launch somebody asks for, so that the same
+    # request sent twice finds the first one's job. Compared exactly.
+    request_key = db.Column(db.String(32).with_variant(
+        VARCHAR(32, charset='ascii', collation='ascii_bin'), 'mysql'), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('created_by_user_id', 'request_key', name='uq_lab_jobs_request'),
+    )
 
     steps = db.relationship('LabJobStep', order_by='LabJobStep.position',
                             cascade='all, delete-orphan', passive_deletes=True)

@@ -46,7 +46,8 @@
           ],
           "message": null,
           "retry": null,
-          "can_dismiss": false
+          "can_dismiss": false,
+          "request_key": "096ec003f66ed2c9645adb8a282f89c7"
         }
       ]
     }
@@ -106,6 +107,7 @@
           "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
           "retry": null,
           "can_dismiss": false,
+          "request_key": null,
           "staff": {
             "owner": "student02",
             "starter": "student02",
@@ -268,7 +270,8 @@
         ],
         "message": null,
         "retry": null,
-        "can_dismiss": false
+        "can_dismiss": false,
+        "request_key": "096ec003f66ed2c9645adb8a282f89c7"
       }
     }
   },
@@ -302,6 +305,7 @@
         "message": null,
         "retry": null,
         "can_dismiss": false,
+        "request_key": "78be52050ae15975e4b72985f346966b",
         "staff": {"owner": "team-1", "starter": "staff", "detail": null}
       }
     }
@@ -340,7 +344,8 @@
         ],
         "message": null,
         "retry": null,
-        "can_dismiss": false
+        "can_dismiss": false,
+        "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
       }
     }
   },
@@ -373,7 +378,8 @@
         ],
         "message": null,
         "retry": null,
-        "can_dismiss": false
+        "can_dismiss": false,
+        "request_key": "b9a0dc6f20206b1b9868716980424345"
       }
     }
   },
@@ -416,7 +422,8 @@
         ],
         "message": null,
         "retry": null,
-        "can_dismiss": false
+        "can_dismiss": false,
+        "request_key": null
       }
     }
   },
@@ -445,6 +452,7 @@
         "message": null,
         "retry": null,
         "can_dismiss": false,
+        "request_key": null,
         "staff": {"owner": "team-1", "starter": "staff", "detail": null}
       }
     }
@@ -485,6 +493,7 @@
         "message": null,
         "retry": null,
         "can_dismiss": false,
+        "request_key": null,
         "staff": {"owner": "", "starter": "staff", "detail": null}
       }
     }

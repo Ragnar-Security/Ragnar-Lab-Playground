@@ -46,7 +46,8 @@
         ],
         "message": null,
         "retry": null,
-        "can_dismiss": false
+        "can_dismiss": false,
+        "request_key": "096ec003f66ed2c9645adb8a282f89c7"
       }
     }
   },
@@ -110,6 +111,23 @@
     "request": ["POST /create"],
     "status": 403,
     "answer": {"success": false, "error": "This lab is not available to you."}
+  },
+  "request_used": {
+    "shows": "The key of an earlier request came again, but for another lab or another owner.",
+    "viewer": "everyone",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "This request was already used for another launch. Reload the page and try again."
+    }
+  },
+  "request_key_wrong": {
+    "shows": "The key of the request is not one that the page makes.",
+    "viewer": "everyone",
+    "request": ["POST /create"],
+    "status": 400,
+    "answer": {"success": false, "error": "Reload the page and try again."}
   },
   "choose_who_for": {
     "shows": "Staff launch a group lab and did not say for whom.",
@@ -299,7 +317,8 @@
         ],
         "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
         "retry": {"deployment_group": "Linux Basics"},
-        "can_dismiss": true
+        "can_dismiss": true,
+        "request_key": "54b31061f6d5d93b52099dfac7ea751a"
       }
     }
   }
