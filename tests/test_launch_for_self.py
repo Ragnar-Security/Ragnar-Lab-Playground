@@ -22,8 +22,9 @@ from app.routes.vm_creation import (
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
 from tests.backends.test_lifecycle_dispatch import run_one_expiry_pass
+from tests.launches import job_of, key_of_lab, reason_of
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
-    NOT_AVAILABLE, _listed_cards, _listed_vmids, _lock_with, _post,
+    LAUNCH_GONE, NOT_AVAILABLE, _listed_labs, _lock_with, _post,
     catalog, machine, ordinary_lab, portal, solo_lab, staff_lab,
 )
 from tests.test_deploy_order_deploy import clock, deploy, world  # noqa: F401  (fixtures)
@@ -48,8 +49,8 @@ def _live(portal, **filters):
                 .order_by(VMRecord.id)]
 
 
-def _own_card(login='admin', lab='Staff Lab'):
-    return {'deployment_group': lab, 'student_name': login, 'deployment_scope': 'individual'}
+def _own_launch(portal, lab='Staff Lab'):
+    return {'launch': key_of_lab(portal.app, lab, 'admin', in_group=False)}
 
 
 def _demote(portal, login='admin'):
@@ -95,7 +96,7 @@ def test_a_cloud_lab_uses_the_administrators_own_slot(portal):  # noqa: F811
         [record] = _live(portal, backend='gcp')
         assert cloud.slot_networks == {103}
         assert (record['group'], record['staff']) == (None, True)
-        assert _listed_vmids(portal.client('member')) == set()
+        assert _listed_labs(portal.client('member')) == {}
 
 
 # --- the choice --------------------------------------------------------------------
@@ -237,15 +238,15 @@ def test_the_administrator_extends_and_destroys_only_their_own_copy(portal):  # 
     assert _launch(portal)[1]['success'] is True
     [own] = _live(portal, owner_group_id=None)
     admin = portal.client('admin')
-    [card] = [card for card in _listed_cards(admin) if card['deployment_scope'] == 'individual']
-    assert [vm['vmid'] for vm in card['vms']] == [own['vmid']] and 'read_only' not in card
+    [lab] = _listed_labs(admin).values()
+    assert (lab['launch'], lab['can_destroy']) == (_own_launch(portal)['launch'], True)
     assert admin.get(f"/api/vms/{own['vmid']}").get_json()['vm']['status'] == 'running'
 
     # Extending is possible in the last hour, as for every lab.
-    assert _post(admin, '/extend', **_own_card())[1]['success'] is True
+    assert _post(admin, '/extend', **_own_launch(portal))[1]['success'] is True
     [extended] = _live(portal, owner_group_id=None)
     assert extended['expires_at'] == own['expires_at'] + timedelta(minutes=30)
-    assert _post(admin, '/destroy', **_own_card())[1]['success'] is True
+    assert _post(admin, '/destroy', **_own_launch(portal))[1]['success'] is True
 
     assert own['vmid'] not in portal.fake.guests
     assert portal.record(group_copy) == before and group_copy in portal.fake.guests
@@ -270,12 +271,13 @@ def test_no_student_sees_or_changes_the_copy(portal, lab):  # noqa: F811
     vmid = before[0]['vmid']
     for login in ('member', 'outsider', 'loner'):
         student = portal.client(login)
-        assert _listed_cards(student) == []
+        assert _listed_labs(student) == {}
         assert student.get('/api/vms').get_json()['vms'] == []
         assert student.get(f'/api/vms/{vmid}').status_code == 404
         assert student.get(f'/time-remaining?vm_id={vmid}').status_code == 404
         for url in ('/extend', '/destroy'):
-            assert 'No VMs found' in _post(student, url, **_own_card(lab=lab))[1]['error']
+            assert _post(student, url, **_own_launch(portal, lab)) == (
+                404, {'success': False, 'error': LAUNCH_GONE})
     assert _live(portal) == before and vmid in portal.fake.guests
 
 
@@ -286,7 +288,8 @@ def test_launching_again_keeps_the_running_copy(portal):  # noqa: F811
 
     status, body = _launch(portal)
 
-    assert (status, body['success'], body.get('already_deployed')) == (200, True, True)
+    assert (status, body['success']) == (200, True)
+    assert body['job']['launch'] == _own_launch(portal)['launch']
     assert len(portal.clones()) == 1 and len(_live(portal)) == 1
 
 
@@ -351,9 +354,10 @@ def test_a_machine_name_in_use_is_left_alone(portal):  # noqa: F811
     assert _launch(portal, 'Solo Lab')[1]['success'] is True
     before = _live(portal)
 
-    status, body = _launch(portal)
+    _status, body = _launch(portal)
 
-    assert status == 409 and 'student-admin-target' in body['error']
+    assert reason_of(portal.app, body) == 'name_taken'
+    assert 'student-admin-target' in job_of(portal.app, body).detail
     assert _live(portal) == before and portal.deletes() == []
 
 
@@ -361,15 +365,14 @@ def test_a_machine_name_in_use_is_left_alone(portal):  # noqa: F811
 
 def _hidden_from_the_former_administrator(portal, own):
     former = portal.client('admin')
-    assert _listed_cards(former) == []
+    assert _listed_labs(former) == {}
     for active in ('true', 'false'):
         assert former.get(f'/api/vms?active={active}').get_json()['vms'] == []
     assert former.get(f"/api/vms/{own['vmid']}").status_code == 404
     assert former.get(f"/time-remaining?vm_id={own['vmid']}").status_code == 404
     for url in ('/extend', '/destroy'):
-        status, body = _post(former, url, **_own_card())
-        assert (status, body['error']) == (
-            200, 'No VMs found in deployment group "Staff Lab"')
+        assert _post(former, url, **_own_launch(portal)) == (
+            404, {'success': False, 'error': LAUNCH_GONE})
     # Nothing starts beside it on the same networks.
     assert _launch_plainly(portal, 'Solo Lab', 'admin') == (
         409, {'success': False, 'error': STAFF_LAB_RUNNING})
@@ -387,12 +390,12 @@ def test_other_administrators_keep_the_staff_lab_of_a_former_one(portal):  # noq
     assert _live(portal) == before and own['vmid'] in portal.fake.guests
 
     other = portal.client('other-admin')
-    [card] = _listed_cards(other)
-    assert [vm['vmid'] for vm in card['vms']] == [own['vmid']] and 'read_only' not in card
+    [lab] = _listed_labs(other, scope='all').values()
+    assert [host['staff']['vmid'] for host in lab['hosts']] == [own['vmid']]
+    assert lab['can_destroy']
     assert own['vmid'] in {vm['vmid'] for vm in
                            other.get('/admin/vms').get_json()['vms']}
-    # What the card's Destroy button sends.
-    assert _post(other, '/destroy', **_own_card())[1]['success'] is True
+    assert _post(other, '/destroy', **_own_launch(portal))[1]['success'] is True
     assert _live(portal) == [] and own['vmid'] not in portal.fake.guests
     assert _launch_plainly(portal, 'Solo Lab', 'admin')[1]['success'] is True
 
@@ -417,8 +420,8 @@ def test_an_ordinary_lab_stays_with_the_account(portal):  # noqa: F811
     run_one_expiry_pass(portal.app)
 
     former = portal.client('admin')
-    assert [card['group_name'] for card in _listed_cards(former)] == ['Ordinary Lab']
-    assert _post(former, '/destroy', **_own_card(lab='Ordinary Lab'))[1]['success'] is True
+    assert set(_listed_labs(former)) == {'Ordinary Lab'}
+    assert _post(former, '/destroy', **_own_launch(portal, 'Ordinary Lab'))[1]['success'] is True
 
 
 # Catches a launch that finishes after the role is gone and shows up in the
@@ -436,7 +439,8 @@ def test_a_role_lost_during_the_launch_hides_the_lab(portal):  # noqa: F811
     assert demoted
     [own] = _live(portal)
     _hidden_from_the_former_administrator(portal, own)
-    assert _listed_vmids(portal.client('other-admin')) == {own['vmid']}
+    [lab] = _listed_labs(portal.client('other-admin'), scope='all').values()
+    assert [host['staff']['vmid'] for host in lab['hosts']] == [own['vmid']]
 
 
 # Catches a form opened as an administrator, and sent after the role is gone,
@@ -486,7 +490,7 @@ def test_a_deploy_order_counts_and_places_the_copy(world):  # noqa: F811
 
     # The copy takes a place like any lab, and a full order refuses the next.
     # Group labs have no cloud tier, for one person either.
-    status, body = deploy(world.user('second', admin=True), 'Staff', deploy_for='me')
-    assert status == 503 and 'All lab capacity is in use' in body['error']
+    body = deploy(world.user('second', admin=True), 'Staff', deploy_for='me')[1]
+    assert world.why(body) == 'no_place'
     assert world.records() == [('boss', 'proxmox', 1, False)]
     assert world.aws.creates == 0

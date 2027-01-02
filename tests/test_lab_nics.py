@@ -22,6 +22,7 @@ from app.routes import vm_creation
 from app.routes.vm_creation import DeployFailed, deploy_bundle
 from app.untracked_survivors import record_untracked_survivors
 from tests.backends.test_vm_provisioning import _qemu, proxmox_portal  # noqa: F401
+from tests.launches import job_of, reason_of
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
     _post, catalog, machine, portal, staff_lab,
 )
@@ -293,10 +294,9 @@ def test_address_held_by_another_live_lab_refused(portal, monkeypatch):
     _activate(portal.app)
     portal.set_catalog(catalog(_directory_lab()))
     _live_record_with_address(portal, GROUP_INTERNAL_ADDRESS)
-    status, body = _create(portal)
-    assert status == 409
-    assert body['error'] == ('Another lab on this network already uses 10.100.4.10; '
-                             'destroy it first')
+    body = _create(portal)[1]
+    assert reason_of(portal.app, body) == 'address_taken'
+    assert '10.100.4.10' in job_of(portal.app, body).detail
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
@@ -309,10 +309,7 @@ def test_pending_survivor_address_refused(portal, monkeypatch):
             'vmid': 870, 'node': 'node1', 'vm_name': 'group-team-a-old', 'vm_type': 'qemu',
             'template_name': 'failed-deploy-leftover/Old Lab/old', 'student_name': 'team-a',
             'lab_address': GROUP_INTERNAL_ADDRESS}], reason='test')
-    status, body = _create(portal)
-    assert status == 409
-    assert body['error'] == ('A machine from an earlier failed deploy is still being '
-                             'cleaned up; try again in a few minutes')
+    assert reason_of(portal.app, _create(portal)[1]) == 'in_the_way'
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
@@ -345,8 +342,7 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
         assert leftover.template_name.startswith(vm_creation.FAILED_DEPLOY_MARKER)
         assert leftover.lab_address == GROUP_INTERNAL_ADDRESS
     clones = len(portal.clones())
-    status, body = _create(portal, 'Staff Lab')
-    assert status == 409 and 'still being cleaned up' in body['error']
+    assert reason_of(portal.app, _create(portal, 'Staff Lab')[1]) == 'in_the_way'
     assert len(portal.clones()) == clones
     # The same lab again: the leftover is cleanup, not the group's active
     # deployment, so the owner is told to wait rather than to destroy it.

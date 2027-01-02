@@ -16,6 +16,7 @@ from app.tasks import (
     VM_DELETION_MAX_RETRIES
 )
 from app.models import VMRecord, AdminAlert, db
+from tests.launches import extend
 
 
 def _listed(vm_record):
@@ -581,8 +582,7 @@ class TestExpiryExtensionRace:
         try:
             assert selected.wait(timeout=5), "worker never selected the VM"
             _login_student(client)
-            response = client.post(
-                "/extend", data={"deployment_group": "homework"})
+            response = extend(client, "homework")
         finally:
             extended.set()
             worker_thread.join(timeout=10)
@@ -623,8 +623,7 @@ class TestExpiryExtensionRace:
                 _login_student(thread_client)
                 with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
                            side_effect=observed_lock):
-                    response = thread_client.post(
-                        "/extend", data={"deployment_group": "homework"})
+                    response = extend(thread_client, "homework")
                     response_data.update(response.get_json())
 
         worker_thread = threading.Thread(

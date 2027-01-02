@@ -147,7 +147,7 @@ def reconcile_missing_vm_record(backend, record_id, vmid, node):
     re-confirms the absence through `backend.confirm_absent`, and counts that
     as a sighting; only a sighting that completes the ORPHAN_CONFIRM_SECONDS
     window retires the record, with a `vm_record_reconciled` AdminAlert in
-    the same commit. Shared by the reconcile pass and `/list`. Returns
+    the same commit. Shared by the reconcile pass and the list of labs. Returns
     whether the record was retired.
     """
     # Lazy import: app.routes imports this module.

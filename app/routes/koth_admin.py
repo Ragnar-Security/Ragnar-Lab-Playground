@@ -25,6 +25,7 @@ from ..template_manager import (
     get_koth_groups, get_koth_services, get_koth_claim_file, is_admin_only,
     TemplateConfigError,
 )
+from ..lab_jobs import lab_change
 from ..lab_network import lab_catalog_errors
 from ..koth_layout import compute_layout
 from ..page_context import render_page
@@ -672,6 +673,7 @@ def _update_settings(game_id, data):
 @koth_bp.route('/koth/api/games/<int:game_id>/end', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def end_game(game_id):
     """End game: stop scheduler, mark ended, tell open scoreboards, then
     destroy all KOTH VMs in Proxmox.
@@ -706,6 +708,7 @@ def end_game(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/cleanup-vms', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def cleanup_game_vms(game_id):
     """Destroy any non-destroyed VMRecords for this KOTH game.
 
@@ -730,6 +733,7 @@ def cleanup_game_vms(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>', methods=['DELETE'])
 @login_required
 @admin_required
+@lab_change
 def delete_game(game_id):
     game = db.session.get(KothGame, game_id)
     if game is None:
@@ -1266,6 +1270,7 @@ def _recover_crashed_deploy(game_id, status):
 @koth_bp.route('/koth/api/games/<int:game_id>/deploy', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def deploy(game_id):
     """Deploy a draft game via the shared deploy_bundle orchestration.
 
@@ -1357,6 +1362,7 @@ def deploy(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/redeploy', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def redeploy(game_id):
     """Destroy current KOTH VMs, re-clone templates via deploy_bundle, refresh
     KothBox rows in place.
@@ -1470,6 +1476,7 @@ def refresh_ips(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/force-reset', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def force_reset(game_id):
     """Manual recovery for a game stuck in 'deploying'.
 

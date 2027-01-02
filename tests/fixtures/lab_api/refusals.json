@@ -45,6 +45,7 @@
           {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
         ],
         "message": null,
+        "next_look": null,
         "retry": null,
         "can_dismiss": false,
         "request_key": "096ec003f66ed2c9645adb8a282f89c7"
@@ -92,7 +93,7 @@
     "status": 409,
     "answer": {
       "success": false,
-      "error": "A machine from an earlier try may still have been started, so nothing was changed. Try again in about 20 minutes."
+      "error": "A machine from an earlier try may still have been started, so nothing was changed. The portal finds out by itself, which can take up to 30 minutes. Then you can launch again."
     }
   },
   "has_lab": {
@@ -316,6 +317,7 @@
           {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
         ],
         "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
+        "next_look": null,
         "retry": {"deployment_group": "Linux Basics"},
         "can_dismiss": true,
         "request_key": "54b31061f6d5d93b52099dfac7ea751a"

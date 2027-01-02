@@ -21,6 +21,7 @@ from app.backends import proxmox as proxmox_backend
 from app.backends import register_backend_factory
 from app.models import AdminAlert, AlertOutbox, KothBox, KothGame, User, VMRecord, db
 from tests.backends.fake_backend import FakeBackend
+from tests.launches import destroy, extend, job_of, reason_of
 from tests.test_tasks import _run_one_expiry_pass
 
 # A page may wait this long for a server that does not answer.
@@ -29,6 +30,8 @@ PAGE_SECONDS = 15
 
 LOGIN = {'ticket': 'ticket', 'CSRFPreventionToken': 'csrf'}
 REFUSED = 'The lab server cannot be reached right now'
+NO_ANSWER = 'no answer from the server it runs on'
+TELL_STAFF = 'staff have to fix a problem first; please tell them'
 
 
 class Network:
@@ -105,7 +108,7 @@ def _lab(app, client, *, machines=3, admin=False, expired=False):
         records = [VMRecord(
             vmid=700 + index, vm_name=f'student-student-vm{index}', vm_type='qemu',
             node='pve', template_name=f'homework/vm{index}', student_name='student',
-            created_by_user_id=user.id,
+            created_by_user_id=user.id, deployment_id='d' * 32,
             expires_at=datetime.now() + timedelta(minutes=-5 if expired else 30),
         ) for index in range(machines)]
         db.session.add_all(records)
@@ -126,13 +129,13 @@ def _live_records(app):
 def test_my_labs_lists_every_lab_and_names_the_outage(app, client, no_answer):
     _lab(app, client)
 
-    answer = client.get('/list').get_json()
+    [lab, *others] = client.get('/api/labs').get_json()['labs']
 
     assert no_answer.waited <= PAGE_SECONDS
-    (card,) = answer['students'][0]['deployment_groups']
-    assert [vm['vmid'] for vm in card['vms']] == [700, 701, 702]
-    assert {vm['status'] for vm in card['vms']} == {'unknown'}
-    assert card['unreachable'] == 'The lab server'
+    assert others == []
+    assert [(host['name'], host['state']) for host in lab['hosts']] == [
+        ('vm0', 'unknown'), ('vm1', 'unknown'), ('vm2', 'unknown')]
+    assert [notice['kind'] for notice in lab['notices']] == ['unreachable']
     assert _live_records(app) == 3
 
 
@@ -149,20 +152,19 @@ def test_machine_details_come_from_the_record(app, client, no_answer):
 def test_destroy_fails_for_the_whole_lab_in_one_wait(app, client, no_answer):
     _lab(app, client)
 
-    answer = client.post('/destroy', data={'deployment_group': 'homework'}).get_json()
+    answer = destroy(client, 'homework').get_json()
 
     assert no_answer.waited <= PAGE_SECONDS
-    assert answer['success'] is False
-    assert answer['failed_count'] == 3
-    assert REFUSED in answer['error']
-    assert 'pve.example.test' not in answer['error']
+    assert reason_of(app, answer) == 'unreachable'
+    assert NO_ANSWER in answer['error']
+    assert 'pve.example.test' not in json.dumps(answer)
     assert _live_records(app) == 3
 
 
 def test_extend_stands_after_one_wait(app, client, no_answer):
     ids = _lab(app, client)
 
-    answer = client.post('/extend', data={'deployment_group': 'homework'}).get_json()
+    answer = extend(client, 'homework').get_json()
 
     assert no_answer.waited <= PAGE_SECONDS
     assert answer['success'] is True
@@ -177,7 +179,8 @@ def test_bulk_destroy_keeps_every_record_after_one_wait(app, client, no_answer):
     answer = client.post('/admin/bulk-destroy', json={'vm_ids': ids}).get_json()
 
     assert no_answer.waited <= PAGE_SECONDS
-    assert answer['destroyed'] == 0 and len(answer['errors']) == 3
+    assert reason_of(app, answer) == 'unreachable'
+    assert job_of(app, answer).detail.count('VM 70') == 3
     assert _live_records(app) == 3
 
 
@@ -234,12 +237,11 @@ def test_my_labs_stops_asking_a_server_that_goes_silent(app, client, outage):
     _lab(app, client, machines=5)
     outage.log_in()
 
-    answer = client.get('/list').get_json()
+    [lab, *others] = client.get('/api/labs').get_json()['labs']
 
     assert outage.waited <= PAGE_SECONDS
-    (card,) = answer['students'][0]['deployment_groups']
-    assert len(card['vms']) == 5
-    assert card['unreachable'] == 'The lab server'
+    assert others == [] and len(lab['hosts']) == 5
+    assert [notice['kind'] for notice in lab['notices']] == ['unreachable']
 
 
 def test_an_outage_during_the_expiry_pass_is_not_a_failed_delete(app, outage, monkeypatch):
@@ -289,19 +291,23 @@ def test_one_silent_node_counts_and_does_not_stop_the_expiry_pass(app, outage):
         assert db.session.get(VMRecord, second) is None
 
 
-@pytest.mark.parametrize('error', [
-    requests.exceptions.SSLError(
-        'https://pve.example.test:8006/ CERTIFICATE_VERIFY_FAILED password=password'),
-    requests.exceptions.ConnectionError('https://pve.example.test:8006/ password=password'),
-    RuntimeError("Couldn't authenticate user: svc@pve to https://pve.example.test:8006/ password"),
+@pytest.mark.parametrize('error, told', [
+    (requests.exceptions.SSLError(
+        'https://pve.example.test:8006/ CERTIFICATE_VERIFY_FAILED password=password'), TELL_STAFF),
+    (requests.exceptions.ConnectionError('https://pve.example.test:8006/ password=password'),
+     NO_ANSWER),
+    (RuntimeError(
+        "Couldn't authenticate user: svc@pve to https://pve.example.test:8006/ password"),
+     TELL_STAFF),
 ], ids=['certificate', 'connection', 'login'])
-def test_every_connection_failure_reads_the_same_to_students(app, client, outage, caplog, error):
+def test_no_connection_failure_tells_students_about_the_server(
+        app, client, outage, caplog, error, told):
     _lab(app, client, machines=1)
     outage.error = error
 
-    text = client.post('/destroy', data={'deployment_group': 'homework'}).get_data(as_text=True)
+    text = destroy(client, 'homework').get_data(as_text=True)
 
-    assert REFUSED in text
+    assert told in text
     assert 'example.test' not in text and 'svc@pve' not in text
     logged = [record.getMessage() for record in caplog.records
               if record.name == 'app.proxmox_service']

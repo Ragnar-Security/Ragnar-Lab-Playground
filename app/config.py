@@ -474,7 +474,7 @@ class ProductionConfig(Config):
     # connection checked out through the Proxmox stop and delete (up to
     # ~180 s), and with DISTRIBUTED_VM_LOCKS a second one for GET_LOCK. A
     # class-wide destroy wave of 45 students plus the expiry thread is then
-    # 2 * 46 = 92 connections, plus about 45 /list renders that also hold
+    # 2 * 46 = 92 connections, plus about 45 lists of labs that also hold
     # one across Proxmox calls: ~137. 50 + 100 = 150 covers it; one worker
     # at a full pool leaves 150 of MySQL's 300 for migrations, mysqldump and
     # a shell, and two workers at a full pool still fit (300). With the flag

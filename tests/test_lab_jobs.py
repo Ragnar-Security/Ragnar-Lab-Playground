@@ -17,6 +17,7 @@ from app.backends.base import (
 from app.lab_jobs import AlreadyRunning, Ended, NotStored, SameRequest, TooManyJobs
 from app.lab_readiness import StartOrderFailed
 from app.models import LabJob, LabJobStep, StudentLabAssignment, db
+from app.proxmox_service import ProxmoxConnectionError, ProxmoxUnreachable
 from tests.lab_api import JOB, STAFF_JOB, cases, check
 from tests.lab_portal import LONG_LOGIN, portal, recorded, soon  # noqa: F401
 
@@ -185,7 +186,7 @@ DESTROYS = {
 }
 # Produced in tests/test_lab_job_recovery.py
 RECOVERED = {'failed_restarted', 'failed_not_begun', 'failed_cleared', 'unconfirmed_restarted',
-             'staff_unconfirmed'}
+             'unconfirmed_waits', 'staff_unconfirmed'}
 
 
 def test_every_example_is_produced():
@@ -729,7 +730,8 @@ def test_a_step_that_does_not_exist_fails_nothing(portal, caplog):
 
 @pytest.mark.parametrize('error, reason', [
     (CapacityExhausted('x'), 'no_place'), (PlacementUndecided('x'), 'undecided'),
-    (InventoryUnavailable('x'), 'unreachable'), (AdmissionRefused('x'), 'needs_staff'),
+    (InventoryUnavailable('x'), 'unreachable'), (AdmissionRefused('x'), 'tell_staff'),
+    (ProxmoxConnectionError('x', 401), 'tell_staff'), (ProxmoxUnreachable('x'), 'unreachable'),
     (BackendUnreachable('x'), 'unreachable'), (StartOrderFailed('dc01', 'start'), 'not_started'),
     (StartOrderFailed('dc01', 'agent'), 'not_ready'), (StartOrderFailed('', 'lease'), 'error'),
     (ValueError('x'), 'error')])

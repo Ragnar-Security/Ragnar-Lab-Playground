@@ -177,7 +177,7 @@ class ProxmoxBackend:
         """Pin one connection for every operation run inside this block.
 
         Operations already open one each; a caller groups several (a create
-        task's admit and create, a /list render) to make one connection, as
+        task's admit and create, a look at the running labs) to make one connection, as
         the route did. Display reads inside it share one cluster index.
         """
         if self._injected is not None or getattr(self._local, 'api', None) is not None:
@@ -827,7 +827,7 @@ class ProxmoxBackend:
             self._forget_guest(ref)
         return absent
 
-    # Display reads: the cached index, so one /list render costs
+    # Display reads: the cached index, so one list of labs costs
     # one cluster call however many VMs it shows, outage or not.
 
     def _display_index(self):
@@ -874,7 +874,7 @@ class ProxmoxBackend:
         webhook has always carried so an operator sees why the read failed."""
         utils = _route_utils()
         if state == utils.VM_PRESENT:
-            # Presence, not power: what /list has always shown for a guest
+            # Presence, not power: what the list has always shown for a guest
             # Proxmox can read. The detail page asks power_state().
             return 'running', None
         if state == utils.VM_CONFIG_ERROR:
@@ -894,7 +894,7 @@ class ProxmoxBackend:
 
     @_operation
     def display_read(self, ref: VMRef) -> Tuple[str, Optional[str], List[str]]:
-        """(status, diagnostic, addresses) from one probe, as /list has
+        """(status, diagnostic, addresses) from one probe, as the list has
         always read a guest: an unknown one's addresses come from the cache,
         never from a second probe that would only time out again."""
         state, error = self._display_state(ref)

@@ -138,8 +138,7 @@ def test_what_was_hidden_at_launch_stays_hidden(portal, monkeypatch, stored, in_
     portal.add_lab(example, address_hidden=stored)
     for login, hidden in (('student', is_hidden), ('staff', False)):
         client = portal.client(login)
-        for path in (f"/api/labs?scope={'all' if login == 'staff' else 'mine'}", '/api/vms/9001',
-                     '/list'):
+        for path in (f"/api/labs?scope={'all' if login == 'staff' else 'mine'}", '/api/vms/9001'):
             text = client.get(path).get_data(as_text=True)
             assert ('10.201.4.xxx' in text, '10.201.4.77' in text) == (hidden, not hidden), path
 

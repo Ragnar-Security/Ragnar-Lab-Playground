@@ -3,6 +3,8 @@ could say how it ended, or when it never began."""
 
 import json
 import threading
+import time
+from datetime import datetime
 
 import pytest
 
@@ -67,6 +69,32 @@ def test_a_launch_with_machines_nobody_has_confirmed(portal, monkeypatch, clock,
         assert 'restarted' in job['staff']['detail'] and '2' in job['staff']['detail']
         job['staff']['detail'] = example['staff']['detail']
     _like(job, example, STAFF_JOB if login == 'staff' else JOB)
+
+
+def test_a_launch_that_waits_for_the_second_look_says_when_that_is(portal, monkeypatch, clock):
+    example = EXAMPLES['unconfirmed_waits']['job']
+    job_id = _die(portal, monkeypatch, 'Pivot Lab', PIVOT_CREATES, clock,
+                  before=lambda _progress: portal.claim(DEPLOYMENT, 9102, 9103),
+                  request_key=example['request_key'])
+    clock.now = 61.0
+    _take_over(portal)
+    first_look = time.time() - 60
+    with portal.app.app_context():
+        LaunchClaim.query.filter_by(vmid=9103).update({'unseen_since': first_look})
+        db.session.commit()
+    job = portal.seen('student', job_id)
+    [unsettled] = portal.get('staff', '/api/jobs?scope=all')['unsettled']
+    assert unsettled['next_look'] == job['next_look']
+    assert datetime.fromisoformat(job['next_look']).timestamp() == pytest.approx(
+        first_look + launch_claims.SETTLE_SECONDS, abs=1)
+    _like({**job, 'seconds': example['seconds'], 'next_look': example['next_look']}, example, JOB)
+
+    # That moment has come: the next pass may settle it.
+    with portal.app.app_context():
+        LaunchClaim.query.filter_by(vmid=9103).update({
+            'unseen_since': first_look - launch_claims.SETTLE_SECONDS})
+        db.session.commit()
+    assert portal.seen('student', job_id)['next_look'] is None
 
 
 def test_a_launch_that_left_nothing(portal, monkeypatch, clock):

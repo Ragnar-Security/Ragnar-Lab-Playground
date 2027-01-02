@@ -130,7 +130,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     Why the inventory lookup: `config.get()` on a VM that was deleted and
     on a VM whose config file is corrupt both raise HTTP 500 with
     "... does not exist". An earlier version answered `exists=False` for
-    *every* non-404 error, including transient ones, and `/list` deleted
+    *every* non-404 error, including transient ones, and the list deleted
     the VMRecord on that basis. Because the expiry daemon only ever reads
     database rows, the VM then ran in Proxmox until somebody noticed by
     hand — a single API blip during a class refresh was enough. Absence
@@ -171,7 +171,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     # The config is unreadable. Ask the cluster whether the VM is actually
     # gone. This answer may delete a database row, so it has to be a fresh
     # one: no stale-snapshot fallback, and a tight max_age. The 1s window
-    # still collapses a whole `/list` with several broken VMs into a
+    # still collapses a whole list with several broken VMs into a
     # single cluster call.
     try:
         index = get_cluster_vm_index(
@@ -241,7 +241,7 @@ def _read_guest_file(proxmox, node, vmid, path) -> Optional[str]:
 
 
 # (node, vmid) -> (monotonic timestamp, ips). A guest-agent call is one
-# HTTPS round trip per VM; an admin `/list` over 175 VMs made 175 of them
+# HTTPS round trip per VM; an admin list over 175 VMs made 175 of them
 # on every page refresh. IPs change about as often as a VM reboots, so a
 # short TTL costs nothing and removes almost all of that.
 _IP_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()

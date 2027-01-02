@@ -32,6 +32,7 @@ from app.backends.base import (
     MachineNeed, SlotNetworkMissing, TierLimits, VMBackend, VMRef, VMSpec,
 )
 from app.backends.cloud_common import router_lock_key, slot_lock_key
+from app.lab_jobs import NO_PROGRESS, NoProgress
 from app.models import NodeMemoryReservation, VMIDReservation, VMRecord, db
 from app.proxmox_service import vm_lifecycle_lock
 
@@ -173,8 +174,8 @@ def ensure_router_running(backend_name: str) -> None:
 def create_vm(spec: VMSpec, *, location: str,
               heartbeat: Callable[[], None],
               create_options: Optional[Mapping[str, Any]] = None,
-              claim: Optional[Mapping[str, Any]] = None
-              ) -> LaunchedVM:
+              claim: Optional[Mapping[str, Any]] = None,
+              progress: NoProgress = NO_PROGRESS) -> LaunchedVM:
     """Prepare the network and create an admitted machine on `location`.
 
     The caller holds the admission (BundleAdmission) and releases it, never
@@ -186,7 +187,8 @@ def create_vm(spec: VMSpec, *, location: str,
     for this backend's create() (Proxmox: its clone semaphores and claim
     callback). `claim` is the cleanup record of the machine (track_survivor's
     entry): it is committed as a launch claim before the request goes out, and
-    nothing is sent when that fails.
+    nothing is sent when that fails. `progress` is told when a cloud's network
+    is ready.
     """
     backend = get_backend(spec.backend)
     options = dict(create_options or {})
@@ -200,13 +202,19 @@ def create_vm(spec: VMSpec, *, location: str,
     if claim is not None:
         options['before_send'] = lambda request_id: launch_claims.record(claim, request_id)
 
-    if backend.has_router():
-        with vm_lifecycle_lock(router_lock_key(spec.backend)):
-            # The wait for the lock may have outlived the lease.
-            heartbeat()
-            backend.ensure_router_running()
-    _ensure_slot(backend, spec)
-    heartbeat()
+    progress.begin('network')
+    try:
+        if backend.has_router():
+            with vm_lifecycle_lock(router_lock_key(spec.backend)):
+                # The wait for the lock may have outlived the lease.
+                heartbeat()
+                backend.ensure_router_running()
+        _ensure_slot(backend, spec)
+        heartbeat()
+    except Exception as error:
+        progress.fail('network', error=error)
+        raise
+    progress.done('network')
     try:
         try:
             launched = backend.create(spec, location, heartbeat=heartbeat, **options)
@@ -264,7 +272,7 @@ def provider_session(backend: VMBackend) -> ContextManager:
     """One provider connection for several operations on one guest.
 
     Proxmox opens a connection per operation (a login each); a lifecycle
-    path that inspects then destroys, or a /list render, groups them into
+    path that inspects then destroys, or a list of labs, groups them into
     one, as the routes always did. Backends without connections of their
     own need nothing.
     """
@@ -272,10 +280,11 @@ def provider_session(backend: VMBackend) -> ContextManager:
     return session() if session is not None else nullcontext()
 
 
-def release_slot_if_unused(backend: str, slot: int) -> None:
+def release_slot_if_unused(backend: str, slot: int) -> bool:
     """Release a cloud slot network that no VM uses or is about to use.
 
-    Never raises: a slot left behind is reaped by the orphan sweeper.
+    Never raises: a slot left behind is reaped by the orphan sweeper. Returns
+    whether the network is gone.
     """
     try:
         with vm_lifecycle_lock(slot_lock_key(backend, slot)):
@@ -291,19 +300,24 @@ def release_slot_if_unused(backend: str, slot: int) -> None:
                 NodeMemoryReservation.node == backend,
                 NodeMemoryReservation.expires_at > coordination.lease_clock(),
             ).first()
-            if not claimed and in_use is None and admitting is None:
-                get_backend(backend).release_slot(slot)
+            if claimed or in_use is not None or admitting is not None:
+                return False
+            get_backend(backend).release_slot(slot)
+            return True
     except Exception:
         logger.exception("Could not release slot %s of backend %s; the "
                          "sweeper will retry", slot, backend)
+        return False
 
 
-def after_record_retired(ref: VMRef) -> None:
+def after_record_retired(ref: VMRef) -> bool:
     """Clean up what a retired record's deployment and slot no longer need.
 
     Call after the retirement commits. Never raises: leftovers belong to the
-    orphan sweeper, and the retirement itself already succeeded.
+    orphan sweeper, and the retirement itself already succeeded. Returns
+    whether both networks are gone; False also when something still uses one.
     """
+    is_done = True
     if ref.deployment_id:
         try:
             db.session.rollback()
@@ -316,9 +330,13 @@ def after_record_retired(ref: VMRef) -> None:
             if (live is None and allocating is None
                     and not launch_claims.of_deployment(ref.deployment_id)):
                 backend_for(ref).cleanup_deployment(ref.deployment_id)
+            else:
+                is_done = False
         except Exception:
+            is_done = False
             logger.exception("Could not clean up deployment %s of backend %s; "
                              "the sweeper will retry", ref.deployment_id,
                              ref.backend)
     if ref.backend != BACKEND_PROXMOX and ref.network_slot is not None:
-        release_slot_if_unused(ref.backend, ref.network_slot)
+        is_done = release_slot_if_unused(ref.backend, ref.network_slot) and is_done
+    return is_done

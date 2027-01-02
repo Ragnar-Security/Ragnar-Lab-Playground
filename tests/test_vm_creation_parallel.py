@@ -337,7 +337,7 @@ class TestParallelVMCreation(unittest.TestCase):
         # Verify request failed
         data = response.get_json()
         self.assertFalse(data['success'])
-        self.assertIn('failed', data['error'].lower())
+        self.assertIn('Nothing is left running', data['error'])
 
         # Verify cleanup was called (VMs were deleted)
         delete_calls = mock_prox.nodes().qemu().delete.call_count

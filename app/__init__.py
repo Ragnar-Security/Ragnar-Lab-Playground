@@ -136,6 +136,10 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
     app.register_blueprint(api)
     app.register_blueprint(auth, url_prefix='/auth')
 
+    # Before the supervisor goes on with the destroys of the last process
+    from .lab_destroy import work_of
+    app.extensions['lab_jobs'].destroy_work = work_of
+
     from .page_context import keep_pages_private
     app.after_request(keep_pages_private)
 

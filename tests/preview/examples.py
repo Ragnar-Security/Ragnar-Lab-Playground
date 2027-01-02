@@ -2,12 +2,13 @@
 
 The pages for launching and watching labs ask for /api/jobs, /api/labs and
 /templates, and send launches, destroys and extensions. The preview answers
-with examples:
+with examples, because its pretend servers finish a launch before anybody could
+look at it:
 
-- always, while the portal itself has no /api/labs. A launch, a destroy or a
-  replacement can then be followed to its end: sequences.json says which
-  examples the lists show how many seconds after it was accepted.
-- for a page whose address names examples, also afterwards: /labs?case=failed
+- a launch, a destroy or a replacement can be followed to its end:
+  sequences.json says which examples the lists show how many seconds after it
+  was accepted.
+- a page whose address names examples shows those: /labs?case=failed
   shows the example "failed" and nothing else. Several names stand with commas
   between them, and "all" means every example the account may see. An example
   of a refusal is the answer to what it refuses: open /launch?case=just_started
@@ -47,12 +48,6 @@ LISTS = ('jobs', 'labs', 'templates', 'unsettled')
 
 def register(app, preview):
     """Put the examples in front of the routes of the portal."""
-    # Until launching answers with a job, the portal's own answers cannot show one.
-    # Both change together, and /list goes with them: then only the first
-    # condition is left.
-    paths = {rule.rule for rule in app.url_map.iter_rules()}
-    has_own_answers = '/api/labs' in paths and '/list' not in paths
-
     @app.before_request
     def answer_with_examples():
         page = urlsplit(request.headers.get('Referer', ''))
@@ -61,8 +56,6 @@ def register(app, preview):
             return None
         query = request.args.get('case') or parse_qs(page.query).get('case', [''])[0]
         names = [name for name in query.split(',') if name]
-        if not names and has_own_answers:
-            return None
         user = get_authenticated_user()
         if user is None:
             return _whole_answer('signed_out')

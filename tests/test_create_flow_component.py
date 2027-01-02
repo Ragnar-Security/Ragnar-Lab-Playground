@@ -12,6 +12,7 @@ import pytest
 
 from app import create_app
 from app.models import User, VMRecord, db
+from tests.launches import reason_of
 from app.proxmox_service import (
     _clear_node_reservations,
     _clear_vmid_reservations,
@@ -199,8 +200,7 @@ def test_create_rejects_nodes_without_reclaimable_memory(create_client):
 
     assert response.status_code == 200
     payload = response.get_json()
-    assert payload["success"] is False
-    assert "No suitable nodes available" in payload["error"]
+    assert reason_of(app, payload) == "no_place"
     assert all(
         endpoint.clone.post.call_count == 0
         for endpoint in boundary.qemu_endpoints.values()

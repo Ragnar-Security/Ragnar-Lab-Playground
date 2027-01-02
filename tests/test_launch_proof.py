@@ -14,6 +14,7 @@ from app.models import KothGame, LaunchClaim, VMRecord, db
 from app.proxmox_service import get_next_available_vmid, guest_description
 from app.routes import koth_admin, vm_creation
 from tests.test_bundle_admission import GIB
+from tests.launches import job_of
 from tests.test_deploy_order_deploy import (  # noqa: F401 - clock and world are fixtures
     clock, config, deploy, expiry_pass, world,
 )
@@ -66,8 +67,7 @@ def test_a_copy_under_another_number_is_not_the_machine_its_notes_speak_of(site,
     with site.app.app_context():
         VMRecord.query.filter_by(vmid=vmid).delete()
         db.session.commit()
-    status, answer = deploy(admin)
-    assert status == 409 and 'nothing was changed' in answer['error']
+    assert site.why(deploy(admin)[1]) == 'name_taken'
     assert vmid + 50 in site.cluster.guests
     assert site.alerts() == ['unknown_guest']
 
@@ -77,7 +77,7 @@ def test_a_guest_that_became_something_else_is_left_to_staff(
         site, clock, monkeypatch, change):  # noqa: F811
     add_lab(site)
     site.cluster.happens['accepted'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     [vmid] = guests(site)
     site.cluster.guests[vmid].update(
         {'template': {'template': 1}, 'type': {'type': 'lxc'}, 'node': {'node': 'n2'}}[change])
@@ -93,7 +93,7 @@ def test_a_renamed_guest_of_a_lost_launch_is_still_removed(
     add_lab(site, kind)
     client = site.user('s')
     site.cluster.happens['accepted'] = Killed()
-    killed(client)
+    killed(site, client)
     [vmid] = guests(site)
     site.cluster.guests[vmid]['name'] = 'renamed'
     site.cluster.guests[vmid]['config']['hostname' if kind == 'lxc' else 'name'] = 'renamed'
@@ -127,7 +127,7 @@ def test_a_guest_whose_past_cannot_be_told_is_left_to_staff(
     container never has one, so only the node's task log tells."""
     add_lab(site, kind)
     site.cluster.happens['accepted'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     [vmid] = guests(site)
     trouble(site, vmid, kind)
     passes(site, clock, monkeypatch)
@@ -140,7 +140,7 @@ def test_a_cleanup_record_does_not_delete_what_took_the_place_of_its_guest(
         site, clock, monkeypatch, kind):  # noqa: F811
     add_lab(site, kind)
     site.cluster.happens['accepted'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     [vmid] = guests(site)
     site.cluster.fail_delete.add(vmid)
     passes(site, clock, monkeypatch, count=2)
@@ -234,7 +234,7 @@ def test_a_task_the_portal_may_not_read_is_not_a_forgotten_one(
     add_lab(site)
     site.cluster.happens['accepted'] = lambda vmid: site.cluster.guests.pop(vmid) and None
     site.cluster.happens['task'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     for _ in range(3):
         site.cluster.happens['task'] = ResourceException(403, 'Forbidden', 'Sys.Audit')
         passes(site, clock, monkeypatch, count=1)
@@ -282,7 +282,7 @@ def test_a_lab_that_lost_a_claim_is_not_recorded(site, clock, monkeypatch):  # n
         return write_record(*args, **kwargs)
     monkeypatch.setattr(vm_creation, 'log_vm_to_database', taken)
     answer = deploy(client)[1]
-    assert not answer['success'] and 'took too long' in answer['error']
+    assert not answer['success'] and 'took too long' in job_of(site.app, answer).detail
     passes(site, clock, monkeypatch, count=2)
     a_new_launch_works(site, client)
 
@@ -294,7 +294,7 @@ def test_a_launch_is_refused_while_recovery_moves_the_last_one_into_a_record(
     add_lab(site, name='Other')
     client = site.user('s')
     site.cluster.happens['accepted'] = Killed()
-    killed(client)
+    killed(site, client)
     [vmid] = guests(site)
     site.cluster.fail_delete.add(vmid)
     clock['now'] += 16 * 60
@@ -347,7 +347,7 @@ def test_an_unsettled_machine_keeps_its_memory(site, clock):  # noqa: F811
     add_lab(site)
     site.cluster.node_memory['n1'] = {'total': 64 * GIB, 'used': 50 * GIB}
     site.cluster.happens['sent'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     clock['now'] += 16 * 60
     with site.app.app_context():
         before = proxmox_service.promised_memory_percent(site.cluster)['n1']

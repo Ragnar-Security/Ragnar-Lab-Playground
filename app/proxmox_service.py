@@ -562,7 +562,7 @@ _vm_index_cache: Optional[Dict[int, Dict[str, Any]]] = None
 _vm_index_fetched_at = 0.0
 VM_INDEX_MAX_AGE = 8.0
 # Freshness a caller must demand before acting on "this vmid is absent".
-# Short enough that the answer is current; long enough that one `/list`
+# Short enough that the answer is current; long enough that one list of labs
 # render with several unreadable VMs still costs one cluster call, not one
 # per VM.
 VM_INDEX_DECISION_MAX_AGE = 1.0
@@ -578,7 +578,7 @@ def get_cluster_vm_index(proxmox: ProxmoxAPI, *,
                          ) -> Dict[int, Dict[str, Any]]:
     """`{vmid: {vmid, name, node, type, status}}` for every VM in the cluster.
 
-    Cached, because a single `/list` render asks about dozens of VMs.
+    Cached, because a single list of labs asks about dozens of VMs.
 
     Callers deciding whether a VM is GONE must pass
     `max_age=VM_INDEX_DECISION_MAX_AGE, allow_stale=False`. With

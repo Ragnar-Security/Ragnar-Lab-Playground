@@ -21,6 +21,7 @@ from app.models import AlertOutbox, KothGame, LaunchClaim, VMRecord, db
 from app.orphan_reaper import reap_orphaned_vms
 from app.proxmox_service import guest_description, machines_in_use
 from app.routes import vm_creation
+from tests.launches import job_of
 from tests.test_bundle_admission import BEST, Cluster, admit, machines
 from tests.test_deploy_order_deploy import (  # noqa: F401 - clock and world are fixtures
     TEMPLATE, Site, clock, deploy, expiry_pass, lose_commit_answer, world,
@@ -129,9 +130,10 @@ def guests(site):
     return sorted(set(site.cluster.guests) - {TEMPLATE})
 
 
-def killed(client):
-    with pytest.raises(Killed):
-        deploy(client)
+def killed(site, client, lab='Lab'):
+    site.deaths.clear()
+    deploy(client, lab)
+    assert site.deaths == [Killed]
 
 
 def settle(site, monkeypatch):
@@ -167,7 +169,7 @@ def test_dying_before_the_claim_sends_nothing(site, kind, monkeypatch):
         raise Killed()
     with monkeypatch.context() as patch:
         patch.setattr(launch_claims, 'record', dies)
-        killed(client)
+        killed(site, client)
     assert site.cluster.creates == []
     a_new_launch_works(site, client)
 
@@ -178,7 +180,7 @@ def test_dying_after_the_claim_keeps_the_owner_waiting_until_two_looks_found_not
     add_lab(site, kind)
     client = site.user('s')
     site.cluster.happens['sent'] = Killed()
-    killed(client)
+    killed(site, client)
     [claim] = claims(site.app)
     assert site.cluster.creates == [(claim.vmid, [claim.vmid])] and guests(site) == []
     for minutes in (0, 16, 14):
@@ -198,7 +200,7 @@ def test_dying_after_the_create_was_accepted_finds_and_removes_the_guest(
     add_lab(site, kind)
     client = site.user('s')
     site.cluster.happens[moment] = Killed()
-    killed(client)
+    killed(site, client)
     [claim] = claims(site.app)
     assert guests(site) == [claim.vmid] and records(site) == []
     assert claim.request_id.startswith('UPID:') is (moment == 'task')
@@ -225,7 +227,7 @@ def test_dying_after_a_collision_retry_leaves_the_other_guest_alone(
     client = site.user('s')
     squat(site)
     site.cluster.happens['accepted'] = Killed()
-    killed(client)
+    killed(site, client)
     [(taken, first), (retry, second)] = site.cluster.creates
     assert (first, second) == ([taken], [retry])
     assert [claim.vmid for claim in claims(site.app)] == [retry]
@@ -242,7 +244,7 @@ def test_dying_before_the_commit_removes_the_unrecorded_lab(
     add_lab(site, kind, count=2)
     client = site.user('s')
     lose_commit_answer(monkeypatch, landed=False, error=Killed())
-    killed(client)
+    killed(site, client)
     assert [claim.vmid for claim in claims(site.app)] == guests(site)
     assert len(guests(site)) == 2 and records(site) == []
     clock['now'] += 16 * 60
@@ -255,7 +257,7 @@ def test_dying_after_the_commit_keeps_the_lab(site, clock, monkeypatch, kind):  
     add_lab(site, kind, count=2)
     client = site.user('s')
     lose_commit_answer(monkeypatch, landed=True, error=Killed())
-    killed(client)
+    killed(site, client)
     running = guests(site)
     assert claims(site.app) == [] and [vmid for vmid, _name in records(site)] == running
     clock['now'] += 16 * 60
@@ -274,7 +276,7 @@ def test_dying_during_the_cleanup_of_a_failed_launch(
     site.cluster.refuse = lambda name: (
         ResourceException(400, 'Bad Request', 'no') if name.endswith('1') else None)
     site.cluster.happens[moment] = Killed()
-    killed(client)
+    killed(site, client)
     # The machine already has its cleanup record when its removal begins.
     assert claims(site.app) == [] and len(records(site)) == 1
     assert len(guests(site)) == (1 if moment == 'delete' else 0)
@@ -296,7 +298,7 @@ def test_dying_before_the_cleanup_leaves_one_record_for_the_guest(
         raise Killed()
     with monkeypatch.context() as patch:
         patch.setattr(vm_creation, '_cleanup_with_sweep', dies)
-        killed(client)
+        killed(site, client)
     [vmid] = guests(site)
     assert records(site) == [(vmid, 'failed-deploy-leftover/Lab/lab0')]
     clock['now'] += 16 * 60
@@ -412,7 +414,7 @@ def test_a_commit_nobody_can_confirm_removes_nothing_until_it_is_known(
     lose_commit_answer(monkeypatch, landed=False)
     with monkeypatch.context() as patch:
         patch.setattr(vm_creation, '_commit_outcome', lambda *_args: None)
-        assert 'did not confirm' in deploy(client)[1]['error']
+        assert site.why(deploy(client)[1]) == 'not_recorded'
     [vmid] = guests(site)
     expiry_pass(site, monkeypatch)
     assert site.cluster.guests[vmid]['status'] == 'running'
@@ -445,7 +447,7 @@ def test_a_lab_whose_machines_were_taken_away_meanwhile_is_not_reported_as_runni
     monkeypatch.setattr(vm_provisioning.BundleAdmission, 'open', open_)
     monkeypatch.setattr(vm_creation, 'log_vm_to_database', outlived)
     answer = deploy(client)[1]
-    assert not answer['success'] and 'took too long' in answer['error']
+    assert not answer['success'] and 'took too long' in job_of(site.app, answer).detail
     a_new_launch_works(site, client)
 
 
@@ -495,7 +497,8 @@ def test_nothing_is_sent_that_could_not_be_claimed(site, kind, monkeypatch):
     monkeypatch.setattr(launch_claims, 'insert', read_only)
     monkeypatch.setattr(site.cluster, 'moment', lambda *_args: pytest.fail('a create was sent'))
     answer = deploy(site.user('s'))[1]
-    assert 'could not be noted' in answer['error'] and 'INSERT' not in answer['error']
+    assert 'could not be noted' in job_of(site.app, answer).detail
+    assert 'INSERT' not in json.dumps(answer)
     assert guests(site) == []
 
 
@@ -573,9 +576,9 @@ def test_a_guest_nobody_here_knows_refuses_the_launch_and_staff_hear_of_it_once(
                            description=notes)
     with caplog.at_level(logging.ERROR):
         for _ in range(2):
-            status, answer = deploy(client)
-            assert status == 409 and 'nothing was changed' in answer['error']
-            assert '700' not in answer['error'] and 'n1' not in answer['error']
+            answer = deploy(client)[1]
+            assert site.why(answer) == 'name_taken' and 'Nothing was changed' in answer['error']
+            assert '700' not in json.dumps(answer) and 'n1' not in json.dumps(answer)
     assert 'VM 700 (student-s-lab0) on node n1' in caplog.text
     assert site.cluster.guests[700]['status'] == 'running' and site.cluster.creates == []
     assert site.alerts() == ['unknown_guest']
@@ -590,20 +593,18 @@ def test_an_unsettled_launch_of_another_owner_is_nobodys_leftover(site):
     group = add_lab(site, name='Other')
     group['templates'][0]['name'] = 'x-lab0'
     site.cluster.happens['accepted'] = Killed()
-    with pytest.raises(Killed):
-        deploy(site.user('s'), 'Other')
+    killed(site, site.user('s'), 'Other')
     with site.app.app_context():
         proxmox_service._clear_vmid_reservations()
     before = guests(site)
-    status, answer = deploy(site.user('s-x'))
-    assert status == 409 and 'nothing was changed' in answer['error']
+    assert site.why(deploy(site.user('s-x'))[1]) == 'name_taken'
     assert guests(site) == before
 
 
 def test_the_orphan_sweep_leaves_a_claimed_guest_to_the_expiry_pass(site):
     add_lab(site)
     site.cluster.happens['accepted'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     [vmid] = guests(site)
     later = datetime.now() + timedelta(days=2)
     with site.app.app_context():
@@ -852,7 +853,7 @@ def test_a_running_launch_counts_once(site):
 def test_an_unsettled_launch_counts_against_max_vms(site, clock):  # noqa: F811
     add_lab(site)
     site.cluster.happens['sent'] = Killed()
-    killed(site.user('s'))
+    killed(site, site.user('s'))
     clock['now'] += 16 * 60  # Its lease is gone, its claim is not.
     with site.app.app_context():
         assert machines_in_use(['proxmox']) == {'proxmox': 1}

@@ -236,7 +236,7 @@ def test_what_staff_can_press_stays_inside(checkout):
         ('staff', 'GET', '/koth/api/games/current', '/admin/koth'),
         ('staff', 'GET', '/nodes/resources', '/settings'),
         ('staff', 'GET', '/admin/deploy-order', '/settings'),
-        ('staff', 'GET', '/list', '/'),
+        ('staff', 'GET', '/api/labs?scope=all', '/settings'),
         ('staff', 'GET', '/api/vms/9001', '/machines'),
         folder=checkout, PROXMOX_HOST='192.0.2.10', ALERT_WEBHOOK_URL='http://192.0.2.12/hook')
     assert alerts[1]['success'] and {channel['status'] for channel in alerts[1]['results'].values()} == {'sent'}

@@ -19,6 +19,7 @@ from ..models import (
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
 from ..proxmox_service import is_vmid_reserved
+from ..lab_jobs import lab_change
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
     _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
@@ -242,6 +243,7 @@ def _update_group_locked(group_id, data):
 @student_groups_bp.route('/admin/groups/<int:group_id>', methods=['DELETE'])
 @login_required
 @admin_required
+@lab_change
 def delete_group(group_id):
     group = db.session.get(StudentGroup, group_id)
     if not group:
@@ -771,6 +773,7 @@ def preview_yaml():
 @student_groups_bp.route('/admin/groups/yaml/apply', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def apply_yaml():
     file = request.files.get('file')
     plan_token = request.form.get('plan_token', '')

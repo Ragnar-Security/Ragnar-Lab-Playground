@@ -6,6 +6,7 @@ allowed to create and drop databases. Each test works in its own database.
 
 import os
 import threading
+import time
 from contextlib import contextmanager
 
 import pymysql
@@ -13,8 +14,14 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from app import coordination, create_app, lab_jobs
+from app.config import ProductionConfig
 from app.lab_jobs import Ended, NewJob, NotStored, SameRequest, Step
 from app.models import LabJob, LabJobStep, LaunchClaim, User, VMIDReservation, db
+from tests.test_deploy_order_deploy import (  # noqa: F401
+    config, deploy, lose_commit_answer, world,
+)
+from tests.test_lab_job_routes import destroy_dies_half_way
+from tests.test_proxmox_launch_claims import site  # noqa: F401
 from tests.test_vm_lab_network_migration_mysql import mysql_url  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
@@ -29,7 +36,7 @@ KEY = 'abcdef0123456789' * 2
 def app(mysql_url):  # noqa: F811
     app = create_app(testing=True, test_config={
         'SQLALCHEMY_DATABASE_URI': mysql_url,
-        'SQLALCHEMY_ENGINE_OPTIONS': {'pool_size': 50, 'max_overflow': 20}})
+        'SQLALCHEMY_ENGINE_OPTIONS': dict(ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS)})
     with app.app_context():
         db.create_all()
         db.session.add_all([User(id=number, login_id=f'student{number:02}', password_hash='none',
@@ -240,3 +247,84 @@ def test_mysql_closing_a_launch_sees_what_began_after_the_sign_in(app, monkeypat
     with app.app_context():
         assert LaunchClaim.query.count() == 1
     assert answer.status_code == 409
+
+
+# ---- Through the routes ---------------------------------------------------------
+
+@pytest.fixture
+def clock():
+    """The server has a clock of its own."""
+
+
+# Catches launches that hold a connection while the provider works, so that the
+# pages, which ask every two seconds, wait for one in vain.
+def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(config, 'AWS_MAX_VMS', 200)
+    world.lab(machines=3)
+    world.order('aws')
+    clients = [world.user(f's{number:02}') for number in range(PEOPLE)]
+    create, at_once = world.aws.create, threading.Barrier(PEOPLE)
+
+    def slow(spec, location, **options):
+        time.sleep(1)
+        return create(spec, location, **options)
+    monkeypatch.setattr(world.aws, 'create', slow)
+    world.app.extensions['lab_job_spawn'] = lambda target: threading.Thread(target=target).start()
+    jobs, problems, stop = world.app.extensions['lab_jobs'], [], threading.Event()
+    writer = threading.Thread(target=_write_until, args=(world.app, jobs, stop))
+    writer.start()
+
+    def follow(client, response):
+        answer = response.get_json()
+        assert response.status_code in (200, 202) and answer['success'], answer
+        until = time.monotonic() + 90
+        while time.monotonic() < until:
+            listed = client.get('/api/jobs').get_json()
+            [job] = [job for job in listed['jobs'] if job['id'] == answer['job']['id']]
+            if job['state'] != 'running':
+                assert job['state'] == 'done', job
+                return client.get('/api/labs').get_json()['labs']
+            time.sleep(0.2)
+        raise AssertionError('the job did not end')
+
+    def one_person(client):
+        try:
+            at_once.wait(60)
+            labs = follow(client, client.post('/create', data={'deployment_group': 'Lab'}))
+            assert [len(lab['hosts']) for lab in labs] == [3]
+            at_once.wait(120)
+            assert follow(client, client.post(
+                '/destroy', data={'launch': labs[0]['launch']})) == []
+        except Exception as error:
+            at_once.abort()
+            problems.append(repr(error))
+    threads = [threading.Thread(target=one_person, args=(client,)) for client in clients]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(240)
+    stop.set()
+    writer.join(30)
+    assert problems == []
+    assert world.aws.instances == {} and world.records() == []
+
+
+def _write_until(app, jobs, stop):
+    while not stop.wait(0.5):
+        with app.app_context():
+            jobs.write_changes()
+
+
+@pytest.mark.parametrize('landed', [True, False])
+def test_mysql_a_launch_whose_last_commit_gets_no_answer(world, monkeypatch, landed):  # noqa: F811
+    world.lab('Cloud', machines=2, backend='aws')
+    client = world.user('s')
+    lose_commit_answer(monkeypatch, landed=landed)
+    answer = deploy(client, 'Cloud')[1]
+    assert (answer['success'], answer['job']['state']) == (
+        (True, 'done') if landed else (False, 'failed'))
+    assert len(world.aws.instances) == len(world.records()) == (2 if landed else 0)
+
+
+def test_mysql_a_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F811
+    destroy_dies_half_way(site, monkeypatch)

@@ -1546,6 +1546,8 @@ elif "FROM vm_records" in sql or "vmid_reservations" in sql:
         CREATE TABLE vmid_reservations (reservation_id TEXT, expires_at REAL);
         CREATE TABLE node_memory_reservations (reservation_id TEXT, expires_at REAL);
         CREATE TABLE launch_claims (deployment_id TEXT);
+        CREATE TABLE lab_jobs (id TEXT, launch_key TEXT, state TEXT);
+        INSERT INTO lab_jobs VALUES ('old', 'old-launch', 'failed'), ('older', NULL, 'done');
     ''')
     conn.create_function("NOW", 1, lambda precision: 1000.5)
     conn.create_function("UNIX_TIMESTAMP", 1, lambda now: now)
@@ -1556,6 +1558,9 @@ elif "FROM vm_records" in sql or "vmid_reservations" in sql:
         for kind in os.environ["IN_PROGRESS_KIND"].split(","):
             if kind == "game":
                 conn.execute("INSERT INTO koth_games VALUES ('deploying')")
+            elif kind == "job":
+                # The launch that the claims are of counts once with them.
+                conn.execute("INSERT INTO lab_jobs VALUES ('a', 'unconfirmed', 'unconfirmed')")
             elif kind == "launch":
                 conn.executemany("INSERT INTO launch_claims VALUES (?)",
                                  [("unconfirmed",), ("unconfirmed",)])
@@ -1756,7 +1761,8 @@ def test_term_changeover_rechecks_for_live_roster_machines_after_backup(tmp_path
 
 
 @pytest.mark.parametrize("phase", ["early", "late"])
-@pytest.mark.parametrize("kind", ["game", "vmid", "node_memory", "vmid,node_memory", "launch"])
+@pytest.mark.parametrize("kind", ["game", "vmid", "node_memory", "vmid,node_memory", "launch",
+                                  "job", "launch,job"])
 def test_term_changeover_refuses_in_progress_deployments(tmp_path, phase, kind):
     repo, env, _, roster = _term_rig(tmp_path)
     result = _changeover(repo, dict(env, IN_PROGRESS_PHASE=phase, IN_PROGRESS_KIND=kind), roster)

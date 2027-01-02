@@ -15,10 +15,11 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from flask import current_app
+from flask import current_app, jsonify
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import aliased, selectinload
 
+from . import launch_claims
 from .lab_access import LabAccess
 from .lab_jobs import (
     DESTROY, DONE, FAILED, LAUNCH, REASONS, RUNNING, SKIPPED, UNCONFIRMED, WAITING, jobs_of_app)
@@ -52,6 +53,10 @@ _OF_AN_ORDER = ('create_all', 'start', 'ready')
 # The steps that leave everything as it was
 _CHANGE_NOTHING = ('check', 'reserve')
 
+# Reasons that leave nothing to add: another lab of the person is there.
+_SAY_IT_ALL = ('old_lab_back', 'in_the_way', 'runs_already')
+
+
 def count_machines(number: int) -> str:
     return '1 machine' if number == 1 else f'{number} machines'
 
@@ -64,7 +69,9 @@ class SeenJob:
     job: LabJob
     group: Optional[str]
     starter: str
-    seconds: float = 0.0
+    seconds: float
+    # When a launch that is not settled is looked at next; None: within minutes.
+    next_look: Optional[datetime]
 
 
 def _query(user, *, everyone):
@@ -85,23 +92,28 @@ def _query(user, *, everyone):
     return query.where(or_(started, LabJob.owner_group_id.in_(groups)))
 
 
-def _hides_its_lab(job: LabJob) -> bool:
+def _hides_its_lab(user, job: LabJob) -> bool:
     """Whether the launch says of a group that somebody tried a lab, which may
     be hidden from another member. What runs, or ran, they all know."""
-    return (job.owner_group_id is not None and job.kind == LAUNCH and job.recorded_at is None)
+    return (job.owner_group_id is not None and job.kind == LAUNCH and job.recorded_at is None
+            and job.created_by_user_id != user.id)
 
 
 def _seen(user, rows) -> List[SeenJob]:
     rows = list(rows)
     seconds = jobs_of_app().seconds_of([row[0] for row in rows])
-    found = [SeenJob(*row, seconds=seconds[row[0].id]) for row in rows]
-    if user.is_admin or not any(_hides_its_lab(seen.job) for seen in found):
+    open_launches = [job.launch_key for job, *_names in rows
+                     if (job.kind, job.state) == (LAUNCH, UNCONFIRMED)]
+    looks = launch_claims.next_looks(open_launches) if open_launches else {}
+    found = [SeenJob(*row, seconds=seconds[row[0].id], next_look=looks.get(row[0].launch_key))
+             for row in rows]
+    if user.is_admin or not any(_hides_its_lab(user, seen.job) for seen in found):
         return found
     try:
         access = LabAccess(user, load_template_config())
     except TemplateConfigError:
         access = None
-    return [seen for seen in found if not _hides_its_lab(seen.job)
+    return [seen for seen in found if not _hides_its_lab(user, seen.job)
             or (access is not None and access.resolve(seen.job.lab_name) is not None)]
 
 
@@ -129,6 +141,24 @@ def job_for(user, job_id: Optional[str]) -> Optional[SeenJob]:
     rows = db.session.execute(
         _query(user, everyone=user.is_admin).where(LabJob.id == job_id))
     return next(iter(_seen(user, rows)), None)
+
+
+def shown_job(user, job_id: Optional[str]) -> Optional[dict]:
+    """This job as `user` reads it, None if they may not."""
+    seen = job_for(user, job_id)
+    return job_json(seen, user) if seen is not None else None
+
+
+def answer_for(user, job_id: str):
+    """The answer to the request that started this job, or that found it there
+    already; None if `user` may not see it. A job that has ended by now is the
+    result of the request."""
+    job = shown_job(user, job_id)
+    if job is None:
+        return None
+    if job['state'] in (FAILED, UNCONFIRMED):
+        return jsonify({'success': False, 'error': job['message'], 'job': job}), 200
+    return jsonify({'success': True, 'job': job}), 202 if job['state'] == RUNNING else 200
 
 
 def may_dismiss(user, job: LabJob) -> bool:
@@ -240,18 +270,18 @@ def _launch_message(job, reason, steps, can_retry):
     if job.state == UNCONFIRMED:
         if job.reason == 'restarted':
             return (f'The portal restarted while {lab} was being created. It finds out what was '
-                    'created and removes it.')
+                    'created and removes it, which can take up to 30 minutes.')
         if job.reason == 'not_recorded':
             return (f'{lab} was created, but the portal does not know yet whether it was saved. '
-                    'It finds out by itself.')
+                    'It finds out by itself, which can take up to 30 minutes.')
         return (f'{lab} did not start: {_why(reason, steps)}. The portal finds out what was '
-                'created and removes it.')
+                'created and removes it, which can take up to 30 minutes.')
     if job.reason == 'not_begun':
         return 'The portal could not start this; nothing was changed. You can try again.'
     if job.reason == 'cleared':
         return 'Staff checked this launch and closed it. You can launch again.'
     message = f'{lab} did not start: {_why(reason, steps)}.'
-    if job.reason == 'old_lab_back':
+    if job.reason in _SAY_IT_ALL:
         return message
     if any(step.reason == 'left' for step in job.steps):
         return f'{message} A machine could not be removed yet; the portal keeps trying.'
@@ -329,7 +359,8 @@ def job_json(seen: SeenJob, user) -> dict:
         'steps': [{'text': _step_text(step, machines), 'state': step.state,
                    'at': None if step.began_after is None else int(step.began_after),
                    'reason': REASONS.get(step.reason)} for step in steps],
-        'message': message, 'retry': retry, 'can_dismiss': may_dismiss(user, job),
+        'message': message, 'next_look': _iso_local(seen.next_look) if seen.next_look else None,
+        'retry': retry, 'can_dismiss': may_dismiss(user, job),
         'request_key': job.request_key if job.created_by_user_id == user.id else None,
     }
     if staff:

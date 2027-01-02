@@ -27,8 +27,9 @@ from app.models import (
 from app.proxmox_service import get_next_available_vmid
 from app.routes import vm_lifecycle
 from app.untracked_survivors import recover_untracked_survivors
+from tests.launches import key_of_lab
 from tests.test_admin_only_groups import (
-    MADE_HERE, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
+    KNOWN_LAUNCH, MADE_HERE, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -87,7 +88,8 @@ def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
         'student-loner-web-box') == 1
 
     # The name is free again once the first lab is gone.
-    status, body = _post(portal.client('loner'), '/destroy', deployment_group='Web Lab')
+    status, body = _post(portal.client('loner'), '/destroy',
+                         launch=key_of_lab(portal.app, 'Web Lab'))
     assert body['success'] is True, body
     status, body = _post(portal.client('loner-web'), '/create', deployment_group='Box Lab')
     assert body['success'] is True, body
@@ -107,7 +109,9 @@ def test_preflight_uses_the_name_the_clone_gets(portal):
                          deployment_group='Ordinary Lab')
     assert body['success'] is True, body
     assert 820 not in portal.fake.guests
-    assert [vm['vm_name'] for vm in body['vms']] == ['group-team-a-web']
+    with portal.app.app_context():
+        assert [record.vm_name for record in VMRecord.query.filter_by(destroyed=False)] == [
+            'group-team-a-web']
 
 
 def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
@@ -567,10 +571,16 @@ def _on_delete_of(portal, monkeypatch, vmid, change):
 
 
 def _three_machine_lab(portal):
-    return [portal.add_record(
-        vmid=801 + index, vm_name=f'group-team-a-m{index}',
-        template_name=f'Ordinary Lab/m{index}', created_by='member',
-        student_name='team-a', owner_group='team-a') for index in range(3)]
+    for index in range(3):
+        vmid, name = 801 + index, f'group-team-a-m{index}'
+        portal.add_record(
+            vmid=vmid, vm_name=name, template_name=f'Ordinary Lab/m{index}',
+            created_by='member', student_name='team-a', owner_group='team-a',
+            deployment_id=KNOWN_LAUNCH, guest=False)
+        portal.fake.add_guest(vmid, name, node='node1', status='running',
+                              description=f'{MADE_HERE}\nDeployment: {KNOWN_LAUNCH} g1')
+        portal.fake.guests[vmid]['config']['vmgenid'] = 'g1'
+    return [801, 802, 803]
 
 
 def _retire(portal, vmid):
@@ -593,7 +603,7 @@ def test_a_record_retired_meanwhile_does_not_abandon_the_rest(
         assert not _group_exists(portal)
     else:
         _status, body = _post(portal.client('member'), '/destroy',
-                              deployment_group='Ordinary Lab')
+                              launch=key_of_lab(portal.app, 'Ordinary Lab'))
         assert body['success'] is True, body
     assert not {first, second, third} & set(portal.fake.guests)
     with portal.app.app_context():
@@ -610,7 +620,8 @@ def expiring_lab(portal):
 
 
 def _extend(portal):
-    return _post(portal.client('member'), '/extend', deployment_group='Ordinary Lab')
+    return _post(portal.client('member'), '/extend',
+                 launch=key_of_lab(portal.app, 'Ordinary Lab', 'team-a'))
 
 
 # Catches a second request that starts while the first is still writing using
@@ -640,16 +651,16 @@ def test_an_extension_during_an_extension_is_refused(portal, monkeypatch, expiri
 def test_an_extension_decides_on_the_expiry_the_last_one_left(
         portal, monkeypatch, expiring_lab):
     vmid, expires_at = expiring_lab
-    real = vm_lifecycle._select_deployment
+    real = vm_lifecycle._select_launch
     first, pending = [], [True]
 
-    def select_and_overlap(user, action):
-        selected = real(user, action)
+    def select_and_overlap(user, launch):
+        selected = real(user, launch)
         if pending:
             pending.pop()
             first.append(_in_thread(lambda: _extend(portal)))
         return selected
-    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_and_overlap)
+    monkeypatch.setattr(vm_lifecycle, '_select_launch', select_and_overlap)
 
     _status, body = _extend(portal)
     assert body['success'] is False, body
@@ -670,11 +681,11 @@ def test_an_extension_never_moves_to_another_deployment(
     with portal.app.app_context():
         VMRecord.query.filter_by(vmid=vmid).one().created_by_user_id = portal.ids['admin']
         db.session.commit()
-    real = vm_lifecycle._select_deployment
+    real = vm_lifecycle._select_launch
     pending = [True]
 
-    def select_then_move(user, action):
-        selected = real(user, action)
+    def select_then_move(user, launch):
+        selected = real(user, launch)
         if pending:
             pending.pop()
             members = StudentGroupMember.__table__
@@ -683,9 +694,9 @@ def test_an_extension_never_moves_to_another_deployment(
                              .where(members.c.user_id == portal.ids['member'])
                              .values(group_id=portal.ids['team-b']))
         return selected
-    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_then_move)
+    monkeypatch.setattr(vm_lifecycle, '_select_launch', select_then_move)
 
     status, body = _extend(portal)
-    assert status == 409 and body['success'] is False, body
+    assert status == 404 and body['success'] is False, body
     assert portal.record(vmid)['expires_at'] == expires_at
     assert portal.record(theirs)['expires_at'] == their_expiry

@@ -9,7 +9,8 @@
       "owner": "student02",
       "lab": "Pivot Lab",
       "since": "2027-01-01T09:58:00-05:00",
-      "last_look": null
+      "last_look": null,
+      "next_look": null
     }
   },
   "not_listed": {
@@ -22,7 +23,8 @@
       "owner": "student03",
       "lab": "Cloud Database",
       "since": "2027-01-01T09:41:00-05:00",
-      "last_look": "not listed; the portal looks again in 15 minutes"
+      "last_look": "not listed, but it may still appear",
+      "next_look": "2027-01-01T09:58:00-05:00"
     }
   },
   "not_provable": {
@@ -35,7 +37,8 @@
       "owner": "team-1",
       "lab": "Team Lab",
       "since": "2026-12-31T16:20:00-05:00",
-      "last_look": "a machine with this number exists, but its notes do not name this launch"
+      "last_look": "a machine with this number exists, but its notes do not name this launch",
+      "next_look": null
     }
   },
   "place_switched_off": {
@@ -48,7 +51,8 @@
       "owner": "student",
       "lab": "Active Recon",
       "since": "2026-12-30T11:05:00-05:00",
-      "last_look": "this place is switched off in the settings of the portal"
+      "last_look": "this place is switched off in the settings of the portal",
+      "next_look": null
     }
   },
   "game": {
@@ -61,7 +65,8 @@
       "owner": "koth-1",
       "lab": "Arena",
       "since": "2027-01-01T08:00:00-05:00",
-      "last_look": "the server does not answer"
+      "last_look": "the server does not answer",
+      "next_look": null
     }
   },
   "hostile_name": {
@@ -74,7 +79,8 @@
       "owner": "first.middle.last-name-that-goes-on@students.example.edu",
       "lab": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
       "since": "2027-01-01T08:30:00-05:00",
-      "last_look": "500 Internal Server Error: <b>can't</b> read & parse"
+      "last_look": "500 Internal Server Error: <b>can't</b> read & parse",
+      "next_look": null
     }
   }
 }

@@ -21,6 +21,7 @@ from app.routes.vm_creation import cleanup_vms
 from app.models import KothBox, KothGame, User, VMRecord, db
 from app import proxmox_service
 from app.proxmox_service import reset_cluster_vm_index
+from tests.launches import destroy
 
 
 # The deployment that the notes of every guest here name.
@@ -142,7 +143,7 @@ def test_destroy_keeps_record_when_async_delete_task_fails(
 
     mock_wait.side_effect = wait_result
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -165,7 +166,7 @@ def test_destroy_keeps_live_vmid_10404_after_submit_failure(
     )
     mock_wait.return_value = {"success": True, "status": "stopped"}
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -193,7 +194,7 @@ def test_destroy_keeps_config_error_record_when_force_delete_fails(
     ]
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -221,7 +222,7 @@ def test_destroy_keeps_listed_config_error_on_not_found_force_response(
     ]
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -298,10 +299,7 @@ def test_destroy_marks_koth_record_destroyed_instead_of_deleting(
         "delete-100": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post(
-        "/destroy",
-        data={"deployment_group": "homework", "student_name": "student"},
-    )
+    response = destroy(client, "homework", "student")
 
     assert response.get_json()["success"] is True
     with app.app_context():
@@ -328,7 +326,7 @@ def test_bulk_destroy_keeps_record_when_delete_task_fails(
 
     response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None, (
             "failed asynchronous bulk destroy must leave the VM tracked"
@@ -350,7 +348,7 @@ def test_bulk_destroy_keeps_live_vmid_10404(mock_api, app, client):
 
     response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None
 
@@ -370,7 +368,7 @@ def test_bulk_destroy_marks_koth_record_destroyed_instead_of_deleting(
 
     response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
 
-    assert response.get_json()["destroyed"] == 1
+    assert response.get_json()["success"] is True
     with app.app_context():
         vm = db.session.get(VMRecord, vm_id)
         box = db.session.get(KothBox, box_id)
@@ -395,7 +393,7 @@ def test_bulk_destroy_skips_already_destroyed_record(mock_api, app, client):
 
     response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     endpoints[100].status.stop.post.assert_not_called()
     endpoints[100].delete.assert_not_called()
 
@@ -558,9 +556,7 @@ def test_expiry_preserves_arena_past_its_catalog_uptime(
             assert client.get(path).json["vms"][0]["game_managed_expiry"] is True
         with patch("app.routes.vm_listing.backend_for", side_effect=RuntimeError("offline")):
             detail = client.get("/api/vms/100").json
-            listing = client.get("/list").json
         assert detail["vm"]["game_managed_expiry"] is True, detail
-        assert listing["students"][0]["deployment_groups"][0]["game_managed_expiry"] is True
     finally:
         if lock is not None:
             lock.release()
@@ -957,7 +953,7 @@ def test_bulk_destroy_keeps_cluster_listed_vm_after_ambiguous_missing_error(
 
     response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None
 
@@ -975,7 +971,7 @@ def test_destroy_keeps_record_when_absence_inventory_read_fails(
     proxmox.cluster.resources.get.side_effect = RuntimeError("inventory down")
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -1005,10 +1001,9 @@ def test_destroy_waiting_on_lifecycle_lock_never_touches_replacement(
     def request_destroy():
         with app.test_client() as thread_client:
             _login_student(thread_client)
-            with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
+            with patch("app.lab_destroy.vm_lifecycle_lock",
                        side_effect=observed_lock):
-                response = thread_client.post(
-                    "/destroy", data={"deployment_group": "homework"})
+                response = destroy(thread_client, "homework")
                 response_data.update(response.get_json())
         finished.set()
 
@@ -1088,14 +1083,13 @@ def test_destroy_refreshes_transaction_and_commits_while_lock_is_held(
         commit_states.append(lock_held)
         return real_commit()
 
-    with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
+    with patch("app.lab_destroy.vm_lifecycle_lock",
                side_effect=observed_lock), patch.object(
                    db.session, "commit", side_effect=observed_commit
                ), patch.object(
                    db.session, "rollback", wraps=db.session.rollback
                ) as rollback:
-        response = client.post(
-            "/destroy", data={"deployment_group": "homework"})
+        response = destroy(client, "homework")
 
     assert response.get_json()["success"] is True
     assert rollback.call_count >= 1

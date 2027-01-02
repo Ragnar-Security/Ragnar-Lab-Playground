@@ -249,15 +249,34 @@ def network_slots() -> Set[Tuple[str, int]]:
             if entry.get('network_slot') is not None}
 
 
+def next_looks(deployment_ids: Iterable[str]) -> Dict[str, Optional[datetime]]:
+    """{deployment: when its open claims can be settled at the earliest}. None:
+    the next expiry pass may do it. A machine that was not listed is given up
+    only by a second look SETTLE_SECONDS after the first."""
+    now = coordination.database_clock(db.session.connection())
+    looks = {}
+    for deployment_id, unseen_since in db.session.execute(
+            select(_CLAIMS.c.deployment_id, _CLAIMS.c.unseen_since)
+            .where(_CLAIMS.c.deployment_id.in_(list(deployment_ids)))):
+        looks.setdefault(deployment_id, []).append(
+            0 if unseen_since is None else unseen_since + SETTLE_SECONDS)
+    return {deployment_id: datetime.fromtimestamp(max(times)) if max(times) > now else None
+            for deployment_id, times in looks.items()}
+
+
 def unsettled() -> List[dict]:
     """Every open claim, for staff, the oldest first."""
     return [{
         'vmid': claim.vmid, 'backend': claim.backend,
-        'node': json.loads(claim.entry)['node'], 'owner': claim.student_name,
+        'node': entry['node'],
+        'owner': (claim.student_name if entry.get('koth_game_id') is None
+                  else f"koth-{entry['koth_game_id']}"),
         'lab': claim.template_name, 'deployment_id': claim.deployment_id,
         'since': datetime.fromtimestamp(claim.sent_at),
         'last_look': _last_look.get(claim.vmid),
-    } for claim in LaunchClaim.query.order_by(LaunchClaim.sent_at, LaunchClaim.vmid)]
+    } for claim, entry in (
+        (claim, json.loads(claim.entry))
+        for claim in LaunchClaim.query.order_by(LaunchClaim.sent_at, LaunchClaim.vmid))]
 
 
 def uncounted(conn, backend: str, reservations) -> List[dict]:

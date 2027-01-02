@@ -43,7 +43,7 @@ ADMIN_ROUTES = {
 # Pages, and answers about the account itself or a game (tests/test_koth_*.py)
 OTHER_ROUTES = {
     '/', '/auth/check', '/auth/health', '/auth/me', '/koth', '/koth/api/my-team',
-    '/koth/api/state', '/labs', '/launch', '/list', '/register', '/reset-password',
+    '/koth/api/state', '/labs', '/launch', '/register', '/reset-password',
     '/time-remaining', '/vpn'}
 NEVER_ENDING = {'/koth/api/stream'}
 

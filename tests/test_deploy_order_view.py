@@ -92,7 +92,7 @@ def test_only_staff_see_the_order(world, view):  # noqa: F811
     assert 'config_notes' not in world.user('t').get('/templates').get_json()
 
 
-def test_an_access_note_shows_on_its_backends_cards_only(world, monkeypatch):  # noqa: F811
+def test_an_access_note_shows_on_its_backends_labs_only(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, 'ACCESS_NOTES', {'aws': 'Use the second VPN profile.'})
     world.lab()
     world.order('proxmox', 'aws', proxmox={'max_vms': 1})
@@ -100,8 +100,8 @@ def test_an_access_note_shows_on_its_backends_cards_only(world, monkeypatch):  #
     for name in ('a', 'b'):
         client = world.user(name)
         deploy(client)
-        [student] = client.get('/list').get_json()['students']
-        notes.append(student['deployment_groups'][0].get('access_note'))
+        [lab] = client.get('/api/labs').get_json()['labs']
+        notes.append(lab['access_note'])
     assert notes == [None, 'Use the second VPN profile.']
 
 

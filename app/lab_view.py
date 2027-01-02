@@ -9,7 +9,6 @@ goes once that has been so for ORPHAN_CONFIRM_SECONDS.
 """
 
 import importlib
-import json
 import logging
 from collections import OrderedDict
 from contextlib import ExitStack
@@ -20,7 +19,9 @@ from flask import current_app
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import joinedload
 
-from . import backend_health, deploy_order, lab_order, proxmox_service, tasks
+from . import (
+    backend_health, deploy_order, lab_order, launch_claims, proxmox_service, tasks,
+)
 from .backends import enabled_backends
 from .backends.base import BACKEND_PROXMOX
 from .backends.template_spec import machine_name
@@ -28,7 +29,7 @@ from .lab_jobs import Step
 from .lab_places import router_region, runs_on, same_everywhere
 from .lab_start import connection_of, start_for
 from .lab_topology import path_of, record_networks
-from .models import LaunchClaim, StudentGroupMember, VMRecord, _iso_local, db
+from .models import StudentGroupMember, VMRecord, _iso_local, db
 from .template_manager import get_deployment_group_by_name, load_template_config
 
 logger = logging.getLogger(__name__)
@@ -67,11 +68,12 @@ def lab_and_host(record):
 
 # ---- Which labs --------------------------------------------------------------
 
-def _records(user, *, everyone) -> List[VMRecord]:
+def _visible(user, *, everyone):
+    """The query of the live records that `user` may see."""
     query = (VMRecord.query.filter(VMRecord.destroyed.is_(False)).order_by(VMRecord.id)
              .options(joinedload(VMRecord.owner_group)))
     if everyone:
-        return query.all()
+        return query
     groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user.id)
     started = VMRecord.created_by_user_id == user.id
     if not user.is_admin:
@@ -82,14 +84,28 @@ def _records(user, *, everyone) -> List[VMRecord]:
                         # A game has a page of its own, and what a failed launch
                         # left is the portal's business.
                         VMRecord.koth_game_id.is_(None),
-                        ~VMRecord.template_name.startswith(_marker(), autoescape=True)).all()
+                        ~VMRecord.template_name.startswith(_marker(), autoescape=True))
+
+
+def records_of_launch(user, key: str) -> List[VMRecord]:
+    """The live records of one launch that `user` may see, none if they may not
+    or if it is gone. A lab that has been replaced counts as gone, and what a
+    failed launch has left is for administrators only."""
+    number = key.removeprefix('record-')
+    of_key = VMRecord.deployment_id == key
+    if number != key and number.isascii() and number.isdigit() and len(number) < 10:
+        of_key = VMRecord.id == int(number)
+    # The key is compared again, because MySQL ignores case.
+    return [record for record in _visible(user, everyone=bool(user.is_admin)).filter(
+                of_key, VMRecord.replaced_at.is_(None))
+            if launch_key(record) == key]
 
 
 def labs_for(user, *, everyone: bool) -> List[dict]:
     """The answer to GET /api/labs. `everyone`, for administrators, adds every
     other person's labs and the numbers that staff work with."""
     from .routes.vm_listing import game_managed_vm_ids
-    records = _records(user, everyone=everyone)
+    records = _visible(user, everyone=everyone).all()
     until_game_ends = game_managed_vm_ids(records)
     unreachable, down = backend_health.unreachable_backends(), backend_health.backends_down()
     # Everything is read. A provider can take its time to answer, and no
@@ -135,7 +151,7 @@ def _observe(records, unreachable) -> dict:
             elif state == VM_UNKNOWN:
                 word = 'unknown'
             else:
-                word = _power(backend, record, status)
+                word = power_of(backend, record, status)
             seen[record.id] = (word, _with_memory(record, word, addresses), backend is None)
     for record_id, vmid, node, backend in gone:
         try:
@@ -165,7 +181,7 @@ def _with_memory(record, word, addresses) -> List[str]:
 _OFF = ('stopped', 'stopping', 'shutting-down', 'terminated', 'suspended', 'suspending')
 
 
-def _power(backend, record, status) -> str:
+def power_of(backend, record, status) -> str:
     """'up', 'off', or 'unknown' unless the provider says one of the two. For
     Proxmox `status` only says that the machine exists; the inventory that this
     was read from knows more."""
@@ -245,6 +261,46 @@ def _told(records, group: Optional[Mapping], places: Sequence[str]) -> List[dict
     return told
 
 
+def hides_place(user, record) -> bool:
+    """Whether `user` is not told where this machine runs: a student of a lab
+    that may run in several places. What a failed launch has left does not say
+    whether its lab is one of them."""
+    return not user.is_admin and (record.deploy_tier is not None
+                                  or (record.template_name or '').startswith(_marker()))
+
+
+# What VMRecord.to_dict() says about the place a machine runs in
+_OF_THE_PLACE = ('vm_type', 'node', 'backend', 'provider_id', 'network_slot', 'memory', 'cores',
+                 'storage')
+
+
+def facts_for(user, records, catalog) -> List[dict]:
+    """VMRecord.to_dict() of each of `records`, which `user` may see and among
+    which each launch is complete. Without the place, for a student whose lab
+    may run in several."""
+    launches = {}
+    for record in records:
+        if hides_place(user, record):
+            launches.setdefault(launch_key(record), []).append(record)
+    told = {}
+    for members in launches.values():
+        members.sort(key=lambda record: record.id)
+        group = get_deployment_group_by_name(catalog, lab_and_host(members[0])[0])
+        told.update(zip((record.id for record in members),
+                        _told(members, group, _places_of(catalog, group))))
+
+    def facts(record):
+        known = record.to_dict()
+        if record.id not in told:
+            return known
+        known.pop('deploy_tier', None)
+        name = told[record.id]['name']
+        return {**known, **dict.fromkeys(_OF_THE_PLACE), 'vm_name': name,
+                'template_name': f'{lab_and_host(record)[0]}/{name}',
+                'is_entry_point': told[record.id]['entry']}
+    return [facts(record) for record in records]
+
+
 def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
     from .routes.utils import mask_ip_address, may_modify_if_visible
     first, backend = records[0], records[0].backend
@@ -253,13 +309,13 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
     is_leftover = first.template_name.startswith(_marker())
     is_replaced = any(record.replaced_at is not None for record in records)
     # Students of such a lab are not told where it runs.
-    hides_place = not user.is_admin and first.deploy_tier is not None
-    told = _told(records, group, _places_of(catalog, group)) if hides_place else []
+    is_place_hidden = hides_place(user, first)
+    told = _told(records, group, _places_of(catalog, group)) if is_place_hidden else []
     hosts = []
     for index, record in enumerate(records):
         host = lab_and_host(record)[1]
         template = _template_of(group, host, record.backend)
-        if hides_place:
+        if is_place_hidden:
             facts = told[index]
         else:
             networks = record_networks(record)
@@ -281,7 +337,7 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
             'start': start_for(block, address, masked=masked),
             **({'staff': {'record_id': record.id, 'vmid': record.vmid, 'node': record.node,
                           'tier': record.deploy_tier}} if everyone else {})})
-    if backend == BACKEND_PROXMOX and first.owner_group_id is not None and not hides_place:
+    if backend == BACKEND_PROXMOX and first.owner_group_id is not None and not is_place_hidden:
         # The members of a group reach its inner network only from a machine
         # that is known to be on both.
         bridge = next((host['name'] for host in hosts if len(host['networks'] or ()) > 1), None)
@@ -300,20 +356,21 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
         'managed_by_staff': any(record.staff_managed for record in records),
         'can_extend': may_change and not is_leftover and 0 < left < EXTEND_SECONDS,
         'can_destroy': may_change,
-        'runs_on': None if hides_place else runs_on(backend),
+        'runs_on': None if is_place_hidden else runs_on(backend),
         'access_note': importlib.import_module('app.config').ACCESS_NOTES.get(backend) or None,
         'notices': _notices(backend, down, is_silent=all(seen[record.id][2] for record in records),
-                            is_replaced=is_replaced, hides_place=hides_place),
-        'path': path_of(hosts, router=None if hides_place else router_region(backend),
+                            is_replaced=is_replaced, hides_place=is_place_hidden),
+        'path': path_of(hosts, router=None if is_place_hidden else router_region(backend),
                         vpn_mode=current_app.config['VPN_MODE']),
         'hosts': hosts,
     }
     if everyone:
-        lab['staff'] = {'owner': _owner(first)}
+        lab['staff'] = {'owner': owner_of(first)}
     return lab
 
 
-def _owner(record) -> str:
+def owner_of(record) -> str:
+    """Login or group slug, or what staff call a game."""
     return (record.student_name if record.koth_game_id is None
             else f'koth-{record.koth_game_id}')
 
@@ -361,10 +418,11 @@ def plan_destroy(records, *, is_bulk: bool):
         lab, host = lab_and_host(record)
         networks = record_networks(record)
         machine = {'name': host, 'record_id': record.id, 'vmid': record.vmid,
+                   'launch': launch_key(record),
                    'networks': list(networks) if networks else None,
                    'entry': bool(record.is_entry_point)}
         if is_bulk:
-            machine.update(lab=lab, owner=_owner(record))
+            machine.update(lab=lab, owner=owner_of(record))
         machines.append(machine)
     if not is_bulk and records[0].deploy_tier is not None:
         group = get_deployment_group_by_name(catalog, lab_and_host(records[0])[0])
@@ -379,19 +437,25 @@ def plan_destroy(records, *, is_bulk: bool):
 # ---- Launches that are not settled -------------------------------------------
 
 def unsettled_launches() -> List[dict]:
-    """Launches that may have left a machine nobody knows of, for staff; the
-    oldest first."""
-    launches = {}
-    for claim in LaunchClaim.query.order_by(LaunchClaim.sent_at, LaunchClaim.vmid):
-        entry = json.loads(claim.entry)
-        game_id = entry.get('koth_game_id')
-        launch = launches.setdefault(claim.deployment_id, {
-            'deployment': claim.deployment_id, 'machines': [],
-            'place': backend_health.NAMES[claim.backend],
-            'owner': claim.student_name if game_id is None else f'koth-{game_id}',
-            'lab': claim.template_name.removeprefix(_marker()).rpartition('/')[0],
-            'since': _iso_local(datetime.fromtimestamp(claim.sent_at)),
-            'last_look': None})
-        launch['machines'].append({'vmid': claim.vmid, 'node': entry.get('node')
-                                   or backend_health.NAMES[claim.backend]})
+    """Launches that may have left a machine nobody knows of, for staff, with
+    what keeps each from being settled; the oldest first."""
+    launches, looks = {}, {}
+    for claim in launch_claims.unsettled():
+        launch = launches.setdefault(claim['deployment_id'], {
+            'deployment': claim['deployment_id'], 'machines': [],
+            'place': backend_health.NAMES[claim['backend']], 'owner': claim['owner'],
+            'lab': claim['lab'].removeprefix(_marker()).rpartition('/')[0],
+            'since': _iso_local(claim['since'])})
+        launch['machines'].append({'vmid': claim['vmid'], 'node': claim['node']})
+        looks.setdefault(claim['deployment_id'], {})[claim['vmid']] = claim['last_look']
+    if not launches:
+        return []
+    next_looks = launch_claims.next_looks(launches)
+    for key, launch in launches.items():
+        seen = {vmid: look for vmid, look in looks[key].items() if look}
+        launch['last_look'] = (None if not seen else next(iter(seen.values()))
+                               if len(set(seen.values())) == 1
+                               else '; '.join(f'{vmid}: {look}' for vmid, look in seen.items()))
+        next_look = next_looks.get(key)
+        launch['next_look'] = _iso_local(next_look) if next_look else None
     return list(launches.values())
