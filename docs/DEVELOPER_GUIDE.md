@@ -178,7 +178,8 @@ provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
   `LaunchUnproven` stands for anything else at that VMID. This is the only way a
   machine without a record gets one. The cleanup record that it gets makes its
   `VMRef` `exact`, so `inspect()` proves the machine again before every stop and
-  delete. Never delete a Proxmox machine because of its name.
+  delete. `GUEST_MISMATCH` then says that another machine has the VMID, which ends the
+  cleanup; `GUEST_UNKNOWN` keeps the record. Never delete a Proxmox machine because of its name.
 - **`app/deploy_order.py`** parses `deploy_order` and decides which tiers fit a
   group, **`app/backend_health.py`** decides whether a backend is down and
   alerts once per change, **`app/deploy_order_log.py`** records what was
