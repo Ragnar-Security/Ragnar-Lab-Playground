@@ -25,8 +25,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A student whose lab is on a backend that is down can start one replacement
   on another backend. The old lab is deleted when its backend is back, but only
   if it is provably that lab.
-- A cloud launch whose outcome is unknown keeps counting against the cap until
-  the machine is found and removed, or is known not to exist.
+- A launch whose outcome is unknown, on Proxmox or a cloud, keeps counting
+  against `max_vms` and the cap until the machine is found and removed, or is
+  known not to exist. Until then its owner cannot start another lab. Deploy Order
+  lists these launches, and staff get an alert about one that is still open after
+  an hour.
 - A Deploy Order page for administrators: live use against each threshold, the
   state of each backend, and the labs that went past the first backend.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
@@ -45,6 +48,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Room for all machines of a lab is now reserved together, before the first one
   is created. A lab that does not fit as a whole creates nothing. The error is
   now "No suitable nodes available" once, not once for each machine.
+- The portal no longer deletes a Proxmox machine because of its name alone. If a
+  machine has the name that a launch needs, but no record and no notes that show
+  that the portal made it, `/create` answers 409 "Another lab already uses the
+  machine name" and changes nothing. The portal log names the machine, its VMID
+  and its node. After a failed launch, only machines whose notes name that launch
+  are removed.
+- A Proxmox clone carries its end time and its deployment in its notes from the
+  start, not only once it is finished.
 - All VMs shows the backend of each machine.
 - AWS lab machines require IMDSv2 session tokens for their metadata.
 - The catalog refuses a key that is written twice in one mapping. The portal log
@@ -60,6 +71,9 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Fixed
 
+- A Proxmox machine that appears after the portal was restarted, or after an
+  answer was lost, is found and removed. Before, it kept running without a record
+  if its clone was cut off before the portal had written its notes.
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
@@ -150,12 +164,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 10. Before you remove a person's administrator role, destroy the staff-only labs
     that they launched with "Just me". The labs are hidden from the account, but
     the person can reach the machines until they expire.
+11. Look for Proxmox machines that an earlier version left behind without notes.
+    The portal used to delete such a machine when a launch needed its name. Now
+    it refuses the launch until you have removed or renamed the machine by hand.
+    When somebody reports "Another lab already uses the machine name", run
+    `docker compose logs vm-automation | grep "Pre-flight: VM"` to get the VMID
+    and the node. Check that nobody uses the machine before you delete it.
 
 #### Rollback
 
-**Drain first.** The previous release can keep a replaced lab running. Follow
-"Turn it off or roll back" in `docs/CLOUD_BACKENDS.md`; its query must return no
-row before students use the previous release. That release ignores `deploy_order`
+**Drain first.** The previous release can keep a replaced lab running, and it
+cannot settle a launch whose outcome is unknown. Follow "Turn it off or roll
+back" in `docs/CLOUD_BACKENDS.md`; its query must return no row before students
+use the previous release. That release ignores `deploy_order`
 and runs those groups on Proxmox, so give a group that should stay on a cloud
 its `backend:`. Keep the database, and keep each cloud in `ENABLED_BACKENDS`
 while it has machines.

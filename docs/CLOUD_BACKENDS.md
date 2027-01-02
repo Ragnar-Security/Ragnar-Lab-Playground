@@ -1201,7 +1201,7 @@ deployed until the catalog is corrected.
 | Key | Backends | The tier is full when |
 |---|---|---|
 | `max_memory_percent` | `proxmox` | no node can take the machines without passing this share of its memory. Memory that is promised counts, not only memory in use: machines still starting, and deployments in progress |
-| `max_vms` | all | the portal's live machines there, with those being deployed, would exceed it |
+| `max_vms` | all | the portal's live machines there, with those being deployed and launches nobody confirmed, would exceed it |
 
 - **Thresholds count the whole backend**, not one lab: machines of pinned
   groups and KoTH games count too.
@@ -1267,21 +1267,36 @@ second click. The offer needs `on_unavailable: next` and another tier.
 - Backends that are down cannot destroy anything. Their machines may keep
   running, and billing on a cloud, until they answer.
 
-### A cloud launch nobody confirmed
+### A launch nobody confirmed
 
 The answer to a launch can get lost: a timeout, or a portal that stops at that
 moment. The machine may then run without a record. The portal therefore notes
-each launch before it sends it, and such a launch **keeps counting against the
-cap** until one of these is certain:
+each launch before it sends it, on every backend and with or without a
+`deploy_order`. Such a launch **keeps counting against `max_vms` and the cap**
+until one of these is certain:
 
-- The machine is found. It is removed, and staff get an alert.
+- The machine is found. It is removed, and staff get an alert. On Proxmox this
+  takes the machine's own notes: they must name the deployment.
+- Proxmox refused the launch, or its clone or create task has ended, and the
+  machine is not in the cluster.
 - The provider's inventory, read twice at least 15 minutes apart, does not list
   it. Then its place is free again.
 
 Until then its owner cannot start another lab. **Deploy Order** lists these
-launches. If one stays because its backend is disabled or never answers, look
-for the machine at the provider (`lab-playground-vmid` holds the VMID), remove
-it there, and then delete the note:
+launches, also on a site without a `deploy_order`. Staff get an alert about one
+that is still open after an hour. It gives the VMID, the node and the reason:
+
+- **Proxmox is still creating it.** The clone or create task has not ended. Stop
+  the task in Proxmox. Within a minute the portal sees that it has ended.
+- **Its creation ended half-way,** or **its notes do not name this launch.** Look
+  at the machine with that VMID on that node. If it is a leftover of this launch,
+  delete it: the portal settles the rest. If it is somebody else's, leave it and
+  delete the note as shown below.
+- **The backend is not enabled or never answers.** Look for the machine at the
+  provider (on a cloud, `lab-playground-vmid` holds the VMID), remove it there,
+  and delete the note.
+
+To delete the note, and with it the portal's memory of the launch:
 
 ```sql
 DELETE FROM launch_claims WHERE vmid = <vmid>;
@@ -1336,7 +1351,7 @@ replacement would extend the old lab with it, so both would keep running.
    A replaced lab goes when its backend answers. Destroy one the portal could
    not prove to be the right machine under **All VMs**, after checking it. An
    unsettled launch goes within about 20 minutes, or see
-   [below](#a-cloud-launch-nobody-confirmed).
+   [above](#a-launch-nobody-confirmed).
 4. Stop the portal, run the query once more, and switch to the older release.
 
 If a row cannot be removed because its backend stays down, do not open the

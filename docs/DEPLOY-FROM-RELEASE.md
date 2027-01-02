@@ -234,7 +234,7 @@ FROM launch_claims;
 ```
 
 Otherwise the older version can keep a replaced lab running, or lose sight of a
-cloud machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
+machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
 repository says how to drain them.
 
 For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
