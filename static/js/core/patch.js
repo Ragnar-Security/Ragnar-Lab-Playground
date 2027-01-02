@@ -55,14 +55,20 @@ function removeAndNext(node) {
 }
 
 function patchChildren(parent, wanted) {
-  const keys = new Set([...wanted.children].map(keyOf));
-  /* By key a list, in case that two elements have the same one after all */
-  const keyed = new Map([...keys].map((key) => [key, []]));
+  /* Keep as many elements of each key as are wanted. That is one, but should two
+   * have the same key after all, nothing gets lost. */
+  const wantedKeys = [...wanted.children].map(keyOf);
+  const keyed = new Map(wantedKeys.map((key) => [key, []]));
   for (const child of [...parent.children]) {
     const key = keyOf(child);
     if (key === null) continue;
-    if (keys.has(key)) keyed.get(key).push(child);
-    else child.remove();
+    const index = wantedKeys.indexOf(key);
+    if (index === -1) {
+      child.remove();
+    } else {
+      wantedKeys.splice(index, 1);
+      keyed.get(key).push(child);
+    }
   }
 
   let place = parent.firstChild;

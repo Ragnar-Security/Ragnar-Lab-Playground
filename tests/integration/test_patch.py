@@ -75,6 +75,8 @@ def test_the_focus_and_what_was_typed_stay(run):
       place.querySelector('[name="rb"]').checked = true;
       patch(place, view(['b', 'c', 'd']));
       patch(place, view(['x', 'b']));
+      patch(place, view(['x', 'x', 'b']));
+      patch(place, view(['x', 'b']));
       return [document.activeElement === field, field.value, field.isConnected,
         place.querySelector('[name="rb"]').checked]""") == [True, 'half typ', True, True]
 
