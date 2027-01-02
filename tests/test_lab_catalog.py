@@ -169,6 +169,9 @@ def test_ordered_lab_without_addresses_needs_no_setting(monkeypatch):
     (lab(m('a', ready={'agent': True}), m('b', start_after=['a'])), KOTH, 'koth'),
     (lab(m('dc', address=10)), AWS, 'lab networks'),
     (lab(m('dc'), dns='dc'), AWS, 'lab networks'),
+    (lab(m('dc', aws={'start_after': ['db']}), m('db')), AWS, 'lab networks'),
+    (lab(m('dc', gcp={'ready': {'agent': True}})), dict(AWS, backend='gcp'), 'lab networks'),
+    (lab(m('dc', gcp={'address': 10})), dict(AWS, backend='gcp', fixed=''), 'lab networks'),
 ])
 def test_lab_key_refusals(group, ctx, fragment, monkeypatch):
     ctx = dict(ctx)
@@ -304,6 +307,18 @@ def test_waves_follow_the_longest_chain():
     assert lab_order.plan_start_order([m('a'), m('b')]) is None
     nested = [m('a'), m('b', proxmox={'start_after': ['a']})]
     assert lab_order.plan_start_order(nested) == {'a': 0, 'b': 1}
+
+
+# Catches a machine without a name, which is created as "vm", ending the launch
+# of an ordered lab with a KeyError.
+def test_a_machine_without_a_name_starts_in_the_first_wave():
+    nameless = m('x')
+    del nameless['name']
+    group = lab(m('a', ready={'agent': True}), m('b', start_after=['a']), nameless)
+    assert lab_network.lab_catalog_errors(group, **PX) == []
+    facts = vm_creation._lab_record_facts(group['templates'])
+    assert [wave for wave, _ready in facts] == [0, 1, 0]
+    assert [ready is not None for _wave, ready in facts] == [True, False, False]
 
 
 def test_ready_on_unnamed_machine_accepted_and_ignored(fixed_hosts_10_29):

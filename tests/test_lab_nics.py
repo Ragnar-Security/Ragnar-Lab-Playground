@@ -11,15 +11,17 @@ import copy
 import importlib
 import threading
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
 from app import lab_network
 from app.backends.base import LabNic
+from app.config import untracked_survivors_file
 from app.models import LabNetworkActivation, VMIDReservation, VMRecord, db
 from app.routes import vm_creation
 from app.routes.vm_creation import DeployFailed, deploy_bundle
-from app.untracked_survivors import record_untracked_survivors
+from app.untracked_survivors import record_untracked_survivors, recover_untracked_survivors
 from tests.backends.test_vm_provisioning import _qemu, proxmox_portal  # noqa: F401
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
     _post, catalog, machine, portal, staff_lab,
@@ -315,6 +317,35 @@ def test_pending_survivor_address_refused(portal, monkeypatch):
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
+# Catches the address of a guest nobody tracks being given to a new lab: its
+# survivor line does not parse, so recovery sets it aside and imports nothing.
+@pytest.mark.parametrize('recovered', [False, True], ids=['pending', 'set-aside'])
+@pytest.mark.parametrize('line', [
+    '{"lab_address": "%s", "memory": "many", "node": "node1", "vm_name": "old", '
+    '"vm_type": "qemu", "vmid": 870}',
+    '{"lab_address": "%s", "memory": 1024, "nod',
+], ids=['bad-field', 'torn'])
+def test_an_unparsable_survivor_line_keeps_its_address(portal, monkeypatch, line, recovered):
+    monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
+    _activate(portal.app)
+    portal.set_catalog(catalog(_directory_lab()))
+    path = Path(untracked_survivors_file())
+    path.write_text(line % GROUP_INTERNAL_ADDRESS + '\n')
+    if recovered:
+        with portal.app.app_context():
+            assert recover_untracked_survivors()['corrupt'] == [1]
+        assert not path.exists()
+    status, body = _create(portal)
+    assert status == 409
+    assert body['error'] == vm_creation.LAB_ADDRESS_UNRESOLVED.format(
+        address=GROUP_INTERNAL_ADDRESS)
+    assert portal.clones() == [] and _reservations(portal.app) == 0
+
+    # The operator checked the guest and removed its line.
+    (Path(f'{path}.corrupt') if recovered else path).unlink()
+    assert _create(portal)[1]['success'] is True
+
+
 class _Everything:
     def __contains__(self, item):
         return True
@@ -353,8 +384,6 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
 # --- exclusive addresses while deploys and recovery run at once ----------------
 
 def _recover_in_another_thread(app):
-    from app.untracked_survivors import recover_untracked_survivors
-
     def recover():
         with app.app_context():
             recover_untracked_survivors()

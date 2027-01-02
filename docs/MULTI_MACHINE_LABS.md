@@ -290,6 +290,10 @@ in progress; try again when it finishes`). An address held by a live machine
 also returns 409 (`Another lab on this network already uses <address>;
 destroy it first`). An address held for cleanup returns `A machine from an
 earlier failed deploy is still being cleaned up; try again in a few minutes`.
+If a survivor line that the portal cannot read names the address, the answer is
+`A machine from an earlier failed deploy may still use <address>; an
+administrator must check it first`: see "Failed-deploy survivors" in
+`docs/PRODUCTION_DEPLOYMENT.md`.
 If the survivor files cannot be read, the portal refuses rather than risk
 reusing an address. These refusals occur before any new reservation or clone.
 
@@ -319,8 +323,13 @@ Before switching to a release that predates multi-machine labs:
    requests at the ingress, including admin launches, while letting
    in-flight requests finish.
 2. **Drain and fence.** In the portal database, wait for both counts below
-   to be zero and for in-flight deployments to finish. Then stop the portal
-   container (`docker compose stop vm-automation`).
+   to be zero and for in-flight deployments to finish. Wait as well until the
+   portal has imported both pending survivor files, which it does every minute:
+   neither `data/untracked-survivors.jsonl` nor
+   `data/untracked-survivors.jsonl.importing` may exist. The older release would
+   import them without their fixed addresses, and a later upgrade could then
+   give such an address to a second machine. Then stop the portal container
+   (`docker compose stop vm-automation`) and check both files once more.
 
    ```sql
    SELECT COUNT(*) FROM vmid_reservations;

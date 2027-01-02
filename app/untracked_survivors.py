@@ -25,6 +25,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -44,6 +45,7 @@ _file_lock = threading.Lock()
 
 _OPTIONAL_INTS = ('created_by_user_id', 'owner_group_id', 'koth_game_id',
                   'memory', 'cores', 'storage', 'network_slot')
+_LAB_ADDRESS = re.compile(rb'"lab_address"\s*:\s*"([^"]+)"')
 _OPTIONAL_TEXTS = ('provider_id', 'deployment_id', 'lab_address')
 _REFERENCES = (('created_by_user_id', User), ('owner_group_id', StudentGroup),
                ('koth_game_id', KothGame))
@@ -240,6 +242,36 @@ def pending_survivors():
         if identity:
             entries.append(identity)
     return entries
+
+
+def unparsed_lab_addresses():
+    """The fixed lab addresses named by lines that do not parse, both the
+    pending ones and those recovery set aside in `.corrupt`.
+
+    Nothing tracks or destroys those guests, so each may hold its address
+    until an operator has checked it and removed its line. Read as text: a
+    torn line is not JSON. Raises OSError when a file cannot be read.
+    """
+    path = untracked_survivors_file()
+    # `.corrupt` last: recovery writes a line there before it removes it here.
+    names = (path + '.importing', path, path + '.corrupt')
+    if not any(os.path.exists(name) for name in names):
+        return set()
+    addresses = set()
+    with _appending(path):
+        for name in names:
+            try:
+                with open(name, 'rb') as handle:
+                    lines = handle.read().splitlines()
+            except FileNotFoundError:
+                continue
+            for line in lines:
+                try:
+                    _parse(line)
+                except ValueError:
+                    addresses.update(match.decode('ascii', 'replace')
+                                     for match in _LAB_ADDRESS.findall(line))
+    return addresses
 
 
 @contextmanager

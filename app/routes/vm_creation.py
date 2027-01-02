@@ -49,7 +49,7 @@ from ..template_manager import (
 )
 from ..models import StudentGroup, StudentGroupMember, StudentWhitelist, User
 from ..untracked_survivors import (
-    pending_survivors, record_untracked_survivors, track_survivor,
+    pending_survivors, record_untracked_survivors, track_survivor, unparsed_lab_addresses,
 )
 
 # Create blueprint
@@ -1414,6 +1414,8 @@ LAB_ADDRESS_CLEANUP = ('A machine from an earlier failed deploy is still being c
                        'try again in a few minutes')
 
 
+LAB_ADDRESS_UNRESOLVED = ('A machine from an earlier failed deploy may still use {address}; '
+                          'an administrator must check it first')
 LAB_ADDRESS_UNKNOWN = ('The failed-deploy survivor files cannot be read, so this lab\'s '
                        'addresses cannot be checked; nothing was changed')
 LAB_NETWORK_BUSY = ('Another deploy on this lab network is in progress; '
@@ -1443,9 +1445,12 @@ def _lab_address_refusal(addresses):
         return None
     try:
         pending = pending_survivors()
+        unresolved = unparsed_lab_addresses() & addresses
     except OSError:
         logger.exception("Could not read the failed-deploy survivor files")
         return LAB_ADDRESS_UNKNOWN
+    if unresolved:
+        return LAB_ADDRESS_UNRESOLVED.format(address=min(unresolved))
     table = VMRecord.__table__
     with db.engine.connect() as connection:
         held = connection.execute(
@@ -1574,7 +1579,7 @@ def _lab_record_facts(templates):
     facts = []
     for template in templates:
         block = lab_order.machine_block(template)
-        name = str(block.get('name'))
+        name = lab_order.machine_label(block)
         ready = None
         if name in named:
             check, _errors = parse_ready(block['ready'])

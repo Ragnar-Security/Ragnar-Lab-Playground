@@ -38,6 +38,15 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   not literally `true`, such as `"false"` or `1`. A launch is refused when a
   setting that decides who the lab is for changes from `false` to `0` while the
   request waits.
+- Multi-machine labs:
+  - A failed-deploy survivor line that the portal cannot read keeps its fixed
+    address. No lab can use that address until an operator has checked the guest
+    and deleted the line.
+  - `address`, `start_after` and `ready` inside an `aws:` or `gcp:` block are
+    refused. Before, they were ignored.
+  - A lab with `start_after` and a machine without a name can be launched.
+  - A machine whose start task takes longer than 120 seconds fails the launch
+    also when a slow answer reports success later.
 
 ### Upgrade notes
 
@@ -52,6 +61,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
    WHERE (w.entry_vlan_tag = u.entry_vlan_tag OR w.internal_vlan_tag = u.internal_vlan_tag)
      AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
    ```
+
+2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
+   and delete the lines of those that are gone. A fixed address in that file is
+   no longer given to a lab.
 
 ## [2.3.0] - 2027-01-02
 
