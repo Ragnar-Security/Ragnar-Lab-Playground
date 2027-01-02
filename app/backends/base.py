@@ -40,8 +40,10 @@ GUEST_UNKNOWN = 'unknown'
 LAUNCH_FOUND = 'found'
 LAUNCH_GONE = 'gone'
 LAUNCH_UNSEEN = 'unseen'
-# The request id of a launch that Proxmox answered with an error of its own.
-CREATE_REFUSED = 'refused'
+
+# How the lab name of a cleanup record starts: the expiry pass destroys its
+# machine, which no finished launch recorded.
+FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
 
 
 class DestroyPolicy(enum.Enum):
@@ -158,7 +160,8 @@ class VMRef:
     network_slot: Optional[int] = None
     # True where a guest that only looks like this one must not do: inspect()
     # then answers GUEST_MATCH only for the very guest its deployment created,
-    # and GUEST_MISMATCH when that cannot be proven.
+    # and GUEST_MISMATCH when that cannot be proven. Every destroy of a guest
+    # that no finished launch recorded asks for that.
     exact: bool = False
 
     @classmethod
@@ -168,6 +171,8 @@ class VMRef:
         getattr defaults keep pre-migration rows and legacy test objects
         working: they lack the backend columns and are Proxmox guests.
         """
+        on_proxmox = (getattr(record, 'backend', None) or BACKEND_PROXMOX) == BACKEND_PROXMOX
+        lab = getattr(record, 'template_name', None) or ''
         return cls(
             vmid=record.vmid,
             vm_name=record.vm_name,
@@ -177,6 +182,7 @@ class VMRef:
             provider_id=getattr(record, 'provider_id', None),
             deployment_id=getattr(record, 'deployment_id', None),
             network_slot=getattr(record, 'network_slot', None),
+            exact=on_proxmox and lab.startswith(f'{FAILED_DEPLOY_MARKER}/'),
         )
 
 
@@ -311,9 +317,11 @@ class VMBackend(Protocol):
                      ) -> Tuple[str, Optional[ManagedResource]]:
         """What became of a launch, from one complete fresh read:
         (LAUNCH_FOUND, the live instance), (LAUNCH_GONE, None) when it is
-        known to have ended, or (LAUNCH_UNSEEN, None). Raises LaunchUnproven
-        when the VMID is taken but not provably by the launch, and another
-        BackendError when the inventory cannot be read."""
+        known to have ended and to have left nothing, or (LAUNCH_UNSEEN, None).
+        Raises LaunchUnproven when the launch may still be under way, or the
+        VMID is taken but not provably by it, and another BackendError when
+        something that would tell cannot be read. Proxmox has trace_launches()
+        instead, which answers for many launches from one inventory."""
         ...
 
     def inspect(self, ref: VMRef) -> str:

@@ -533,35 +533,24 @@ def test_group_delete_destroys_cloud_vms_and_their_networks(
     assert case.backend.slot_networks == set()
 
 
-# Catches the KOTH destroy sweep losing a stranded guest (no record) or taking
-# another game's guest, now that it reads the Proxmox backend's inventory.
-def test_koth_destroy_sweeps_stranded_proxmox_guests_of_its_game_only(
-        app, memory_backend_case):
+# Catches the KOTH teardown taking a guest for its name, or not telling staff of
+# one that is on the game's networks.
+def test_koth_destroy_leaves_a_guest_that_only_has_the_games_name(app, memory_backend_case):
     proxmox = FakeProxmox()
     register_backend_factory('proxmox', lambda: ProxmoxBackend(client=proxmox))
     game = KothGame(name='Game', deployment_group_name='koth-lab',
                     entry_vlan_tag=300, internal_vlan_tag=400)
     db.session.add(game)
-    db.session.flush()
-    # Another machine of the same launch did get a record.
-    db.session.add(VMRecord(
-        vmid=9500, vm_name='gone', vm_type='qemu', node='node-a', template_name='koth-lab/gone',
-        student_name=str(game.id), koth_game_id=game.id, deployment_id='a' * 32,
-        expires_at=datetime.now(), destroyed=True))
     db.session.commit()
     proxmox.add_guest(9501, f'koth-{game.id}-box', node='node-a', status='running',
                       description=guest_description(datetime.now(), 'a' * 32))
-    proxmox.add_guest(9502, f'koth-{game.id + 1}-box', node='node-a',
-                      status='running')
+    proxmox.add_guest(9502, f'koth-{game.id + 1}-box', node='node-a', status='running')
     forget_proxmox_caches()
 
-    with patch('app.proxmox_service.wait_for_proxmox_task',
-               return_value={'success': True, 'status': 'stopped'}):
-        destroyed = _destroy_game_vms(game.id)
+    assert _destroy_game_vms(game.id) == 0
 
-    assert destroyed == 1
-    assert 9501 not in proxmox.guests
-    assert 9502 in proxmox.guests
+    assert {9501, 9502} <= set(proxmox.guests)
+    assert [alert.alert_type for alert in AlertOutbox.query] == ['unknown_guest']
     forget_proxmox_caches()
 
 
@@ -833,8 +822,7 @@ def test_failed_deploy_cloud_sweep_matches_deployment_and_vmid_only(
               'network_slot': spec.network_slot}
 
     destroyed = _cleanup_with_sweep(
-        [result], templates=[_machine(case)], owning_identifier=spec.owner,
-        backend_name='aws')
+        [result], backend_name='aws')
 
     assert destroyed == {spec.vmid}
     assert backend.destroyed == {spec.vmid: DestroyPolicy.BEST_EFFORT}

@@ -24,11 +24,11 @@ from app import launch_claims
 from app.models import (
     KothGame, KothTeam, StudentGroup, StudentGroupMember, User, VMRecord, db,
 )
-from app.proxmox_service import get_next_available_vmid, release_vmid_reservation
+from app.proxmox_service import get_next_available_vmid
 from app.routes import vm_lifecycle
 from app.untracked_survivors import recover_untracked_survivors
 from tests.test_admin_only_groups import (
-    MADE_HERE, _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
+    MADE_HERE, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -93,37 +93,6 @@ def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
     assert body['success'] is True, body
 
 
-# Catches the pre-flight or a failed deploy's sweep taking a guest whose VMID
-# another create still reserves.
-def test_a_reserved_guest_is_nobody_elses_straggler(portal):
-    with portal.app.app_context():
-        vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
-    portal.leftover(vmid, 'group-team-a-entry')
-    member = portal.client('member')
-    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
-    assert status == 409 and body['success'] is False, body
-    assert _sweep(portal, [machine('entry', entry_point=True)]) == (set(), [])
-    assert vmid in portal.fake.guests and portal.clones() == []
-
-    with portal.app.app_context():
-        release_vmid_reservation('c' * 32)
-    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
-    assert body['success'] is True, body
-    assert vmid not in portal.fake.guests
-
-
-# The notes of a guest that the deployment _sweep() cleans up after cloned.
-OWN = f"{MADE_HERE}\nDeployment: {'a' * 32}"
-
-
-# Catches a failed deploy leaving its own reserved clone behind.
-def test_a_failed_deploy_still_sweeps_the_guest_it_reserved_itself(portal):
-    with portal.app.app_context():
-        vmid = get_next_available_vmid(portal.fake, reservation_id='a' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=OWN)
-    assert _sweep(portal, [machine('entry', entry_point=True)]) == ({vmid}, [vmid])
-
-
 # --- a nested proxmox name -----------------------------------------------------
 
 RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
@@ -133,7 +102,7 @@ RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
 # gets: its straggler survives, and an unrelated guest blocks the lab.
 def test_preflight_uses_the_name_the_clone_gets(portal):
     portal.set_catalog(catalog(ordinary_lab(machines=[RENAMED])))
-    portal.leftover(820, 'group-team-a-web')
+    portal.survivor(820, 'group-team-a-web')
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Ordinary Lab')
     assert body['success'] is True, body
@@ -146,11 +115,6 @@ def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
                       template_name='Other Lab/entry', created_by='member',
                       student_name='team-a', owner_group='team-a')
     assert _preflight(portal, [RENAMED], lab='Ordinary Lab') == ('fresh', [])
-
-
-def test_a_failed_deploys_sweep_uses_the_name_the_clone_gets(portal):
-    portal.fake.add_guest(822, 'group-team-a-web', node='node1', description=OWN)
-    assert _sweep(portal, [RENAMED]) == ({822}, [822])
 
 
 # --- a group changing while its machines are created ---------------------------
@@ -344,10 +308,12 @@ def test_unreadable_survivor_files_refuse_the_deletion(neighbours):
 def test_a_group_waits_for_its_own_pending_survivor(portal, listed, backend):
     vmid = portal.ordinary_record()
     if listed:
-        portal.fake.add_guest(840, 'group-team-a-web', node='node1')
+        portal.fake.add_guest(840, 'group-team-a-web', node='node1',
+                              description=f"{MADE_HERE}\nDeployment: {'a' * 32} g1")
+        portal.fake.guests[840]['config']['vmgenid'] = 'g1'
     _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'], vm_name='group-team-a-web',
                     template_name='failed-deploy-leftover/Ordinary Lab/web',
-                    owner_group_id=portal.ids['team-a'], backend=backend,
+                    owner_group_id=portal.ids['team-a'], backend=backend, deployment_id='a' * 32,
                     vm_type='qemu' if backend == 'proxmox' else backend)
     response = _delete_group(portal)
     assert response.status_code == 409, response.data
@@ -400,17 +366,7 @@ def test_deleting_a_group_leaves_a_guest_whose_launch_nobody_knows(portal, notes
     assert 840 in portal.fake.guests and _group_exists(portal)
 
 
-def test_deleting_a_group_leaves_a_guest_of_somebody_elses_launch(portal):
-    portal.leftover(840, 'group-team-a-entry')
-    with portal.app.app_context():
-        VMRecord.query.filter_by(vmid=700).one().owner_group_id = None
-        db.session.commit()
-    assert _delete_group(portal).status_code == 409
-    assert 840 in portal.fake.guests and _group_exists(portal)
-
-
-def test_deleting_a_group_takes_a_leftover_of_its_own_launch(portal):
-    # Its lab has left the catalog since; the notes still prove whose it is.
+def test_deleting_a_group_takes_the_cleanup_record_of_a_failed_launch(portal):
     portal.leftover(840, 'group-team-a-old', lab='Dropped Lab')
     assert _delete_group(portal).status_code == 200
     assert 840 not in portal.fake.guests and not _group_exists(portal)
@@ -442,7 +398,7 @@ def test_a_group_keeps_its_networks_while_a_launch_is_open(portal, backend):
     assert vmid in portal.fake.guests and portal.deletes() == []
     with portal.app.app_context():
         assert db.session.get(StudentGroup, portal.ids['team-a']).entry_vlan_tag == 300
-        launch_claims.release(840)
+        launch_claims.release(840, 'd' * 32)
     assert _delete_group(portal).status_code == 200
 
 

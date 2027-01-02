@@ -13,8 +13,9 @@ import threading
 from datetime import datetime
 
 import pytest
+from proxmoxer.core import ResourceException
 
-from app import lab_network
+from app import lab_network, launch_claims
 from app.backends.base import LabNic
 from app.models import LabNetworkActivation, LaunchClaim, VMIDReservation, VMRecord, db
 from app.routes import vm_creation
@@ -327,10 +328,16 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
     monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
     _activate(portal.app)
     lab = _directory_lab()
-    lab['templates'][0]['template_locations'] = {'node1': 9999}  # jump's clone fails
     srv = dict(machine('srv', entry_point=True), address=10)
     portal.set_catalog(catalog(lab, staff_lab(machines=[srv])))
     portal.fake.fail_delete = _Everything()
+    clone = portal.fake.handle
+
+    def refuse_jump(method, parts, kwargs):
+        if parts[4:] == ('clone',) and kwargs['name'].endswith('jump'):
+            raise ResourceException(400, 'Bad Request', 'no')
+        return clone(method, parts, kwargs)
+    monkeypatch.setattr(portal.fake, 'handle', refuse_jump)
     status, body = _create(portal)
     assert body['success'] is False
     with portal.app.app_context():
@@ -502,8 +509,9 @@ def test_failed_tracking_commit_reports_fixed_text_and_releases_the_bundle_lease
     assert 'INSERT' not in body['error'] and 'vm_records' not in body['error']
     assert _reservations(portal.app) == 0
     with portal.app.app_context():
-        assert sorted(entry.get('lab_address') or '' for entry in pending_survivors()) == [
-            '', GROUP_INTERNAL_ADDRESS]
+        # No cleanup record could be written, so the claims still stand.
+        assert sorted(entry.get('lab_address') or '' for entry in
+                      pending_survivors() + launch_claims.entries()) == ['', GROUP_INTERNAL_ADDRESS]
 
 
 # Catches a retry reporting a failed lab as deployed: every deletion of the

@@ -22,7 +22,7 @@ from app.backends.base import (
 from app.backends.cloud_admission import reserve_cloud_capacity
 from app.backends.cloud_common import router_lock_key, slot_lock_key
 from app.backends.proxmox import ProxmoxBackend
-from app.models import NodeMemoryReservation, VMIDReservation, VMRecord, db
+from app.models import LaunchClaim, NodeMemoryReservation, VMIDReservation, VMRecord, db
 from app.proxmox_service import (
     RESERVATION_TTL_SECONDS, _clear_node_reservations, _clear_vmid_reservations,
     get_next_available_vmid,
@@ -765,8 +765,7 @@ def test_container_still_being_created_after_the_wait_stays_tracked(
         _deploy(app, [_lxc('ct')])
     [vmid] = set(api.guests) - {TEMPLATE_VMID}
     with app.app_context():
-        record = VMRecord.query.filter_by(vmid=vmid, destroyed=False).one()
-        assert record.expires_at <= datetime.now()
+        assert LaunchClaim.query.one().vmid == vmid
 
 
 # Catches the adapter wiring the owner's VLAN tags onto the wrong NICs.

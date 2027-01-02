@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import or_
 
-from . import backend_health, coordination
+from . import backend_health, coordination, launch_claims
 from .backends import enabled_backends, get_backend
 from .backends.base import BACKEND_PROXMOX
 from .backends.cloud_common import deployment_key, slot_lock_key
@@ -542,6 +542,9 @@ class _CloudOwners:
 
     @classmethod
     def load(cls):
+        # Before the records, which a claim may turn into.
+        claims = launch_claims.entries()
+        db.session.rollback()
         records = (db.session.query(VMRecord.backend, VMRecord.vmid,
                                     VMRecord.deployment_id, VMRecord.network_slot)
                    .filter(VMRecord.destroyed == False)  # noqa: E712
@@ -562,15 +565,15 @@ class _CloudOwners:
                 if deployment}
         keys |= {deployment_key(reservation_id) for _vmid, reservation_id in leases
                  if reservation_id}
-        claims = db.session.query(LaunchClaim.vmid, LaunchClaim.deployment_id).all()
-        keys |= {deployment_key(deployment) for _vmid, deployment in claims}
+        keys |= {deployment_key(claim['deployment_id']) for claim in claims}
         return cls(
             instances={(backend, int(vmid)) for backend, vmid, _d, _s in records},
             slots={(backend, int(slot)) for backend, _v, _d, slot in records
                    if slot is not None},
             deployment_keys=keys,
             # The expiry pass settles a claimed launch, whatever its age.
-            leased_vmids={int(vmid) for vmid, _owner in [*leases, *claims]},
+            leased_vmids={int(vmid) for vmid, _owner in leases}
+            | {claim['vmid'] for claim in claims},
             admitting_backends={node for (node,) in admitting})
 
 
@@ -698,15 +701,16 @@ def _recheck_and_delete_cloud(backend, resource, is_dry_run, budget):
         # The lock ensure_slot and release_slot_if_unused take.
         slot = resource.network_slot
         with vm_lifecycle_lock(slot_lock_key(resource.backend, slot)):
+            claimed = (resource.backend, slot) in launch_claims.network_slots()
             db.session.rollback()
             admitting = NodeMemoryReservation.query.filter(
                 NodeMemoryReservation.node == resource.backend,
                 NodeMemoryReservation.expires_at > coordination.lease_clock(),
             ).first()
-            if admitting is not None or _live_cloud_record(
+            if claimed or admitting is not None or _live_cloud_record(
                     backend=resource.backend, network_slot=slot):
                 logger.info("Orphan reaper kept %s slot network %s (slot %s): "
-                            "an admission or VM appeared during sweep",
+                            "an admission, a launch or a VM appeared during sweep",
                             resource.backend, resource.provider_id, slot)
                 return None
             return _delete_cloud_resource(backend, resource, is_dry_run, budget)

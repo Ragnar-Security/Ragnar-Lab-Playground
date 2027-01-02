@@ -7,6 +7,7 @@ allowed to create and drop databases. Each test works in its own database.
 import importlib.util
 import os
 import threading
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -71,7 +72,10 @@ def test_mysql_deploy_order_migration_and_previous_image_insert(mysql_url):  # n
             assert launch_claims.of_deployment('d' * 32)
             assert launch_claims.of_owner('s', None) == [CLAIM['template_name']]
             db.session.rollback()
-            assert [claim.request_id for claim in LaunchClaim.query] == ['s' * 64]
+            [claim] = LaunchClaim.query
+            assert claim.request_id == 's' * 64
+            # By the server's clock, as seconds since 1970 like the portal's own.
+            assert abs(time.time() - claim.sent_at) < 60
             deploy_order_log.stage(deployment_group_name='Lab', owner='s',
                                    outcome=deploy_order_log.NO_ROOM)
             db.session.commit()
@@ -97,9 +101,9 @@ def test_mysql_labs_are_claimed_and_recorded_at_the_same_time(mysql_url):  # noq
     def launch(vmid):
         deployment = f'{vmid:032d}'
         launch_claims.record(dict(CLAIM, vmid=vmid, deployment_id=deployment), 'r')
-        launch_claims.accepted(vmid, 'UPID:')
+        launch_claims.accepted(vmid, deployment, 'UPID:')
         if vmid % 2:
-            launch_claims.release(vmid)
+            launch_claims.release(vmid, deployment)
             return
         db.session.add(VMRecord(
             vmid=vmid, vm_name='vm', vm_type='qemu', node='n1', template_name='Lab/vm',
