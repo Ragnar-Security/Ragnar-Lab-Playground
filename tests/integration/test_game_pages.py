@@ -146,6 +146,7 @@ def test_the_end_of_a_game_is_shown(page: Page, portal: Portal):
     game_id = portal.game()
     portal.open(page, 'player', '/koth')
     expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(page.locator('#koth-team')).to_be_visible()
     with portal.app.app_context():
         koth_scorer.mark_game_ended(db.session.get(KothGame, game_id), 'ended_by_admin')
     expect(page.locator('#koth-clock')).to_have_text('game over')
@@ -189,6 +190,9 @@ def test_an_offline_player_keeps_the_game_and_the_flag(page: Page, portal: Porta
     problem, result = page.locator('#koth-problem'), page.locator('#koth-flag-result')
     sent = _sent(page, 'POST', '/flags/submit')
     page.context.set_offline(True)
+    # The browser may tell the page before it has cut the network; the page then
+    # learns it with its next question.
+    expect(problem).not_to_be_empty(timeout=25_000)
     _expect_connection(problem, 'This device is offline.', LAST_SEEN)
     expect(page.locator('#koth-connection')).to_have_text(re.compile(r'^reconnecting, last seen \d\d:\d\d$'))
     expect(page.locator('#koth-connection')).to_have_class('warn')

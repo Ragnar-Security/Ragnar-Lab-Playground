@@ -322,6 +322,8 @@ window.addEventListener('offline', () => {
   if (!stream) return;
   isLive = false;
   sync();
+  /* This answer may still arrive, just before the network is gone. */
+  keepAsking();
 });
 window.addEventListener('online', () => {
   if (isFlagUnsent) {
