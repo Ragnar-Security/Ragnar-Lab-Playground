@@ -220,7 +220,7 @@ function state() {
 """
 
 
-def _card(scope, *, student_name, group_id=None):
+def _card(scope, *, student_name, group_id=None, vmids=(101,)):
     return {
         'student_name': student_name,
         'created_by_user_id': 1,
@@ -229,6 +229,7 @@ def _card(scope, *, student_name, group_id=None):
             'deployment_scope': scope,
             'group_id': group_id,
             'vm_count': 1,
+            'vmids': list(vmids),
             'time_remaining_seconds': 600,
             'vms': [],
         }],
@@ -505,6 +506,37 @@ def test_the_answer_is_for_the_lab_the_question_named(kind, title):
     assert _identities(sent['posts'], f'/{kind}') == [('homework1', 'team1', 'group', '7')]
     assert [card['buttons'][kind]['disabled'] for card in sent['cards']] == [False, True]
     assert [card['notice'] for card in refused['cards']] == ['', 'Error: the portal said no']
+
+
+# Catches the answer going to a lab that a group member launched under the same
+# name while the question was open.
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+def test_the_answer_names_the_machines_it_was_asked_for(kind):
+    def lab(*vmids):
+        return _labs(_card('group', student_name='team1', group_id=7, vmids=vmids))
+
+    end, = _run([lab(101, 102), lab(103, 104)],
+                ('ask', kind, 0), ('reload',), ('answer', True))
+
+    assert [post['form']['vmids'] for post in end['posts']] == ['101,102']
+
+
+# Catches a list drawn again before the answer offering the button once more.
+@pytest.mark.parametrize('kind', ['destroy', 'extend'])
+@pytest.mark.parametrize('answer', [{'success': True}, REFUSED], ids=['done', 'refused'])
+def test_a_waiting_request_survives_a_reload_of_the_list(kind, answer):
+    waiting, answered, end = _run(
+        [_labs(OWN, TEAM)],
+        ('click', kind, 1), ('reload',), ('snapshot',), ('advance', 10.5), ('reload',),
+        ('snapshot',), ('advance', 5), post={'after': 10, 'answer': answer})
+
+    def held(page):
+        return [card['buttons'][kind]['disabled'] for card in page['cards']]
+    assert held(waiting) == [False, True]
+    assert 'ing...' in waiting['cards'][1]['buttons'][kind]['label']
+    assert held(answered) == [False, answer is not REFUSED]
+    assert held(end) == [False, False]
+    assert len(end['posts']) == 1
 
 
 @pytest.mark.parametrize('kind', ['destroy', 'extend'])

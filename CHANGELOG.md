@@ -30,6 +30,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Extend and Destroy in My Labs work in a browser view inside another app, as on
   some tablets. They did nothing there, without a message, because such a view
   shows no browser dialogs. The question and any error are now part of the page.
+- The answer to that question is only for the machines it was asked about. If
+  another member of the group destroys and launches the lab meanwhile, `/destroy`
+  and `/extend` answer with status 409 and change nothing. A lab that waits for
+  an answer keeps its button locked when the list is loaded again.
 - Launching a lab again no longer deletes the running machines of an
   administrator's own copy when the lab has gained a machine or one is gone.
   `/create` answers with status 409, names the machines that are still there

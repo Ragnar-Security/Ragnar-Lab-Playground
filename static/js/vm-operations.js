@@ -442,10 +442,10 @@ function loadVMList() {
                                 ${group.read_only
                                     // Staff manage this lab: the server refuses Extend and Destroy from this user.
                                     ? '<span class="badge bg-secondary">Managed by staff</span>'
-                                    : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" ${!isLow && !isExpired ? 'disabled' : ''}>
+                                    : `<button class="btn btn-sm btn-warning extend-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" data-vmids="${escapeHtml(group.vmids)}" ${!isLow && !isExpired ? 'disabled' : ''}>
                                     <i class="bi bi-clock"></i> Extend
                                 </button>
-                                <button class="btn btn-sm btn-danger destroy-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}">
+                                <button class="btn btn-sm btn-danger destroy-lab-btn" data-group="${escapeHtml(group.group_name)}" data-student="${escapeHtml(student.student_name)}" data-scope="${escapeHtml(group.deployment_scope)}" data-group-id="${escapeHtml(group.group_id)}" data-vmids="${escapeHtml(group.vmids)}">
                                     <i class="bi bi-trash"></i> Destroy
                                 </button>`
                                 }
@@ -498,6 +498,7 @@ function loadVMList() {
 
             document.getElementById('my-labs-content').innerHTML = html;
             startCountdownTimers();
+            showLabRequests();
             showDestroyChecks();
 
             document.querySelectorAll('.extend-lab-btn').forEach(btn => btn.addEventListener('click',
@@ -532,7 +533,7 @@ let onLabQuestionYes = null;
 // Asks inside the page, because a browser view inside another app shows no
 // confirm() and answers it with no. `lab` is a copy of a button's dataset: the
 // list can be drawn again while the question is open, and the answer is still
-// for the lab that it names.
+// for the machines that were there when it was asked.
 function askAboutLab(kind, lab, action, text, onYes) {
     const dialog = document.getElementById('labQuestion');
     const cancel = document.getElementById('labQuestionCancel');
@@ -558,21 +559,43 @@ document.getElementById('labQuestionYes').addEventListener('click', () => {
 
 // What /extend and /destroy need to know which card is meant. A student's own
 // lab and their group's lab can share a name, as can an old group's lab and the
-// current one's; the scope and the group id tell them apart.
+// current one's; the scope and the group id tell them apart. The machines tell
+// this lab from one launched under the same name since.
 function labForm(lab) {
     const formData = new FormData();
     formData.append('deployment_group', lab.group);
     formData.append('student_name', lab.student);
     formData.append('deployment_scope', lab.scope);
     formData.append('group_id', lab.groupId);
+    formData.append('vmids', lab.vmids);
     return formData;
 }
 
-function showLabBusy(kind, lab, label) {
-    labButtons(kind, labKey(lab)).forEach(button => {
+// The requests that wait for an answer: kind, lab key and label. Kept apart
+// from the cards, like destroyChecks, so that a list drawn again meanwhile does
+// not offer the button a second time.
+const labRequests = new Set();
+
+function startLabRequest(kind, lab, label) {
+    const request = { kind, key: labKey(lab), label };
+    labRequests.add(request);
+    showLabRequests();
+    return request;
+}
+
+function showLabRequests() {
+    labRequests.forEach(({ kind, key, label }) => labButtons(kind, key).forEach(button => {
         button.disabled = true;
         button.innerHTML = `<span class="spinner-border spinner-border-sm"></span> ${label}`;
-    });
+    }));
+}
+
+// The server is done: read the list again, and hold the button until then.
+function reloadAfter(request, delay) {
+    setTimeout(() => {
+        labRequests.delete(request);
+        loadVMList();
+    }, delay);
 }
 
 // The portal refused: say why on the lab's card and hand the button back.
@@ -588,35 +611,40 @@ function showLabRefusal(kind, lab, label, error) {
 }
 
 function extendLab(lab) {
-    showLabBusy('extend', lab, 'Extending...');
+    const request = startLabRequest('extend', lab, 'Extending...');
     fetch('/extend', { method: 'POST', body: labForm(lab) })
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                setTimeout(loadVMList, 1000);
+                reloadAfter(request, 1000);
             } else {
+                labRequests.delete(request);
                 showLabRefusal('extend', lab, '<i class="bi bi-clock"></i> Extend Time', data.error);
             }
         })
         .catch(() => {
             // The list shows whether the server extended the lab.
             showLabsNotice('Connection lost while extending. Check the remaining time below.');
-            setTimeout(loadVMList, LAB_CHECK_INTERVAL_MS);
+            reloadAfter(request, LAB_CHECK_INTERVAL_MS);
         });
 }
 
 function destroyLab(lab) {
-    showLabBusy('destroy', lab, 'Destroying...');
+    const request = startLabRequest('destroy', lab, 'Destroying...');
     fetch('/destroy', { method: 'POST', body: labForm(lab) })
         .then(r => r.json())
         .then(data => {
             if (data.success) {
-                setTimeout(loadVMList, 1000);
+                reloadAfter(request, 1000);
             } else {
+                labRequests.delete(request);
                 showLabRefusal('destroy', lab, '<i class="bi bi-trash"></i> Destroy Lab', data.error);
             }
         })
-        .catch(() => checkDestroyed(lab));
+        .catch(() => {
+            labRequests.delete(request);
+            checkDestroyed(lab);
+        });
 }
 
 // ============ LOST CONNECTIONS ============

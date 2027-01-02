@@ -562,7 +562,7 @@ class TestLabQuestion:
         page.route('**/list', lambda route: route.fulfill(json={'success': True, 'students': [{
             'student_name': owner, 'created_by_user_id': 1, 'deployment_groups': [{
                 'group_name': self.LAB, 'deployment_scope': scope, 'group_id': group_id,
-                'vm_count': 1, 'time_remaining_seconds': 600, 'vms': []}],
+                'vm_count': 1, 'vmids': [101], 'time_remaining_seconds': 600, 'vms': []}],
         } for owner, scope, group_id in self.labs]}))
         page.route('**/destroy', refuse)
         page.route('**/extend', refuse)

@@ -25,6 +25,8 @@ vm_lifecycle_bp = Blueprint('vm_lifecycle', __name__)
 DEPLOYMENT_SCOPES = ('', 'individual', 'group')
 
 STAFF_MANAGED_REFUSAL = 'This lab is managed by staff.'
+LAB_REPLACED = ('This lab was launched again in the meantime and has other machines now. '
+                'Nothing was changed. Press Refresh, then decide again.')
 
 
 def _select_deployment(user, action):
@@ -38,7 +40,9 @@ def _select_deployment(user, action):
     the old group's lab through created_by_user_id, and for an admin a group
     slug may equal a student's name. deployment_scope and group_id pick one
     of them. A request that still names more than one is refused rather
-    than applied to all of them.
+    than applied to all of them. `vmids`, the machines the card showed, ties
+    the request to one launch: a lab that holds any other machine now is
+    another one under the same name, and is refused.
 
     Records are matched on the exact group name their template_name
     carries, never as a pattern. A student never selects a KoTH machine:
@@ -48,6 +52,8 @@ def _select_deployment(user, action):
     student_name = request.form.get('student_name', '').strip()
     deployment_scope = request.form.get('deployment_scope', '').strip().lower()
     raw_group_id = request.form.get('group_id', '').strip()
+    # Absent from pages loaded before the field existed.
+    raw_vmids = request.form.get('vmids')
 
     def refuse(message, status=200):
         return [], deployment_group_name, (
@@ -66,6 +72,12 @@ def _select_deployment(user, action):
         if deployment_scope == 'individual':
             return refuse('group_id names a group deployment, not an '
                           'individual one')
+    asked_vmids = None
+    if raw_vmids is not None:
+        try:
+            asked_vmids = {int(vmid) for vmid in raw_vmids.split(',')}
+        except ValueError:
+            return refuse('vmids must be numbers separated by commas')
     if user.is_admin and not student_name:
         return refuse(f'Admin must specify student_name to {action} '
                       'deployment group')
@@ -122,6 +134,10 @@ def _select_deployment(user, action):
             if not user_can_modify_vm(user, vm_record):
                 return refuse(STAFF_MANAGED_REFUSAL, 403)
 
+    # Fewer machines than asked about are still that lab.
+    if asked_vmids is not None and any(vm.vmid not in asked_vmids for vm in vm_records):
+        return refuse(LAB_REPLACED, 409)
+
     return vm_records, deployment_group_name, None
 
 
@@ -159,6 +175,7 @@ def extend_vm():
         - deployment_scope: 'individual' | 'group' - which of the same-named
           deployments to extend
         - group_id: int - the owning group, for a group deployment
+        - vmids: str - the machines the card showed, separated by commas
         See _select_deployment for how these pick one deployment.
 
     Returns:
@@ -314,6 +331,7 @@ def destroy_vm():
         - deployment_scope: 'individual' | 'group' - which of the same-named
           deployments to destroy
         - group_id: int - the owning group, for a group deployment
+        - vmids: str - the machines the card showed, separated by commas
         See _select_deployment for how these pick one deployment.
 
     Returns:
