@@ -49,10 +49,10 @@ def components():
                        hostile_name=HOSTILE_NAME, team_colors=KOTH_TEAM_COLORS)
 
 
-@preview.route('/preview/<any(signin, register, reset_password):name>')
-def account_page(name):
+@preview.route('/preview/<any(signin, register, "reset-password"):page>')
+def account_page(page):
     """A page for people who are not signed in."""
-    return render_template(f'pages/{name}.html')
+    return render_template(f'pages/{page.replace("-", "_")}.html')
 
 
 def _add_account(login, is_admin, lab_minutes):
