@@ -19,12 +19,11 @@ import { jobReport } from '../views/jobs.js';
 import { loadError } from '../views/load_error.js';
 import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineRows, machineTable,
-  namedMachine, unsettledView,
+  namedMachine, noticesView, unsettledView,
 } from '../views/machines.js';
 
 const FAST_MS = 2000;
 const SLOW_MS = 30_000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 const page = document.getElementById('page');
 const counts = document.getElementById('machines-counts');
@@ -48,10 +47,13 @@ const problems = { records: '', labs: '', jobs: '' };
 
 /* Showing ================================================================= */
 
+/* Above the list: what could not be loaded, and what the portal says about the
+ * labs of the machines that are shown. */
 function showProblems() {
   patch(problemsPlace, html`${Object.entries(problems)
     .filter(([, text]) => text)
-    .map(([name, text]) => html`<p class="prose warn" data-key="${name}">${text}</p>`)}`);
+    .map(([name, text]) => html`<p class="prose warn" data-key="${name}">${text}</p>`)}${
+    noticesView(isRemoved ? [] : rows)}`);
 }
 
 const canBeTicked = (row) => !isRemoved && !row.isGame;
@@ -79,6 +81,7 @@ function showMachines() {
     box.checked = selected.has(Number(box.dataset.select));
   }
   counts.textContent = headCounts(all, isRemoved);
+  showProblems();
   showSelection();
 }
 
@@ -190,6 +193,15 @@ async function activeRecords() {
   return new Map((await get('/admin/vms?status=active')).vms.map((record) => [record.id, record]));
 }
 
+/* A job that the portal has just answered with is shown at once, and stays
+ * until a list of jobs arrives that was asked for after it. */
+function showAccepted(job) {
+  if (!job) return;
+  asked.jobs += 1;
+  jobs = [job, ...jobs.filter((one) => one.id !== job.id)];
+  showJobs();
+}
+
 /* `chosen` are the rows as they were when the button was pressed: the question
  * names them, and exactly their ids are sent, whatever the list does meanwhile. */
 async function destroy(chosen) {
@@ -198,7 +210,16 @@ async function destroy(chosen) {
     ...destroyQuestion(chosen),
     action: 'Destroy',
     danger: true,
-    send: () => post('/admin/bulk-destroy', { vm_ids: ids }),
+    send: async () => {
+      try {
+        const answer = await post('/admin/bulk-destroy', { vm_ids: ids });
+        showAccepted(answer.job);
+        return answer;
+      } catch (error) {
+        showAccepted(error.body?.job);
+        throw error;
+      }
+    },
     check: async () => {
       const active = await activeRecords();
       return ids.every((id) => !active.has(id)) || null;
@@ -213,25 +234,20 @@ async function destroy(chosen) {
 
 async function extend(chosen) {
   const ids = chosen.map((row) => row.id);
-  const before = new Map(records.map((record) => [record.id, record.expires_at]));
   const machines = `${ids.length} ${ids.length === 1 ? 'machine' : 'machines'}`;
   const result = await openDialog({
     title: `Extend ${machines} by 24 hours?`,
     body: html`<ul>${chosen.map((row) => html`<li>${namedMachine(row)}</li>`)}</ul>`,
     action: 'Extend',
+    /* No check() after a lost answer: a later end may be somebody else's doing,
+     * and extending twice adds two days. The person looks at the list. */
     send: () => post('/admin/bulk-extend', { vm_ids: ids }),
-    /* Extending twice adds two days, so only a later end of every machine
-     * counts as done. */
-    check: async () => {
-      const active = await activeRecords();
-      return ids.every((id) => active.has(id)
-        && Date.parse(active.get(id).expires_at) - Date.parse(before.get(id)) >= DAY_MS) || null;
-    },
   });
   if (!result) return;
 
   if (result.lost) {
-    notice('The portal did not answer. Check the time left before you extend again.', 'warn');
+    notice('The portal did not confirm your request. The list shows when each machine ends now; '
+      + 'look before you extend again.', 'warn');
   } else {
     const done = result.answer?.extended ?? ids.length;
     if (done < ids.length) notice(`Extended ${done} of ${machines} by 24 hours. The others cannot be extended.`, 'warn');
@@ -245,14 +261,21 @@ async function extend(chosen) {
 
 async function clear(launch) {
   let isSent = false;
+  let wasSettled = false;
   const result = await openDialog({
     title: 'Clear this launch?',
     body: html`<p class="prose">${clearQuestion(launch)}</p>`,
     action: 'Clear',
     danger: true,
-    send: () => {
+    send: async () => {
       isSent = true;
-      return post(`/admin/unsettled/${encodeURIComponent(launch.deployment)}/clear`);
+      try {
+        await post(`/admin/unsettled/${encodeURIComponent(launch.deployment)}/clear`);
+      } catch (error) {
+        /* Not listed any more: somebody else was first. */
+        if (error.status !== 404) throw error;
+        wasSettled = true;
+      }
     },
     check: async () => {
       const now = (await get('/api/jobs?scope=all')).unsettled;
@@ -262,6 +285,7 @@ async function clear(launch) {
   if (!isSent) return;
 
   if (result?.lost) notice('The portal did not answer. Look whether the launch is still listed.', 'warn');
+  else if (wasSettled) notice('This launch has been settled meanwhile. Nothing was cleared.', 'warn');
   else if (result) notice(`Cleared. ${launch.owner} can launch again.`);
   await refresh();
 }

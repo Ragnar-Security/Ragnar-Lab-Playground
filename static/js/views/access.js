@@ -24,7 +24,6 @@ function kindOf(lab) {
 
 function chosenPeople(assignments, name) {
   return assignments.filter((one) => one.deployment_group_name === name).map((one) => ({
-    assignment: one.id,
     user: one.user_id,
     login_id: one.user_login_id,
     full_name: one.user_full_name,
@@ -32,18 +31,9 @@ function chosenPeople(assignments, name) {
   }));
 }
 
-/* How many people can launch the lab, or null if that says nothing */
-function reach(kind, chosen, students, groups) {
-  if (kind === 'staff') return students.filter((one) => one.is_admin).length;
-  if (kind === 'game') return null;
-  if (chosen.length) return chosen.length;
-  if (kind === 'group') return groups.reduce((sum, group) => sum + group.member_count, 0);
-  return students.filter((one) => !one.is_admin).length;
-}
-
 /** One row per lab of the catalog, and one per lab that people are still chosen
  * for but that is not offered any more, so that the choice can be removed. */
-export function accessRows(labs, assignments, students, groups) {
+export function accessRows(labs, assignments) {
   const listed = new Set(labs.map((lab) => lab.display_name));
   const gone = [...new Set(assignments.map((one) => one.deployment_group_name))]
     .filter((name) => !listed.has(name));
@@ -53,11 +43,11 @@ export function accessRows(labs, assignments, students, groups) {
     ...[...offered].map(([name, kind]) => ({ name, kind })),
     ...gone.map((name) => ({ name, kind: 'gone' })),
   ];
-  return all.map(({ name, kind }) => {
-    const chosen = chosenPeople(assignments, name);
-    return { name, kind, chosen, people: reach(kind, chosen, students, groups) };
-  });
+  return all.map(({ name, kind }) => ({ name, kind, chosen: chosenPeople(assignments, name) }));
 }
+
+/** True if students cannot launch the lab, whoever is chosen. */
+export const isClosed = (row) => ['staff', 'game', 'gone'].includes(row.kind);
 
 function names(chosen) {
   const shown = chosen.slice(0, NAMES_SHOWN).map(personName).join(', ');
@@ -104,7 +94,7 @@ export function accessTable(rows, filter) {
           return isStaffOnly ? html`<span class="warn">${openTo(row)}</span>` : openTo(row);
         },
       },
-      { head: 'people', class: 'num', cell: (row) => row.people },
+      { head: 'assigned', class: 'num', cell: (row) => row.chosen.length },
       {
         head: 'actions',
         class: 'row-actions',
@@ -128,6 +118,29 @@ const NOTES = {
 const day = (iso) => new Date(iso).toLocaleDateString('en-US',
   { month: 'short', day: 'numeric', year: 'numeric' });
 
+/** Title, text and button of the question before the last assignments of the
+ * lab of a row are removed. */
+export function everyoneQuestion(row) {
+  const count = `${row.chosen.length} chosen ${row.chosen.length === 1 ? 'person' : 'people'}`;
+  const removed = `The list of ${count} is removed.`;
+  if (isClosed(row)) {
+    const stays = row.kind === 'gone'
+      ? `If the catalog offers ${row.name} again, it is open to everyone.`
+      : `${row.name} stays for staff only.`;
+    return {
+      title: 'Remove saved assignments?',
+      text: `${removed} ${stays}`,
+      action: 'Remove saved assignments',
+    };
+  }
+  const everyone = row.kind === 'group' ? 'Everyone in a group' : 'Everyone';
+  return {
+    title: 'Open it to everyone?',
+    text: `${everyone} can launch ${row.name} again. ${removed}`,
+    action: 'Open to everyone',
+  };
+}
+
 /* Every student, and whoever is chosen, also if they are staff by now; the
  * chosen ones first, with the day they were chosen. */
 function candidates(row, students) {
@@ -138,25 +151,30 @@ function candidates(row, students) {
       || personName(one).localeCompare(personName(other)));
 }
 
-/** The body of the "change" dialog. */
-export function accessDialog(row, students) {
+/** The body of the "change" dialog. `note` is a sentence above it, for example
+ * that the list has changed while it was open. */
+export function accessDialog(row, students, note) {
   const option = (value, text, isChosen) => html`
     <label class="choice__option"><input type="radio" name="open" value="${value}" ${isChosen && 'checked'}>${text}</label>`;
+  const heading = isClosed(row) ? 'saved assignments' : 'open to';
   return html`
+    ${note && html`<p class="prose panel__section warn" role="alert">${note}</p>`}
     ${NOTES[row.kind] && html`<p class="prose panel__section">${NOTES[row.kind]}</p>`}
-    <p class="label" id="open-label">open to</p>
+    <p class="label" id="open-label">${heading}</p>
     <div class="choice" role="radiogroup" aria-labelledby="open-label">
-      ${option('everyone', 'everyone', !row.chosen.length)}
+      ${option('everyone', isClosed(row) ? 'none' : 'everyone', !row.chosen.length)}
       ${option('chosen', 'chosen people', row.chosen.length > 0)}
     </div>
     <div class="panel__section" data-part="people">
-      ${!row.chosen.length && html`<p class="hint warn">Everyone else stops seeing this lab. Running labs stay.</p>`}
+      ${!row.chosen.length && !isClosed(row)
+        && html`<p class="hint warn">Everyone else stops seeing this lab. Running labs stay.</p>`}
       <div class="field"><input type="search" data-part="find" aria-label="find a person" placeholder="find a person" autocomplete="off"></div>
       <ul class="options people">${candidates(row, students).map((person) => html`
         <li data-name="${`${personName(person)} ${person.login_id}`.toLowerCase()}">
           <label class="check check--cell">
-            <input type="checkbox" name="person-${person.id}" ${person.isChosen && 'checked'}>
+            <input type="checkbox" name="person-${person.login_id}" ${person.isChosen && 'checked'}>
             <span>${personName(person)} <span class="weak">${person.login_id}${
+              person.disabled && ', disabled'}${
               person.isChosen && `, chosen ${day(person.since)}`}</span></span>
           </label>
         </li>`)}
@@ -168,19 +186,15 @@ export function accessDialog(row, students) {
  *
  * - nothing   as it was
  * - nobody    "chosen people", but nobody is: the lab would be open to everyone
- * - everyone  all choices of this lab are removed
- * - chosen    add: the ids of people, remove: the ids of assignments
- *
- * Only what differs from what the dialog showed is named, so that a choice that
- * somebody else has made meanwhile stays. */
+ * - everyone  all assignments of this lab are removed
+ * - chosen    assigned: the logins of everybody who shall be assigned */
 export function accessChanges(row, values) {
   if (values.open !== 'chosen') return { mode: row.chosen.length ? 'everyone' : 'nothing' };
-  const wanted = new Set(Object.entries(values)
+  const assigned = Object.entries(values)
     .filter(([name, isTicked]) => name.startsWith('person-') && isTicked)
-    .map(([name]) => Number(name.slice('person-'.length))));
-  if (!wanted.size) return { mode: 'nobody' };
-  const had = new Set(row.chosen.map((one) => one.user));
-  const add = [...wanted].filter((id) => !had.has(id));
-  const remove = row.chosen.filter((one) => !wanted.has(one.user)).map((one) => one.assignment);
-  return add.length || remove.length ? { mode: 'chosen', add, remove } : { mode: 'nothing' };
+    .map(([name]) => name.slice('person-'.length));
+  if (!assigned.length) return { mode: 'nobody' };
+  const had = new Set(row.chosen.map((one) => one.login_id));
+  const isSame = assigned.length === had.size && assigned.every((login) => had.has(login));
+  return isSame ? { mode: 'nothing' } : { mode: 'chosen', assigned };
 }

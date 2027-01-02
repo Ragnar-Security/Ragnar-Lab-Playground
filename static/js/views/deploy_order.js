@@ -71,10 +71,13 @@ function messages(list, word, kind) {
   return list.map((message) => html`<li><span class="${kind}">${word}</span> <span class="prose">${message}</span></li>`);
 }
 
+/* The portal has one entry per machine, and a launch may have several. */
 function unsettledLine(count) {
-  const launches = count === 1 ? '1 launch whose outcome is not known' : `${count} launches whose outcome is not known`;
-  return html`<div class="panel__foot"><p class="prose">There ${count === 1 ? 'is' : 'are'} ${launches}.
-    <a class="link" href="/machines">See them on the machines page</a>.</p></div>`;
+  const machines = count === 1 ? '1 machine' : `${count} machines`;
+  /* The link has a line of its own, so that it does not break in the middle. */
+  return html`<div class="panel__foot">
+    <p class="prose">The outcome of the launch is not known for ${machines}.</p>
+    <p><a class="link" href="/machines">See the machines page</a></p></div>`;
 }
 
 /** The whole panel, or null if the site has no deploy_order and there is

@@ -4,6 +4,7 @@ A view takes what the portal answered and returns markup or the next request's
 data. It touches no page and asks nothing, so Node can run it."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -395,6 +396,24 @@ def test_a_state_other_than_up_is_said_in_words():
         assert f'>{word}<' in _machine_table(records, labs), name
 
 
+# A lab whose place does not answer says why, once, with whose lab it is.
+def test_what_the_portal_says_about_a_lab_is_shown():
+    records, labs = _records('all_unreachable'), _labs('all_unreachable')
+    markup = _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+                  records=records, labs=labs)
+    [notice] = labs[0]['notices']
+    assert markup.count(notice['text']) == 1
+    assert f"{labs[0]['name']} of {labs[0]['staff']['owner']}" in markup
+    assert not _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+                    records=_records('all_up'), labs=_labs('all_up'))
+
+
+# The record holds when the machine ends, also while nothing else can be read.
+def test_the_end_of_a_machine_is_shown_without_the_labs():
+    records = [_record(1, expires_at='2027-01-02T14:30:00')]
+    assert 'until Jan 2, 14:30' in _table_row(_machine_table(records), 1)
+
+
 # Today's list names each machine as the place it runs on does.
 def test_the_machine_name_of_the_place_is_shown_and_can_be_searched():
     records = [_record(1), _record(2, vm_name='student-zed-web01')]
@@ -543,11 +562,11 @@ def test_the_question_before_clearing_names_place_numbers_and_owner():
         return _run('machines', 'view.clearQuestion(input.launch)', launch=_unsettled(name)[0])
 
     assert question('after_restart') == (
-        'Check at Proxmox that no machine with number 9102 or 9103 exists. The portal stops '
-        'looking for them, and student02 can launch again.')
+        'Check at Proxmox that no machine with number 9102 on node1 or 9103 on node1 exists. The '
+        'portal stops looking for them, and student02 can launch again.')
     assert question('not_listed') == (
-        'Check at AWS that no machine with number 9105 exists. The portal stops looking for it, '
-        'and student03 can launch again.')
+        'Check at AWS that no machine with number 9105 on us-east-1a exists. The portal stops '
+        'looking for it, and student03 can launch again.')
 
 
 # ---- Access ------------------------------------------------------------------
@@ -567,9 +586,9 @@ STUDENTS = [{'id': number, 'login_id': f'student{number}', 'full_name': name, 'i
                                         (3, 'Kim Keeper', True), (4, None, False), (5, 'Lee Last', False))]
 
 
-def _access_rows(labs, assignments=(), groups=({'member_count': 2}, {'member_count': 1})):
-    return _run('access', 'view.accessRows(input.labs, input.assignments, input.students, input.groups)',
-                labs=labs, assignments=list(assignments), students=STUDENTS, groups=list(groups))
+def _access_rows(labs, assignments=()):
+    return _run('access', 'view.accessRows(input.labs, input.assignments)',
+                labs=labs, assignments=list(assignments))
 
 
 def test_who_a_lab_is_open_to():
@@ -578,17 +597,44 @@ def test_who_a_lab_is_open_to():
     assignments = [_assignment(1, 'Chosen', 1, 'Sam Sample'), _assignment(2, 'Chosen', 2, 'Robin Test'),
                    _assignment(3, 'Chosen', 4), _assignment(4, 'Old Lab', 5, 'Lee Last')]
     rows = _access_rows(labs, assignments)
-    words = {row['name']: (_run('access', 'view.openTo(input.row)', row=row), row['people'])
-             for row in rows}
+    words = {row['name']: _run('access', 'view.openTo(input.row)', row=row) for row in rows}
     assert words == {
-        'Open': ('everyone', 4),
-        'Team': ('everyone in a group', 3),
-        'Secret': ('staff only', 1),
-        'Arena': ('staff only, used by the game', None),
-        'Chosen': ('Sam Sample, Robin Test and 1 more', 3),
+        'Open': 'everyone',
+        'Team': 'everyone in a group',
+        'Secret': 'staff only',
+        'Arena': 'staff only, used by the game',
+        'Chosen': 'Sam Sample, Robin Test and 1 more',
         # Assigned, but no longer on offer: it can still be seen and removed.
-        'Old Lab': ('not offered now; chosen: Lee Last', 1),
+        'Old Lab': 'not offered now; chosen: Lee Last',
     }
+
+
+# Who can launch a lab depends on groups and accounts that the page does not
+# weigh, so the number is that of the assignments and says so.
+def test_the_access_table_counts_who_is_assigned():
+    rows = _access_rows([_lab('Team', group_mode=True), _lab('Secret', admin_only=True)],
+                        [_assignment(1, 'Secret', 1, 'Sam Sample')])
+    markup = _run('access', 'view.accessTable(input.rows, "")', rows=rows)
+    assert '>assigned</th>' in markup and '>people<' not in markup
+    assert re.findall(r'class="num" data-label="assigned">(\d*)</td>', markup) == ['0', '1']
+
+
+@pytest.mark.parametrize('lab, title, action, says', [
+    (_lab('Recon'), 'Open it to everyone?', 'Open to everyone', 'Everyone can launch Recon again.'),
+    (_lab('Recon', group_mode=True), 'Open it to everyone?', 'Open to everyone',
+     'Everyone in a group can launch Recon again.'),
+    (_lab('Recon', admin_only=True), 'Remove saved assignments?', 'Remove saved assignments',
+     'Recon stays for staff only.'),
+    (_lab('Recon', koth_mode=True), 'Remove saved assignments?', 'Remove saved assignments',
+     'Recon stays for staff only.'),
+    (None, 'Remove saved assignments?', 'Remove saved assignments',
+     'If the catalog offers Recon again, it is open to everyone.'),
+])
+def test_removing_the_assignments_promises_no_more_than_it_does(lab, title, action, says):
+    [row] = _access_rows([lab] if lab else [], [_assignment(1, 'Recon', 1)])
+    question = _run('access', 'view.everyoneQuestion(input.row)', row=row)
+    assert (question['title'], question['action']) == (title, action)
+    assert says in question['text'] and 'The list of 1 chosen person is removed.' in question['text']
 
 
 # A catalog with two labs of one name offers neither; the row stands once.
@@ -623,12 +669,12 @@ def test_the_change_dialog_lists_students_and_whoever_is_chosen():
     [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 3, 'Kim Keeper')])
     markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
     assert markup.count('type="checkbox"') == 5  # four students, and the chosen staff account
-    assert 'name="person-3" checked' in markup and 'name="person-1" >' in markup
+    assert 'name="person-student3" checked' in markup and 'name="person-student1" >' in markup
     assert 'value="chosen" checked' in markup
     [open_row] = _access_rows([_lab('Recon')])
     markup = _run('access', 'view.accessDialog(input.row, input.students)', row=open_row,
                   students=STUDENTS)
-    assert 'value="everyone" checked' in markup and 'person-3' not in markup
+    assert 'value="everyone" checked' in markup and 'person-student3' not in markup
     assert 'Everyone else stops seeing this lab. Running labs stay.' in markup
 
 
@@ -640,17 +686,27 @@ def test_the_change_dialog_says_since_when_somebody_is_chosen():
 
 def test_a_lab_for_staff_says_that_choosing_has_no_effect():
     [row] = _access_rows([_lab('Secret', admin_only=True)])
-    assert 'has no effect' in _run('access', 'view.accessDialog(input.row, input.students)',
-                                   row=row, students=STUDENTS)
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    assert 'has no effect' in markup
+    # Nothing there may promise that somebody can or cannot launch it afterwards.
+    assert '>everyone</label>' not in markup and 'stops seeing' not in markup
+
+
+# The portal refuses a disabled account, so the list has to show which one it is.
+def test_the_change_dialog_marks_disabled_accounts():
+    [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
+    students = [{**STUDENTS[0], 'disabled': True}, STUDENTS[1]]
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=students)
+    assert markup.count(', disabled') == 1
 
 
 @pytest.mark.parametrize('values, changes', [
-    ({'open': 'chosen', 'person-1': True, 'person-2': True}, {'mode': 'nothing'}),
-    ({'open': 'chosen', 'person-1': True, 'person-2': True, 'person-5': True},
-     {'mode': 'chosen', 'add': [5], 'remove': []}),
-    ({'open': 'chosen', 'person-2': True, 'person-5': True},
-     {'mode': 'chosen', 'add': [5], 'remove': [11]}),
-    ({'open': 'everyone', 'person-1': True}, {'mode': 'everyone'}),
+    ({'open': 'chosen', 'person-student1': True, 'person-student2': True}, {'mode': 'nothing'}),
+    ({'open': 'chosen', 'person-student1': True, 'person-student2': True, 'person-student5': True},
+     {'mode': 'chosen', 'assigned': ['student1', 'student2', 'student5']}),
+    ({'open': 'chosen', 'person-student1': False, 'person-student2': True, 'person-student5': True},
+     {'mode': 'chosen', 'assigned': ['student2', 'student5']}),
+    ({'open': 'everyone', 'person-student1': True}, {'mode': 'everyone'}),
     # Removing the last person would open the lab to everyone.
     ({'open': 'chosen'}, {'mode': 'nobody'}),
 ])
@@ -724,8 +780,15 @@ def test_labs_past_the_first_place_events_and_problems_are_listed_as_text():
 def test_unsettled_launches_are_a_link_to_the_machines_page():
     markup = _order_view(unsettled=[{'vmid': 9001, 'backend': 'aws', 'owner': 'student01',
                                      'lab': 'Lab/vm', 'since': '2027-01-01T08:00:00-05:00'}])
-    assert 'href="/machines"' in markup and '1 launch whose outcome is not known' in markup
+    assert 'href="/machines"' in markup and 'not known for 1 machine.' in markup
     assert '9001' not in markup
+
+
+# The portal answers with one entry per machine, not per launch.
+def test_unsettled_machines_are_not_counted_as_launches():
+    claim = {'backend': 'aws', 'owner': 'student01', 'lab': 'Lab/vm', 'since': '2027-01-01T08:00:00'}
+    markup = _order_view(unsettled=[{**claim, 'vmid': number} for number in (9001, 9002, 9003)])
+    assert 'not known for 3 machines.' in markup and '3 launches' not in markup
 
 
 # ---- Loading -----------------------------------------------------------------

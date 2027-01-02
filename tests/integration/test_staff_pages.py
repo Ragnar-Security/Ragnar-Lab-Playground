@@ -845,7 +845,7 @@ def test_extending_adds_a_day(page: Page, portal: Portal):
 
 
 # Extending twice adds two days, so a lost answer must not lead to a second send.
-def test_a_lost_answer_to_extend_is_checked_and_not_repeated(page: Page, portal: Portal):
+def test_a_lost_answer_to_extend_is_not_repeated(page: Page, portal: Portal):
     _under_way(page, _two_labs(portal))
     sent = _requests(page, 'POST', '/admin/bulk-extend')
     page.route('**/admin/bulk-extend', _lose_answer)
@@ -853,8 +853,31 @@ def test_a_lost_answer_to_extend_is_checked_and_not_repeated(page: Page, portal:
     before = _expiry(portal, 1)
     page.get_by_role('button', name='extend attacker of student01').click()
     _dialog(page).get_by_role('button', name='Extend').click()
-    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
+    expect(_dialog(page).get_by_role('button', name='Extend')).to_be_disabled()
+    _dialog(page).get_by_role('button', name='Close').click()
+    expect(_notice(page)).to_contain_text('The portal did not confirm your request.')
     assert len(sent) == 1 and _expiry(portal, 1) == before + timedelta(days=1)
+
+
+# A later end may be somebody else's doing: it says nothing about a request that
+# never arrived.
+def test_a_later_end_is_not_taken_for_an_answer(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+
+    def lost_on_the_way(route):
+        with portal.app.app_context():
+            db.session.get(VMRecord, 1).expires_at += timedelta(days=1)
+            db.session.commit()
+        route.fulfill(status=504, body='Gateway Time-out')
+
+    page.route('**/admin/bulk-extend', lost_on_the_way)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name='extend attacker of student01').click()
+    _dialog(page).get_by_role('button', name='Extend').click()
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
+    _dialog(page).get_by_role('button', name='Close').click()
+    expect(_notice(page)).not_to_contain_text('Extended')
 
 
 def test_removed_machines_are_listed_without_actions(page: Page, portal: Portal):
@@ -927,7 +950,8 @@ def test_clearing_an_unsettled_launch_asks_first_and_names_place_and_number(page
     page.route('**/admin/unsettled/*/clear', clear)
     _open(page, portal, '/machines')
     page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
-    expect(_dialog(page)).to_contain_text('Check at Proxmox that no machine with number 9107 exists.')
+    expect(_dialog(page)).to_contain_text(
+        f"Check at Proxmox that no machine with number 9107 on {launch['machines'][0]['node']} exists.")
     _dialog(page).get_by_role('button', name='Cancel').click()
     assert not sent
 
@@ -936,6 +960,37 @@ def test_clearing_an_unsettled_launch_asks_first_and_names_place_and_number(page
     expect(_notice(page)).to_contain_text(f"{launch['owner']} can launch again")
     expect(page.locator('#machine-jobs')).to_be_empty()
     assert sent[0].endswith(f"/admin/unsettled/{launch['deployment']}/clear")
+
+
+def test_a_launch_that_somebody_else_has_cleared_leaves_the_list(page: Page, portal: Portal):
+    launch = case('unsettled', 'not_provable')['unsettled']
+    state = _under_way(page, unsettled=[launch])
+
+    def already_gone(route):
+        state['unsettled'] = []
+        route.fulfill(status=404, json={'success': False, 'error': 'There is no such launch.'})
+
+    page.route('**/admin/unsettled/*/clear', already_gone)
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name=f"clear {launch['lab']} of {launch['owner']}").click()
+    _dialog(page).get_by_role('button', name='Clear').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_notice(page)).to_contain_text('settled meanwhile')
+    expect(page.locator('#machine-jobs')).to_be_empty()
+
+
+# The list of jobs may fail right after the portal has taken the request on.
+def test_an_accepted_destroy_is_shown_when_the_jobs_cannot_be_read(page: Page, portal: Portal):
+    _under_way(page, _two_labs(portal))
+    accepted = case('answers', 'bulk_destroy_accepted')['answer']
+    _open(page, portal, '/machines')
+    page.get_by_role('button', name='destroy attacker of student01').click()
+    page.route(JOBS_ALL, lambda route: route.fulfill(status=500, body='broken'))
+    page.route('**/admin/bulk-destroy', lambda route: route.fulfill(status=202, json=accepted))
+    _dialog(page).get_by_role('button', name='Destroy').click()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(page.locator('#machine-jobs')).to_contain_text(accepted['job']['lab'])
+    expect(page.locator('#machines-problem')).to_contain_text('What is under way could not be loaded.')
 
 
 def test_the_machines_page_shows_names_as_text(page: Page, portal: Portal):
@@ -1023,16 +1078,13 @@ def test_staff_open_a_lab_to_chosen_people(page: Page, portal: Portal):
     assert _chosen(portal, 'Pivot') == ['student02'] and _chosen(portal, 'Recon') == []
 
 
-# A lab without chosen people is open to everyone, so nothing may pass through
-# that state, and a choice somebody else has just made stays.
-def test_people_are_added_before_others_are_removed(page: Page, portal: Portal):
+# Two people at two screens: the second must not build on a list that is gone,
+# or the lab could end up open to everyone without anybody having asked for it.
+def test_a_change_made_from_an_old_list_saves_nothing_and_shows_the_new_one(page: Page, portal: Portal):
     portal.account('student02', 'student-pass-2', full_name='Robin Test')
     portal.account('student03', 'student-pass-3', full_name='Kim Placeholder')
     _choose(portal, 'Pivot', STUDENT[0])
     _offer(page, 'Pivot')
-    sent = []
-    page.on('request', lambda request: sent.append(request.method)
-            if '/admin/assignments' in request.url and request.method != 'GET' else None)
     _open(page, portal, '/access')
     _change(page, 'Pivot')
     _choose(portal, 'Pivot', 'student03')
@@ -1040,23 +1092,28 @@ def test_people_are_added_before_others_are_removed(page: Page, portal: Portal):
     _dialog(page).get_by_label('Robin Test').check()
     _save(page)
 
-    expect(_notice(page)).to_contain_text('Saved')
-    assert sent == ['POST', 'DELETE']
-    assert _chosen(portal, 'Pivot') == ['student02', 'student03']
+    expect(_dialog(page)).to_contain_text('Somebody else has changed this meanwhile.')
+    expect(_dialog(page).get_by_label('Kim Placeholder')).to_be_checked()
+    expect(_dialog(page).get_by_label('Robin Test')).not_to_be_checked()
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student03']
+
+    _dialog(page).get_by_label('Robin Test').check()
+    _save(page)
+    expect(_notice(page)).to_contain_text('Saved who can launch Pivot.')
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student02', 'student03']
 
 
-def test_a_refused_addition_removes_nobody(page: Page, portal: Portal):
-    portal.account('student02', 'student-pass-2', full_name='Robin Test')
+def test_a_refused_change_saves_nothing(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test', disabled=True)
     _choose(portal, 'Pivot', STUDENT[0])
     _offer(page, 'Pivot')
-    page.route('**/admin/assignments/bulk', lambda route: route.fulfill(
-        status=400, json={'success': False, 'error': 'Invalid user IDs: [9]'}))
     _open(page, portal, '/access')
     _change(page, 'Pivot')
     _dialog(page).get_by_label('Sam Sample').uncheck()
     _dialog(page).get_by_label('Robin Test').check()
+    expect(_dialog(page)).to_contain_text('student02, disabled')
     _save(page)
-    expect(_dialog(page).get_by_role('alert')).to_have_text('Invalid user IDs: [9]')
+    expect(_dialog(page).get_by_role('alert')).to_have_text('Unknown or disabled accounts: student02')
     assert _chosen(portal, 'Pivot') == [STUDENT[0]]
 
 
@@ -1078,7 +1135,7 @@ def test_opening_a_lab_to_everyone_is_asked_again(page: Page, portal: Portal):
     _change(page, 'Pivot')
     _dialog(page).get_by_label('everyone').check()
     _save(page)
-    expect(_dialog(page)).to_contain_text('Everyone can launch Pivot again. The list of 1 chosen person')
+    expect(_dialog(page)).to_contain_text('Everyone can launch Pivot again. The list of 1 chosen person is removed.')
     _dialog(page).get_by_role('button', name='Cancel').click()
     assert _chosen(portal, 'Pivot') == [STUDENT[0]]
 
@@ -1090,10 +1147,41 @@ def test_opening_a_lab_to_everyone_is_asked_again(page: Page, portal: Portal):
     assert _chosen(portal, 'Pivot') == []
 
 
+def test_a_lab_that_somebody_was_added_to_is_not_opened(page: Page, portal: Portal):
+    portal.account('student02', 'student-pass-2', full_name='Robin Test')
+    _choose(portal, 'Pivot', STUDENT[0])
+    _offer(page, 'Pivot')
+    _open(page, portal, '/access')
+    _change(page, 'Pivot')
+    _dialog(page).get_by_label('everyone').check()
+    _save(page)
+    expect(_dialog(page)).to_contain_text('The list of 1 chosen person is removed.')
+    _choose(portal, 'Pivot', 'student02')
+    _dialog(page).get_by_role('button', name='Open to everyone').click()
+
+    expect(_dialog(page)).to_contain_text('Somebody else has changed this meanwhile.')
+    expect(_dialog(page).get_by_label('Robin Test')).to_be_checked()
+    assert _chosen(portal, 'Pivot') == [STUDENT[0], 'student02']
+
+
+def test_a_lab_for_staff_only_loses_its_assignments_without_a_promise(page: Page, portal: Portal):
+    _choose(portal, 'Secret', STUDENT[0])
+    page.route('**/templates', lambda route: route.fulfill(json={'success': True, 'deployment_groups': [
+        {'display_name': 'Secret', 'group_mode': False, 'koth_mode': False, 'admin_only': True}]}))
+    _open(page, portal, '/access')
+    _change(page, 'Secret')
+    _dialog(page).get_by_label('none', exact=True).check()
+    _save(page)
+    expect(_dialog(page)).to_contain_text('Secret stays for staff only.')
+    _dialog(page).get_by_role('button', name='Remove saved assignments').click()
+    expect(_notice(page)).to_contain_text('Saved the assignments of Secret.')
+    assert _chosen(portal, 'Secret') == []
+
+
 def test_a_lost_answer_about_access_is_checked(page: Page, portal: Portal):
     _offer(page, 'Pivot')
-    sent = _requests(page, 'POST', '/admin/assignments')
-    page.route('**/admin/assignments/bulk', _lose_answer)
+    sent = _requests(page, 'PUT', '/admin/assignments/lab')
+    page.route('**/admin/assignments/lab', _lose_answer)
     _open(page, portal, '/access')
     _change(page, 'Pivot')
     _dialog(page).get_by_label('chosen people').check()
@@ -1143,7 +1231,7 @@ def test_where_labs_run_shows_the_order_and_leads_to_the_machines(page: Page, po
     expect(panel).to_contain_text('3 of 10 machines')
     expect(panel).to_contain_text(IMG_PAYLOAD)
     _assert_inert(page)
-    panel.get_by_role('link', name='See them on the machines page').click()
+    panel.get_by_role('link', name='See the machines page').click()
     expect(page).to_have_url(f'{portal.url}/machines')
 
 

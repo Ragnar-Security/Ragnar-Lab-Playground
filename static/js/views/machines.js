@@ -63,6 +63,8 @@ export function machineRows(records, labs) {
       /* The game page runs these. */
       isGame: Boolean(record.game_managed_expiry),
       secondsLeft: lab?.seconds_left ?? null,
+      expiresAt: record.expires_at ?? null,
+      notices: lab?.notices ?? [],
       removedAt: record.destroyed ? record.destroyed_at : null,
     };
   });
@@ -154,9 +156,17 @@ function runsOnCell(row) {
     <div class="weak">${row.vmName}</div>`;
 }
 
+/* The portal's own clock, as it has written it down */
+function wallTime(iso) {
+  return iso && new Date(iso).toLocaleString('en-US',
+    { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+
 function leftCell(row) {
   if (row.isGame) return html`<span class="soft">until the game ends</span>`;
-  if (row.secondsLeft === null) return '';
+  if (row.secondsLeft === null) {
+    return row.expiresAt && html`<span class="soft">until ${wallTime(row.expiresAt)}</span>`;
+  }
   if (row.secondsLeft <= 0) return html`<span class="warn">time is up</span>`;
   return html`<span class="${row.secondsLeft < 3600 && 'warn'}">${
     countdown(row.secondsLeft, { short: true })}</span>`;
@@ -170,11 +180,6 @@ function actionsCell(row) {
   const button = (action) => rowButton(action, controlName(row), { action, id: row.id }, { opensDialog: true });
   /* The portal does not extend a machine that is to be removed. */
   return html`${!row.isReplaced && !row.isLeftover && button('extend')} ${button('destroy')}`;
-}
-
-function removedOn(iso) {
-  return iso && new Date(iso).toLocaleString('en-US',
-    { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 }
 
 /** The table of `rows`. Options:
@@ -200,11 +205,28 @@ export function machineTable(rows, { selected = [], isRemoved = false, total = r
       !isRemoved && { head: 'address', class: 'short', cell: addressCell },
       { head: 'runs on', class: 'soft', wide: true, cell: runsOnCell },
       isRemoved
-        ? { head: 'removed', class: 'soft short', cell: (row) => removedOn(row.removedAt) }
+        ? { head: 'removed', class: 'soft short', cell: (row) => wallTime(row.removedAt) }
         : { head: 'left', class: 'short', cell: leftCell },
       !isRemoved && { head: 'actions', class: 'row-actions', cell: actionsCell },
     ].filter(Boolean),
   });
+}
+
+/** What the portal says about the labs of these rows, for example that their
+ * place does not answer: each sentence once, with the labs it is about. That a
+ * lab is being replaced stands in its rows. */
+export function noticesView(rows) {
+  const about = new Map();
+  for (const row of rows) {
+    for (const { kind, text } of row.notices) {
+      if (kind === 'replaced') continue;
+      if (!about.has(text)) about.set(text, new Set());
+      about.get(text).add(`${row.lab} of ${row.owner}`);
+    }
+  }
+  if (!about.size) return null;
+  return html`${[...about].map(([text, labs], index) => html`
+    <p class="prose warn" data-key="notice-${index}">${[...labs].join(', ')}: ${text}</p>`)}`;
 }
 
 /** One machine in a list of machines that something is about to happen to. */
@@ -240,7 +262,8 @@ export function jobsView(jobs, busy) {
     .map((job) => jobView(job, { isBusy: busy.has(job.id) }))}`;
 }
 
-const numbers = (launch) => launch.machines.map((machine) => machine.vmid);
+/* Where to look: a number alone does not say on which node or in which zone. */
+const whereabouts = (launch) => launch.machines.map(({ vmid, node }) => `${vmid} on ${node}`);
 
 /** The launches that nobody has confirmed, or null if there are none. */
 export function unsettledView(launches) {
@@ -268,7 +291,7 @@ export function unsettledView(launches) {
             cell: (launch) => launch.machines.map(
               (machine) => html`<div>${machine.vmid} on ${machine.node}</div>`),
           },
-          { head: 'since', class: 'soft short', cell: (launch) => removedOn(launch.since) },
+          { head: 'since', class: 'soft short', cell: (launch) => wallTime(launch.since) },
           { head: 'last look', class: 'text', cell: (launch) => launch.last_look ?? 'not looked yet' },
           {
             head: 'actions',
@@ -284,6 +307,6 @@ export function unsettledView(launches) {
 /** The question before a launch is closed without proof. */
 export function clearQuestion(launch) {
   const isOne = launch.machines.length === 1;
-  return `Check at ${launch.place} that no machine with number ${numbers(launch).join(' or ')} exists. `
+  return `Check at ${launch.place} that no machine with number ${whereabouts(launch).join(' or ')} exists. `
     + `The portal stops looking for ${isOne ? 'it' : 'them'}, and ${launch.owner} can launch again.`;
 }
