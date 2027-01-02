@@ -13,11 +13,12 @@ import pytest
 from sqlalchemy import update
 
 from app.models import (
-    NodeMemoryReservation, StudentGroupMember, User, VMIDReservation, VMRecord, db,
+    NodeMemoryReservation, StudentGroupMember, StudentWhitelist, User, VMIDReservation,
+    VMRecord, db,
 )
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
-    LAB_CHANGED, NEEDS_GROUP, NO_OWN_NETWORKS, STAFF_LAB_RUNNING,
+    LAB_CHANGED, NEEDS_GROUP, NETWORKS_OF_ANOTHER, NO_OWN_NETWORKS, STAFF_LAB_RUNNING,
 )
 from app.template_manager import validate_template_config
 from tests.backends.fake_backend import registered_fake_backend
@@ -202,6 +203,22 @@ def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  #
     assert portal.clones() == [] and _live(portal) == []
 
 
+# Catches a quoted or numeric group_mode, which are both true to Python,
+# passing for the literal true that requires_group asks for.
+@pytest.mark.parametrize('value', ['false', 1])
+def test_requires_group_needs_a_literal_group_mode(portal, value):  # noqa: F811
+    lab = ordinary_lab() | {'requires_group': True, 'group_mode': value}
+    error = "deployment_group 'Ordinary Lab': requires_group: true requires group_mode: true"
+    portal.set_catalog(catalog(lab))
+    with portal.app.app_context():
+        assert error in validate_template_config(catalog(lab))[0]
+
+    for login, form in (('member', {'deploy_for': ''}), ('admin', {'group_slug': 'team-a'})):
+        assert _launch(portal, 'Ordinary Lab', login, **form)[1] == {
+            'success': False, 'error': error}
+    assert portal.clones() == [] and _live(portal) == []
+
+
 # Catches a launch that goes on under settings the operator has just replaced:
 # a lab for several people started for one, or a lab that is now staff-only
 # started without its staff mark.
@@ -211,7 +228,10 @@ def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  #
     (ordinary_lab(name='Staff Lab'), staff_lab(), {'group_slug': 'team-a'}),
     (staff_lab(), ordinary_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
     (ordinary_lab(name='Staff Lab'), solo_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
-], ids=['needs-group', 'staff-only-me', 'staff-only-group', 'no-longer-staff', 'individual'])
+    (ordinary_lab(name='Staff Lab') | {'admin_only': False},
+     ordinary_lab(name='Staff Lab') | {'admin_only': 0}, {'deploy_for': 'me'}),
+], ids=['needs-group', 'staff-only-me', 'staff-only-group', 'no-longer-staff', 'individual',
+        'malformed'])
 def test_settings_changed_before_the_lock_start_nothing(
         portal, monkeypatch, before, after, form):  # noqa: F811
     portal.set_catalog(catalog(before))
@@ -494,3 +514,91 @@ def test_a_deploy_order_counts_and_places_the_copy(world):  # noqa: F811
     assert world.why(body) == 'no_place'
     assert world.records() == [('boss', 'proxmox', 1, False)]
     assert world.aws.creates == 0
+
+
+# --- what must survive a second launch ---------------------------------------------------
+
+PAIR_LAB = [machine('target', entry_point=True), machine('helper')]
+
+
+# Catches a repeated launch deleting the machines the administrator works on,
+# because the lab gained a machine or one of them is gone.
+@pytest.mark.parametrize('lab', ['Staff Lab', 'Solo Lab'])
+@pytest.mark.parametrize('change', ['machine added', 'machine lost'])
+def test_launching_an_incomplete_copy_again_keeps_its_machines(
+        portal, lab, change):  # noqa: F811
+    make = staff_lab if lab == 'Staff Lab' else solo_lab
+    first = PAIR_LAB[:1] if change == 'machine added' else PAIR_LAB
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    portal.set_catalog(catalog(make(machines=first)))
+    assert _launch(portal, lab, **form)[1]['success'] is True
+    before = _live(portal)
+    if change == 'machine added':
+        portal.set_catalog(catalog(make(machines=PAIR_LAB)))
+    else:
+        [helper] = [vm['vmid'] for vm in before if vm['name'].endswith('helper')]
+        del portal.fake.guests[helper]
+    running = set(portal.fake.guests)
+    clones = len(portal.clones())
+
+    _status, body = _launch(portal, lab, **form)
+
+    assert reason_of(portal.app, body) == 'copy_incomplete'
+    assert 'destroy it first, then launch the lab again' in body['error']
+    assert body['job']['staff']['detail'] == 'Still there: student-admin-target'
+    assert _live(portal) == before and portal.deletes() == []
+    assert set(portal.fake.guests) == running and len(portal.clones()) == clones
+
+
+# --- whose networks they are ---------------------------------------------------------------
+
+# Catches a lab starting on networks that the roster gives to somebody else,
+# who can reach them over the VPN. Losing the role does not free the networks.
+@pytest.mark.parametrize('pair', [(103, 250), (150, 203)], ids=['entry', 'internal'])
+@pytest.mark.parametrize('lab', ['Staff Lab', 'Solo Lab'])
+def test_networks_that_belong_to_a_student_take_no_lab(portal, pair, lab):  # noqa: F811
+    with portal.app.app_context():
+        db.session.add(StudentWhitelist(
+            login_id='newcomer', entry_vlan_tag=pair[0], internal_vlan_tag=pair[1]))
+        db.session.commit()
+
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    assert _launch(portal, lab, **form) == (
+        409, {'success': False, 'error': NETWORKS_OF_ANOTHER})
+    assert portal.clones() == []
+    assert _launch(portal, group_slug='team-a')[1]['success'] is True
+    clones = len(portal.clones())
+    _demote(portal)
+    assert _launch_plainly(portal, 'Solo Lab', 'admin') == (
+        409, {'success': False, 'error': NETWORKS_OF_ANOTHER})
+    assert len(portal.clones()) == clones
+
+
+# Catches a launch on networks that were taken away from the account while the
+# request waited, and that somebody else may have by now.
+@pytest.mark.parametrize('tags', [
+    {'entry_vlan_tag': None, 'internal_vlan_tag': None},
+    {'entry_vlan_tag': 110}, {'internal_vlan_tag': 210}], ids=['none', 'entry', 'internal'])
+@pytest.mark.parametrize('login, lab', [('admin', 'Staff Lab'), ('loner', 'Solo Lab')])
+def test_networks_changed_before_the_lock_start_nothing(
+        portal, monkeypatch, login, lab, tags):  # noqa: F811
+    def change():
+        with db.engine.begin() as conn:
+            conn.execute(update(User.__table__).where(
+                User.__table__.c.id == portal.ids[login]).values(**tags))
+
+    _lock_with(monkeypatch, change)
+    form = {'deploy_for': 'me'} if lab == 'Staff Lab' else {'deploy_for': ''}
+    answer = (_launch(portal, lab, login, **form) if login == 'admin'
+              else _launch_plainly(portal, lab, login))
+    assert answer == (409, {'success': False, 'error': ACCOUNT_CHANGED})
+    assert portal.clones() == [] and _live(portal) == []
+
+
+def test_the_own_roster_row_is_no_conflict(portal):  # noqa: F811
+    with portal.app.app_context():
+        db.session.add(StudentWhitelist(
+            login_id='admin', entry_vlan_tag=103, internal_vlan_tag=203))
+        db.session.commit()
+
+    assert _launch(portal)[1]['success'] is True

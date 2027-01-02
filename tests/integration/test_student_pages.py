@@ -590,6 +590,35 @@ def test_destroy_asks_first_and_names_the_launch(page: Page, portal: Portal):
     expect(page.locator('#lab-summary')).to_have_text('no labs')
 
 
+# Catches an answer that reaches the lab somebody has launched under the same name
+# while the question was open, or another one of the list.
+def test_the_answer_is_for_the_launch_the_question_was_about(page: Page, portal: Portal):
+    asked, other = _lab('up', launch='a' * 32), _lab('recon')
+    portal.labs = [asked, other]
+    portal.answers['/destroy'] = (404, case('refusals', 'launch_gone')['answer'])
+    portal.open('/labs')
+    page.get_by_role('button', name='Destroy Pivot Lab').click()
+    portal.labs = [other, _lab('up', launch='b' * 32)]
+    portal.wait(31)
+    expect(page.locator('#labs h2').first).to_have_text('Active Recon')
+    page.get_by_role('dialog').get_by_role('button', name='Destroy').dblclick()
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(page.locator('#notice')).to_contain_text('is no longer available to you')
+    assert portal.changes == [('/destroy', {'launch': 'a' * 32})]
+
+
+# Catches a question that only the browser itself can ask: a view inside another app
+# shows no such question and answers it with no.
+def test_destroy_asks_without_the_help_of_the_browser(page: Page, portal: Portal):
+    page.add_init_script('window.confirm = () => false; window.alert = () => {};')
+    portal.labs = [_lab('up')]
+    portal.answers['/destroy'] = (404, case('refusals', 'launch_gone')['answer'])
+    portal.open('/labs')
+    _destroy(page)
+    expect(page.locator('#notice')).to_contain_text('is no longer available to you')
+    assert portal.sent('/destroy') == [{'launch': _lab('up')['launch']}]
+
+
 def test_a_refused_change_shows_the_reason(page: Page, portal: Portal):
     gone = case('refusals', 'launch_gone')
     portal.labs = [_lab('ends_soon')]

@@ -1,6 +1,10 @@
 """Per-student VLAN numbering in the seed, the importer and the migration."""
 
+import re
+from unittest.mock import patch
+
 import pytest
+from sqlalchemy import text
 
 from app import create_app
 from app.models import db, KothGame, StudentGroup, StudentWhitelist, User
@@ -39,12 +43,11 @@ SENTINEL_KEY = 'hskey-SENTINEL-0123456789abcdef'
 def test_a_failed_whitelist_seed_never_shows_the_keys(app, tmp_path, monkeypatch, capsys, caplog):
     import logging
     import traceback
-    from scripts import init_db
     path = tmp_path / 'r.csv'
     path.write_text('SIS User ID,SIS Login ID,Student,headscale_key\n'
                     f'9000,s000,Student 0,{SENTINEL_KEY}\n9001,s001,Student 1,{SENTINEL_KEY}-2\n')
     # Two students on one pair: the unique VLAN columns refuse the insert.
-    monkeypatch.setattr(init_db, 'user_pair_for_index', lambda k: (100, 200))
+    monkeypatch.setattr('app.vlan_allocator.user_pair_for_index', lambda k: (100, 200))
     caplog.set_level(logging.DEBUG)
     with app.app_context():
         with pytest.raises(RuntimeError) as raised:
@@ -99,6 +102,116 @@ def _row(model, login, entry, internal):
     if model is User:
         row.set_password('x')
     return row
+
+
+def _pairs(model=StudentWhitelist):
+    return {row.login_id: (row.entry_vlan_tag, row.internal_vlan_tag)
+            for row in model.query.all()}
+
+
+# Catches a term changeover giving a new student the networks of an
+# administrator who stays: the student could reach their labs over the VPN,
+# and the student's own registration failed on the unique VLAN columns.
+def test_a_new_roster_leaves_out_the_networks_of_accounts_that_stay(app, tmp_path):
+    with app.app_context():
+        db.session.add_all([_row(User, 'keeper', 101, 201), _row(User, 's003', 100, 200),
+                            _row(User, 'operator', None, None)])
+        db.session.commit()
+        import_student_whitelist(_roster(tmp_path / 'r.csv', 4))
+        assert _pairs() == {'s000': (102, 202), 's001': (103, 203), 's002': (104, 204),
+                            's003': (100, 200)}  # An account on the roster keeps its own.
+    for number in (0, 1):
+        answer = app.test_client().post('/auth/register', json={
+            'login_id': f's{number:03d}', 'sis_user_id': str(9000 + number),
+            'password': 'Correct-Horse-9'}).get_json()
+        assert answer['success'] is True, answer
+    with app.app_context():
+        assert _pairs(User)['s001'] == (103, 203)
+
+
+# Catches the last students of a full roster getting no networks, or those of
+# an account that stays, instead of a refusal.
+def test_a_roster_that_fits_only_without_the_accounts_that_stay_is_refused(app, tmp_path):
+    with app.app_context():
+        db.session.add(_row(User, 'keeper', 150, 250))
+        db.session.commit()
+        with pytest.raises(ValueError, match='less the pairs that other accounts'):
+            import_student_whitelist(_roster(tmp_path / 'r.csv', 100))
+        db.session.rollback()
+        assert StudentWhitelist.query.count() == 0
+        import_student_whitelist(_roster(tmp_path / 'r.csv', 99))
+        assert StudentWhitelist.query.count() == 99
+
+
+def test_import_students_leaves_out_the_networks_of_other_accounts(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
+    _seed_whitelist(app, 2)  # 100/200 and 101/201
+    with app.app_context():
+        db.session.add_all([_row(User, 'keeper', 102, 202), _row(User, 's501', 110, 210)])
+        db.session.commit()
+    import_students.import_students_from_csv(_roster(tmp_path / 'three.csv', 3, start=500))
+    with app.app_context():
+        pairs = _pairs()
+        assert (pairs['s500'], pairs['s501'], pairs['s502']) == (
+            (103, 203), (110, 210), (104, 204))
+
+
+def _seed(app, path, monkeypatch):
+    import_student_whitelist(path)
+
+
+def _import(app, path, monkeypatch):
+    monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
+    import_students.import_students_from_csv(path)
+
+
+NUMBERERS = pytest.mark.parametrize('number', [_seed, _import], ids=['seed', 'importer'])
+
+
+# Catches a student getting a network that a group or a KOTH game holds by an
+# explicit assignment outside its own band.
+@NUMBERERS
+def test_a_roster_leaves_out_the_networks_of_groups_and_games(
+        app, tmp_path, monkeypatch, number):
+    with app.app_context():
+        db.session.add_all([
+            _row(User, 'keeper', 100, 200),
+            StudentGroup(name='g', display_name='G', entry_vlan_tag=101, internal_vlan_tag=401),
+            KothGame(name='k', deployment_group_name='arena', entry_vlan_tag=352,
+                     internal_vlan_tag=202, status='draft'),
+            KothGame(name='over', deployment_group_name='arena', entry_vlan_tag=103,
+                     internal_vlan_tag=203, status='ended')])
+        db.session.commit()
+        number(app, _roster(tmp_path / 'r.csv', 1), monkeypatch)
+        assert _pairs() == {'s000': (103, 203)}
+
+
+# Catches one account with the last pair making the pool look full.
+@NUMBERERS
+def test_an_account_with_the_last_pair_leaves_the_others_free(
+        app, tmp_path, monkeypatch, number):
+    with app.app_context():
+        db.session.add(_row(User, 's000', 199, 299))
+        db.session.commit()
+        number(app, _roster(tmp_path / 'r.csv', 2), monkeypatch)
+        assert _pairs() == {'s000': (199, 299), 's001': (100, 200)}
+
+
+# Catches a roster login whose account has no networks: the policy export
+# reads the account and fails, after the roster is already in.
+@pytest.mark.parametrize('listed', [False, True], ids=['new', 'already listed'])
+@pytest.mark.parametrize('pair', [(None, None), (150, None), (None, 250)])
+def test_import_students_refuses_an_account_without_a_pair(
+        app, tmp_path, monkeypatch, pair, listed):
+    with app.app_context():
+        db.session.add(_row(User, 's001', *pair))
+        if listed:
+            db.session.add(_row(StudentWhitelist, 's001', 101, 201))
+        db.session.commit()
+    with pytest.raises(SystemExit, match='without a VLAN pair.*migrate_add_vlan.py'):
+        _import(app, _roster(tmp_path / 'r.csv', 2), monkeypatch)
+    with app.app_context():
+        assert _pairs() == ({'s001': (101, 201)} if listed else {})
 
 
 ASSIGNERS = [(StudentWhitelist, 'assign_vlans_to_whitelist'), (User, 'assign_vlans_to_users')]
@@ -182,6 +295,27 @@ def test_migrate_add_vlan_refuses_when_no_globally_safe_pair_exists(app, model, 
             getattr(migrate_add_vlan, assign)([target])
         db.session.rollback()
         assert model.query.filter_by(login_id='late').one().entry_vlan_tag is None
+
+
+# Catches the repair that the importer and the changeover ask for passing over
+# a record with only one of its two networks.
+@pytest.mark.parametrize('model', [User, StudentWhitelist])
+@pytest.mark.parametrize('pair', [(150, None), (None, 250)])
+def test_migrate_add_vlan_completes_a_half_pair(app, model, pair):
+    with app.app_context():
+        db.session.add_all([_row(model, 'half', *pair), _row(model, 'whole', 100, 200)])
+        db.session.commit()
+        migrate = (migrate_add_vlan.migrate_users_table if model is User
+                   else migrate_add_vlan.migrate_whitelist_table)
+        with patch.object(migrate_add_vlan, 'text', _sqlite_columns):
+            migrate()
+        assert _pairs(model) == {'half': (101, 201), 'whole': (100, 200)}
+
+
+def _sqlite_columns(statement):
+    """The migration's look into information_schema, for SQLite."""
+    table, column = re.findall(r"_name='(\w+)'", statement)
+    return text(f"SELECT name FROM pragma_table_info('{table}') WHERE name='{column}'")
 
 
 def test_a_site_whose_roster_is_there_at_first_start_can_start(tmp_path, monkeypatch):

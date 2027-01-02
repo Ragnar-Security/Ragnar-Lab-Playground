@@ -39,7 +39,7 @@ def same_everywhere(template: Mapping, places: Sequence[str]) -> dict:
     the catalog gives it; networks are None and entry is False if that depends
     on the place."""
     networks = common_networks(template, places)
-    return {'name': str(template.get('name')), 'networks': list(networks) if networks else None,
+    return {'name': str(template.get('name', 'vm')), 'networks': list(networks) if networks else None,
             'entry': all(bool(block.get('entry_point')) for block in _blocks(template, places))}
 
 

@@ -81,7 +81,8 @@ setting bumps the minor version; fixes bump the patch version.
    python3 scripts/release_version.py          # prints X.Y.Z
    ```
 
-3. **Pull request, CI, merge.** Merge to `main` once CI is green.
+3. **Pull request, CI, merge.** Merge to `main` once CI is green and every
+   review comment is resolved; GitHub refuses the merge otherwise.
 4. **Optional dry run.** When `release.yml` or `Dockerfile.prod` changed,
    run the workflow on `main` first (`gh workflow run release.yml --ref
    main`). It builds the image for both platforms and the bundle, and

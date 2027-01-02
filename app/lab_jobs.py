@@ -82,6 +82,8 @@ REASONS = {
     'in_the_way': ('a machine from an earlier try could not be removed yet; try again in a few '
                    'minutes'),
     'runs_already': 'this lab already runs; destroy it before you launch it again',
+    'copy_incomplete': ('part of your copy of this lab is still there; destroy it first, then launch '
+                        'the lab again'),
     'old_lab_back': ('your old lab can be reached again, so it was kept and no new one was '
                      'started'),
     'restarted': 'the portal restarted',
@@ -208,10 +210,14 @@ class LaunchPlan:
         else:
             steps.append(Step('create_all', arrivals=len(names)))
             waited_for = set(lab_order.named_machines(self.templates))
+            # The order has a name of its own for a machine without one.
+            labels = [lab_order.machine_label(lab_order.machine_block(template))
+                      for template in self.templates]
             for wave in sorted(set(waves.values())):
-                members = [name for name in names if waves[name] == wave]
-                steps += [Step('start', name) for name in members]
-                steps += [Step('ready', name) for name in members if name in waited_for]
+                members = [(name, label) for name, label in zip(names, labels)
+                           if waves[label] == wave]
+                steps += [Step('start', name) for name, _label in members]
+                steps += [Step('ready', name) for name, label in members if label in waited_for]
         return steps + [Step('record')]
 
 

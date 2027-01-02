@@ -479,7 +479,9 @@ say.
 "Just me" is an ordinary individual lab: machines are named
 `student-<login>-<machine>`, it counts against every capacity limit, it expires
 and can be extended like any lab, and launching it again while it runs changes
-nothing. A group's copy of the same lab is not affected.
+nothing. If only some of its machines are there, or the lab has gained one since,
+a launch changes nothing and fails until you destroy the copy. A group's copy of
+the same lab is not affected.
 
 - The admin's account needs its own lab networks. The bootstrap admin has none
   (`docs/AUTHENTICATION.md`, "Lab networks").

@@ -26,10 +26,12 @@ from app.models import (
 )
 from app.proxmox_service import get_next_available_vmid
 from app.routes import vm_lifecycle
+from app.routes.vm_lifecycle import LAUNCH_GONE, LAUNCH_MISSING
 from app.untracked_survivors import recover_untracked_survivors
+from tests.backends.proxmox_case import forget_proxmox_caches
 from tests.launches import key_of_lab
 from tests.test_admin_only_groups import (
-    KNOWN_LAUNCH, MADE_HERE, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
+    KNOWN_LAUNCH, MADE_HERE, _listed_labs, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -700,3 +702,60 @@ def test_an_extension_never_moves_to_another_deployment(
     assert status == 404 and body['success'] is False, body
     assert portal.record(vmid)['expires_at'] == expires_at
     assert portal.record(theirs)['expires_at'] == their_expiry
+
+
+# --- a question asked about one launch and answered after the next -----------------------
+
+def _shown_launch(portal, login='member'):
+    """What Extend and Destroy send for the lab that the page shows now."""
+    scope = 'all' if login == 'admin' else 'mine'
+    [lab] = _listed_labs(portal.client(login), scope).values()
+    return {'launch': lab['launch']}
+
+
+# Catches an answer acting on the lab that another member launched under the
+# same name while the question was open.
+@pytest.mark.parametrize('login', ['member', 'admin'])
+@pytest.mark.parametrize('url', ['/destroy', '/extend'])
+def test_an_answer_for_an_earlier_launch_changes_nothing(portal, url, login):
+    member = portal.client('member')
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    asked = _shown_launch(portal, login)
+    assert _post(member, '/destroy', **asked)[1]['success'] is True
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    now = _shown_launch(portal, login)
+    with portal.app.app_context():
+        vmid = VMRecord.query.filter_by(destroyed=False).one().vmid
+    before = portal.record(vmid)
+
+    assert _post(portal.client(login), url, **asked) == (
+        404, {'success': False, 'error': LAUNCH_GONE})
+    assert portal.record(vmid) == before and vmid in portal.fake.guests
+
+    assert _post(portal.client(login), url, **now)[1]['success'] is True
+
+
+# Catches a Destroy that leaves out a machine which the list does not show, and
+# one of a page from before the key, which names the lab by its name.
+def test_a_lab_with_a_missing_machine_is_destroyed_whole_and_an_old_page_is_refused(portal):
+    portal.set_catalog(catalog(ordinary_lab(machines=[
+        machine('entry', entry_point=True), machine('inner')])))
+    member = portal.client('member')
+    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
+    with portal.app.app_context():
+        first, second = [record.vmid for record in VMRecord.query.order_by(VMRecord.vmid)]
+    del portal.fake.guests[second]
+    forget_proxmox_caches()
+    [lab] = _listed_labs(member).values()
+    assert [host['name'] for host in lab['hosts']] == ['entry']
+
+    old_page = {'deployment_group': 'Ordinary Lab', 'deployment_scope': 'group',
+                'group_id': str(portal.ids['team-a']), 'vmids': f'{first},{second}'}
+    assert _post(member, '/destroy', **old_page) == (
+        400, {'success': False, 'error': LAUNCH_MISSING})
+    assert first in portal.fake.guests
+
+    assert _post(member, '/destroy', launch=lab['launch'])[1]['success'] is True
+    assert first not in portal.fake.guests
+    with portal.app.app_context():
+        assert VMRecord.query.filter_by(destroyed=False).count() == 0
