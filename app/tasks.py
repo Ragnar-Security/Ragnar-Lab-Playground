@@ -397,13 +397,18 @@ def check_and_destroy_expired_vms(app):
                             continue
                         deleted = identity == GUEST_ABSENT
 
-                        if ref.exact and identity == GUEST_MISMATCH:
+                        if replaced and identity == GUEST_MISMATCH:
                             if not vm_record.deletion_alert_sent:
                                 vm_record.deletion_alert_sent = True
-                                (_enqueue_unproven_replacement_alert if replaced
-                                 else _enqueue_unproven_cleanup_alert)(vm_record)
+                                _enqueue_unproven_replacement_alert(vm_record)
                             db.session.commit()
                             continue
+
+                        if ref.exact and identity == GUEST_MISMATCH:
+                            # Another guest has the VMID, so what the failed
+                            # launch left is gone. That guest stays.
+                            _enqueue_superseded_cleanup_alert(vm_record)
+                            deleted = True
 
                         if deleted:
                             node = vm_record.node
@@ -652,16 +657,15 @@ def _destroy_expired(ref):
         return GUEST_UNKNOWN
 
 
-def _enqueue_unproven_cleanup_alert(vm_record):
-    """In the caller's transaction. Asked again every pass, alerted once."""
+def _enqueue_superseded_cleanup_alert(vm_record):
+    """In the caller's transaction, which also retires the record."""
     enqueue_alert(
-        alert_type='cleanup_unproven', severity='error',
-        title=f'Check VM {vm_record.vmid} by hand',
-        message=(f'The portal wanted to remove VM {vm_record.vmid} ({vm_record.vm_name}) on '
-                 f'{vm_record.node}, left by a failed launch of {vm_record.student_name}. What '
-                 'is there now is not provably that machine, so it was not touched. Check in '
-                 'Proxmox whose it is. Once nothing has that VMID any more, the portal removes '
-                 'its record by itself.'),
+        alert_type='cleanup_superseded', severity='warning',
+        title=f'VM {vm_record.vmid} is another machine now',
+        message=(f'A failed launch of {vm_record.student_name} left VM {vm_record.vmid} '
+                 f'({vm_record.vm_name}) on {vm_record.node}. What has that VMID now is another '
+                 'machine, so the portal left it alone and ended its cleanup. Look at the machine '
+                 'in Proxmox, and remove it there if nobody needs it.'),
         details={'vmid': vm_record.vmid, 'backend': vm_record.backend,
                  'student': vm_record.student_name, 'lab': vm_record.template_name})
 

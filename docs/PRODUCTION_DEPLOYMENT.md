@@ -204,9 +204,13 @@ set. The messages name the setting, never its value.
 The portal's Proxmox user needs `Sys.Audit` on every node that runs labs and
 `VM.Audit` on the VMIDs of the labs, besides the privileges to create, start, stop
 and delete them. Without `Sys.Audit` the portal cannot place labs by memory, and it
-cannot tell from a node's task log what became of a launch whose answer was lost: it
-then deletes nothing and leaves such a launch to you ("A launch nobody confirmed" in
-`docs/CLOUD_BACKENDS.md`). Check both for the token that the portal uses:
+cannot be sure that no clone runs any more when the answer to a launch was lost.
+Without `VM.Audit` it cannot tell a machine that is gone from one that Proxmox hides.
+It then deletes and gives up nothing, and leaves the launch or the record to you ("A
+launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`). Grant `VM.Audit` on `/vms`, so
+that it also covers a machine that is gone: when Proxmox destroys a machine it removes
+it from its pool, and removes the grant on its own `/vms/<VMID>`. Check both for the
+token that the portal uses:
 
 ```bash
 pveum user token permissions <user@realm> <token name> --path /nodes/<node>

@@ -283,6 +283,7 @@ def test_one_silent_node_counts_and_does_not_stop_the_expiry_pass(app, outage):
     outage.answers['/cluster/resources'] = [
         {'vmid': 700, 'name': 'student-student-vm0', 'node': 'pve', 'type': 'qemu',
          'status': 'running'}]
+    outage.answers['/access/permissions'] = {'/vms/701': {'VM.Audit': 1}}
 
     _run_one_expiry_pass(app)
 

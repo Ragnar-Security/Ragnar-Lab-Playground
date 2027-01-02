@@ -884,6 +884,7 @@ def test_cleanup_retires_only_when_fresh_inventory_confirms_absence(mock_api):
     endpoints[100].status.stop.post.side_effect = ResourceException(
         404, "Not Found", "VM 100 does not exist")
     proxmox.cluster.resources.get.return_value = []
+    proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
     reset_cluster_vm_index()
 
     destroyed = cleanup_vms([

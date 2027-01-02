@@ -630,7 +630,7 @@ def pve(app):
 def trace(pve, request_id, kind='qemu'):
     [answer] = ProxmoxBackend(client=pve).trace_launches([(VMRef(
         vmid=700, vm_name='student-s-lab0', vm_type=kind, location='n1', backend='proxmox',
-        deployment_id=DEPLOYMENT, exact=True), request_id, 60)])
+        deployment_id=DEPLOYMENT, exact=True), request_id)])
     if isinstance(answer, Exception):
         raise answer
     return answer
@@ -641,6 +641,12 @@ def trace(pve, request_id, kind='qemu'):
     # It made a guest, so the inventory is late or somebody removed it.
     (UPID, {'status': 'stopped', 'exitstatus': 'OK'}, LAUNCH_UNSEEN),
     (UPID, {'status': 'stopped', 'exitstatus': 'no space'}, LAUNCH_GONE),
+    # These do not say that it failed.
+    (UPID, {'status': 'stopped'}, LAUNCH_UNSEEN),
+    (UPID, {'status': 'stopped', 'exitstatus': ''}, LAUNCH_UNSEEN),
+    (UPID, {'status': 'stopped', 'exitstatus': 'unexpected status'}, LAUNCH_UNSEEN),
+    (UPID, {'status': 'stopped', 'exitstatus': 'unable to get last line from task log - gone'},
+     LAUNCH_UNSEEN),
     (UPID, {'status': 'running'}, LaunchUnproven),
 ])
 def test_a_launch_that_is_not_listed(pve, request_id, task, outcome):
@@ -659,48 +665,18 @@ def test_a_task_proxmox_has_forgotten_leaves_the_list_of_running_ones(pve):
     assert trace(pve, UPID) == (LAUNCH_UNSEEN, None)
 
 
-@pytest.mark.parametrize('created_by', ['the task', 'an unknown task'])
-def test_a_clone_without_its_generation_is_proven_once_and_gets_it(pve, created_by):
-    pve.add_guest(700, 'renamed', node='n1',
-                  description=guest_description(datetime.now(), DEPLOYMENT))
-    pve.guests[700]['config']['vmgenid'] = 'g1'
-    request_id = f'{DEPLOYMENT}-700'
-    if created_by == 'the task':
-        request_id = UPID
-        pve.tasks[UPID] = {'status': 'stopped', 'exitstatus': 'OK'}
-    outcome, found = trace(pve, request_id)
-    assert (outcome, found.vmid, found.location, found.vm_type) == (LAUNCH_FOUND, 700, 'n1', 'qemu')
-    assert pve.guests[700]['config']['description'].endswith(f'Deployment: {DEPLOYMENT} g1')
-    # Now its notes alone are enough.
-    pve.old_task_listed = False
-    pve.tasks.clear()
-    assert trace(pve, f'{DEPLOYMENT}-700')[0] == LAUNCH_FOUND
-
-
-def test_a_create_that_is_no_longer_listed_proves_nothing(pve):
-    """The list of tasks is cut off after the create, so a destroy and a restore
-    in between may be missing from it too."""
-    pve.add_guest(700, 'student-s-lab0', node='n1',
-                  description=guest_description(datetime.now(), DEPLOYMENT))
+@pytest.mark.parametrize('kind', KINDS)
+@pytest.mark.parametrize('noted', [None, 'g1'])
+@pytest.mark.parametrize('request_id', [f'{DEPLOYMENT}-700', UPID])
+def test_a_guest_whose_notes_name_the_launch_is_it(pve, kind, noted, request_id):
+    """Under any name, on any node. A clone that was cut off and a container have
+    no generation in their notes."""
+    pve.add_guest(700, 'renamed', node='n2', vm_type=kind,
+                  description=guest_description(datetime.now(), DEPLOYMENT, noted))
     pve.guests[700]['config']['vmgenid'] = 'g1'
     pve.tasks[UPID] = {'status': 'stopped', 'exitstatus': 'OK'}
-    pve.unlisted_tasks.add(UPID)
-    with pytest.raises(LaunchUnproven, match='task log'):
-        trace(pve, UPID)
-
-
-@pytest.mark.parametrize('exit_status, ours', [
-    ('OK', False), ('WARNINGS: 1', False), ('storage is locked', True)])
-def test_a_destroy_that_failed_left_the_same_container(pve, exit_status, ours):
-    pve.add_guest(700, 'student-s-lab0', node='n1', vm_type='lxc',
-                  description=guest_description(datetime.now(), DEPLOYMENT))
-    create = pve._task(kind='vzcreate', about=700, node='n1')
-    pve._task(exit_status, kind='vzdestroy', about=700, node='n1')
-    if ours:
-        assert trace(pve, create, 'lxc')[0] == LAUNCH_FOUND
-    else:
-        with pytest.raises(LaunchUnproven, match='task log'):
-            trace(pve, create, 'lxc')
+    outcome, found = trace(pve, request_id, kind)
+    assert (outcome, found.vmid, found.location, found.vm_type) == (LAUNCH_FOUND, 700, 'n2', kind)
 
 
 @pytest.mark.parametrize('config, reason', [
@@ -710,10 +686,7 @@ def test_a_destroy_that_failed_left_the_same_container(pve, exit_status, ours):
      'do not name this launch'),
     ({'name': 'student-s-lab0', 'vmgenid': 'g2',
       'description': guest_description(datetime.now(), DEPLOYMENT, 'g1')},
-     'those of another machine'),
-    # The template has no vmgenid, so a copy could not be told from it.
-    ({'name': 'student-s-lab0', 'description': guest_description(datetime.now(), DEPLOYMENT)},
-     'which copy'),
+     'a later copy'),
     (None, 'could not be read'),
 ])
 def test_a_listed_guest_that_is_not_provably_the_launch(pve, config, reason):

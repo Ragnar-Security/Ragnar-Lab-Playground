@@ -191,12 +191,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
     end time is over.
 12. Let the portal finish the cleanup of failed launches before you upgrade. The
     notes of their machines do not yet say which launch made them, so the new
-    version leaves them alone and sends the alert "Check VM ... by hand". Remove
-    such a machine in Proxmox; its record goes by itself.
+    version leaves them alone, removes their records and sends the alert "VM ... is
+    another machine now". Remove such a machine in Proxmox.
 13. Check that the portal's Proxmox user has `Sys.Audit` on every node that runs
-    labs and `VM.Audit` on the VMIDs of the labs, and that every template has a
-    `vmgenid`. Without them the portal leaves more launches to you ("A launch
-    nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+    labs, and `VM.Audit` on the VMIDs of the labs, also of those without a machine
+    (`docs/PRODUCTION_DEPLOYMENT.md`). Without `VM.Audit` the portal no longer takes
+    a machine for gone and keeps its record.
 
 #### Rollback
 

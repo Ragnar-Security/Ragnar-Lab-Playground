@@ -485,9 +485,15 @@ class TestAPIRoutes(unittest.TestCase):
         self.assertEqual(db.session.get(VMRecord, individual_id).expires_at,
                          expires_at)
 
+    @staticmethod
+    def _empty_cluster():
+        proxmox = MagicMock()
+        proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
+        return proxmox
+
     def _destroy(self, owner=None, **which):
         with patch('app.proxmox_service.ProxmoxAPI',
-                   return_value=MagicMock()), \
+                   return_value=self._empty_cluster()), \
              patch('app.proxmox_service.wait_for_proxmox_task',
                    return_value={'success': True, 'status': 'stopped'}):
             return destroy(self.client, 'homework1', owner, **which)
@@ -607,8 +613,7 @@ class TestAPIRoutes(unittest.TestCase):
         db.session.commit()
         
         # Mock Proxmox API
-        mock_prox = MagicMock()
-        mock_proxmox.return_value = mock_prox
+        mock_proxmox.return_value = self._empty_cluster()
         
         response = destroy(self.client, 'homework1')
         
@@ -663,8 +668,7 @@ class TestAPIRoutes(unittest.TestCase):
         db.session.commit()
         
         # Mock Proxmox API
-        mock_prox = MagicMock()
-        mock_proxmox.return_value = mock_prox
+        mock_proxmox.return_value = self._empty_cluster()
         
         # Admin must specify student_name
         response = destroy(self.client, 'homework1', 'testuser')

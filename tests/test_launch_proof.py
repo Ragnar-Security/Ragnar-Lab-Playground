@@ -9,7 +9,8 @@ import pytest
 from proxmoxer.core import ResourceException
 
 from app import launch_claims, orphan_reaper, proxmox_service, vm_provisioning
-from app.backends.base import BackendError, ManagedResource
+from app.backends.base import LAUNCH_GONE, BackendError, ManagedResource
+from app.backends.proxmox import ProxmoxBackend
 from app.models import KothGame, LaunchClaim, VMRecord, db
 from app.proxmox_service import get_next_available_vmid, guest_description
 from app.routes import koth_admin, vm_creation
@@ -72,7 +73,7 @@ def test_a_copy_under_another_number_is_not_the_machine_its_notes_speak_of(site,
     assert site.alerts() == ['unknown_guest']
 
 
-@pytest.mark.parametrize('change', ['template', 'type', 'node'])
+@pytest.mark.parametrize('change', ['template', 'type'])
 def test_a_guest_that_became_something_else_is_left_to_staff(
         site, clock, monkeypatch, change):  # noqa: F811
     add_lab(site)
@@ -80,11 +81,23 @@ def test_a_guest_that_became_something_else_is_left_to_staff(
     killed(site, site.user('s'))
     [vmid] = guests(site)
     site.cluster.guests[vmid].update(
-        {'template': {'template': 1}, 'type': {'type': 'lxc'}, 'node': {'node': 'n2'}}[change])
+        {'template': {'template': 1}, 'type': {'type': 'lxc'}}[change])
     passes(site, clock, monkeypatch)
     assert vmid in site.cluster.guests and records(site) == []
     assert [claim.vmid for claim in claims(site.app)] == [vmid]
     assert site.alerts() == ['launch_unsettled']
+
+
+def test_a_guest_that_was_migrated_is_found_on_its_new_node(
+        site, clock, monkeypatch):  # noqa: F811
+    add_lab(site)
+    client = site.user('s')
+    site.cluster.happens['accepted'] = Killed()
+    killed(site, client)
+    [vmid] = guests(site)
+    site.cluster.guests[vmid]['node'] = 'n2'
+    passes(site, clock, monkeypatch, count=2)
+    a_new_launch_works(site, client)
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -101,58 +114,99 @@ def test_a_renamed_guest_of_a_lost_launch_is_still_removed(
     a_new_launch_works(site, client)
 
 
-def restored(site, vmid, kind):
-    """Somebody destroyed the guest and restored its backup under its number."""
-    site.cluster._task(kind='vzdestroy' if kind == 'lxc' else 'qmdestroy', about=vmid, node='n1')
-    site.cluster._task(kind='vzrestore' if kind == 'lxc' else 'qmrestore', about=vmid, node='n1')
-    if kind == 'qemu':
-        site.cluster.guests[vmid]['config']['vmgenid'] = 'after the restore'
-
-
-def without_log(site, _vmid, _kind):
-    """The node's task log was rotated: nothing of before is left in it."""
-    site.cluster.tasks.clear()
-    site.cluster.old_task_listed = False
-
-
-def without_permission(site, _vmid, _kind):
-    site.cluster.permissions['/nodes/n1'] = {}
-
-
-@pytest.mark.parametrize('kind', KINDS)
-@pytest.mark.parametrize('trouble', [restored, without_log, without_permission])
-def test_a_guest_whose_past_cannot_be_told_is_left_to_staff(
-        site, clock, monkeypatch, kind, trouble):  # noqa: F811
-    """The portal died before it could note the generation of the clone, and a
-    container never has one, so only the node's task log tells."""
-    add_lab(site, kind)
-    site.cluster.happens['accepted'] = Killed()
-    killed(site, site.user('s'))
-    [vmid] = guests(site)
-    trouble(site, vmid, kind)
-    passes(site, clock, monkeypatch)
-    assert vmid in site.cluster.guests and records(site) == []
-    assert [claim.vmid for claim in claims(site.app)] == [vmid]
-
-
-@pytest.mark.parametrize('kind', KINDS)
-def test_a_cleanup_record_does_not_delete_what_took_the_place_of_its_guest(
-        site, clock, monkeypatch, kind):  # noqa: F811
+def a_cleanup_record(site, clock, monkeypatch, kind='qemu'):  # noqa: F811
+    """The VMID of a lost machine that could not be deleted so far."""
     add_lab(site, kind)
     site.cluster.happens['accepted'] = Killed()
     killed(site, site.user('s'))
     [vmid] = guests(site)
     site.cluster.fail_delete.add(vmid)
     passes(site, clock, monkeypatch, count=2)
-    assert [found for found, _name in records(site)] == [vmid]
     site.cluster.fail_delete.clear()
-    restored(site, vmid, kind)
     with site.app.app_context():
         VMRecord.query.update({'deletion_last_attempt_at': None})
         db.session.commit()
+    assert [found for found, _name in records(site)] == [vmid]
+    return vmid
+
+
+def a_strangers_guest(guest):
+    guest['config'] = {'name': 'theirs', 'vmgenid': 'x'}
+
+
+def another_launchs_guest(guest):
+    guest['config'] = dict(guest['config'], description=OTHER)
+
+
+def another_type(guest):
+    guest['type'] = 'lxc' if guest['type'] == 'qemu' else 'qemu'
+
+
+def a_later_copy(guest):
+    guest['config'] = dict(guest['config'], vmgenid='after the restore',
+                           description=guest['config']['description'] + ' g1')
+
+
+@pytest.mark.parametrize('kind, change', [
+    *((kind, change) for kind in KINDS
+      for change in (a_strangers_guest, another_launchs_guest, another_type)),
+    ('qemu', a_later_copy)])
+def test_a_cleanup_ends_when_its_number_is_somebody_elses(
+        site, clock, monkeypatch, kind, change):  # noqa: F811
+    """That guest stays, staff hear of it once, and nothing waits any longer."""
+    vmid = a_cleanup_record(site, clock, monkeypatch, kind)
+    change(site.cluster.guests[vmid])
+    site.cluster.guests[vmid].update(name='theirs', status='running')
     passes(site, clock, monkeypatch)
-    assert vmid in site.cluster.guests and len(records(site)) == 1
-    assert site.alerts() == ['launch_recovered', 'cleanup_unproven']
+    assert site.cluster.guests[vmid]['status'] == 'running' and records(site) == []
+    assert site.alerts() == ['launch_recovered', 'cleanup_superseded']
+    client = site.app.test_client()
+    client.post('/auth/login', data={'login_id': 's', 'password': 'password123'})
+    assert deploy(client)[1]['success']
+
+
+def unreadable(site, vmid):
+    site.cluster.corrupt_config.add(vmid)
+
+
+def being_made(site, vmid):
+    site.cluster.guests[vmid]['config'] = {'lock': 'create'}
+
+
+def moved(site, vmid):
+    site.cluster.guests[vmid]['node'] = 'n2'
+
+
+def hidden(site, vmid):
+    """The portal lost VM.Audit, so the inventory leaves the guest out."""
+    site.cluster.permissions[f'/vms/{vmid}'] = {}
+
+
+@pytest.mark.parametrize('doubt', [unreadable, being_made, moved, hidden])
+def test_a_cleanup_record_stays_while_nobody_can_tell(
+        site, clock, monkeypatch, doubt):  # noqa: F811
+    vmid = a_cleanup_record(site, clock, monkeypatch)
+    doubt(site, vmid)
+    passes(site, clock, monkeypatch)
+    assert vmid in site.cluster.guests
+    assert [found for found, _name in records(site)] == [vmid]
+    assert 'cleanup_superseded' not in site.alerts()
+
+
+def test_a_live_record_stays_while_its_guest_is_only_hidden(
+        site, clock, monkeypatch):  # noqa: F811
+    """The pass that retires the records of machines deleted by hand."""
+    add_lab(site)
+    assert deploy(site.user('s'))[1]['success']
+    [vmid] = guests(site)
+    hidden(site, vmid)
+    monkeypatch.setattr('app.routes.utils.ORPHAN_CONFIRM_SECONDS', 0)
+    passes(site, clock, monkeypatch)
+    assert [found for found, _name in records(site)] == [vmid]
+    site.cluster.permissions.clear()
+    del site.cluster.guests[vmid]
+    passes(site, clock, monkeypatch)
+    assert records(site) == []
 
 
 # --- whether a launch has ended ---------------------------------------------------------
@@ -487,6 +541,45 @@ def test_many_open_launches_are_settled_a_few_at_a_time(site, clock, monkeypatch
             assert len(looked_at) == 20 and not looked_at & seen
             seen |= looked_at
     assert len(seen) == 100
+
+
+@pytest.mark.parametrize('slow', ['config', 'after'])
+def test_a_pass_ends_when_its_time_is_over_and_the_next_goes_on(
+        site, monkeypatch, slow):
+    """Each launch takes ten seconds: to read its guest, or to clean up after."""
+    now = {'now': 0.0}
+    monkeypatch.setattr(launch_claims, 'monotonic', lambda: now['now'])
+    spent, settled = [], []
+
+    def takes_time(*_args):
+        now['now'] += 10
+    with site.app.app_context():
+        for vmid in range(700, 706):
+            launch_claims.record(dict(ENTRY, vmid=vmid, deployment_id=f'{vmid:032d}'), 'r')
+            if slow == 'config':
+                site.cluster.add_guest(vmid, 'x', node='n1', description=OTHER)
+        if slow == 'after':
+            monkeypatch.setattr(ProxmoxBackend, 'trace_launches', lambda self, launches, *_args: [
+                (LAUNCH_GONE, None)] * len(launches))
+            monkeypatch.setattr(vm_provisioning, 'after_record_retired', takes_time)
+        handle = site.cluster.handle
+
+        def read(method, parts, kwargs):
+            if parts[4:] == ('config',):
+                settled.append(int(parts[3]))
+                takes_time()
+            return handle(method, parts, kwargs)
+        monkeypatch.setattr(site.cluster, 'handle', read)
+        for _ in range(6):
+            began = now['now']
+            launch_claims.reconcile()
+            spent.append(now['now'] - began)
+        left = len(claims(site.app))
+    assert max(spent) <= launch_claims.SETTLE_PASS_SECONDS
+    if slow == 'config':
+        assert set(settled) == set(range(700, 706)) and left == 6
+    else:
+        assert left == 0
 
 
 def test_staff_hear_of_an_old_launch_while_its_backend_is_down(site, clock):  # noqa: F811
