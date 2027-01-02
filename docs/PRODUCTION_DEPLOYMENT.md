@@ -665,8 +665,8 @@ bash ignores `set -e` inside one that is followed by `&&` or `||`.)
                    migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
                    migrate_add_vm_backend.py migrate_add_protected_vlans.py \
                    migrate_koth_flag_submission_index.py migrate_add_staff_managed.py \
-                   migrate_add_vm_lab_network.py migrate_add_deploy_order.py \
-                   migrate_add_lab_jobs.py; do
+                   migrate_add_vm_lab_network.py \
+                   migrate_add_deploy_order.py migrate_add_lab_jobs.py; do
     docker compose run --rm -T vm-automation python scripts/$migration
   done
   echo "migrations: ok"

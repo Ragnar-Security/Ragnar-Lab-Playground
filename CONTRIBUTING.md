@@ -320,7 +320,7 @@ app/                        # Flask app (blueprints, models, helpers)
   alert_outbox.py           # transactional outbox for operator alerts
   models.py                 # SQLAlchemy models
   config.py                 # env-var-driven config + KOTH defaults
-  __init__.py               # create_app() factory + boot recovery
+  __init__.py               # create_app() factory; starts no background work
 docs/                       # guides and runbooks (docs/README.md is the index)
   KING_OF_THE_HILL.md       # KOTH user/admin guide
   PRODUCTION_DEPLOYMENT.md  # deploy guide (read this before changing prod stack)

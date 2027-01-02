@@ -65,7 +65,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 ```
 Ragnar-Lab-Playground/
 ├── app/                          # Flask application package
-│   ├── __init__.py               # App factory (create_app), KOTH boot recovery
+│   ├── __init__.py               # App factory (create_app); it starts no background work
 │   ├── config.py                 # Configuration from env vars; startup validation
 │   ├── production_policy.py      # Production rules for secrets, VPN and security settings
 │   ├── models.py                 # SQLAlchemy models

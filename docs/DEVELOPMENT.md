@@ -44,8 +44,11 @@ docker compose -f docker-compose.preview.yml up --build   # from Windows too
 uv run python -m tests.preview.app                        # Linux or WSL
 ```
 
-Open http://localhost:5098 and sign in as `staff` or `student`; the password is
-the login. Launch and destroy run there with steps that take seconds.
+Open http://localhost:5098 and sign in as `staff`, `student` (labs in many
+states) or `newcomer` (no labs yet, may launch); the password is the login.
+Launch and destroy run there with steps that take seconds. The lab "Faulty
+Server" always fails, and "Silent Server" is "not confirmed" at first and is
+settled after some minutes.
 `/components` shows every part of the interface, `/preview/cases` lists states
 that are hard to reach, and `?case=<name>` in a page's address shows one. After
 a change to Python code, restart it.
