@@ -25,11 +25,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A student whose lab is on a backend that is down can start one replacement
   on another backend. The old lab is deleted when its backend is back, but only
   if it is provably that lab.
-- A launch whose outcome is unknown, on Proxmox or a cloud, keeps counting
-  against `max_vms` and the cap until the machine is found and removed, or is
-  known not to exist. Until then its owner cannot start another lab. Deploy Order
-  lists these launches, and staff get an alert about one that is still open after
-  an hour.
+- A launch whose outcome is unknown, on Proxmox or a cloud, keeps its VMID, memory,
+  networks and place under `max_vms` and the cap until the machine is found and
+  removed, or the backend shows that the launch has ended and left none. Until then
+  its owner cannot start another lab. Deploy Order lists these launches, and staff
+  get an alert about one that is still open after an hour. What the portal cannot
+  prove is left to staff. See "A launch nobody confirmed" in
+  `docs/CLOUD_BACKENDS.md`.
 - A Deploy Order page for administrators: live use against each threshold, the
   state of each backend, and the labs that went past the first backend.
 - `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` show a line of
@@ -48,17 +50,25 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Room for all machines of a lab is now reserved together, before the first one
   is created. A lab that does not fit as a whole creates nothing. The error is
   now "No suitable nodes available" once, not once for each machine.
-- The portal no longer deletes a Proxmox machine because of its name alone. A
-  machine without a record is removed only if its own notes name a launch that
-  this portal knows. This also protects the machines of another portal on the same
-  cluster. It applies before a launch, after a failed one, when a group is deleted
-  and when a King of the Hill game is ended, reset or redeployed. Any other machine
-  with such a name stays, and staff get one alert with its name, VMID and node. A
-  launch that needs the name answers 409 "Another lab already uses the machine
-  name" and changes nothing.
+- The portal no longer deletes a Proxmox machine because of its name or VMID. A
+  launch, a failed launch, the deletion of a group and the end, reset or redeploy of
+  a King of the Hill game leave every machine without a record alone. Only a machine
+  that is provably the one a noted launch created gets a cleanup record and is
+  removed. This also protects the machines of another portal on the same cluster. For
+  any other machine with such a name, staff get an alert with its name, VMID and node.
+  A launch that needs the name answers 409 "Another lab already uses the machine name"
+  and changes nothing. The orphan reaper works as before.
 - A group or a King of the Hill game cannot be deleted, and the VLANs of a group
-  cannot be changed, while the outcome of one of its launches is unknown. The
-  answer names the machine and says what to do.
+  cannot be changed, while the outcome of one of its launches is unknown. A game also
+  cannot be deployed, redeployed, reset or deleted while a machine with its name that
+  the portal has no record of is on one of its VLANs, or while Proxmox does not
+  answer. The answer names the machine and the VLAN, and says what to do.
+- Force reset of a King of the Hill game is refused while its deploy still runs, and
+  as long as one of its machines is not confirmed gone.
+- A Proxmox launch whose start request got no answer is no longer a failed launch:
+  the lab is kept, and its machine may be off. A lab with a start order still fails.
+- After an internal error of Proxmox (500) during a launch, the owner usually waits 15
+  to 30 minutes before another try, because the clone may have begun.
 - A Proxmox clone carries its end time and its deployment in its notes from the
   start, not only once it is finished.
 - All VMs shows the backend of each machine.
@@ -77,8 +87,11 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 ### Fixed
 
 - A Proxmox machine that appears after the portal was restarted, or after an
-  answer was lost, is found and removed. Before, it kept running without a record
-  if its clone was cut off before the portal had written its notes.
+  answer was lost, is found and removed if it is provably that launch's. Before, it
+  kept running without a record if its clone was cut off before the portal had written
+  its notes.
+- The reason why a Proxmox clone or container failed is shown again. Before, the
+  message was always "Unknown error".
 - While Proxmox is unreachable, My Labs answers within about 10 seconds, still
   lists every lab and says that the lab server cannot be reached. Before, it
   could take several minutes. Machine details, Destroy, Extend, bulk destroy
@@ -176,6 +189,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
     also not another portal on the same cluster, and then remove or rename it by
     hand. The orphan reaper still removes a student's or group's machine once its
     end time is over.
+12. Let the portal finish the cleanup of failed launches before you upgrade. The
+    notes of their machines do not yet say which launch made them, so the new
+    version leaves them alone and sends the alert "Check VM ... by hand". Remove
+    such a machine in Proxmox; its record goes by itself.
+13. Check that the portal's Proxmox user has `Sys.Audit` on every node that runs
+    labs and `VM.Audit` on the VMIDs of the labs, and that every template has a
+    `vmgenid`. Without them the portal leaves more launches to you ("A launch
+    nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
 
 #### Rollback
 

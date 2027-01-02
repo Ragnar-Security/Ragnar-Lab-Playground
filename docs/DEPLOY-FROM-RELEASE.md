@@ -80,7 +80,9 @@ the portal needs and revoked on its own. Set `PROXMOX_USER` to the token's owner
 (`user@realm`), `PROXMOX_TOKEN_ID` to the token name only (the part after `!`),
 `PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed when it created the token, and
 leave `PROXMOX_PASSWORD` empty. Set both token settings or neither; a copied
-line break or space in the secret is refused at startup. Leave
+line break or space in the secret is refused at startup. The user needs
+`Sys.Audit` on every node that runs labs, among others
+(`docs/PRODUCTION_DEPLOYMENT.md`). Leave
 `SEED_TEST_STUDENT` unset: production refuses it, because the account it seeds
 has a published password.
 

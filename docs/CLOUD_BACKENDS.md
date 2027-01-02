@@ -1261,7 +1261,9 @@ second click. The offer needs `on_unavailable: next` and another tier.
   deployment into the notes of each Proxmox guest, with the guest's
   `vmgenid`, which Proxmox changes on every restore. If the notes are missing
   or differ, for example because the machine was created before this release or
-  was restored from a backup, nothing is deleted and staff get an alert.
+  was restored from a backup, nothing is deleted and staff get an alert. The
+  same holds for a container when the node's task log no longer goes back to its
+  creation.
 - A student has at most one replaced lab and one usable lab. Another
   replacement is possible once the first replaced lab has been removed.
 - Backends that are down cannot destroy anything. Their machines may keep
@@ -1272,35 +1274,85 @@ second click. The offer needs `on_unavailable: next` and another tier.
 The answer to a launch can get lost: a timeout, or a portal that stops at that
 moment. The machine may then run without a record. The portal therefore notes
 each launch before it sends it, on every backend and with or without a
-`deploy_order`. Such a launch **keeps counting against `max_vms` and the cap**
-until one of these is certain:
+`deploy_order`. Until the outcome is known, the machine **keeps everything it may
+use**: its VMID, its memory, its place under `max_vms` and the cap, and its
+networks. Its owner cannot start another lab, and its group or King of the Hill
+game cannot give its networks away.
 
-- The machine is found. It is removed, and staff get an alert. On Proxmox this
-  takes the machine's own notes: they must name the deployment.
-- Proxmox refused the launch, or its clone or create task has ended, and the
-  machine is not in the cluster.
-- The provider's inventory, read twice at least 15 minutes apart, does not list
-  it. Then its place is free again.
+The portal looks at open launches every minute, at most 20 on each backend, and
+settles one only on evidence:
 
-Until then its owner cannot start another lab, and the networks of its group or
-King of the Hill game cannot be given away. **Deploy Order** lists these
-launches, also on a site without a `deploy_order`. Staff get an alert about one
-that is still open after an hour. It gives the VMID, the node and the reason:
+- **The machine is found.** It gets a cleanup record and is removed a minute
+  later. Staff get an alert.
+- **The launch was refused before it started.** On Proxmox that is an answer 400
+  or 403, or "VMID already exists". An internal error (500) is not enough,
+  because Proxmox can report one after the clone has begun.
+- **The launch has ended and left nothing.** On Proxmox: its own task ended in an
+  error, or no clone or create runs on the node any more, and the cluster does not
+  list the VMID. Without the error of its own task, this must hold twice, 15
+  minutes apart. On a cloud: the inventory does not list the machine, twice, 15
+  minutes apart.
 
-- **Proxmox is still creating it.** The clone or create task has not ended. Stop
-  the task in Proxmox. Within a minute the portal sees that it has ended.
-- **Its creation ended half-way,** or **its notes do not name this launch.** Look
-  at the machine with that VMID on that node. If it is a leftover of this launch,
-  delete it: the portal settles the rest. If it is somebody else's, leave it and
-  delete the note as shown below.
+So a launch that Proxmox answered with an internal error usually keeps its owner
+waiting for 15 to 30 minutes.
+
+**Whose machine it is.** On Proxmox a name or a VMID proves nothing. A machine
+without a record of a finished launch is removed only if all of this is the same as
+in the noted launch: VMID, node, type (and it is no template), the deployment in its
+notes, and the `vmgenid` in its notes, which Proxmox changes on every clone and
+restore. This is checked again right before the stop and the delete. Two kinds of
+machines have no `vmgenid` in their notes: a clone that was cut off early, and every
+container. For those the portal reads the task log of the node. The log must go back
+to the launch and show no destroy and no restore of that VMID.
+
+This needs two things. Without them nothing is deleted or given up by mistake, but
+more launches are left to you:
+
+- The portal's Proxmox user has `Sys.Audit` on every node that runs labs and
+  `VM.Audit` on the VMIDs of the labs. Without them Proxmox hides tasks and
+  machines instead of refusing.
+- The templates have a `vmgenid`. Proxmox adds one by default. Check with
+  `qm config <template VMID> | grep vmgenid`, and add a missing one with
+  `qm set <template VMID> --vmgenid 1`.
+
+**Deploy Order** lists the open launches, also on a site without a `deploy_order`.
+Staff get an alert about one that is still open after an hour, and again after a
+restart of the portal. It gives the VMID, the node and the reason:
+
+- **Proxmox is still creating a machine.** The clone or create task has not ended.
+  If it hangs, stop the task in Proxmox. The portal sees that it has ended. Without
+  a task number in the message, the portal does not know which task it was, and
+  waits for every clone that runs on that node.
+- **Its creation is not finished or ended half-way.** If no task works on the
+  machine any more, delete it in Proxmox.
+- **It is not provably the machine of this launch**: other notes, a template,
+  another node or type, or a task log that does not reach back. Look at the machine.
+  If it is a leftover of this launch, delete it. If it is somebody else's, leave it.
+  Then clear the launch as shown below.
+- **The portal needs a privilege to tell.** Grant it. The portal settles the rest.
 - **The backend is not enabled or never answers.** Look for the machine at the
-  provider (on a cloud, `lab-playground-vmid` holds the VMID), remove it there,
-  and delete the note.
+  provider (on a cloud, `lab-playground-vmid` holds the VMID), remove it there, and
+  clear the launch.
 
-To delete the note, and with it the portal's memory of the launch:
+#### Clear a launch by hand
+
+Clearing makes the portal forget the launch. A machine that appears later is then
+nobody's, and its VMID and networks may be used again. So first make sure of all three:
+
+1. The portal no longer works on it. The launch is older than 30 minutes, and Deploy
+   Order does not say that its deployment is still in progress.
+2. Nothing creates it any more. On the node, `pvenode task list --source active`
+   shows no `qmclone` or `vzcreate` that could be it.
+3. Nothing of it is there. `pvesh get /cluster/resources --type vm` does not list the
+   VMID, or what it lists is certainly somebody else's. On a cloud, search the
+   instances for `lab-playground-vmid`.
+
+Then read the launch, and delete exactly that one:
 
 ```sql
-DELETE FROM launch_claims WHERE vmid = <vmid>;
+SELECT vmid, deployment_id, backend, student_name, template_name, FROM_UNIXTIME(sent_at)
+  FROM launch_claims WHERE vmid = <vmid>;
+DELETE FROM launch_claims WHERE vmid = <vmid> AND deployment_id = '<deployment_id>';
 ```
 
 ### Access notes

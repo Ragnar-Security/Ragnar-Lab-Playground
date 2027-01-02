@@ -517,8 +517,7 @@ A deploy never treats another lab's machine as its own. If a machine name it
 would create belongs to a different lab (its record, or a failed deploy's
 entry still waiting in the survivor fallback file), `/create` answers 409
 "Another lab already uses the machine name …" and destroys nothing. The same
-holds for a Proxmox guest without a record, unless its own notes name a launch of
-this lab that the portal knows. Ownership
+holds for every Proxmox guest without a record, whatever its notes say. Ownership
 is checked again right before each destroy, and when the provider inventory
 or the survivor files cannot be read, `/create` refuses with 503 and changes
 nothing.
