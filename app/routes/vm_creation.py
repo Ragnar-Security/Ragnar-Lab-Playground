@@ -1835,6 +1835,8 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
     # Before anything is sent: after a restart nobody else knows which
     # deployment this launch was.
     progress.deployment(admission.deployment_id, backend_name)
+    # No transaction stays open while the provider works, which takes minutes.
+    db.session.rollback()
     max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         admission.creating = True

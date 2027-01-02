@@ -4,7 +4,8 @@ The job names its machines once and for all. For each of them the record, its
 launch and the right of the person are checked again under the lock of its
 number, before every try and right before the delete is sent: the lab may be
 gone by then, a new one may have the number, and the person may have lost the
-right.
+right. The provider then proves once more by itself what it deletes; a right
+that is lost in those seconds does not stop it.
 
 A machine is gone when its provider says so, and its record goes with it. A
 provider that gives no answer is asked again a few times; after that the record
@@ -52,6 +53,8 @@ _GONE = _Outcome()
 # Waiting a minute does not bring a place back that is known to be down.
 _KNOWN_TO_BE_DOWN = _Outcome('unreachable', 'its place cannot be reached; try again when it is '
                              'back', is_final=False)
+_SENT_BEFORE = _Outcome('not_known', 'a delete was sent before, and nobody knows what became of it',
+                        is_final=False, was_sent=True)
 
 
 def start(records: Sequence[VMRecord], user_id: int, policy: DestroyPolicy, *, is_bulk: bool
@@ -90,7 +93,7 @@ def _work(machines, user_id, policy, *, is_bulk, on_cloud):
         for machine in machines:
             step = ('delete', str(machine['record_id']))
             progress.begin(*step)
-            outcome = _destroy(machine, user_id, policy, is_bulk=is_bulk)
+            outcome = _destroy(progress, machine, user_id, policy, is_bulk=is_bulk)
             if outcome.reason is None:
                 progress.done(*step)
                 if outcome.ref is not None:
@@ -99,8 +102,6 @@ def _work(machines, user_id, policy, *, is_bulk, on_cloud):
             progress.fail(*step, outcome.reason)
             problems.append(outcome)
             progress.note(f"VM {machine['vmid']}: {outcome.detail}")
-            if outcome.reason == 'not_allowed':
-                break
         if problems or not on_cloud:
             for ref in deleted:
                 vm_provisioning.after_record_retired(ref)
@@ -118,11 +119,12 @@ def _work(machines, user_id, policy, *, is_bulk, on_cloud):
     return work
 
 
-def _destroy(machine, user_id, policy, *, is_bulk) -> _Outcome:
-    unknown = None
+def _destroy(progress, machine, user_id, policy, *, is_bulk) -> _Outcome:
+    # What is known of an earlier delete, also of another process or job.
+    unknown = _SENT_BEFORE if progress.may_be_sent(MachineIdentity.in_job(machine)) else None
     for pause in (*RETRY_AFTER, None):
         try:
-            outcome = _try(machine, user_id, policy, is_bulk=is_bulk)
+            outcome = _try(progress, machine, user_id, policy, is_bulk=is_bulk)
         except Exception as error:
             logger.warning('VM %s could not be destroyed: %s', machine['vmid'], error)
             outcome = _Outcome(classify(error), staff_reason(error), is_final=False)
@@ -140,7 +142,7 @@ def _destroy(machine, user_id, policy, *, is_bulk) -> _Outcome:
         time.sleep(pause)
 
 
-def _try(machine, user_id, policy, *, is_bulk) -> _Outcome:
+def _try(progress, machine, user_id, policy, *, is_bulk) -> _Outcome:
     vmid = machine['vmid']
     with vm_lifecycle_lock(vmid):
         ref, outcome = _look_up(machine, user_id, is_bulk=is_bulk)
@@ -156,6 +158,7 @@ def _try(machine, user_id, policy, *, is_bulk) -> _Outcome:
                 ref, outcome = _look_up(machine, user_id, is_bulk=is_bulk)
                 if outcome is not None:
                     return outcome
+                progress.sending(MachineIdentity.in_job(machine))
                 try:
                     vm_provisioning.destroy_vm(ref, policy)
                 except Exception as error:
@@ -168,16 +171,12 @@ def _try(machine, user_id, policy, *, is_bulk) -> _Outcome:
                 return _Outcome('unreachable', 'nobody could tell whether it is still there',
                                 is_final=False)
         db.session.rollback()
-        record = _identity(machine).live_record()
+        record = MachineIdentity.in_job(machine).live_record()
         if record is not None:
             tasks._retire_vm_record(record)
             db.session.commit()
         tasks._forget_vm_caches(ref.location, ref.vmid)
     return _Outcome(ref=ref)
-
-
-def _identity(machine) -> MachineIdentity:
-    return MachineIdentity(machine['record_id'], machine['vmid'], machine['launch'])
 
 
 def _look_up(machine, user_id, *, is_bulk) -> Tuple[Optional[VMRef], Optional[_Outcome]]:
@@ -186,7 +185,7 @@ def _look_up(machine, user_id, *, is_bulk) -> Tuple[Optional[VMRef], Optional[_O
     # End MySQL's REPEATABLE READ snapshot, so that these reads see whatever has
     # been committed by now.
     db.session.rollback()
-    record = _identity(machine).live_record()
+    record = MachineIdentity.in_job(machine).live_record()
     if record is None:
         return None, _GONE
     refusal = _refusal(user_id, record, is_bulk=is_bulk)

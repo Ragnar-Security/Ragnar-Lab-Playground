@@ -13,6 +13,7 @@ from sqlalchemy import update
 from app import lab_destroy, lab_job_view, lab_jobs
 from app.backends.base import GUEST_MISMATCH, GUEST_UNKNOWN
 from app.models import LabJob, StudentGroup, StudentGroupMember, User, VMRecord, db
+from scripts.list_unsettled import unsettled
 from tests.launches import chosen, destroy, job_of, key_of_lab, reason_of
 from tests.test_admin_only_groups import _launch_form, _post, portal  # noqa: F401
 from tests.test_deploy_order_deploy import clock, deploy, world  # noqa: F401
@@ -429,7 +430,8 @@ def test_a_choice_that_names_no_machines_is_refused(world, machines):  # noqa: F
 @pytest.mark.parametrize('launch_fails', [False, True])
 def test_no_transaction_is_open_while_a_provider_works(
         world, monkeypatch, launch_fails):  # noqa: F811
-    world.lab(backend='aws', machines=2)
+    world.lab()
+    world.order('aws')
     client, held = world.user('s'), []
 
     def watch(name):
@@ -441,11 +443,21 @@ def test_no_transaction_is_open_while_a_provider_works(
         monkeypatch.setattr(world.aws, name, watched)
     for name in ('destroy', 'cleanup_deployment', 'release_slot'):
         watch(name)
+    # A machine is created in a thread without a session, for the one of the job.
+    with world.app.app_context():
+        pool = db.engine.pool
+    create = world.aws.create
+
+    def watched_create(*arguments, **options):
+        held.append(('create', pool.checkedout() > 0))
+        return create(*arguments, **options)
+    monkeypatch.setattr(world.aws, 'create', watched_create)
     world.aws.fail_create_after_launch = launch_fails
     assert deploy(client)[1]['success'] is not launch_fails
     if not launch_fails:
         assert destroy(client, 'Lab').get_json()['success']
-    assert {name for name, _is_open in held} == {'destroy', 'cleanup_deployment', 'release_slot'}
+    assert {name for name, _is_open in held} == {
+        'create', 'destroy', 'cleanup_deployment', 'release_slot'}
     assert not any(is_open for _name, is_open in held), held
 
 
@@ -551,6 +563,172 @@ def test_a_bulk_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F81
         jobs.take_over()
     assert job_of(site.app, answer).state == 'done'
     assert guests(site) == [] and records(site) == []
+
+
+def _change_account(world, login, **values):
+    with world.app.app_context():
+        User.query.filter_by(login_id=login).update(values)
+        db.session.commit()
+
+
+def _open_destroys(world):
+    """What holds up an update of the portal and a term changeover."""
+    with world.app.app_context():
+        with db.engine.connect() as conn:
+            lines = unsettled(conn)
+        jobs = LabJob.query.filter_by(kind='destroy', state='unconfirmed').all()
+        assert len(lines) == len(jobs)
+        return [job.id for job in jobs]
+
+
+def _record_goes(world, *vmids):
+    """As when the expiry pass has proved that the machines are gone."""
+    with world.app.app_context():
+        VMRecord.query.filter(VMRecord.vmid.in_(vmids)).delete()
+        db.session.commit()
+        world.app.extensions['lab_jobs'].settle()
+
+
+def sent_delete_outlives_the_process(world, monkeypatch, loses_right):  # noqa: F811
+    world.lab(backend='aws', machines=2)
+    client = world.user('s')
+    assert deploy(client)[1]['success']
+    first, second = sorted(world.aws.instances)
+    sent, real = [], world.aws.destroy
+
+    def killed(ref, _policy):
+        sent.append(ref.vmid)
+        raise Killed()
+    monkeypatch.setattr(world.aws, 'destroy', killed)
+    answer = destroy(client, 'Lab')
+    assert answer.status_code == 202 and sent == [first]
+    if loses_right:
+        _change_account(world, 's', disabled=True)
+    monkeypatch.setattr(world.aws, 'destroy', real)
+    jobs = next_process(world.app, monkeypatch)
+    with world.app.app_context():
+        jobs.take_over()
+    job_id = answer.get_json()['job']['id']
+    if not loses_right:
+        assert _open_destroys(world) == [] and world.records() == []
+        return
+    assert set(world.aws.instances) == {first, second}
+    assert _open_destroys(world) == [job_id]
+    with world.app.app_context():
+        job = db.session.get(LabJob, job_id)
+        # The second one was never touched, and that is known.
+        assert job.reason == 'not_known'
+        assert [step.reason for step in job.steps if step.code == 'delete'] == [
+            'not_known', 'not_allowed']
+    _record_goes(world, first)
+    assert _open_destroys(world) == []
+    with world.app.app_context():
+        job = db.session.get(LabJob, job_id)
+        assert (job.state, job.reason) == ('failed', 'not_allowed')
+
+
+# Catches "you may not change this" for a machine whose delete the last process had
+# sent: nothing would hold up an update while the provider may still be at it.
+@pytest.mark.parametrize('loses_right', [True, False])
+def test_a_sent_delete_outlives_the_process(world, monkeypatch, loses_right):  # noqa: F811
+    sent_delete_outlives_the_process(world, monkeypatch, loses_right)
+
+
+def retry_answers_for_the_first_try(world, monkeypatch, restarts):  # noqa: F811
+    world.lab(backend='aws', machines=2)
+    client, admin = world.user('s'), world.user('root', admin=True)
+    assert deploy(client)[1]['success']
+    vmids = sorted(world.aws.instances)
+
+    def no_answer(_ref, _policy):
+        raise requests.ConnectionError('connection reset')
+    with monkeypatch.context() as patch:
+        patch.setattr(world.aws, 'destroy', no_answer)
+        first = destroy(client, 'Lab').get_json()['job']
+    assert first['state'] == 'unconfirmed'
+    inspect = world.aws.inspect
+
+    def while_the_right_ends(ref):
+        _change_account(world, 's', disabled=True)
+        if restarts:
+            raise Killed()
+        return inspect(ref)
+    with monkeypatch.context() as patch:
+        patch.setattr(world.aws, 'inspect', while_the_right_ends)
+        destroy(client, 'Lab')
+    if restarts:
+        jobs = next_process(world.app, monkeypatch)
+        with world.app.app_context():
+            jobs.take_over()
+    assert set(world.aws.instances) == set(vmids)
+    [second] = _open_destroys(world)
+    assert second != first['id']
+    # The list has one entry for the lab, not one for each try.
+    listed = [job for job in admin.get('/api/jobs?scope=all').get_json()['jobs']
+              if job['kind'] == 'destroy']
+    assert [(job['id'], job['state']) for job in listed] == [(second, 'unconfirmed')]
+    assert 'could not confirm' in listed[0]['message']
+    # Both deletes of the first try were sent, so both have to be accounted for.
+    _record_goes(world, vmids[0])
+    assert _open_destroys(world) == [second]
+    _record_goes(world, vmids[1])
+    assert _open_destroys(world) == []
+    with world.app.app_context():
+        assert db.session.get(LabJob, second).state == 'done'
+
+
+# Catches a second try that ends the first one by beginning, and then does nothing:
+# nobody would look after the deletes of the first any more.
+@pytest.mark.parametrize('restarts', [False, True])
+def test_a_retry_answers_for_the_first_try(world, monkeypatch, restarts):  # noqa: F811
+    retry_answers_for_the_first_try(world, monkeypatch, restarts)
+
+
+# Catches a mark that is lost with the answer to the commit that has passed it on.
+def test_a_retry_whose_start_gets_no_answer_keeps_the_mark(world, monkeypatch):  # noqa: F811
+    world.lab(backend='aws')
+    client = world.user('s')
+    assert deploy(client)[1]['success']
+
+    def no_answer(_ref, _policy):
+        raise requests.ConnectionError('connection reset')
+    monkeypatch.setattr(world.aws, 'destroy', no_answer)
+    assert destroy(client, 'Lab').get_json()['job']['state'] == 'unconfirmed'
+    begun, lost = [], []
+    world.app.extensions['lab_job_spawn'] = begun.append
+    assert destroy(client, 'Lab').status_code == 202
+    with world.app.app_context():
+        dialect = db.engine.dialect
+    commit = dialect.do_commit
+
+    def lose(connection):
+        commit(connection)
+        if not lost:
+            lost.append(1)
+            raise OSError('the server has gone away')
+    _change_account(world, 's', disabled=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(dialect, 'do_commit', lose)
+        begun.pop()()
+    assert lost and len(_open_destroys(world)) == 1
+
+
+# Catches a delete of which the next process would not know.
+def test_a_delete_that_cannot_be_noted_is_not_sent(world, monkeypatch):  # noqa: F811
+    world.lab(backend='aws')
+    client = world.user('s')
+    assert deploy(client)[1]['success']
+
+    def away(*_about):
+        raise OSError('the server has gone away')
+    with monkeypatch.context() as patch:
+        patch.setattr(lab_jobs.Progress, '_mark_sent', away)
+        patch.setattr(lab_jobs.Progress, '_take_over_unconfirmed', lambda *_about: set())
+        patch.setattr(lab_jobs.Progress, 'begin_work', lambda progress: None)
+        answer = destroy(client, 'Lab').get_json()
+    assert not answer['success'] and len(world.aws.instances) == 1
+    assert world.aws.destroyed == {}
+    assert destroy(client, 'Lab').get_json()['success']
 
 
 @pytest.mark.parametrize('method, path', [
