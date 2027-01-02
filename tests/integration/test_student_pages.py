@@ -211,6 +211,11 @@ def _lose(route):
     route.abort()
 
 
+def _begin_without_saying_how_it_stands(route):
+    """As answer_to_start() in app/lab_job_view.py does when it cannot say."""
+    route.fulfill(status=500, json={'job_id': 'x', 'message': 'This has begun.'})
+
+
 def _hang(route):
     """Neither an answer nor an end of the connection."""
 
@@ -243,7 +248,9 @@ def test_offline_before_a_change_sends_nothing_and_says_so(page: Page, portal: P
     assert portal.changes == []
 
 
-@pytest.mark.parametrize('lose', [_lose, _hang, lambda route: route.fulfill(status=502, body='gateway')])
+@pytest.mark.parametrize('lose', [
+    _lose, _hang, _begin_without_saying_how_it_stands,
+    lambda route: route.fulfill(status=502, body='gateway')])
 def test_a_launch_whose_answer_is_lost_is_found_and_never_repeated(page: Page, portal: Portal, lose):
     portal.answers['/create'] = lose
     portal.jobs = [_job('failed')]
@@ -348,7 +355,7 @@ def _destroy(page):
     page.get_by_role('dialog').get_by_role('button', name='Destroy').click()
 
 
-@pytest.mark.parametrize('lose', [_lose, _hang])
+@pytest.mark.parametrize('lose', [_lose, _hang, _begin_without_saying_how_it_stands])
 def test_a_lost_destroy_finds_its_job(page: Page, portal: Portal, lose):
     job = _job('destroy_running')
     portal.labs = [_lab('up', launch=job['launch'])]

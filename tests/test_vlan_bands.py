@@ -388,7 +388,7 @@ def _start(app, monkeypatch):
     monkeypatch.setattr(app_package.config, "SQLALCHEMY_ENGINE_OPTIONS", {}, raising=False)
     monkeypatch.setattr(app_package.config, "TESTING", False)
     monkeypatch.setattr(app_package, "validate_config", lambda: None)
-    return app_package.create_app(start_background_tasks=False)
+    return app_package.create_app()
 
 
 def _student(model, login, entry, internal):

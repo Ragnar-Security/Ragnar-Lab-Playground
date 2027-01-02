@@ -287,6 +287,24 @@ def _resume_koth_scorer():
     start_scheduler(current_app._get_current_object())
 
 
+def resume_koth(app):
+    """Go on with the scoring of the active game after a start. Only for the
+    process that runs the background tasks: a game whose time is up destroys
+    its machines, which the process before this one may still be using."""
+    with app.app_context():
+        try:
+            # A game still 'deploying' lost its deploy with the last process. It
+            # stays that way: its machines have to be cleaned up first, which is
+            # what Force reset on its page does.
+            for game in KothGame.query.filter_by(status='deploying'):
+                logger.warning("KOTH game %d (%r) was being deployed when the portal stopped; "
+                               "reset it on /admin/koth", game.id, game.name)
+            _resume_koth_scorer()
+        except Exception:
+            # Every expiry pass tries again.
+            logger.exception("Could not resume the KOTH scorer")
+
+
 def check_and_destroy_expired_vms(app):
     """
     Background task that checks and destroys expired VMs created by this app

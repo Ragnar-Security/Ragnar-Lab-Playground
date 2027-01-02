@@ -1232,6 +1232,14 @@ def _lifecycle_lock_after(monkeypatch, change):
         monkeypatch.setattr(module, 'vm_lifecycle_lock', lock)
 
 
+def _assert_lost_right(url, status, body):
+    if url == '/extend':
+        assert (status, body) == (404, {'success': False, 'error': LAUNCH_GONE})
+    else:
+        # The job had begun, and the person may not see it any more.
+        assert status == 500 and 'job_id' in body and 'error' not in body
+
+
 # Catches an admin demoted while the request waited still changing a staff lab.
 @pytest.mark.parametrize('url', ['/extend', '/destroy'])
 def test_admin_demoted_while_waiting_for_lock_is_refused(portal, monkeypatch, url):
@@ -1242,7 +1250,7 @@ def test_admin_demoted_while_waiting_for_lock_is_refused(portal, monkeypatch, ur
         .values(is_admin=False)))
     status, body = _post(portal.client('admin'), url,
                          **_launch_form(portal))
-    assert (status, body) == (404, {'success': False, 'error': LAUNCH_GONE})
+    _assert_lost_right(url, status, body)
     assert portal.record(vmid) == before
     assert vmid in portal.fake.guests and portal.deletes() == []
 
@@ -1259,6 +1267,6 @@ def test_member_moved_while_waiting_for_lock_is_refused(portal, monkeypatch, url
         .values(group_id=portal.ids['team-b'])))
     status, body = _post(portal.client('member'), url,
                          **_launch_form(portal, 'Ordinary Lab'))
-    assert (status, body) == (404, {'success': False, 'error': LAUNCH_GONE})
+    _assert_lost_right(url, status, body)
     assert portal.record(vmid) == before
     assert vmid in portal.fake.guests and portal.deletes() == []

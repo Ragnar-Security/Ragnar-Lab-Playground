@@ -2,8 +2,9 @@
 
 The job names its machines once and for all. For each of them the record, its
 launch and the right of the person are checked again under the lock of its
-number, before every try: the lab may be gone by then, a new one may have the
-number, and the person may have lost the right.
+number, before every try and right before the delete is sent: the lab may be
+gone by then, a new one may have the number, and the person may have lost the
+right.
 
 A machine is gone when its provider says so, and its record goes with it. A
 provider that gives no answer is asked again a few times; after that the record
@@ -14,7 +15,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional, Sequence
+from typing import Callable, Optional, Sequence, Tuple
 
 from . import backend_health, tasks, vm_provisioning
 from .backends import backend_for
@@ -25,8 +26,8 @@ from .lab_jobs import (
     DESTROY, DONE, FAILED, UNCONFIRMED, Ended, NewJob, Progress, classify,
     jobs_of_app,
 )
-from .lab_view import lab_and_host, launch_key, owner_of, plan_destroy
-from .models import User, VMRecord, db
+from .lab_view import lab_and_host, owner_of, plan_destroy
+from .models import MachineIdentity, User, VMRecord, db, launch_key
 from .proxmox_service import staff_reason, vm_lifecycle_lock
 
 logger = logging.getLogger(__name__)
@@ -38,11 +39,13 @@ RETRY_AFTER = (5, 15, 30)
 @dataclass(frozen=True)
 class _Outcome:
     """What one try made of one machine. `reason` None: it is gone. `ref` is set
-    if this try has deleted its record."""
+    if this try has deleted its record. `was_sent`: the delete went out, and
+    nobody knows what became of it."""
     reason: Optional[str] = None
     detail: str = ''
     ref: Optional[VMRef] = None
     is_final: bool = True
+    was_sent: bool = False
 
 
 _GONE = _Outcome()
@@ -116,6 +119,7 @@ def _work(machines, user_id, policy, *, is_bulk, on_cloud):
 
 
 def _destroy(machine, user_id, policy, *, is_bulk) -> _Outcome:
+    unknown = None
     for pause in (*RETRY_AFTER, None):
         try:
             outcome = _try(machine, user_id, policy, is_bulk=is_bulk)
@@ -125,6 +129,12 @@ def _destroy(machine, user_id, policy, *, is_bulk) -> _Outcome:
         finally:
             # Neither this transaction nor its connection outlives a try.
             db.session.remove()
+        if outcome.reason == 'not_allowed' and unknown is not None:
+            # An earlier try has sent the delete, so nobody may say that the
+            # machine was left alone.
+            return unknown
+        if outcome.was_sent:
+            unknown = outcome
         if outcome.is_final or outcome is _KNOWN_TO_BE_DOWN or pause is None:
             return outcome
         time.sleep(pause)
@@ -133,34 +143,32 @@ def _destroy(machine, user_id, policy, *, is_bulk) -> _Outcome:
 def _try(machine, user_id, policy, *, is_bulk) -> _Outcome:
     vmid = machine['vmid']
     with vm_lifecycle_lock(vmid):
-        # End MySQL's REPEATABLE READ snapshot under the lock, so that these
-        # reads see whatever was committed before it was given.
-        db.session.rollback()
-        record = _record_of(machine)
-        if record is None:
-            return _GONE
-        refusal = _refusal(user_id, record, is_bulk=is_bulk)
-        if refusal is not None:
-            return _Outcome('not_allowed', refusal)
-        # The record's own backend, never the catalog's: an operator who edits
-        # it must not send the destroy of a running machine somewhere else.
-        ref = VMRef.from_record(record)
-        # No transaction stays open while the provider works.
-        db.session.rollback()
+        ref, outcome = _look_up(machine, user_id, is_bulk=is_bulk)
+        if outcome is not None:
+            return outcome
         if backend_health.known_unreachable(ref.backend):
             return _KNOWN_TO_BE_DOWN
         backend = backend_for(ref)
         with vm_provisioning.provider_session(backend):
             identity = backend.inspect(ref)
             if identity == GUEST_MATCH:
-                vm_provisioning.destroy_vm(ref, policy)
+                # The provider may have taken its time to say so.
+                ref, outcome = _look_up(machine, user_id, is_bulk=is_bulk)
+                if outcome is not None:
+                    return outcome
+                try:
+                    vm_provisioning.destroy_vm(ref, policy)
+                except Exception as error:
+                    logger.warning('VM %s could not be destroyed: %s', vmid, error)
+                    return _Outcome(classify(error), staff_reason(error), is_final=False,
+                                    was_sent=True)
             elif identity == GUEST_MISMATCH:
                 return _Outcome('not_ours', 'what is there now is not the machine of this record')
             elif identity != GUEST_ABSENT:
                 return _Outcome('unreachable', 'nobody could tell whether it is still there',
                                 is_final=False)
         db.session.rollback()
-        record = _record_of(machine)
+        record = _identity(machine).live_record()
         if record is not None:
             tasks._retire_vm_record(record)
             db.session.commit()
@@ -168,14 +176,28 @@ def _try(machine, user_id, policy, *, is_bulk) -> _Outcome:
     return _Outcome(ref=ref)
 
 
-def _record_of(machine) -> Optional[VMRecord]:
-    """The live record this machine had when the job was made. A row can be used
-    again for another launch."""
-    record = db.session.get(VMRecord, machine['record_id'])
-    if (record is None or record.destroyed or record.vmid != machine['vmid']
-            or launch_key(record) != machine['launch']):
-        return None
-    return record
+def _identity(machine) -> MachineIdentity:
+    return MachineIdentity(machine['record_id'], machine['vmid'], machine['launch'])
+
+
+def _look_up(machine, user_id, *, is_bulk) -> Tuple[Optional[VMRef], Optional[_Outcome]]:
+    """(the machine at its provider, None) if the person may still destroy it,
+    or else (None, why not). Under the lock of its number."""
+    # End MySQL's REPEATABLE READ snapshot, so that these reads see whatever has
+    # been committed by now.
+    db.session.rollback()
+    record = _identity(machine).live_record()
+    if record is None:
+        return None, _GONE
+    refusal = _refusal(user_id, record, is_bulk=is_bulk)
+    if refusal is not None:
+        return None, _Outcome('not_allowed', refusal)
+    # The record's own backend, never the catalog's: an operator who edits it
+    # must not send the destroy of a running machine somewhere else.
+    ref = VMRef.from_record(record)
+    # No transaction stays open while the provider works.
+    db.session.rollback()
+    return ref, None
 
 
 def _refusal(user_id, record, *, is_bulk) -> Optional[str]:

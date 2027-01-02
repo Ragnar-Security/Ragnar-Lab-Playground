@@ -4,14 +4,16 @@ leads to, and what a request gets that is repeated or comes too late."""
 
 import json
 import threading
+from datetime import datetime, timedelta
 
 import pytest
 import requests
 from sqlalchemy import update
 
-from app import lab_destroy, lab_jobs
-from app.models import StudentGroupMember, VMRecord, db
-from tests.launches import destroy, job_of, key_of_lab, reason_of
+from app import lab_destroy, lab_job_view, lab_jobs
+from app.backends.base import GUEST_MISMATCH, GUEST_UNKNOWN
+from app.models import LabJob, StudentGroup, StudentGroupMember, User, VMRecord, db
+from tests.launches import chosen, destroy, job_of, key_of_lab, reason_of
 from tests.test_admin_only_groups import _launch_form, _post, portal  # noqa: F401
 from tests.test_deploy_order_deploy import clock, deploy, world  # noqa: F401
 from tests.test_proxmox_launch_claims import (  # noqa: F401
@@ -132,6 +134,56 @@ def test_a_request_that_is_sent_twice_launches_once(world):  # noqa: F811
     assert len(world.records()) == 1
 
 
+# Catches a second copy of a request that is told "you already have a lab",
+# because the first one has got it while the second one waited.
+def test_a_request_that_is_overtaken_by_its_copy_gets_the_same_job(world, monkeypatch):  # noqa: F811
+    world.lab()
+    client, lookup, first = world.user('s'), lab_jobs.job_of_request, []
+
+    def overtaken(*about):
+        known = lookup(*about)
+        if not first:
+            first.append(None)
+            first[0] = deploy(client, request_key=KEY)[1]
+        return known
+    monkeypatch.setattr(lab_jobs, 'job_of_request', overtaken)
+    status, answer = deploy(client, request_key=KEY)
+    assert status == 200 and answer['job']['id'] == first[0]['job']['id']
+    assert len(world.records()) == 1
+
+
+# Catches "it failed" for something that goes on: the person would do it again.
+@pytest.mark.parametrize('what', ['launch', 'destroy', 'bulk destroy'])
+def test_what_has_begun_is_never_answered_like_a_refusal(world, monkeypatch, what):  # noqa: F811
+    world.lab(backend='aws')
+    client, admin, begun = world.user('s'), world.user('root', admin=True), []
+    if what != 'launch':
+        deploy(client)
+    with world.app.app_context():
+        machines = chosen(world.app, *[record.id for record in VMRecord.query])
+
+    def fail(*_about):
+        raise RuntimeError('the database went away')
+    world.app.extensions['lab_job_spawn'] = begun.append
+    with monkeypatch.context() as patch:
+        patch.setattr(lab_job_view, 'answer_for', fail)
+        response = {
+            'launch': lambda: client.post('/create', data={
+                'deployment_group': 'Lab', 'request_key': KEY}),
+            'destroy': lambda: destroy(client, 'Lab'),
+            'bulk destroy': lambda: admin.post('/admin/bulk-destroy', json=machines)}[what]()
+    answer = response.get_json()
+    # What static/js/core/api.js calls lost: no reason, and no success either.
+    assert response.status_code == 500 and not {'error', 'errors'} & set(answer)
+    [work] = begun
+    work()
+    assert len(world.aws.instances) == (1 if what == 'launch' else 0)
+    jobs = admin.get('/api/jobs?scope=all').get_json()['jobs']
+    assert jobs[0]['id'] == answer['job_id'] and jobs[0]['state'] == 'done'
+    if what == 'launch':
+        assert deploy(client, request_key=KEY)[1]['job']['id'] == answer['job_id']
+
+
 @pytest.fixture
 def in_threads(world):  # noqa: F811
     """Jobs run in threads of their own, as they do outside of tests."""
@@ -249,12 +301,186 @@ def test_a_member_who_leaves_between_two_tries_destroys_nothing_more(
     monkeypatch.setattr(portal.fake, 'handle', handle)
     status, _body = _post(portal.client('member'), '/destroy',
                           **_launch_form(portal, 'Ordinary Lab'))
-    assert status == 404 and len(tries) == 1
+    assert status == 500 and len(tries) == 1
     assert vmid in portal.fake.guests and not portal.record(vmid)['destroyed']
-    [job] = portal.client('admin').get('/api/jobs?scope=all').get_json()['jobs']
-    assert job['state'] == 'failed'
-    assert 'may not change the lab any more' in job['message']
-    assert 'member may not change this machine any more' in job['staff']['detail']
+
+    def job():
+        [job] = portal.client('admin').get('/api/jobs?scope=all').get_json()['jobs']
+        return job
+    # The first delete was sent, so the machine was not simply left alone.
+    assert job()['state'] == 'unconfirmed' and 'no answer' in job()['message']
+    with portal.app.app_context():
+        VMRecord.query.filter_by(vmid=vmid).delete()
+        db.session.commit()
+        portal.app.extensions['lab_jobs'].settle()
+    assert job()['state'] == 'done'
+
+
+# Catches a right that is taken away while the provider is asked about the
+# machine, which can take a minute, and is used all the same.
+@pytest.mark.parametrize('loses', ['role', 'account', 'group'])
+def test_a_right_that_ends_during_the_look_destroys_nothing(
+        world, monkeypatch, loses):  # noqa: F811
+    world.lab(backend='aws')
+    owner, actor = world.user('s'), world.user('t', admin=loses != 'group')
+    assert deploy(owner)[1]['success']
+    with world.app.app_context():
+        [record] = VMRecord.query.all()
+        [machine] = chosen(world.app, record.id)['machines']
+        if loses == 'group':
+            group = StudentGroup(name='team', display_name='Team', entry_vlan_tag=350,
+                                 internal_vlan_tag=450)
+            db.session.add(group)
+            db.session.flush()
+            member = User.query.filter_by(login_id='t').one()
+            db.session.add(StudentGroupMember(group_id=group.id, user_id=member.id))
+            db.session.get(VMRecord, machine['id']).owner_group_id = group.id
+            db.session.commit()
+    inspect, changes = world.aws.inspect, {
+        'role': lambda: User.query.filter_by(login_id='t').update({'is_admin': False}),
+        'account': lambda: User.query.filter_by(login_id='t').update({'disabled': True}),
+        'group': lambda: StudentGroupMember.query.delete()}
+
+    def slow(ref):
+        with world.app.app_context():
+            changes[loses]()
+            db.session.commit()
+        return inspect(ref)
+    monkeypatch.setattr(world.aws, 'inspect', slow)
+    if loses == 'group':
+        actor.post('/destroy', data={'launch': machine['launch']})
+    else:
+        actor.post('/admin/bulk-destroy', json={'machines': [machine]})
+    assert len(world.aws.instances) == len(world.records()) == 1
+    with world.app.app_context():
+        job = LabJob.query.filter_by(kind='destroy').one()
+        assert (job.state, job.reason) == ('failed', 'not_allowed')
+
+
+# Catches a job that is never settled, and holds up every update of the portal,
+# because of a machine about which nothing is uncertain.
+@pytest.mark.parametrize('first_goes', [True, False])
+def test_a_job_is_settled_when_nothing_is_uncertain(world, monkeypatch, first_goes):  # noqa: F811
+    world.lab('Amazon', backend='aws')
+    world.lab('Google', backend='gcp')
+    admin = world.user('root', admin=True)
+    for login, lab in (('s', 'Amazon'), ('t', 'Google')):
+        assert deploy(world.user(login), lab)[1]['success']
+    monkeypatch.setattr(world.aws, 'inspect', lambda ref: GUEST_UNKNOWN)
+    monkeypatch.setattr(world.gcp, 'inspect', lambda ref: GUEST_MISMATCH)
+    with world.app.app_context():
+        numbers = [record.id for record in VMRecord.query]
+    answer = admin.post('/admin/bulk-destroy', json=chosen(world.app, *numbers)).get_json()
+    assert answer['job']['state'] == 'unconfirmed'
+
+    def settled(backend):
+        with world.app.app_context():
+            VMRecord.query.filter_by(backend=backend).delete()
+            db.session.commit()
+            world.app.extensions['lab_jobs'].settle()
+        [job] = admin.get('/api/jobs?scope=all').get_json()['jobs'][:1]
+        return job['state'], [step['state'] for step in job['steps']]
+    if first_goes:
+        assert settled('aws') == ('failed', ['done', 'failed'])
+        assert job_of(world.app, answer).reason == 'not_ours'
+    else:
+        # The one nobody knows about is still listed.
+        assert settled('gcp') == ('unconfirmed', ['failed', 'failed'])
+
+
+# Catches a click of staff on a machine that is gone by now, which reaches the
+# one that has its row: SQLite gives the number of a deleted row away again.
+@pytest.mark.parametrize('action', ['bulk-destroy', 'bulk-extend'])
+def test_a_choice_never_reaches_the_next_machine_in_the_same_row(world, action):  # noqa: F811
+    world.lab(backend='aws')
+    first, admin = world.user('s'), world.user('root', admin=True)
+    assert deploy(first)[1]['success']
+
+    def listed():
+        [machine] = admin.get('/admin/vms?status=active').get_json()['vms']
+        return machine
+    old = listed()
+    assert destroy(first, 'Lab').get_json()['success']
+    assert deploy(world.user('t'))[1]['success']
+    new = listed()
+    assert old['id'] == new['id'] and old['launch'] != new['launch']
+
+    def send(machine):
+        return admin.post(f'/admin/{action}', json={'machines': [
+            {name: machine[name] for name in ('id', 'vmid', 'launch')}]})
+    refused = send(old)
+    assert refused.status_code == 409 and refused.get_json()['vms'] == [new]
+    assert 'Nothing was done' in refused.get_json()['error']
+    assert listed() == new and len(world.aws.instances) == 1
+    assert send(new).get_json()['success']
+
+
+@pytest.mark.parametrize('machines', [
+    'all', 5, [5], [{}], [{'id': 1, 'vmid': 100}], [{'id': '1', 'vmid': 100, 'launch': 'x'}],
+    [{'id': [1], 'vmid': 100, 'launch': 'x'}]])
+def test_a_choice_that_names_no_machines_is_refused(world, machines):  # noqa: F811
+    admin = world.user('root', admin=True)
+    for action in ('bulk-destroy', 'bulk-extend'):
+        assert admin.post(f'/admin/{action}', json={'machines': machines}).status_code == 400
+
+
+# Catches a class that destroys its labs and holds all connections to the
+# database while a provider removes the networks.
+@pytest.mark.parametrize('launch_fails', [False, True])
+def test_no_transaction_is_open_while_a_provider_works(
+        world, monkeypatch, launch_fails):  # noqa: F811
+    world.lab(backend='aws', machines=2)
+    client, held = world.user('s'), []
+
+    def watch(name):
+        work = getattr(world.aws, name)
+
+        def watched(*arguments):
+            held.append((name, db.session().in_transaction()))
+            return work(*arguments)
+        monkeypatch.setattr(world.aws, name, watched)
+    for name in ('destroy', 'cleanup_deployment', 'release_slot'):
+        watch(name)
+    world.aws.fail_create_after_launch = launch_fails
+    assert deploy(client)[1]['success'] is not launch_fails
+    if not launch_fails:
+        assert destroy(client, 'Lab').get_json()['success']
+    assert {name for name, _is_open in held} == {'destroy', 'cleanup_deployment', 'release_slot'}
+    assert not any(is_open for _name, is_open in held), held
+
+
+# What is left of a launch that failed is nobody's business but the staff's: the
+# lab may be hidden from the other members of the group.
+@pytest.mark.parametrize('login', ['owner', 'mate'])
+def test_students_never_see_what_a_failed_launch_has_left(world, login):  # noqa: F811
+    clients = {name: world.user(name) for name in ('owner', 'mate')}
+    admin = world.user('root', admin=True)
+    with world.app.app_context():
+        group = StudentGroup(name='team', display_name='Team', entry_vlan_tag=350,
+                             internal_vlan_tag=450)
+        db.session.add(group)
+        db.session.flush()
+        people = {user.login_id: user.id for user in User.query}
+        db.session.add_all([StudentGroupMember(group_id=group.id, user_id=people[name])
+                            for name in clients])
+        for vmid, owner_group in ((701, None), (702, group.id)):
+            db.session.add(VMRecord(
+                vmid=vmid, vm_name='student-owner-x', vm_type='qemu', node='n1',
+                template_name='failed-deploy-leftover/Hidden Lab/x', student_name='owner',
+                created_by_user_id=people['owner'], owner_group_id=owner_group,
+                expires_at=datetime.now() + timedelta(hours=1)))
+        db.session.commit()
+    client = clients[login]
+    for active in ('true', 'false'):
+        assert client.get(f'/api/vms?active={active}').get_json()['vms'] == []
+    for path in ('/api/vms/{}', '/time-remaining?vm_id={}'):
+        unknown = client.get(path.format(799))
+        for vmid in (701, 702):
+            answer = client.get(path.format(vmid))
+            assert answer.status_code == unknown.status_code == 404
+            assert answer.get_data(as_text=True) == unknown.get_data(as_text=True).replace(
+                '799', str(vmid))
+    assert len(admin.get('/api/vms').get_json()['vms']) == 2
 
 
 # Catches the destroy of a lab that is gone by now reaching the next lab, which
@@ -319,7 +545,7 @@ def test_a_bulk_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F81
     with site.app.app_context():
         numbers = [record.id for record in VMRecord.query]
     site.cluster.happens['deleted'] = Killed()
-    answer = admin.post('/admin/bulk-destroy', json={'vm_ids': numbers}).get_json()
+    answer = admin.post('/admin/bulk-destroy', json=chosen(site.app, *numbers)).get_json()
     jobs = next_process(site.app, monkeypatch)
     with site.app.app_context():
         jobs.take_over()
@@ -332,7 +558,7 @@ def test_a_bulk_destroy_goes_on_after_a_restart(site, monkeypatch):  # noqa: F81
     ('POST', '/admin/bulk-destroy'), ('POST', '/admin/bulk-extend'),
     ('POST', f"/admin/unsettled/{'d' * 32}/clear"),
     ('DELETE', '/admin/groups/1'), ('POST', '/admin/groups/yaml/apply'),
-    ('POST', '/koth/api/games/1/deploy'), ('POST', '/koth/api/games/1/redeploy'),
+    ('POST', '/koth/api/games'), ('POST', '/koth/api/games/1/deploy'), ('POST', '/koth/api/games/1/redeploy'),
     ('POST', '/koth/api/games/1/end'), ('POST', '/koth/api/games/1/cleanup-vms'),
     ('POST', '/koth/api/games/1/force-reset'), ('DELETE', '/koth/api/games/1'),
 ])

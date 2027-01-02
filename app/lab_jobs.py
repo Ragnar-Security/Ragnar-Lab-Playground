@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import wraps
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from uuid import uuid4
 
 from flask import current_app, jsonify
@@ -48,7 +48,9 @@ from .backends.template_spec import machine_name
 from .lab_places import same_everywhere
 from .lab_readiness import StartOrderFailed
 from .lab_topology import common_networks, networks_of
-from .models import LabJob, LabJobStep, LaunchClaim, VMIDReservation, VMRecord, db
+from .models import (
+    LabJob, LabJobStep, LaunchClaim, MachineIdentity, VMIDReservation, VMRecord, db,
+)
 from .proxmox_service import ProxmoxConnectionError, gave_no_answer
 
 logger = logging.getLogger(__name__)
@@ -664,21 +666,35 @@ def _verdict(conn, job) -> Tuple[str, bool]:
         entry.get('deployment_id') == job.launch_key for entry in pending_survivors())
 
 
-def _end_deleted(conn, job, lines: List[_Line], now: float) -> Set[str]:
+# Why a machine was left alone for good, so that nothing about it is uncertain
+_LEFT_ALONE = ('not_ours', 'not_allowed')
+
+
+def _end_deleted(conn, job, lines: List[_Line], now: float, reason: Optional[str]
+                 ) -> Tuple[str, Optional[str]]:
     """End the steps of a destroy whose machine has no record any more: it went,
-    if later than somebody could wait. Returns the record numbers that are
-    still there. What became of the network, no record tells."""
-    # A row can be used again, for a machine of another launch.
-    launches = {machine['record_id']: machine['launch'] for machine in json.loads(job.machines)}
+    if later than somebody could wait. What became of the network, no record
+    tells. Returns (how the job stands, why): not confirmed as long as nobody
+    knows about one of its machines, and then failed if one was left alone.
+    `reason` is the one for a machine whose step has none."""
+    chosen = {MachineIdentity(machine['record_id'], machine['vmid'], machine['launch'])
+              for machine in json.loads(job.machines)}
     there = {str(row.id) for row in conn.execute(
-        select(_RECORDS.c.id, _RECORDS.c.deployment_id).where(
-            _RECORDS.c.id.in_(launches), _RECORDS.c.destroyed.is_(False)))
-        if (row.deployment_id or f'record-{row.id}') == launches[row.id]}
-    for line in lines:
-        if (line.code == 'delete' and line.host not in there and line.state != DONE
-                and line.reason != 'not_ours'):
+        select(_RECORDS.c.id, _RECORDS.c.vmid, _RECORDS.c.deployment_id).where(
+            _RECORDS.c.id.in_([machine.record_id for machine in chosen]),
+            _RECORDS.c.destroyed.is_(False))) if MachineIdentity.of(row) in chosen}
+    targets = [line for line in lines if line.code == 'delete']
+    for line in targets:
+        if line.host not in there and line.state != DONE and line.reason != 'not_ours':
             line.end(DONE, now)
-    return there
+    refused = [line for line in targets if line.reason in _LEFT_ALONE]
+    for line in targets:
+        if (line.host in there and line not in refused
+                and line.state not in (WAITING, SKIPPED)):
+            return UNCONFIRMED, line.reason or reason
+    if all(line.state == DONE for line in targets):
+        return DONE, None
+    return FAILED, refused[0].reason if refused else reason
 
 
 def _end_values(job, now: float) -> dict:
@@ -722,9 +738,8 @@ def _store_end(conn, job, lines, machines, ended: Ended, detail, now) -> None:
     state, reason, left = ended.state, ended.reason, False
     values = {}
     if job.kind == DESTROY:
-        there = _end_deleted(conn, job, lines, now)
-        if state != FAILED:
-            state = UNCONFIRMED if there else DONE
+        if reason != 'not_begun':
+            state, reason = _end_deleted(conn, job, lines, now, reason)
     elif ended.launch is not None:
         # The lab was there already, recorded by the launch that made it.
         state, values = DONE, {'launch_key': ended.launch, 'recorded_at': datetime.now()}
@@ -1168,11 +1183,13 @@ def _settle(conn, job) -> None:
     if job.kind == DESTROY:
         if job.state != UNCONFIRMED:
             return
-        if _end_deleted(conn, job, lines, now):
+        state, reason = _end_deleted(conn, job, lines, now, job.reason)
+        if state == UNCONFIRMED:
             _store(conn, job, lines)
             return
-        _succeed(lines, now)
-        _store(conn, job, lines, state=DONE, reason=None, **_end_values(job, now))
+        if state == DONE:
+            _succeed(lines, now)
+        _store(conn, job, lines, state=state, reason=reason, **_end_values(job, now))
         return
     state, left = _verdict(conn, job)
     if state == UNCONFIRMED:

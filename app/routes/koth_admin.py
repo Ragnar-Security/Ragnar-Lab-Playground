@@ -387,6 +387,7 @@ def admin_page(user):
 @koth_bp.route('/koth/api/games', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def create_game():
     data = request.get_json(silent=True)
     if data is None:

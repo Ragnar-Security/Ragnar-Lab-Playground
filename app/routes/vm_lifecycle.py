@@ -10,8 +10,8 @@ import logging
 from .. import backend_health, lab_destroy, lab_job_view, lab_jobs
 from ..backends import backend_for
 from ..backends.base import BackendUnreachable, DestroyPolicy, VMRef
-from ..lab_view import launch_key, records_of_launch
-from ..models import db, User, VMRecord, _iso_local
+from ..lab_view import records_of_launch
+from ..models import MachineIdentity, db, User, _iso_local
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
 from .utils import may_modify_if_visible, record_group_name, user_can_modify_vm
@@ -136,14 +136,14 @@ def _extend_launch(user, launch):
 
     # Capture identities first: each rollback below expires the loaded
     # objects, and touching one whose row was retired would raise.
-    targets = [(vm.id, vm.vmid) for vm in vm_records]
-    for record_id, vmid in targets:
+    targets = [MachineIdentity.of(vm) for vm in vm_records]
+    for machine in targets:
+        vmid = machine.vmid
         with vm_lifecycle_lock(vmid):
             # End MySQL's REPEATABLE READ snapshot under the lock.
             db.session.rollback()
-            vm_record = db.session.get(VMRecord, record_id)
-            if (vm_record is None or vm_record.destroyed
-                    or (vm_record.vmid, launch_key(vm_record)) != (vmid, launch)):
+            vm_record = machine.live_record()
+            if vm_record is None:
                 continue
             # An account disabled, an administrator demoted or a member moved
             # to another group while this waited for the lock must not act.
@@ -220,6 +220,4 @@ def destroy_vm():
         return _refused(lab_jobs.TOO_MANY, 503)
     except lab_jobs.NotStored:
         return _refused(lab_jobs.NOT_STORED, 503)
-    db.session.rollback()
-    return (lab_job_view.answer_for(get_authenticated_user(), job_id)
-            or _refused(LAUNCH_GONE, 404))
+    return lab_job_view.answer_to_start(job_id)
