@@ -11,6 +11,9 @@ VMRecord, and how a job ended is read from them too, never from its last step.
   MAX_JOBS altogether.
 - The work begins with a commit that says so (begun_at). A job without it has
   changed nothing and is never gone on with.
+- Before the delete of a machine goes out, a commit says that it may have. From
+  then on the destroy is not confirmed until the record of the machine is gone,
+  whoever asks, and a record goes only when the provider has proved it.
 - Steps are kept in memory. One thread writes them, through an engine of its
   own, so a database that hangs holds up neither a launch nor the connections
   that requests use. Whatever could not be written is written later.
@@ -32,7 +35,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import wraps
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
 from flask import current_app, jsonify
@@ -415,31 +418,80 @@ class Progress(NoProgress):
         """Commit that the work begins. Raises NotStored: then nothing may be
         changed, because after a restart only a job with this mark is gone on
         with."""
-        def mark(conn):
-            marked = conn.execute(update(_JOBS).where(
-                _JOBS.c.id == self.job_id, _JOBS.c.state == RUNNING).values(
-                begun_at=coordination.database_clock(conn))).rowcount == 1
-            if marked and self.kind == DESTROY and self.launch_key is not None:
-                # It takes the place of a try that nobody could confirm. Looked
-                # for first: on MySQL an UPDATE that finds no row locks the gap.
-                for before in conn.execute(select(_JOBS.c.id).where(
-                        _JOBS.c.launch_key == self.launch_key, _JOBS.c.kind == DESTROY,
-                        _JOBS.c.state == UNCONFIRMED)).scalars().all():
-                    conn.execute(update(_JOBS).where(_JOBS.c.id == before).values(
-                        state=FAILED, dismissed_at=datetime.now()))
-            return marked
-        self._commit(mark, 'the start could not be noted in the database, so nothing was changed')
+        # Kept for the second attempt: if the first one has landed, the earlier
+        # try is closed, and nothing in the database leads to it from here.
+        sent = set()
 
-    def _commit(self, change, refusal):
+        def mark(conn):
+            if conn.execute(update(_JOBS).where(
+                    _JOBS.c.id == self.job_id, _JOBS.c.state == RUNNING).values(
+                    begun_at=coordination.database_clock(conn))).rowcount != 1:
+                return None
+            if self.kind == DESTROY and self.launch_key is not None:
+                sent.update(self._take_over_unconfirmed(conn))
+            return self._mark_sent(conn, sent) if sent else self._machines
+        self._machines = self._commit(
+            mark, 'the start could not be noted in the database, so nothing was changed')
+
+    def _take_over_unconfirmed(self, conn) -> Set[MachineIdentity]:
+        """This destroy takes the place of a try that nobody could confirm.
+        Returns the machines whose delete that one may have sent: from now on
+        this job answers for them."""
+        sent = set()
+        # Looked for first: on MySQL an UPDATE that finds no row locks the gap.
+        for job_id in conn.execute(select(_JOBS.c.id).where(
+                _JOBS.c.launch_key == self.launch_key, _JOBS.c.kind == DESTROY,
+                _JOBS.c.state == UNCONFIRMED)).scalars().all():
+            before = _read_job(conn, job_id, lock=True)
+            if before is None or before.state != UNCONFIRMED:
+                continue
+            sent |= {MachineIdentity.in_job(machine) for machine in json.loads(before.machines)
+                     if machine.get('sent')}
+            conn.execute(update(_JOBS).where(_JOBS.c.id == job_id).values(
+                state=FAILED, dismissed_at=datetime.now()))
+        return sent
+
+    def _mark_sent(self, conn, sent: Set[MachineIdentity]) -> Optional[List[dict]]:
+        """Note in the row of this job that the deletes of `sent` may have gone
+        out. Returns its machines, None if the job is gone."""
+        job = _read_job(conn, self.job_id, lock=True)
+        if job is None:
+            return None
+        machines = [{**machine, 'sent': True} if MachineIdentity.in_job(machine) in sent
+                    else machine for machine in json.loads(job.machines)]
+        conn.execute(update(_JOBS).where(_JOBS.c.id == self.job_id).values(
+            machines=json.dumps(machines)))
+        return machines
+
+    def sending(self, machine: MachineIdentity) -> None:
+        """Commit that the delete of this machine may have been sent, before it
+        is. Raises NotStored: then it must not be, because after a restart
+        nobody would know."""
+        if not self.may_be_sent(machine):
+            self._machines = self._commit(
+                lambda conn: self._mark_sent(conn, {machine}),
+                'the delete could not be noted in the database, so it was not sent',
+                # Like a launch claim through the pool of the app: a class that
+                # destroys its labs would queue for the few connections for steps.
+                engine=db.engine)
+
+    def may_be_sent(self, machine: MachineIdentity) -> bool:
+        """Whether this job, or one whose place it took, may have sent the delete
+        of this machine already."""
+        return any(one.get('sent') and MachineIdentity.in_job(one) == machine
+                   for one in self._machines)
+
+    def _commit(self, change, refusal, *, engine=None):
+        """Returns what `change` returns; None says that the job is not there."""
         for attempt in (1, 2):
             try:
-                with self._jobs.engine().begin() as conn:
-                    is_there = change(conn)
+                with (engine or self._jobs.engine()).begin() as conn:
+                    result = change(conn)
             except Exception:
                 logger.exception('Job %s: %s (attempt %d)', self.job_id, refusal, attempt)
             else:
-                if is_there:
-                    return
+                if result is not None:
+                    return result
                 break  # The account or the group is gone, and the job with it.
         raise NotStored(refusal)
 
@@ -510,7 +562,8 @@ class Progress(NoProgress):
 
         def note(conn):
             return conn.execute(update(_JOBS).where(
-                _JOBS.c.id == self.job_id, _JOBS.c.state == RUNNING).values(**values)).rowcount == 1
+                _JOBS.c.id == self.job_id, _JOBS.c.state == RUNNING).values(
+                **values)).rowcount or None
         self._commit(note, 'the launch could not be noted in the database, so nothing was sent')
         self.launch_key = deployment_id
         self._jobs.wake_writer()
@@ -584,7 +637,9 @@ class Progress(NoProgress):
             with self._jobs.engine().begin() as conn:
                 job = _read_job(conn, self.job_id, lock=ended is not None)
                 if job is not None and ended is None:
-                    _store(conn, job, lines, machines=machines, detail=detail or None)
+                    # Those of a destroy are changed by _mark_sent() only.
+                    _store(conn, job, lines, detail=detail or None,
+                           machines=machines if self.kind == LAUNCH else None)
                 elif job is not None:
                     _store_end(conn, job, lines, machines, ended, detail, ended_after)
             is_stored = True
@@ -666,7 +721,8 @@ def _verdict(conn, job) -> Tuple[str, bool]:
         entry.get('deployment_id') == job.launch_key for entry in pending_survivors())
 
 
-# Why a machine was left alone for good, so that nothing about it is uncertain
+# Why a machine was left alone for good, so that nothing about it is uncertain,
+# unless its delete may have been sent before the person lost the right
 _LEFT_ALONE = ('not_ours', 'not_allowed')
 
 
@@ -677,8 +733,9 @@ def _end_deleted(conn, job, lines: List[_Line], now: float, reason: Optional[str
     tells. Returns (how the job stands, why): not confirmed as long as nobody
     knows about one of its machines, and then failed if one was left alone.
     `reason` is the one for a machine whose step has none."""
-    chosen = {MachineIdentity(machine['record_id'], machine['vmid'], machine['launch'])
-              for machine in json.loads(job.machines)}
+    machines = json.loads(job.machines)
+    chosen = {MachineIdentity.in_job(machine) for machine in machines}
+    sent = {str(machine['record_id']) for machine in machines if machine.get('sent')}
     there = {str(row.id) for row in conn.execute(
         select(_RECORDS.c.id, _RECORDS.c.vmid, _RECORDS.c.deployment_id).where(
             _RECORDS.c.id.in_([machine.record_id for machine in chosen]),
@@ -688,10 +745,13 @@ def _end_deleted(conn, job, lines: List[_Line], now: float, reason: Optional[str
         if line.host not in there and line.state != DONE and line.reason != 'not_ours':
             line.end(DONE, now)
     refused = [line for line in targets if line.reason in _LEFT_ALONE]
-    for line in targets:
-        if (line.host in there and line not in refused
-                and line.state not in (WAITING, SKIPPED)):
-            return UNCONFIRMED, line.reason or reason
+    uncertain = [line for line in targets if line.host in there and (
+        line.reason != 'not_ours' if line.host in sent
+        else line not in refused and line.state not in (WAITING, SKIPPED))]
+    if uncertain:
+        reasons = [line.reason for line in uncertain if line not in refused] + [reason]
+        return UNCONFIRMED, next(
+            (known for known in reasons if known and known not in _LEFT_ALONE), 'not_known')
     if all(line.state == DONE for line in targets):
         return DONE, None
     return FAILED, refused[0].reason if refused else reason
