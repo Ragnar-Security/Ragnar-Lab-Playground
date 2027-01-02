@@ -21,9 +21,10 @@
 
 import { render } from './dom.js';
 
-/* Written by the browser, or by copyText() in ui.js, and never by a view. New
- * markup without them must not close a dialog or forget the word of a button. */
-const KEPT_ATTRIBUTES = ['open', 'data-word'];
+/* Written by the browser, by copyText() in ui.js or by pages/terminals.js, and
+ * never by a view. New markup without them must not close a dialog, forget the
+ * word of a button, or that somebody has scrolled away from the end of a text. */
+const KEPT_ATTRIBUTES = ['open', 'data-word', 'data-away'];
 
 /* Text that somebody else writes: tick() in ui.js the running times, and
  * copyText() the word "copied". */

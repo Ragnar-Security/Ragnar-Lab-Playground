@@ -28,6 +28,10 @@ const HOST_STATES = {
   no_address: { word: 'no address yet', color: 'warn' },
   unknown: { word: 'unknown', color: 'warn', isPending: true },
   broken: { word: 'problem', color: 'bad', isPending: true },
+  destroying: { word: 'destroying', color: 'warn', isPending: true },
+  gone: { word: 'gone', isPending: true },
+  /* Did not start: what became of each host stands in the terminal. */
+  ended: { isPending: true },
 };
 
 /** Returns { word, color, isPending } for the state of a host. */
@@ -42,7 +46,7 @@ function hostBox(name, host, network, isTarget) {
   const variant = isPending ? ' path__host--pending' : isTarget && ' path__host--target';
   let line = null;
   if (host?.state === 'up' && host.address) line = html`<small>${host.address}</small>`;
-  else if (host) line = html`<small${color && html` class="${color}"`}>${word}</small>`;
+  else if (word) line = html`<small${color && html` class="${color}"`}>${word}</small>`;
   else if (networkName(network)) line = html`<small>${networkName(network)}</small>`;
   return html`<span class="path__host${variant}">${name}${line}</span>`;
 }

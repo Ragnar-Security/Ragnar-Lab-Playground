@@ -145,28 +145,48 @@ launches can be paused while a King of the Hill game runs.
 
 ## Watch your lab start
 
-At the top of **my labs**, a panel shows each step the portal takes, with its
-time. Its state is **starting**.
+On **my labs**, each lab has one panel. It shows the **network** path with its
+machines, and below it a **terminal** with everything the portal does:
 
+```
+11:22  student01 $ launch Pivot Lab
+00:02  [ .. ]  create web01 and start it
+01:28  [ ok ]  create web01 and start it
+```
+
+The line with `$` says who asked for what, and the time of day. The lines below
+say what came of it, with the time since then:
+
+| Mark | Meaning |
+|---|---|
+| `[ .. ]` | The portal has begun with this |
+| `[ ok ]` | Done |
+| `[fail]` | It did not work; the line says why |
+| `[ ?? ]` | The portal does not know yet, or cannot know |
+| `[info]` | Something you should know |
+| `[wait]` | Your browser has lost the portal; the page tries again by itself |
+
+- New lines are added at the end. Nothing in the terminal changes or disappears,
+  so you can always read what has happened. Extending and destroying the lab adds
+  to the same terminal.
+- The box follows the last line. Scroll up to read, and press **to the end** to go
+  back. **copy** copies the whole text.
 - You may close the page, reload it, or switch to your phone. The lab keeps
-  starting. The portal remembers the steps.
-- The lab's time begins when it appears in **my labs**. A machine may still be
-  starting then.
+  starting, and the terminal shows the same text there.
+- The lab's time begins when the lab is saved. A machine may still be starting
+  then.
 - Starting takes a few minutes for a lab with several machines. The first cloud
   lab of a session can take about a minute longer.
 
-A step ends as **done**. The step that runs now says **now**, and the ones still
-to come say **next**.
-
-When the lab is ready, a panel for the lab appears.
+When the lab is ready, its machines appear below the terminal.
 
 ### If it did not start
 
-The panel says **did not start** and why.
+The panel says **did not start**, and the last lines of the terminal say why.
 
-- **Try again** launches the same lab again.
-- **copy report** copies the steps and the message. Send it to your instructor
-  if it fails again.
+- **Try again** launches the same lab again, in a new panel.
+- **copy report** copies the text of the terminal. Send it to your instructor if
+  it fails again.
 - **Hide** removes the panel.
 
 ### If it says "not confirmed"
@@ -183,11 +203,12 @@ another lab.
 
 ## Use your lab
 
-Each running lab has its own panel on **my labs**:
+The panel of a running lab on **my labs** shows:
 
 - Its state: **up**, **partly up**, **off** or **unknown**.
 - The time left. **ends soon** means less than an hour.
 - The **network** path from you to the machines.
+- The **terminal** with everything that has happened to the lab.
 - A table of machines: **host**, **address** and **start here**.
 
 Some lines tell you more. A lab that says **managed by staff** was started for
@@ -255,7 +276,8 @@ The lab page said how much before you launched it.
 3. Read the question and confirm.
 
 The machines and everything on them are deleted. This cannot be undone. The
-panel shows each step while the portal removes them.
+terminal shows each step while the portal removes them. Afterwards the panel says
+**destroyed** and stays for a day, or until you press **Hide** or launch again.
 
 If a step says the portal could not confirm that the lab is gone, it is still
 listed. Try **Destroy** again later, or tell your instructor.

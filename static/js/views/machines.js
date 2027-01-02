@@ -260,12 +260,16 @@ export function destroyQuestion(rows) {
 
 /* Jobs and launches ======================================================= */
 
-/** The jobs that are not done, each as a panel. `busy` holds the ids of jobs
- * that the page is sending something for, and `lastSeen` the time of the last
- * answer while there is no newer one. */
-export function jobsView(jobs, busy, lastSeen = null) {
-  return html`${byUrgency(jobs.filter((job) => job.state !== 'done'))
-    .map((job) => jobView(job, { isBusy: busy.has(job.id), lastSeen }))}`;
+/** The jobs that are not done, each as a panel with its terminal. `busy` holds
+ * the ids of the jobs and terminals that the page is sending something for, and
+ * `lastSeen` the time of the last answer while there is no newer one. */
+export function jobsView(jobs, terminals, busy = [], lastSeen = null) {
+  const shown = jobs.filter((job) => job.state !== 'done');
+  return html`${byUrgency(shown).map((job) => jobView(job, {
+    terminal: terminals.find((one) => one.id === job.terminal),
+    isBusy: busy.includes(job.id) || busy.includes(job.terminal),
+    lastSeen,
+  }))}`;
 }
 
 /* Where to look: a number alone does not say on which node or in which zone. */

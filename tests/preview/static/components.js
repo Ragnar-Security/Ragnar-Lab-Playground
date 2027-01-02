@@ -6,6 +6,9 @@ import { confirmDialog, formDialog, formFields, openDialog } from '/static/js/co
 import {
   copyButton, copyText, countdown, duration, elapsed, notice, rowButton, table,
 } from '/static/js/core/ui.js';
+import { patch } from '/static/js/core/patch.js';
+import { followTerminals } from '/static/js/pages/terminals.js';
+import { terminalView } from '/static/js/views/terminal.js';
 
 const byId = (id) => document.getElementById(id);
 const { long: LONG, hostile: HOSTILE } = byId('names').dataset;
@@ -102,6 +105,36 @@ addTable('table-score', {
 });
 
 addTable('table-empty', { columns: [], rows: [], empty: 'You have no labs.' });
+
+
+/* Terminals =============================================================== */
+
+const AT = '2027-01-01T10:00:00-05:00';
+const line = (key, kind, seconds, text, more = {}) => ({ key, kind, at: AT, seconds, text, who: null, ...more });
+
+const KINDS = [
+  line(1, 'prompt', 0, 'launch Small Domain', { who: 'student01' }),
+  line(2, 'begin', 2, `create ${HOSTILE}`),
+  line(3, 'fail', 140, `create ${LONG}: no answer from the server it runs on`),
+  line(4, 'unclear', 151, 'remove the network: the portal does not know whether this was finished'),
+  line(5, 'prompt', 0, 'launch Small Domain'),
+  line(6, 'connection', null, 'the portal does not answer since 10:04; this page is checking by itself'),
+  line(7, 'note', 200, 'the time is up, Small Domain was removed'),
+  line(8, 'ok', 3702, 'Small Domain runs', { until: '2027-01-02T12:00:00-05:00' }),
+];
+patch(byId('terminal-kinds'), terminalView({
+  id: 'kinds', lab: 'Small Domain', lines: KINDS, report: 'Small Domain, launch of today' }));
+
+const growing = [line(1, 'prompt', 0, 'launch Pivot Lab', { who: 'student01' })];
+function grow() {
+  const number = growing.length;
+  growing.push(line(number + 1, number % 2 ? 'begin' : 'ok', number * 7, `create host${Math.ceil(number / 2)}`));
+  patch(byId('terminal-grows'), terminalView({ id: 'grows', lab: 'Pivot Lab', lines: growing, isBusy: true }));
+}
+followTerminals(byId('terminal-grows'));
+followTerminals(byId('terminal-kinds'));
+while (growing.length < 20) grow();
+setInterval(() => { if (growing.length < 60) grow(); }, 3000);
 
 
 /* Dialogs and notices ===================================================== */

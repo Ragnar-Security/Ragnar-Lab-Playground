@@ -13,7 +13,7 @@
 
    Contents:  button, label, field, check, choice          things to use
               panel, actions, facts, table, meter, clock   things to read
-              steps, command, log, path, team
+              steps, command, log, terminal, path, team
               dialog, notice                               messages
               launch and lab-list                          list with details
 
@@ -290,7 +290,7 @@
 
 /* Panel ===================================================================
    Framed area for one subject. Parts from top to bottom, all optional: head,
-   body, a table or a log, foot. Never put a panel inside another one.       */
+   body, a table, a log or a terminal, foot. Never put a panel inside another one.       */
 
 .panel,
 .dialog {
@@ -592,8 +592,8 @@
 
 
 /* Log =====================================================================
-   What the portal is doing or what has happened, one line per step: time, one
-   word (done, now, next, failed, or the name of a team), and the step.
+   What has happened in a game, one line per event: time, one word (the name of a
+   team), and the event. What the portal does with a lab stands in a terminal.
 
    While lines are added, give the list role="log", so that they are read out.
    Then keep the list on the page: add new lines at the end and change old ones
@@ -634,18 +634,69 @@
   .log__line > :last-child { flex-basis: 100%; }
 }
 
-/* The step that is running, and the steps after it */
-.log__line--now  { background: var(--bg-active); }
-.log__line--next { color: var(--text-weak); }
 
-/* Cursor behind the running step: the only thing on the site that moves */
-.log__cursor {
+/* Terminal ================================================================
+   Everything that has happened to one lab, as a text that only grows: the
+   lines stand below each other and scroll inside. Part of a panel, over its
+   whole width. views/terminal.js writes the markup, and pages/terminals.js
+   follows the end of the text.
+
+   A line keeps every space that is written in its markup, so that the text can
+   be selected and copied as it stands there.                                */
+
+.terminal { background: var(--bg); }
+
+.terminal__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--text-weak);
+  font-size: var(--size-small);
+}
+
+/* Only for somebody who has scrolled up */
+.terminal:not([data-away]) .terminal__end { display: none; }
+
+/* Twelve lines. The height stays the same while the text grows, so that nothing
+   below it moves. */
+.terminal__lines {
+  height: calc(12 * 1.6em + 2 * var(--space-3));
+  padding: var(--space-3) var(--space-4);
+  overflow-y: auto;
+  font-size: var(--size-small);
+  line-height: 1.6;
+}
+
+/* A line that is too long goes on below its own text: "00:02  [ ok ]  " takes 15
+   characters. */
+.terminal__line {
+  padding-left: 15ch;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+  text-indent: -15ch;
+  white-space: pre-wrap;
+}
+
+.terminal__line time { color: var(--text-weak); }
+
+/* What somebody has asked for, and everything after it up to the next one */
+.terminal__line--prompt { color: var(--text); }
+.terminal__line + .terminal__line--prompt { margin-top: var(--space-2); }
+
+/* Cursor behind the last line while something runs: the only thing on the site
+   that moves */
+.terminal--busy .terminal__line:last-child::after {
+  content: '';
   display: inline-block;
-  width: 8px;
-  height: 15px;
-  margin-left: var(--space-2);
+  width: 1ch;
+  height: 1.2em;
+  margin-left: 1ch;
   background: var(--text);
-  vertical-align: -2px;
+  vertical-align: text-bottom;
   animation: blink 1.1s steps(2, jump-none) infinite;
 }
 
@@ -654,7 +705,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .log__cursor { animation: none; }
+  .terminal--busy .terminal__line:last-child::after { animation: none; }
 }
 
 

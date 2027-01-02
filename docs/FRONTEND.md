@@ -56,7 +56,7 @@ Names are `block`, `block__part`, `block--variant`. A state is an attribute
   <label class="choice__option"><input type="radio" name="for">just me</label>
 </div>
 
-<!-- panel: head, body, table or log, foot; never one inside another -->
+<!-- panel: head, body, table, log or terminal, foot; never one inside another -->
 <section class="panel">
   <div class="panel__head"><h2>Title</h2><div class="actions">…</div></div>
   <div class="panel__body">…</div><div class="panel__foot"><p class="prose">…</p></div>
@@ -74,11 +74,16 @@ Names are `block`, `block__part`, `block--variant`. A state is an attribute
 <!-- command: text to copy; .command--block outside tables -->
 <div class="command command--block"><code>tailscale status</code>
   <button class="button button--inline" data-copy="tailscale status">copy</button></div>
-<!-- log: what the portal does; --now and --next for the running and coming step -->
+<!-- log: events of a game -->
 <ol class="log" role="log">
-  <li class="log__line log__line--now"><time>01:12</time><span class="warn">now</span>
-    <span>start srv01<span class="log__cursor" aria-hidden="true"></span></span></li>
+  <li class="log__line"><time>20:35</time><span class="team" data-team="blue">Night Shift</span>
+    <span>took mail</span></li>
 </ol>
+<!-- terminal: all that has happened to a lab; see below -->
+<div class="terminal terminal--busy">
+  <div class="terminal__bar"><span>terminal</span><div class="actions">…</div></div>
+  <div class="terminal__lines" role="log" tabindex="0" aria-label="What happened to Pivot Lab">…</div>
+</div>
 <!-- path: a line means "connected"; --apart draws none, --pending is not running -->
 <ol class="path">
   <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
@@ -100,6 +105,30 @@ Names are `block`, `block__part`, `block--variant`. A state is an attribute
     <span class="lab__about">Pivot Lab</span><span class="lab__fact">3 hosts</span></button></li>
 </ul></div><section class="panel launch__detail">…</section></div>
 ```
+
+## The terminal
+
+One box per lab holds its launch, every extension and its destroy. **Its text only
+grows.** A line that was written never changes, moves or disappears, also not
+after a reload or on another device. So:
+
+- The portal writes finished lines, numbers them from 1 and stores them.
+  `GET /api/jobs` sends them in `terminals`, and with `?after=<terminal>:<number>`
+  only the newer ones. Never make up a line on the page, and never one about the
+  future.
+- `views/terminal.js` turns the lines into markup: `terminalView({ id, lab, lines,
+  isBusy, report })`. Each `kind` has a mark: `[ .. ]` begins, `[ ok ]`, `[fail]`,
+  `[ ?? ]` not clear, `[info]`, and `[wait]` for a lost connection.
+- `pages/terminals.js` keeps them: `keepTerminals()` holds the lines and the
+  address for the next question, and `followTerminals(place)` scrolls to the end
+  unless the person has scrolled up, and runs the buttons "to the end" and "copy".
+- Show it with `patch()`, never with `render()`, or a screen reader reads all of it
+  again.
+- The only lines that a page writes itself are about its own connection. They are
+  gone after a reload.
+
+Lines keep every space of their markup (`white-space: pre-wrap`), so selected text
+is the same as copied text.
 
 ## Failed, connection, unknown
 

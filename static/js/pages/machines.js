@@ -15,14 +15,14 @@ import { openDialog } from '../core/dialog.js';
 import { html } from '../core/dom.js';
 import { showLabSummary } from '../core/lab_summary.js';
 import { patch } from '../core/patch.js';
-import { announce, copyText, notice, noticeView } from '../core/ui.js';
-import { jobReport } from '../views/jobs.js';
+import { announce, notice, noticeView } from '../core/ui.js';
 import { loadError, unconfirmed } from '../views/load_error.js';
 import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineKey, machineRows,
   machineTable, namedMachine, noticesView, unsettledView,
 } from '../views/machines.js';
-import { newRequestKey, sendLaunch } from './launching.js';
+import { newRequestKey, sendChange, sendLaunch } from './launching.js';
+import { followTerminals, keepTerminals } from './terminals.js';
 
 const FAST_MS = 2000;
 const SLOW_MS = 30_000;
@@ -40,10 +40,11 @@ let isRemoved = false;    // which of the two lists is shown
 let records = null;       // null until the first answer
 let labs = null;
 let jobs = [];
+const terminals = keepTerminals();
 let unsettled = [];
 let rows = [];            // what the table shows
 const selected = new Set();   // machineKey() of each
-const busy = new Set();       // ids of jobs that the page is sending something for
+const busy = new Set();       // ids of jobs and terminals that the page is sending something for
 /* For each of the three lists: {error, trouble} if the last question failed, and
  * when the last answer came */
 const problems = { records: null, labs: null, jobs: null };
@@ -108,7 +109,7 @@ function showMachines() {
 function showJobs() {
   /* While the jobs get no answer, each says when it was last seen. */
   const lastSeen = problems.jobs?.error.lost && seenAt.jobs ? clockTime(seenAt.jobs) : null;
-  patch(jobsPlace, html`${jobsView(jobs, busy, lastSeen)}${unsettledView(unsettled)}`);
+  patch(jobsPlace, html`${jobsView(jobs, terminals.list(), [...busy], lastSeen)}${unsettledView(unsettled)}`);
 }
 
 
@@ -129,6 +130,7 @@ async function ask(name, path, apply, trouble) {
   } catch (error) {
     if (ticket !== asked[name]) return true;
     problems[name] = { error, trouble };
+    if (name === 'jobs' && error.lost) terminals.lose();
     if (name === 'records' && records === null) {
       patch(tablePlace, loadError(error.message, kindOf(error)));
     }
@@ -167,10 +169,11 @@ function loadMachines() {
 }
 
 function loadJobs() {
-  return ask('jobs', '/api/jobs?scope=all', (answer) => {
+  return ask('jobs', terminals.address('/api/jobs?scope=all'), (answer) => {
     const running = new Set(answer.jobs.filter((job) => job.state === 'running').map((job) => job.id));
     const hasEnded = jobs.some((job) => job.state === 'running' && !running.has(job.id));
     jobs = answer.jobs;
+    terminals.take(answer.terminals);
     unsettled = answer.unsettled;
     showJobs();
     /* What a job has done shows in the list. */
@@ -241,6 +244,7 @@ async function sendFor(chosen, path) {
 function showAccepted(job) {
   if (!job) return;
   asked.jobs += 1;
+  terminals.expect(job);
   jobs = [job, ...jobs.filter((one) => one.id !== job.id)];
   showJobs();
 }
@@ -346,21 +350,21 @@ async function sendAgain(job) {
   }
 }
 
-async function dismiss(job) {
+async function hide(terminal) {
   try {
-    await post(`/api/jobs/${encodeURIComponent(job.id)}/dismiss`);
+    await sendChange(`/api/terminals/${encodeURIComponent(terminal.id)}/hide`);
   } catch (error) {
-    notice(error.message, kindOf(error));
+    if (error.status !== 404) notice(error.message, kindOf(error));
   }
 }
 
-/* Runs send(job) for a button of a job, one at a time per job. */
-async function forJob(id, send) {
-  const job = jobs.find((one) => one.id === id);
-  if (!job || busy.has(id)) return;
+/* Runs send() with the job or the terminal of a button, one at a time each. */
+async function forOne(list, id, send) {
+  const subject = list.find((one) => one.id === id);
+  if (!subject || busy.has(id)) return;
   busy.add(id);
   showJobs();
-  await send(job);
+  await send(subject);
   busy.delete(id);
   showJobs();
   await refresh();
@@ -383,16 +387,15 @@ const ACTIONS = {
   clear: (button) => clear(unsettled.find((one) => one.deployment === button.dataset.deployment)),
   retry: (button) => {
     /* Without a job, this is the "try again" of a list that did not load. */
-    if (button.dataset.job) forJob(button.dataset.job, sendAgain);
+    if (button.dataset.job) forOne(jobs, button.dataset.job, sendAgain);
     else refresh();
   },
-  dismiss: (button) => forJob(button.dataset.job, dismiss),
-  'copy-report': (button) => copyText(jobReport(jobs.find((one) => one.id === button.dataset.job)), button),
+  hide: (button) => forOne(terminals.list(), button.dataset.terminal, hide),
 };
 
 page.addEventListener('click', (event) => {
   const button = event.target.closest('[data-action]');
-  if (button) ACTIONS[button.dataset.action](button);
+  if (button) ACTIONS[button.dataset.action]?.(button);
 });
 
 page.addEventListener('change', (event) => {
@@ -423,6 +426,7 @@ page.addEventListener('change', (event) => {
 });
 
 filter.addEventListener('input', showMachines);
+followTerminals(jobsPlace);
 
 /* Going offline is a reason to ask too: the answer that does not come lets the
  * page say at once how things are. */

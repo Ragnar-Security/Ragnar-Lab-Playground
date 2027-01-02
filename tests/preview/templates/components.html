@@ -2,7 +2,7 @@
   Every component in every state, in the order of static/css/components.css.
 
   To use one, copy its markup from here. Parts that are built in the browser
-  (tables, dialogs, notices, running times) are in ../static/components.js.
+  (tables, dialogs, notices, running times, terminals) are in ../static/components.js.
   `long_name` and `hostile_name` stand where a page shows a name from the
   portal: the long one must not widen the page, the hostile one must stay text.
 #}
@@ -166,32 +166,25 @@
 
 
 {# ---- Log --------------------------------------------------------------- #}
-<section class="panel" aria-labelledby="log-running">
-  <div class="panel__head"><h2 id="log-running">Log while something runs</h2></div>
-  <ol class="log" role="log" aria-labelledby="log-running">
-    <li class="log__line"><time>00:00</time><span class="ok">done</span><span>check the lab</span></li>
-    <li class="log__line"><time>00:02</time><span class="ok">done</span><span>create {{ hostile_name }}{{ long_name }}</span></li>
-    <li class="log__line log__line--now"><time>01:12</time><span class="warn">now</span><span>start srv01<span class="log__cursor" aria-hidden="true"></span></span></li>
-    <li class="log__line log__line--next"><time></time><span>next</span><span>wait until the lab answers</span></li>
-  </ol>
-  <div class="panel__foot"><p class="prose">You can leave this page. The lab keeps starting.</p></div>
-</section>
-
-<section class="panel" aria-labelledby="log-failed">
-  <div class="panel__head"><h2 id="log-failed">Log of something that failed</h2>{{ button('Try again') }}</div>
-  <ol class="log" aria-labelledby="log-failed">
-    <li class="log__line"><time>00:00</time><span class="ok">done</span><span>check the lab</span></li>
-    <li class="log__line"><time>02:20</time><span class="bad">failed</span><span>start srv01: no answer from the server it runs on</span></li>
-    <li class="log__line"><time>02:31</time><span class="ok">done</span><span>remove what was created</span></li>
-  </ol>
-</section>
-
 <section class="panel" aria-labelledby="log-events">
   <div class="panel__head"><h2 id="log-events">Log of a game</h2></div>
   <ol class="log" role="log" aria-labelledby="log-events">
     <li class="log__line"><time>20:35:53</time><span class="team" data-team="blue">Night Shift</span><span>took mail from Team 3</span></li>
     <li class="log__line"><time>20:34:10</time><span class="team" data-team="green">{{ long_name }}</span><span>submitted a flag, +5</span></li>
   </ol>
+</section>
+
+
+{# ---- Terminal ----------------------------------------------------------- #}
+{# The script fills these two: the first one grows by a line every few seconds. #}
+<section class="panel" aria-labelledby="terminal-running">
+  <div class="panel__head"><h2 id="terminal-running">Terminal while something runs</h2></div>
+  <div id="terminal-grows"></div>
+</section>
+
+<section class="panel" aria-labelledby="terminal-failed">
+  <div class="panel__head"><h2 id="terminal-failed">Terminal with every kind of line</h2>{{ button('Try again') }}</div>
+  <div id="terminal-kinds"></div>
 </section>
 
 

@@ -10,7 +10,8 @@ import { get, isCancelled } from '../core/api.js';
 /* Pauses after the first, second, third and every later error in a row */
 const AFTER_ERRORS_MS = [4000, 8000, 16_000, 30_000];
 
-/** Prepares to ask for `path` again and again. Nothing happens before ask().
+/** Prepares to ask for `path` again and again. It can be a function that returns
+ * the path for the next question. Nothing happens before ask().
  *
  * - timeout  as in get()
  * - take     take(answer) gets each answer
@@ -40,7 +41,7 @@ export function repeat(path, { timeout, take, fail = () => {}, pause }) {
     let answer = null;
     let problem = null;
     try {
-      answer = await get(path, { signal: mine.signal, timeout });
+      answer = await get(typeof path === 'function' ? path() : path, { signal: mine.signal, timeout });
     } catch (error) {
       if (isCancelled(error)) return;
       problem = error;

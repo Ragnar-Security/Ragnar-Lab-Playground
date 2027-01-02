@@ -1,5 +1,6 @@
-/* Page /labs: shows what the portal is doing and which labs run, and sends
- * extend, destroy, try again and hide. The markup comes from views/labs.js.
+/* Page /labs: shows each lab from its launch until after its end, and sends
+ * extend, destroy, try again and hide. The markup comes from views/labs.js, and
+ * terminals.js keeps the text of what has happened.
  *
  * The portal is the only one that knows. The page asks it again and again (see
  * polling.js), so a reload, a second device and a lost connection need no code
@@ -14,13 +15,13 @@ import { changeUnderCheck, clockTime, kindOf, listUnderCheck } from '../core/con
 import { confirmDialog } from '../core/dialog.js';
 import { showLabSummary } from '../core/lab_summary.js';
 import { focusTitle, patch } from '../core/patch.js';
-import { announce, copyText, notice } from '../core/ui.js';
-import { doneSentence, jobReport } from '../views/jobs.js';
+import { notice } from '../core/ui.js';
 import { labsPage } from '../views/labs.js';
 import { rdpAccess } from '../views/rdp.js';
 import { newRequestKey, sendChange, sendLaunch } from './launching.js';
 import { repeat } from './polling.js';
 import { closeRdpHelp, fillRdpHelp, isRdpHelpOpen } from './rdp_help.js';
+import { followTerminals, keepTerminals } from './terminals.js';
 
 const place = document.getElementById('labs');
 
@@ -38,6 +39,7 @@ const CHECK_MS = 30_000;
 
 let jobs = null;  // the last answer of GET /api/jobs
 let labs = null;  // the last answer of GET /api/labs
+const terminals = keepTerminals();
 
 /* For each of the two: the error if the last question got no answer, and when
  * the last answer came */
@@ -47,13 +49,10 @@ const seenAt = { jobs: null, labs: null };
 /* The state in which this page has last seen each job */
 const lastStates = new Map();
 
-/* Jobs that are done, by their id, until the labs are loaded again */
-const ending = new Map();
-
 /* The job that the address names, until it has been put in sight */
 let jobInAddress = null;
 
-/* What the page waits for, by the id of a job or the key of a launch */
+/* What the page waits for, by the id of a job or a terminal or the key of a launch */
 const busy = new Map();
 
 /* Changes whose answer got lost, see watchFor() */
@@ -67,28 +66,29 @@ function problemLine() {
 }
 
 /* The time of the last answer, if the question after it got none */
-function lastSeen(name) {
-  return problems[name]?.lost && seenAt[name] ? clockTime(seenAt[name]) : null;
+function lastSeen() {
+  const name = Object.keys(problems).find((one) => problems[one]?.lost && seenAt[one]);
+  return name ? clockTime(seenAt[name]) : null;
 }
 
 function draw() {
   patch(place, labsPage({
+    terminals: jobs && terminals.list(),
     jobs,
     labs,
-    ending: [...ending.keys()],
     busy: Object.fromEntries(busy),
     checking: [...checks].filter((check) => check.kind === 'destroy').map((check) => check.key),
     contact: place.dataset.contact,
     problem: problemLine(),
-    jobsSeen: lastSeen('jobs'),
-    labsSeen: lastSeen('labs'),
+    lastSeen: lastSeen(),
   }));
   checkHelp();
 }
 
-/* Puts a job in sight, and the focus on its heading. */
+/* Puts the lab of a job in sight, and the focus on its heading. */
 function reveal(jobId) {
-  const heading = document.getElementById(`job-${jobId}`);
+  const job = jobs.find((one) => one.id === jobId);
+  const heading = job && document.getElementById(`lab-${job.terminal}`);
   heading?.focus({ preventScroll: true });
   heading?.closest('section').scrollIntoView({ block: 'nearest' });
 }
@@ -137,10 +137,7 @@ function takeJobs(newJobs) {
     const before = lastStates.get(job.id) ?? (isAwaited(job) ? 'running' : undefined);
     lastStates.set(job.id, job.state);
     if (before === undefined || before === job.state) continue;
-    /* It has ended, or it is clear now how it has ended. What a job that is done
-     * has left behind is only known from the labs, so its sentence waits. */
-    if (job.state === 'done') ending.set(job.id, job);
-    else if (job.message) announce(job.message);
+    /* It has ended, or it is clear now how it has ended. */
     needsLabs = true;
   }
   if (settleChecks('jobs')) needsLabs = true;
@@ -149,10 +146,6 @@ function takeJobs(newJobs) {
 
 function takeLabs(newLabs) {
   labs = newLabs;
-  for (const job of ending.values()) {
-    notice(doneSentence(job, labs.some((lab) => lab.launch === job.launch)));
-  }
-  ending.clear();
   showLabSummary(labs);
   settleChecks('labs');
   labs = withLabsUnderCheck(newLabs);
@@ -169,6 +162,7 @@ function asking(name, { take, ...options }) {
     take(answer) {
       problems[name] = null;
       seenAt[name] = new Date();
+      if (name === 'jobs') terminals.take(answer.terminals);
       take(answer[name]);
       show();
       if (name === 'jobs' && jobInAddress) {
@@ -178,12 +172,13 @@ function asking(name, { take, ...options }) {
     },
     fail(error) {
       problems[name] = error;
+      if (name === 'jobs' && error.lost) terminals.lose();
       show();
     },
   };
 }
 
-const askForJobs = repeat('/api/jobs', asking('jobs', {
+const askForJobs = repeat(() => terminals.address('/api/jobs'), asking('jobs', {
   timeout: 10_000,
   take: (list) => takeJobs(list.map(withSteadyTime)),
   pause() {
@@ -235,8 +230,8 @@ const MAY_HAVE = {
   extend: (name) => `${name} may have more time.`,
 };
 
-/* What the page says when it has found the job. One that is done gets its
- * sentence together with the labs. */
+/* What the page says when it has found the job. What one that is done has done
+ * stands in the terminal. */
 function foundJob(job) {
   if (job.state === 'done') return ['', 'ok'];
   if (job.state === 'failed') return [job.message, 'bad'];
@@ -383,6 +378,7 @@ async function send(change, request) {
  * ended already. */
 function follow(job) {
   lastStates.set(job.id, 'running');
+  terminals.expect(job);
   takeJobs([withSteadyTime(job), ...(jobs ?? []).filter((one) => one.id !== job.id)]);
   draw();
   askForJobs.ask();
@@ -409,9 +405,7 @@ async function extend(lab) {
   const answer = await send(
     { kind: 'extend', key: lab.launch, name: lab.name, secondsBefore: lab.seconds_left },
     () => sendChange('/extend', { launch: lab.launch }));
-  if (!answer) return;
-  tell(`${lab.name} has more time.`, 'ok');
-  askForLabs.ask();
+  if (answer) askForAll();
 }
 
 async function retry(job) {
@@ -423,13 +417,17 @@ async function retry(job) {
 
 /* Hiding changes nothing but the list, so a lost answer needs no check: the
  * next list shows whether it is still there. */
-async function dismiss(job) {
+async function hide(terminal) {
+  if (busy.has(terminal.id)) return;
+  busy.set(terminal.id, 'hide');
+  draw();
   try {
-    await sendChange(`/api/jobs/${encodeURIComponent(job.id)}/dismiss`);
+    await sendChange(`/api/terminals/${encodeURIComponent(terminal.id)}/hide`);
   } catch (error) {
     if (error.lost) tell(changeUnderCheck('If it is still here afterwards, hide it again.'), 'connection');
     else if (error.status !== 404) tell(error.message, kindOf(error));
   }
+  busy.delete(terminal.id);
   askForJobs.ask();
 }
 
@@ -464,7 +462,7 @@ function checkHelp() {
     help = null;
     return;
   }
-  const isShown = document.getElementById(`lab-${help.launch}`) !== null;
+  const isShown = place.querySelector(`[data-dialog="rdp-help"][data-launch="${help.launch}"]`) !== null;
   const host = isShown && labs.find((lab) => lab.launch === help.launch)
     .hosts.find((one) => one.name === help.host);
   const access = host && rdpAccess(host);
@@ -481,25 +479,24 @@ function checkHelp() {
 
 /* Events ================================================================== */
 
-const jobActions = {
-  retry,
-  dismiss,
-  'copy-report': (job, button) => copyText(jobReport(job), button),
-};
 const labActions = { extend, destroy };
 
 place.addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
-  const { action, job: jobId, launch, host: position, dialog } = button.dataset;
+  const { action, job: jobId, terminal: id, launch, host: position, dialog } = button.dataset;
   const job = jobs?.find((one) => one.id === jobId);
+  const terminal = terminals.list().find((one) => one.id === id);
   const lab = labs?.find((one) => one.launch === launch);
   const host = lab?.hosts[position];
-  if (job) jobActions[action]?.(job, button);
+  if (job && action === 'retry') retry(job);
+  else if (terminal && action === 'hide') hide(terminal);
   else if (host && dialog === 'rdp-help') prepareHelp(lab, host);
   else if (host && action === 'rdp-file') download('lab.rdp', rdpAccess(host).file);
   else if (lab) labActions[action]?.(lab);
 });
+
+followTerminals(place);
 
 document.getElementById('reload').addEventListener('click', askForAll);
 
@@ -510,11 +507,9 @@ window.addEventListener('online', () => {
 });
 
 /* The address can name a job: the one that the launch page has started, or the
- * one that is in the way of a launch. It may be done already. Then this page
- * says so once, and not again after a reload. */
+ * one that is in the way of a launch. A reload does not go there again. */
 jobInAddress = new URLSearchParams(window.location.hash.slice(1)).get('job');
 if (jobInAddress) {
-  lastStates.set(jobInAddress, 'running');
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
 }
 
