@@ -9,8 +9,9 @@ import { html, render } from './dom.js';
 
 /* Tables ================================================================== */
 
-function tableRow(row, columns, rowClass) {
-  return html`<tr role="row" class="${rowClass(row)}">${columns.map((column) => html`
+function tableRow(row, columns, rowClass, rowKey) {
+  return html`<tr role="row" class="${rowClass(row)}"${
+    rowKey && html` data-key="${rowKey(row)}"`}>${columns.map((column) => html`
     <td role="cell" class="${columnClass(column)}" data-label="${column.head}">${column.cell(row)}</td>`)}
   </tr>`;
 }
@@ -45,11 +46,13 @@ function columnClass({ class: name = '', wide = false }) {
  *             with row-actions is only read out.
  * - empty     the sentence to show when there are no rows
  * - rowClass  rowClass(row) returns is-mine, is-off or nothing
+ * - rowKey    rowKey(row) returns what tells this row apart from all others, for
+ *             example its id. Needed where patch() shows the table again.
  * - stack     false for two or three short columns that fit on a phone
  * - headless  true if the values explain themselves; the headings are then
  *             only read out */
 export function table({
-  label, columns, rows, empty, rowClass = () => null, stack = true, headless = false,
+  label, columns, rows, empty, rowClass = () => null, rowKey = null, stack = true, headless = false,
 }) {
   if (!rows.length) return html`<p class="panel__body prose">${empty}</p>`;
   /* The roles say what the elements are anyway. They are needed because
@@ -64,7 +67,7 @@ export function table({
               : column.head}</th>`)}
         </tr>
       </thead>
-      <tbody role="rowgroup">${rows.map((row) => tableRow(row, columns, rowClass))}</tbody>
+      <tbody role="rowgroup">${rows.map((row) => tableRow(row, columns, rowClass, rowKey))}</tbody>
     </table>`;
 }
 
