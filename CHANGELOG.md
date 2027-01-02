@@ -47,6 +47,14 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   - A lab with `start_after` and a machine without a name can be launched.
   - A machine whose start task takes longer than 120 seconds fails the launch
     also when a slow answer reports success later.
+- `accept_lab_network.py` refuses a malformed audit credential by name. Before, a
+  line break in the token ended in a traceback that showed the token.
+- `jumpbox_configure.sh`:
+  - It starts a dnsmasq that has stopped, also when no file changed. Before, it
+    reported success while no machine could get an address.
+  - It accepts a `DNSMASQ_OPTS` with a single option, such as `--log-dhcp`, and
+    tests the files that `-C<file>`, `-7<directory>` and
+    `--conf-dir <directory>` name.
 
 ### Upgrade notes
 
@@ -65,6 +73,8 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
    and delete the lines of those that are gone. A fixed address in that file is
    no longer given to a lab.
+3. If you use a jumpbox, run the new `jumpbox_configure.sh` without `--apply`. It
+   says "dnsmasq is not running" if the service has stopped.
 
 ## [2.3.0] - 2027-01-02
 

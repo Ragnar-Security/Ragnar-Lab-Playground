@@ -2369,11 +2369,19 @@ BAD = "no-such-option\n"
       "etc/dnsmasq.d/old.conf.bak": BAD}, True),
     ({"etc/default/dnsmasq": 'DNSMASQ_OPTS="--conf-file=/etc/dnsmasq.alt"\n'
                              "CONFIG_DIR=/etc/dnsmasq.d\n", "etc/dnsmasq.alt": BAD}, True),
+    ({"etc/default/dnsmasq": 'DNSMASQ_OPTS="--log-dhcp -C/etc/dnsmasq.alt"\n'
+                             "CONFIG_DIR=/etc/dnsmasq.d\n", "etc/dnsmasq.alt": BAD}, True),
+    ({"etc/default/dnsmasq": 'DNSMASQ_OPTS="--log-dhcp -7/etc/more.d"\n'
+                             "CONFIG_DIR=/etc/dnsmasq.d\n", "etc/more.d/bad.conf": BAD}, True),
+    ({"etc/default/dnsmasq": 'DNSMASQ_OPTS="--conf-dir /etc/more.d"\n'
+                             "CONFIG_DIR=/etc/dnsmasq.d\n", "etc/more.d/bad.conf": BAD}, True),
+    ({"etc/default/dnsmasq": 'DNSMASQ_OPTS="--log-dhcp"\nCONFIG_DIR=/etc/dnsmasq.d\n'}, False),
     ({"etc/dnsmasq.d/a.conf": "conf-dir=/etc/nested.d,*.conf\n", "etc/nested.d/b.conf": BAD,
       "etc/nested.d/c.txt": BAD.replace("no-such", "ignored")}, True),
     ({"etc/dnsmasq.d/x.dpkg-old": BAD}, False),
 ], ids=["include-outside-d", "bad-in-d", "default-skips-ext", "default-reads-ext",
-        "dnsmasq-opts-main", "nested-conf-dir", "dpkg-old-skipped"])
+        "dnsmasq-opts-main", "opts-main-attached", "opts-dir-attached", "opts-dir-next-word",
+        "opts-one-flag", "nested-conf-dir", "dpkg-old-skipped"])
 def test_candidate_reads_what_the_service_reads(tmp_path, files, refused):
     env, sysroot = _lab_env(tmp_path)
     _loading_dnsmasq(tmp_path, env)
@@ -2528,6 +2536,28 @@ def test_lease_write_failure_after_stop_restores_previous_state(tmp_path):
     assert "dnsmasq is running on them" in result.stderr
     assert _tree(sysroot) == before
     assert (tmp_path / "dnsmasq-active").exists()
+
+
+# Catches an apply that calls a jumpbox done while nothing answers DHCP: every
+# file is unchanged, but dnsmasq has stopped.
+def test_a_stopped_dnsmasq_is_started_again_when_no_file_changed(tmp_path):
+    env, sysroot = _lab_env(tmp_path)
+    assert _run(CONFIGURE, ["--apply", "--no-try"], env).returncode == 0
+    before = _tree(sysroot)
+    active = tmp_path / "dnsmasq-active"
+    active.unlink()
+
+    dry = _run(CONFIGURE, [], env)
+    assert dry.returncode == 0 and "dnsmasq is not running" in dry.stdout
+    assert not active.exists()
+
+    failed = _failing_apply(tmp_path, env, DNSMASQ_START_FAILS_WITH_LAB="1")
+    assert failed.returncode != 0 and "lab network fingerprint" not in failed.stdout
+    del env["DNSMASQ_START_FAILS_WITH_LAB"]
+
+    result = _run(CONFIGURE, ["--apply", "--no-try"], env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert active.exists() and _tree(sysroot) == before
 
 
 # Catches the old process passing for a start: a new configuration counts as
