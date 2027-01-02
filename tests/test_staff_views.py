@@ -482,6 +482,14 @@ def test_an_empty_list_and_a_filter_without_matches_say_so():
     assert 'No machine has been removed.' in _machine_table([], total=0, isRemoved=True)
 
 
+# Two buttons of one name cannot be told apart by somebody who hears them.
+def test_the_controls_of_each_machine_have_their_own_name():
+    markup = _machine_table([_record(1), _record(2)])
+    for number in (9001, 9002):
+        for control in ('select', 'extend', 'destroy'):
+            assert markup.count(f'aria-label="{control} attacker of student01, machine {number}"') == 1
+
+
 # A confirmation has to name what it was opened for.
 def test_the_destroy_question_counts_and_names_the_machines():
     def ask(*records):
@@ -573,6 +581,12 @@ def test_who_a_lab_is_open_to():
         # Assigned, but no longer on offer: it can still be seen and removed.
         'Old Lab': ('not offered now; chosen: Lee Last', 1),
     }
+
+
+# A catalog with two labs of one name offers neither; the row stands once.
+def test_a_repeated_lab_name_makes_one_row():
+    assert [row['name'] for row in _access_rows([_lab('Twice'), _lab('Twice'), _lab('Once')])] == [
+        'Twice', 'Once']
 
 
 def test_the_access_table_is_filtered_by_lab_or_person():

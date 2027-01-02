@@ -19,7 +19,7 @@ import { jobReport } from '../views/jobs.js';
 import { loadError } from '../views/load_error.js';
 import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineRows, machineTable,
-  unsettledView,
+  namedMachine, unsettledView,
 } from '../views/machines.js';
 
 const FAST_MS = 2000;
@@ -217,7 +217,7 @@ async function extend(chosen) {
   const machines = `${ids.length} ${ids.length === 1 ? 'machine' : 'machines'}`;
   const result = await openDialog({
     title: `Extend ${machines} by 24 hours?`,
-    body: html`<ul>${chosen.map((row) => html`<li>${row.host} of ${row.owner}</li>`)}</ul>`,
+    body: html`<ul>${chosen.map((row) => html`<li>${namedMachine(row)}</li>`)}</ul>`,
     action: 'Extend',
     send: () => post('/admin/bulk-extend', { vm_ids: ids }),
     /* Extending twice adds two days, so only a later end of every machine

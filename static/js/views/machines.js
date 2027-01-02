@@ -126,12 +126,16 @@ export function headCounts(rows, isRemoved) {
 
 const nameOf = (row) => `${row.host} of ${row.owner}`;
 
+/* The name of a row's controls. Somebody may have the same host twice, so the
+ * machine number tells them apart. */
+const controlName = (row) => `${nameOf(row)}, machine ${row.vmid}`;
+
 function hostCell(row, selected, isRemoved) {
   const words = marks(row).map((mark) => html` <span class="warn">${mark}</span>`);
   if (isRemoved || row.isGame) return html`${row.host}${words}`;
   return html`
     <label class="check check--cell">
-      <input type="checkbox" data-select="${row.id}" aria-label="select ${nameOf(row)}"
+      <input type="checkbox" data-select="${row.id}" aria-label="select ${controlName(row)}"
         ${selected.has(row.id) && 'checked'}>
       <span>${row.host}</span>
     </label>${words}`;
@@ -157,7 +161,7 @@ function leftCell(row) {
 
 function actionsCell(row) {
   if (row.isGame) return html`<a class="link" href="/admin/koth">game page</a>`;
-  const button = (action) => rowButton(action, nameOf(row), { action, id: row.id }, { opensDialog: true });
+  const button = (action) => rowButton(action, controlName(row), { action, id: row.id }, { opensDialog: true });
   /* The portal does not extend a machine that is to be removed. */
   return html`${!row.isReplaced && !row.isLeftover && button('extend')} ${button('destroy')}`;
 }
@@ -197,6 +201,11 @@ export function machineTable(rows, { selected = [], isRemoved = false, total = r
   });
 }
 
+/** One machine in a list of machines that something is about to happen to. */
+export function namedMachine(row) {
+  return html`${nameOf(row)} <span class="weak">${row.lab}, machine ${row.vmid}</span>`;
+}
+
 /** Title and text of the question before `rows` are destroyed. It names the
  * machines, so that the answer is about exactly these. */
 export function destroyQuestion(rows) {
@@ -207,7 +216,7 @@ export function destroyQuestion(rows) {
       <p class="prose">${plural(rows.length, 'machine', 'machines')} of ${plural(owners, 'owner', 'owners')}
         ${rows.length === 1 ? 'is' : 'are'} deleted with everything on ${rows.length === 1 ? 'it' : 'them'}.
         This cannot be undone.</p>
-      <ul class="panel__section">${rows.map((row) => html`<li>${nameOf(row)}</li>`)}</ul>`,
+      <ul class="panel__section">${rows.map((row) => html`<li>${namedMachine(row)}</li>`)}</ul>`,
   };
 }
 

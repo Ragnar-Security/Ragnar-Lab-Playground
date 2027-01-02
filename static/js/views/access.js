@@ -46,8 +46,10 @@ export function accessRows(labs, assignments, students, groups) {
   const listed = new Set(labs.map((lab) => lab.display_name));
   const gone = [...new Set(assignments.map((one) => one.deployment_group_name))]
     .filter((name) => !listed.has(name));
+  /* Two labs of one name share one choice, so they are one row. */
+  const offered = new Map(labs.map((lab) => [lab.display_name, kindOf(lab)]));
   const all = [
-    ...labs.map((lab) => ({ name: lab.display_name, kind: kindOf(lab) })),
+    ...[...offered].map(([name, kind]) => ({ name, kind })),
     ...gone.map((name) => ({ name, kind: 'gone' })),
   ];
   return all.map(({ name, kind }) => {
