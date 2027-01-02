@@ -27,34 +27,39 @@
 <div id="koth" data-access="{{ 'from your network' if vpn_mode == 'none' else 'through the vpn' }}" hidden>
   <section class="panel" id="koth-hosts" aria-label="Hosts"></section>
 
-  <div class="koth">
-    <div class="koth__side">
-      <section class="panel" aria-labelledby="score-title">
-        <div class="panel__head"><h2 id="score-title">Score</h2><p class="weak" id="koth-round"></p></div>
-        <div id="koth-score"></div>
-      </section>
+  {# Instead of the next one, for somebody without a team #}
+  <section class="panel" id="koth-watching" hidden><p class="panel__body prose">You are not on a team of this game, so you can only watch.</p></section>
 
-      <section class="panel" aria-labelledby="team-title">
-        <div class="panel__head"><h2 id="team-title">Your team</h2><p id="koth-team-name"></p></div>
-        <p class="panel__body prose" id="koth-watching" hidden>You are not on a team of this game, so you can only watch.</p>
-        <div class="panel__body" id="koth-team" hidden>
-          <form id="koth-flag-form" autocomplete="off">
-            <label class="label" for="koth-flag">submit a flag</label>
-            <div class="field">
-              <input id="koth-flag" name="value" placeholder="flag value" required autocapitalize="none" spellcheck="false">
-              {{ button('submit', 'inline', type='submit') }}
-            </div>
-            <p class="hint" id="koth-flag-result" role="status"></p>
-          </form>
-          <div class="panel__section" id="koth-claim"></div>
-        </div>
-      </section>
+  <section class="panel" id="koth-team" aria-labelledby="team-title" hidden>
+    <div class="panel__head"><h2 id="team-title">Your team</h2><p id="koth-team-name"></p></div>
+    <div class="panel__body koth-team">
+      <div>
+        <form id="koth-flag-form" autocomplete="off">
+          <label class="label" for="koth-flag">submit a flag</label>
+          <div class="field">
+            <input id="koth-flag" name="value" placeholder="flag value" required autocapitalize="none" spellcheck="false">
+            {{ button('submit', 'inline', type='submit') }}
+          </div>
+          <p class="hint" id="koth-flag-result" role="status"></p>
+        </form>
+        <div id="koth-token"></div>
+      </div>
+      <div id="koth-claim"></div>
     </div>
+  </section>
 
-    <section class="panel" aria-labelledby="events-title">
+  {# The score comes first, because on a phone it stands above the events. #}
+  <div class="koth-news">
+    <section class="panel koth-news__score" aria-labelledby="score-title">
+      <div class="panel__head"><h2 id="score-title">Score</h2><p class="weak" id="koth-round"></p></div>
+      <div id="koth-score"></div>
+    </section>
+
+    <section class="panel koth-news__events" aria-labelledby="events-title">
       <div class="panel__head"><h2 id="events-title">Events since you opened this page</h2></div>
       <p class="panel__body prose" id="koth-quiet">Nothing has happened yet.</p>
-      <ol class="log" id="koth-events" role="log" aria-labelledby="events-title"></ol>
+      {# tabindex: it scrolls, so the keyboard has to reach it. #}
+      <ol class="log" id="koth-events" role="log" aria-labelledby="events-title" tabindex="0"></ol>
     </section>
   </div>
 </div>

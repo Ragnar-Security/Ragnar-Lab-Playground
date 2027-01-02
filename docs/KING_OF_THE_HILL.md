@@ -203,9 +203,9 @@ owned a box but the scorer could not read their token (for example a box whose g
 Open **koth** in the navigation. You'll see:
 
 - **The map** — the networks from the outside to the inside: internet, external, internal. Each host stands in its outermost network with the ending of its address and the team that holds it; "leads to internal" marks a host that is on the next network too. An address the instructor keeps secret (`mask_ip: true`) says "address hidden". Hosts whose networks the portal does not know stand apart.
-- **Score** — the teams in order, yours marked with "you".
-- **Your team** — the form to submit a flag, your token, and a command per way of claiming a host. The copy button puts your token into the command.
+- **Your team** — the form to submit a flag, your token, and how to claim a host: choose a way (a listener or a file, on Linux or Windows; a host with a claim file of its own has its own choice), and copy its command. The copy button puts your token into it, and the browser remembers the way.
 - **Events** — claims and flags since you opened the page.
+- **Score** — the teams in order, yours marked with "you".
 
 The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails or sends nothing for 45 seconds, it says **reconnecting**, with the time it was last seen, and asks every 20 seconds. What is on the page stays meanwhile. A flag that is submitted while the device is offline is not sent and stays in the field.
 
