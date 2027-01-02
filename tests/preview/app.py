@@ -10,7 +10,9 @@ server, keeps its data in a temporary file and only listens on this computer.
 check_pages.py uses the same app to check the pages in a browser.
 """
 
+import importlib
 import os
+import pkgutil
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -19,12 +21,13 @@ from pathlib import Path
 os.environ['TEMPLATES_FILE'] = str(
     Path(__file__).resolve().parents[1] / 'fixtures' / 'templates.yaml')
 
-from flask import Blueprint, request
+from flask import Blueprint, render_template, request
 
 from app import create_app
 from app.config import KOTH_TEAM_COLORS
 from app.models import User, VMRecord, db
 from app.page_context import render_page
+from tests.preview import scenarios
 
 HOST, PORT = '127.0.0.1', 5098
 
@@ -46,6 +49,12 @@ def components():
                        hostile_name=HOSTILE_NAME, team_colors=KOTH_TEAM_COLORS)
 
 
+@preview.route('/preview/<any(signin, register, reset_password):name>')
+def account_page(name):
+    """A page for people who are not signed in."""
+    return render_template(f'pages/{name}.html')
+
+
 def _add_account(login, is_admin, lab_minutes):
     """An account whose password is its login, with one lab per entry of
     `lab_minutes`, which says how long the lab still runs."""
@@ -58,6 +67,11 @@ def _add_account(login, is_admin, lab_minutes):
             vmid=user.id * 100 + number, vm_name=f'student-{login}-{number}', vm_type='qemu',
             node='node1', template_name=f'lab {number}/attacker', student_name=login,
             created_by_user_id=user.id, expires_at=datetime.now() + timedelta(minutes=minutes)))
+
+
+def _load_scenarios(app):
+    for name in sorted(module.name for module in pkgutil.iter_modules(scenarios.__path__)):
+        importlib.import_module(f'{scenarios.__name__}.{name}').register(app)
 
 
 def create_preview_app():
@@ -76,6 +90,7 @@ def create_preview_app():
         _add_account('student', False, [])
         _add_account(LONG_LOGIN, True, [43])
         db.session.commit()
+        _load_scenarios(app)
     return app
 
 
