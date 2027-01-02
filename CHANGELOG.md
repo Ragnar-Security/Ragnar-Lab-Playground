@@ -12,6 +12,12 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ## [Unreleased]
 
+## [2.3.0] - 2027-01-02
+
+Administrators can try a group lab on their own, staff-only labs included. The
+portal stays usable while Proxmox is unreachable, and a lost connection no
+longer looks like a failure. There is no migration.
+
 ### Added
 
 - An administrator can launch a group lab, staff-only labs included, just for
@@ -83,7 +89,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 
 ### Upgrade notes
 
-1. There is no migration and no new setting.
+1. There is no migration, no new environment variable, and no change to the
+   Compose files or the Caddyfile. The catalog has one new optional key,
+   `requires_group`. Only the portal container is replaced. Signed-in users stay
+   signed in and should reload open pages.
 2. Run `python3 scripts/preflight_env.py .env`. It now warns about each value
    that starts with `#`. A `.env` copied from an earlier `.env.example` has
    comments there: empty the value, or move the comment to its own line.
@@ -98,14 +107,19 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 6. Before you remove a person's administrator role, destroy the staff-only labs
    that they launched with "Just me". The labs are hidden from the account, but
    the person can reach the machines until they expire.
+7. If you have your own client for `/create`: an administrator's request for a
+   group lab needs `group_slug` or `deploy_for=me`, and is refused with status
+   400 without one, no longer 200. Any other account must send neither field;
+   the answer is 403.
 
 #### Rollback
 
-Keep the database. **Destroy the staff-only labs that administrators launched
-with "Just me" first.** The previous release shows such a lab to its owner even
-when the account is no longer an administrator's. Let launches in progress
-finish, destroy the machines under All VMs, and continue when this query returns
-no row:
+No database restore is needed: keep the database and `data/`, and run the
+previous version again. **Destroy the staff-only labs that administrators
+launched with "Just me" first.** The previous release shows such a lab to its
+owner even when the account is no longer an administrator's. Let launches in
+progress finish, destroy the machines under All VMs, and continue when this
+query returns no row:
 
 ```sql
 SELECT vmid, vm_name, student_name, template_name, expires_at FROM vm_records
@@ -1095,7 +1109,8 @@ is needed to run the previous build. That build does not deliver pending
 `alert_outbox` alerts or read failed-deploy survivor files. Follow the
 rollback step in `docs/PRODUCTION_DEPLOYMENT.md`.
 
-[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...HEAD
+[Unreleased]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Ragnar-Security/Ragnar-Lab-Playground/compare/v2.0.0...v2.1.0
