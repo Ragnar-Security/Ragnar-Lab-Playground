@@ -354,7 +354,7 @@
 @media (width <= 960px) {
   /* In the head of a panel, two or more buttons share one full line. */
   .panel__head > .actions:has(.button + .button) { width: 100%; }
-  .panel__head > .actions > .button { flex: 1; }
+  .panel__head > .actions > .button { flex: 1 1 auto; }
 }
 
 
@@ -477,7 +477,7 @@
     padding: var(--space-2) 0 0;
   }
 
-  .table--stack .row-actions .button { flex: 1; }
+  .table--stack .row-actions .button { flex: 1 1 auto; }
 
   .table--stack td:first-child::before,
   .table--stack .row-actions::before { content: none; }
