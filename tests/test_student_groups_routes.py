@@ -157,31 +157,23 @@ class DetailUpdateDeleteTestCase(GroupsRoutesBaseTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIsNone(db.session.get(StudentGroup, g['id']))
 
-    def test_delete_group_does_not_sweep_hyphenated_slug_neighbour(self):
+    def test_delete_group_leaves_a_hyphenated_slug_neighbours_guest_alone(self):
         from unittest.mock import patch
 
         group = self._create(name='team', display_name='Team')
-        inventory = [
-            {'vmid': 501, 'node': 'node1', 'vm_type': 'qemu',
-             'name': 'group-team-windows-workstation'},
-            {'vmid': 502, 'node': 'node1', 'vm_type': 'qemu',
-             'name': 'group-team-a-windows-workstation'},
-        ]
-        swept = []
-
-        def cleanup(payload, **_checks):
-            swept.extend(payload)
-            return {item['vmid'] for item in payload}
-
+        self._create(name='team-a', display_name='Team A')
+        inventory = [{'vmid': 502, 'node': 'node1', 'vm_type': 'qemu',
+                      'name': 'group-team-a-windows-workstation'}]
         with patch('app.routes.student_groups.get_backend',
                    return_value=StaticInventoryBackend(inventory)), \
-             patch('app.routes.student_groups.cleanup_vms',
-                   side_effect=cleanup):
+             patch('app.routes.student_groups.cleanup_vms') as cleanup:
             response = self.client.delete(
                 f"/admin/groups/{group['id']}?confirm_destroy=1")
 
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual([vm['vmid'] for vm in swept], [501])
+        # Either group may own it, and nobody's guest is destroyed by its name.
+        self.assertEqual(response.status_code, 409, response.data)
+        self.assertIn('VMID 502', response.get_json()['error'])
+        cleanup.assert_not_called()
 
     def test_delete_blocked_without_confirm_when_active_vms(self):
         from unittest.mock import patch

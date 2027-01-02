@@ -23,6 +23,9 @@ from app import proxmox_service
 from app.proxmox_service import reset_cluster_vm_index
 
 
+# The deployment that the notes of every guest here name.
+LAUNCH = "d" * 32
+
 
 def _proxmox_with_qemu_endpoints(mock_api, vmids, *, names=None):
     proxmox = MagicMock()
@@ -34,7 +37,8 @@ def _proxmox_with_qemu_endpoints(mock_api, vmids, *, names=None):
     for vmid, endpoint in endpoints.items():
         endpoint.status.stop.post.return_value = f"stop-{vmid}"
         endpoint.config.get.return_value = {
-            "name": names.get(vmid, f"vm-{vmid}")}
+            "name": names.get(vmid, f"vm-{vmid}"), "vmgenid": "g1",
+            "description": f"Expires: 2030-01-01T00:00:00\nDeployment: {LAUNCH} g1"}
     proxmox.nodes.return_value.qemu.side_effect = lambda vmid: endpoints[vmid]
     proxmox.cluster.resources.get.return_value = [
         {"vmid": vmid, "name": names.get(vmid, f"vm-{vmid}"),
@@ -57,7 +61,7 @@ def test_cleanup_does_not_treat_vmid_containing_404_as_missing(mock_wait, mock_a
 
     destroyed = cleanup_vms([
         {"vmid": 10404, "node": "pve", "vm_type": "qemu",
-         "vm_name": "vm-10404"},
+         "vm_name": "vm-10404", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set(), "live VM 10404 must remain tracked after destroy refusal"
@@ -81,9 +85,9 @@ def test_cleanup_continues_after_delete_task_timeout(mock_wait, mock_api):
     try:
         destroyed = cleanup_vms([
             {"vmid": 100, "node": "pve", "vm_type": "qemu",
-             "vm_name": "vm-100"},
+             "vm_name": "vm-100", "deployment_id": LAUNCH},
             {"vmid": 101, "node": "pve", "vm_type": "qemu",
-             "vm_name": "vm-101"},
+             "vm_name": "vm-101", "deployment_id": LAUNCH},
         ])
     except TimeoutError as exc:
         raise AssertionError("cleanup must continue after a per-VM timeout") from exc
@@ -318,7 +322,7 @@ def test_bulk_destroy_keeps_record_when_delete_task_fails(
     _set_task_results(proxmox, {
         "stop-100": {"status": "stopped", "exitstatus": "OK"},
         "delete-100": {
-            "status": "stopped", "exitstatus": "ERROR", "errors": "locked",
+            "status": "stopped", "exitstatus": "locked",
         },
     })
 
@@ -456,7 +460,7 @@ def test_expiry_delete_waits_for_task_success(mock_api, app):
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {
         "delete-100": {
-            "status": "stopped", "exitstatus": "ERROR", "errors": "locked",
+            "status": "stopped", "exitstatus": "locked",
         },
     })
 
@@ -687,6 +691,7 @@ def test_expiry_removes_failed_deploy_leftover_during_active_game(mock_api, app)
     with app.app_context():
         vm = db.session.get(VMRecord, vm_id)
         vm.template_name = "failed-deploy-leftover/arena/box"
+        vm.deployment_id = LAUNCH
         game = db.session.get(KothGame, vm.koth_game_id)
         game.status = "active"
         game.is_active = True
@@ -755,6 +760,7 @@ def test_failed_redeploy_vm_remains_eligible_for_expiry(mock_api, app, client):
         proxmox.cluster.resources.get.return_value = new_inventory
         vm = VMRecord(vmid=101, vm_name=new_name, vm_type="qemu", node="pve",
                       template_name="arena/new", student_name=str(game_id),
+                      deployment_id=LAUNCH,
                       koth_game_id=game_id,
                       expires_at=datetime.now() + timedelta(hours=4))
         db.session.add(vm)
@@ -869,7 +875,7 @@ def test_cleanup_keeps_cluster_listed_vm_after_ambiguous_missing_errors(
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set()
@@ -886,7 +892,7 @@ def test_cleanup_retires_only_when_fresh_inventory_confirms_absence(mock_api):
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == {100}
@@ -904,7 +910,7 @@ def test_cleanup_keeps_vm_when_absence_inventory_read_fails(mock_api):
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set()

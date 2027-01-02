@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from app import create_app, network_protection
+from app.backends import register_backend_factory
 from app.models import db, User, StudentGroup, KothGame
 from tests.backends.fake_backend import StaticInventoryBackend
 from tests.test_network_protection import record_verified_protection
@@ -17,6 +18,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         self.ctx = self.app.app_context()
         self.ctx.push()
         db.create_all()
+        register_backend_factory('proxmox', lambda: StaticInventoryBackend([]))
         from werkzeug.security import generate_password_hash
         self.admin = User(login_id='admin', password_hash=generate_password_hash('p'),
                           is_admin=True)
@@ -367,7 +369,7 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         with patch('app.untracked_survivors.pending_survivors', return_value=[entry]):
             r = self.client.delete(f'/koth/api/games/{game_id}')
             self.assertEqual(r.status_code, 409, r.data)
-            self.assertIn('survivor', r.get_json()['error'])
+            self.assertIn('still being cleaned up', r.get_json()['error'])
             self.assertEqual(self._create_next_game().status_code, 201)
         self._assert_kept(game_id, vm_id)
         with patch('app.untracked_survivors.pending_survivors', side_effect=OSError('denied')):
@@ -465,53 +467,6 @@ class KothAdminRoutesTestCase(unittest.TestCase):
                    return_value=object()):
             _refresh_box_ips(g.id)
         mock_ips.assert_not_called()
-
-    def test_destroy_game_vms_sweeps_stranded_proxmox_vms(self):
-        # Regression: a SIGTERM'd deploy worker leaves VMs in Proxmox with
-        # NO matching VMRecord row (the rows are inserted as each clone
-        # completes; if the worker dies first, no record exists). The
-        # cleanup helper now also sweeps Proxmox by name prefix to catch
-        # these.
-        from unittest.mock import patch
-        from app.routes.koth_admin import _destroy_game_vms
-        self._login(self.admin)
-        g = KothGame(name='partial', deployment_group_name='x',
-                     entry_vlan_tag=700, internal_vlan_tag=701,
-                     status='deploying', is_active=False)
-        db.session.add(g); db.session.commit()
-        # No VMRecord rows — the SIGTERM happened before any landed.
-        # Mock the Proxmox sweep to report two stranded VMs and assert
-        # cleanup_vms is called with both.
-        stranded = [
-            {'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
-             'name': f'koth-{g.id}-final-dc'},
-            {'vmid': 9502, 'node': 'pve2', 'vm_type': 'qemu',
-             'name': f'koth-{g.id}-final-app-portal'},
-        ]
-        # The sweep reads the Proxmox backend's inventory through
-        # koth_admin's get_backend.
-        # cleanup_vms now returns the set of vmids actually destroyed;
-        # simulate a successful cleanup by echoing back every attempted vmid.
-        def fake_cleanup(payload, **_kwargs):
-            return {item['vmid'] for item in payload}
-
-        with patch('app.routes.koth_admin.get_backend',
-                   return_value=StaticInventoryBackend(stranded)), \
-             patch('app.routes.koth_admin.cleanup_vms', side_effect=fake_cleanup) as mock_cleanup:
-            n = _destroy_game_vms(g.id)
-        self.assertEqual(n, 2)
-        mock_cleanup.assert_called_once()
-        called_with = mock_cleanup.call_args[0][0]
-        # Both stranded VMs must be in the cleanup payload.
-        self.assertEqual({(v['vmid'], v['node']) for v in called_with},
-                         {(9501, 'pve'), (9502, 'pve2')})
-        self.assertEqual(
-            {v['vmid']: v['vm_name'] for v in called_with},
-            {
-                9501: f'koth-{g.id}-final-dc',
-                9502: f'koth-{g.id}-final-app-portal',
-            },
-        )
 
     def test_create_does_not_wipe_active_or_draft(self):
         self._login(self.admin)
@@ -631,17 +586,12 @@ class KothAdminRoutesTestCase(unittest.TestCase):
     # New: force-reset
     # -------------------------------------------------------------------
     def test_force_reset_unsticks_deploying(self):
-        from unittest.mock import patch
         self._login(self.admin)
         g = KothGame(name='stuck', deployment_group_name='x',
                      entry_vlan_tag=592, internal_vlan_tag=593,
                      status='deploying', is_active=False)
         db.session.add(g); db.session.commit()
-        # Mock the Proxmox stranded-VM sweep so the test doesn't hit the
-        # real cluster (the helper is now invoked by _destroy_game_vms).
-        with patch('app.routes.koth_admin.get_backend',
-                   return_value=StaticInventoryBackend([])):
-            r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
+        r = self.client.post(f'/koth/api/games/{g.id}/force-reset')
         self.assertEqual(r.status_code, 200, r.data)
         body = r.get_json()
         self.assertEqual(body['destroyed_vms'], 0)
@@ -727,14 +677,17 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         self.assertEqual([frame.partition('\n')[0] for frame in listener.drain(0)], ['event: game_ended'])
         self.assertEqual(self.client.get('/koth/api/state').status_code, 204)
 
-        record = VMRecord(vmid=9502, vm_name='box1', vm_type='qemu', node='pve', student_name='x',
-                          template_name='Proxmox KOTH/box1', koth_game_id=game_id,
-                          expires_at=datetime.now() + timedelta(hours=1))
-        db.session.add(record)
-        db.session.commit()
+        def deploy(**_arguments):
+            # Not before: a game with live records is not deployed again.
+            record = VMRecord(vmid=9502, vm_name='box1', vm_type='qemu', node='pve',
+                              student_name='x', template_name='Proxmox KOTH/box1',
+                              koth_game_id=game_id, expires_at=datetime.now() + timedelta(hours=1))
+            db.session.add(record)
+            db.session.commit()
+            return [record]
         with patch.object(koth_admin, '_resolve_koth_group',
                           return_value=(proxmox_koth_catalog()['deployment_groups'][0], None)), \
-                patch.object(koth_admin, 'deploy_bundle', return_value=[record]), \
+                patch.object(koth_admin, 'deploy_bundle', side_effect=deploy), \
                 patch.object(koth_admin, '_start_scheduler'):
             r = self.client.post(f'/koth/api/games/{game_id}/deploy')
         self.assertEqual(r.status_code, 200, r.data)
@@ -1036,6 +989,7 @@ class KothDeployTestCase(unittest.TestCase):
         self.client = self.app.test_client()
         self.ctx = self.app.app_context(); self.ctx.push()
         db.create_all()
+        register_backend_factory('proxmox', lambda: StaticInventoryBackend([]))
         from werkzeug.security import generate_password_hash
         self.admin = User(login_id='admin-deploy', password_hash=generate_password_hash('p'),
                           is_admin=True)
@@ -1173,6 +1127,7 @@ def proxmox_koth_catalog():
 
 @pytest.fixture
 def admin_client(app):
+    register_backend_factory('proxmox', lambda: StaticInventoryBackend([]))
     with app.app_context():
         admin = User(login_id='koth-admin', is_admin=True, session_version=1)
         admin.set_password('Correct-Horse-9')

@@ -201,6 +201,18 @@ when the secret has whitespace, control or non-ASCII characters (often a copied
 line break) or is not a UUID, or when only one of the two token settings is
 set. The messages name the setting, never its value.
 
+The portal's Proxmox user needs `Sys.Audit` on every node that runs labs and
+`VM.Audit` on the VMIDs of the labs, besides the privileges to create, start, stop
+and delete them. Without `Sys.Audit` the portal cannot place labs by memory, and it
+cannot tell from a node's task log what became of a launch whose answer was lost: it
+then deletes nothing and leaves such a launch to you ("A launch nobody confirmed" in
+`docs/CLOUD_BACKENDS.md`). Check both for the token that the portal uses:
+
+```bash
+pveum user token permissions <user@realm> <token name> --path /nodes/<node>
+pveum user token permissions <user@realm> <token name> --path /vms/<a lab's VMID>
+```
+
 The preflight and `setup-production.sh` read `.env` as Compose does. A value in
 single quotes is literal, apart from `\'` for a quote, so `${NAME}` inside it
 stays as written; put secrets that contain `$`, `#`, quotes or spaces in single

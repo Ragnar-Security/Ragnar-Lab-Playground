@@ -133,8 +133,8 @@ def _normalized(api):
     return out
 
 
-# Catches an unordered lab gaining a readiness call, a task wait for its
-# start or a status read, on any site.
+# Catches an unordered lab gaining a readiness call or a status read, on any
+# site, or its start no longer being looked at.
 @pytest.mark.parametrize('site', ['disabled', 'enabled_and_activated'])
 def test_unordered_lab_starts_inside_create_as_today(app, lab, request, site):
     if site == 'enabled_and_activated':
@@ -143,7 +143,7 @@ def test_unordered_lab_starts_inside_create_as_today(app, lab, request, site):
     calls = _calls(lab.api)
     assert not any('agent' in parts or parts[-2:] == ('status', 'current') for _m, parts in calls)
     task_reads = [parts for _m, parts in calls if 'tasks' in parts]
-    assert len(task_reads) == 2  # the two clones, as before
+    assert len(task_reads) == 4  # the two clones and the two starts
     assert sorted(lab.starts()) == ['db', 'web']
     assert not [e for e in lab.events if e[0].startswith('probe')]
 

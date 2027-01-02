@@ -185,12 +185,16 @@ def create_vm(spec: VMSpec, *, location: str,
     covers is a failed create. `create_options` are extra keyword arguments
     for this backend's create() (Proxmox: its clone semaphores and claim
     callback). `claim` is the cleanup record of the machine (track_survivor's
-    entry): a cloud launch commits it as a launch claim before the request
-    goes out, and sends nothing when that fails.
+    entry): it is committed as a launch claim before the request goes out, and
+    nothing is sent when that fails.
     """
     backend = get_backend(spec.backend)
     options = dict(create_options or {})
     if spec.backend == BACKEND_PROXMOX:
+        if claim is not None:
+            options.update(on_claim=_claiming(claim, options.get('on_claim')),
+                           on_task=lambda vmid, upid: launch_claims.accepted(
+                               vmid, claim['deployment_id'], upid))
         return backend.create(spec, location, heartbeat=heartbeat, **options)
 
     if claim is not None:
@@ -218,7 +222,7 @@ def create_vm(spec: VMSpec, *, location: str,
             _ensure_slot(backend, spec)
             launched = backend.create(spec, location, heartbeat=heartbeat, **options)
     except LaunchRefused:
-        launch_claims.release(spec.vmid)
+        launch_claims.release(spec.vmid, spec.deployment_id)
         raise
     # The caller's cleanup resolves the instance by VMID when this raises, so
     # none bills unfound.
@@ -226,11 +230,34 @@ def create_vm(spec: VMSpec, *, location: str,
     return launched
 
 
+def _claiming(claim: Mapping[str, Any], heard: Optional[Callable]) -> Callable:
+    """Proxmox's on_claim callback that commits a launch claim for each VMID a
+    create tries, and withdraws it when Proxmox refused the create. `heard` is
+    the caller's own callback; it hears only of attempts that are claimed."""
+    claimed = None
+
+    def on_claim(vmid: Optional[int], node: Optional[str]) -> None:
+        nonlocal claimed
+        if vmid is None:
+            launch_claims.release(claimed, claim['deployment_id'])
+        else:
+            try:
+                launch_claims.record({**claim, 'vmid': vmid, 'node': node},
+                                     f"{claim['deployment_id']}-{vmid}")
+            except Exception:
+                # Nothing was sent, and only the answer to the commit may be lost.
+                launch_claims.release(vmid, claim['deployment_id'])
+                raise
+        claimed = vmid
+        if heard is not None:
+            heard(vmid, node)
+    return on_claim
+
+
 def destroy_vm(ref: VMRef, policy: DestroyPolicy) -> None:
     """Destroy a guest the caller has just seen in the provider's inventory."""
     backend_for(ref).destroy(ref, policy)
-    if ref.backend != BACKEND_PROXMOX:
-        launch_claims.release(ref.vmid)
+    launch_claims.release(ref.vmid, ref.deployment_id)
 
 
 def provider_session(backend: VMBackend) -> ContextManager:
@@ -252,6 +279,8 @@ def release_slot_if_unused(backend: str, slot: int) -> None:
     """
     try:
         with vm_lifecycle_lock(slot_lock_key(backend, slot)):
+            # Before the records, which a claim may turn into.
+            claimed = (backend, slot) in launch_claims.network_slots()
             # End the REPEATABLE READ snapshot taken before the lock.
             db.session.rollback()
             in_use = VMRecord.query.filter_by(
@@ -262,7 +291,7 @@ def release_slot_if_unused(backend: str, slot: int) -> None:
                 NodeMemoryReservation.node == backend,
                 NodeMemoryReservation.expires_at > coordination.lease_clock(),
             ).first()
-            if in_use is None and admitting is None:
+            if not claimed and in_use is None and admitting is None:
                 get_backend(backend).release_slot(slot)
     except Exception:
         logger.exception("Could not release slot %s of backend %s; the "

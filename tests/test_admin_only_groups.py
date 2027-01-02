@@ -76,6 +76,11 @@ def catalog(*groups):
 DEFAULT_CATALOG = catalog(ordinary_lab(), staff_lab(), solo_lab())
 
 
+# The first line of the notes of every guest that any portal finished.
+MADE_HERE = 'Expires: 2030-01-01T00:00:00'
+KNOWN_LAUNCH = 'f' * 32
+
+
 class Portal:
     """One portal with four students, two groups and a fake Proxmox cluster."""
 
@@ -98,7 +103,8 @@ class Portal:
 
     def add_record(self, *, vmid, vm_name, template_name, created_by,
                    student_name, owner_group=None, staff_managed=False,
-                   expires_in=timedelta(minutes=30), guest=True):
+                   expires_in=timedelta(minutes=30), guest=True,
+                   deployment_id=None, destroyed=False):
         with self.app.app_context():
             now = datetime.now()
             record = VMRecord(
@@ -107,12 +113,33 @@ class Portal:
                 created_by_user_id=self.ids[created_by],
                 owner_group_id=self.ids[owner_group] if owner_group else None,
                 created_at=now, expires_at=now + expires_in,
-                is_entry_point=True, staff_managed=staff_managed)
+                is_entry_point=True, staff_managed=staff_managed,
+                deployment_id=deployment_id, destroyed=destroyed)
             db.session.add(record)
             db.session.commit()
         if guest:
             self.fake.add_guest(vmid, vm_name, node='node1', status='running')
         return vmid
+
+    def leftover(self, vmid, name, lab='Ordinary Lab'):
+        """The machine of a failed launch of team-a, with its cleanup record."""
+        self.add_record(
+            vmid=vmid, vm_name=name,
+            template_name=f'failed-deploy-leftover/{lab}/{name.rsplit("-", 1)[1]}',
+            created_by='member', student_name='team-a', owner_group='team-a', guest=False,
+            deployment_id=KNOWN_LAUNCH)
+        self.fake.add_guest(vmid, name, node='node1',
+                            description=f'{MADE_HERE}\nDeployment: {KNOWN_LAUNCH} g1')
+        self.fake.guests[vmid]['config']['vmgenid'] = 'g1'
+
+    def survivor(self, vmid, name):
+        """The same machine, as long as only the survivor file knows it."""
+        self.fake.add_guest(vmid, name, node='node1',
+                            description=f'{MADE_HERE}\nDeployment: {KNOWN_LAUNCH} g1')
+        self.fake.guests[vmid]['config']['vmgenid'] = 'g1'
+        _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'], vmid=vmid, vm_name=name,
+                        template_name='failed-deploy-leftover/Ordinary Lab/entry',
+                        owner_group_id=self.ids['team-a'], deployment_id=KNOWN_LAUNCH)
 
     def record(self, vmid):
         with self.app.app_context():
@@ -871,7 +898,7 @@ def test_noop_requires_records_of_this_lab(portal):
 # Catches the partial path destroying a guest another lab tracks.
 def test_partial_cleanup_destroys_only_untracked_or_same_lab(portal):
     machines = [machine('entry', entry_point=True), machine('web')]
-    portal.fake.add_guest(820, 'group-team-a-entry', node='node1')
+    portal.leftover(820, 'group-team-a-entry')
     status, existing = _preflight(portal, machines, lab='Ordinary Lab')
     assert status == 'partial' and [vm['vmid'] for vm in existing] == [820]
 
@@ -1075,30 +1102,29 @@ def test_preflight_refuses_when_inventory_unreadable(portal):
         assert VMRecord.query.count() == 0
 
 
-def _sweep(portal, templates, **extra):
-    payload = []
+def _sweep(portal, *vmids):
+    """Clean up after a failed launch that asked for these machines."""
     with portal.app.app_context():
-        destroyed = vm_creation._cleanup_with_sweep(
-            [], templates=templates, owning_identifier='team-a',
-            owner_group_id=portal.ids['team-a'], attempted_vms=payload,
-            deployment_id='a' * 32, **extra)
-    return destroyed, sorted(vm['vmid'] for vm in payload)
+        return vm_creation._cleanup_with_sweep([{
+            'vmid': vmid, 'vm_name': 'group-team-a-entry', 'vm_type': 'qemu', 'node': 'node1',
+            'deployment_id': 'a' * 32} for vmid in vmids], deployment_id='a' * 32)
 
 
-# Catches a failed deploy's name sweep taking a guest another deployment's
-# record tracks, while still sweeping a stray clone nobody tracks.
-def test_failure_sweep_never_takes_another_deployments_guest(portal):
+# Catches a failed deploy's cleanup taking a guest that is not provably its own.
+def test_failure_cleanup_never_takes_another_deployments_guest(portal):
     staff_vmid = portal.add_record(
         vmid=802, vm_name='group-team-a-entry', template_name='Staff Lab/entry',
         created_by='admin', student_name='team-a', owner_group='team-a',
         staff_managed=True)
     before = portal.record(staff_vmid)
-    portal.fake.add_guest(803, 'group-team-a-web', node='node1')
-    destroyed, swept = _sweep(portal, [machine('entry', entry_point=True),
-                                       machine('web')])
-    assert swept == [803] and destroyed == {803}
+    own = f"{MADE_HERE}\nDeployment: {'a' * 32}"
+    for vmid, notes in ((803, f'{own} g1'), (804, MADE_HERE), (805, f'{own} g0'), (806, own)):
+        portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=notes)
+        portal.fake.guests[vmid]['config']['vmgenid'] = 'g1'
+    assert _sweep(portal, 802, 803, 804, 805, 806) == {803}
     assert portal.record(staff_vmid) == before
-    assert staff_vmid in portal.fake.guests and 803 not in portal.fake.guests
+    assert {staff_vmid, 804, 805, 806} <= set(portal.fake.guests)
+    assert 803 not in portal.fake.guests
 
 
 # Catches a failed deploy rewriting another deployment's live record into a
@@ -1123,7 +1149,7 @@ def test_failed_deploy_never_rewrites_another_deployments_record(portal):
 def test_cleanup_revalidates_identity_under_lock(portal, monkeypatch):
     two_machines = [machine('entry', entry_point=True), machine('web')]
     portal.set_catalog(catalog(ordinary_lab(machines=two_machines)))
-    portal.fake.add_guest(830, 'group-team-a-entry', node='node1')
+    portal.survivor(830, 'group-team-a-entry')
     real_lock = vm_creation.vm_lifecycle_lock
 
     @contextmanager
@@ -1166,19 +1192,20 @@ def _write_survivor(path, **fields):
 @pytest.mark.parametrize('suffix', ['', '.importing'])
 def test_pending_survivor_entry_is_ownership_evidence(portal, suffix):
     path = os.environ['UNTRACKED_SURVIVORS_FILE'] + suffix
-    portal.fake.add_guest(840, 'group-team-a-entry', node='node1')
+    portal.fake.add_guest(840, 'group-team-a-entry', node='node1',
+                          description=f"{MADE_HERE}\nDeployment: {'a' * 32} g1")
+    portal.fake.guests[840]['config']['vmgenid'] = 'g1'
     _write_survivor(path, template_name='failed-deploy-leftover/Staff Lab/entry',
                     owner_group_id=portal.ids['team-a'], staff_managed=True)
     member = portal.client('member')
     status, body = _post(member, '/create', deployment_group='Ordinary Lab')
     assert status == 409 and 'group-team-a-entry' in body['error'], body
-    _destroyed, swept = _sweep(portal, [machine('entry', entry_point=True)])
-    assert swept == []
+    assert _sweep(portal, 840) == set()
     assert 840 in portal.fake.guests
     assert portal.clones() == [] and portal.deletes() == []
 
     _write_survivor(path, template_name='failed-deploy-leftover/Ordinary Lab/entry',
-                    owner_group_id=portal.ids['team-a'])
+                    owner_group_id=portal.ids['team-a'], deployment_id='a' * 32)
     status, body = _post(member, '/create', deployment_group='Ordinary Lab')
     assert body['success'] is True, body
     assert 840 not in portal.fake.guests
@@ -1191,8 +1218,7 @@ def test_unreadable_survivor_files_fail_closed(portal):
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Ordinary Lab')
     assert status == 503 and 'nothing was changed' in body['error'], body
-    _destroyed, swept = _sweep(portal, [machine('entry', entry_point=True)])
-    assert swept == []
+    assert _sweep(portal, 840) == set()
     assert 840 in portal.fake.guests
     assert portal.clones() == [] and portal.deletes() == []
 

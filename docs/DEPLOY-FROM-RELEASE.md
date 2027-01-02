@@ -80,7 +80,9 @@ the portal needs and revoked on its own. Set `PROXMOX_USER` to the token's owner
 (`user@realm`), `PROXMOX_TOKEN_ID` to the token name only (the part after `!`),
 `PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed when it created the token, and
 leave `PROXMOX_PASSWORD` empty. Set both token settings or neither; a copied
-line break or space in the secret is refused at startup. Leave
+line break or space in the secret is refused at startup. The user needs
+`Sys.Audit` on every node that runs labs, among others
+(`docs/PRODUCTION_DEPLOYMENT.md`). Leave
 `SEED_TEST_STUDENT` unset: production refuses it, because the account it seeds
 has a published password.
 
@@ -234,7 +236,7 @@ FROM launch_claims;
 ```
 
 Otherwise the older version can keep a replaced lab running, or lose sight of a
-cloud machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
+machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
 repository says how to drain them.
 
 For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version

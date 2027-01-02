@@ -604,8 +604,10 @@ def test_a_worker_that_dies_after_a_launch_does_not_free_the_place(
     second = world.user('b')
     assert deploy(second)[1]['error'] == vm_creation.ALL_CAPACITY_IN_USE
     assert len(world.aws.instances) == 1
-    # The expiry pass finds the machine, removes it, and only then is there room.
-    expiry_pass(world, monkeypatch)
+    # One pass finds the machine, the next removes it, and only then is there room.
+    for _ in range(2):
+        assert deploy(second)[1]['error'] == vm_creation.ALL_CAPACITY_IN_USE
+        expiry_pass(world, monkeypatch)
     assert world.aws.instances == {} and 'launch_recovered' in world.alerts()
     assert deploy(second)[1]['success']
 
@@ -624,7 +626,8 @@ def test_an_empty_inventory_after_a_lost_answer_does_not_free_the_place(
     assert not deploy(second)[1]['success']
     assert world.aws.creates == 1 and len(world.aws.instances) == 1
     world.aws.lagging = False
-    expiry_pass(world, monkeypatch)
+    for _ in range(2):
+        expiry_pass(world, monkeypatch)
     assert world.aws.instances == {}
     assert deploy(second)[1]['success']
 
@@ -871,8 +874,9 @@ def test_a_returned_backend_starts_a_fresh_lab_not_the_replaced_one(
 
 # --- what a replacement may delete --------------------------------------------------
 
-def lose_commit_answer(monkeypatch, landed=True):
-    """The database connection drops while the deployment's records commit."""
+def lose_commit_answer(monkeypatch, landed=True, error=None):
+    """The database connection drops, or `error` strikes, while the
+    deployment's records commit."""
     real, write_record = db.session.commit, vm_creation.log_vm_to_database
     armed = []
 
@@ -887,7 +891,7 @@ def lose_commit_answer(monkeypatch, landed=True):
         monkeypatch.setattr(vm_creation, 'log_vm_to_database', write_record)
         if landed:
             real()
-        raise OperationalError('COMMIT', {}, Exception('server has gone away'))
+        raise error or OperationalError('COMMIT', {}, Exception('server has gone away'))
     monkeypatch.setattr(vm_creation, 'log_vm_to_database', record)
     monkeypatch.setattr(db.session, 'commit', commit)
 
@@ -923,7 +927,8 @@ def test_a_commit_nobody_can_confirm_deletes_nothing(world, monkeypatch, clock):
     clock['now'] += 16 * 60
     assert not deploy(other)[1]['success'] and world.aws.creates == 1
     # The records never arrived, so the expiry pass finds and removes it.
-    expiry_pass(world, monkeypatch)
+    for _ in range(2):
+        expiry_pass(world, monkeypatch)
     assert world.aws.instances == {} and deploy(other)[1]['success']
 
 

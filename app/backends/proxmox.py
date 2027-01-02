@@ -12,21 +12,23 @@ Callers hold vm_lifecycle_lock(vmid) around every mutation, as they do today.
 
 import functools
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Callable, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from app import lab_network, lab_readiness, proxmox_service
 from app.lab_readiness import StartOrderFailed
 from app.vlan_allocator import VlanLayoutStale
 from app.backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, GUEST_UNKNOWN, NO_LIMITS,
+    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH,
+    GUEST_UNKNOWN, LAUNCH_FOUND, LAUNCH_GONE, LAUNCH_UNSEEN, NO_LIMITS,
     PROBE_TIMEOUT_SECONDS, AdmissionRefused, BackendError, BackendUnreachable,
     CapacityExhausted, DestroyPolicy, DestroyRefused, InventoryUnavailable,
-    LaunchedVM, MachineNeed, ManagedResource, PlacementUndecided, TierLimits, VMRef,
-    VMSpec, is_unreachable,
+    LaunchedVM, LaunchUnproven, MachineNeed, ManagedResource, PlacementUndecided,
+    TierLimits, VMRef, VMSpec, connection_failed, is_unreachable,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,7 @@ RETRY_SECONDS = 30
 PLACEMENT_UNDECIDED = ('It could not be worked out in time whether this lab fits on the servers; '
                        'nothing was changed. Try again in a few minutes.')
 
+START_CONFIRM_SECONDS = 60
 STOP_TIMEOUT_SECONDS = 60
 DELETE_TIMEOUT_SECONDS = 120
 
@@ -58,6 +61,12 @@ DELETE_TIMEOUT_SECONDS = 120
 _STOPPED = 'stopped'
 _STOP_FAILED = 'stop_failed'
 _GONE = 'gone'
+# What _creation() found out about the create of a launch nobody confirmed.
+_RUNNING = 'running'
+_FAILED = 'failed'
+_OVER = 'over'
+# Entries read from a node's task log, which holds about two thousand.
+TASKS_READ = 2000
 # The display index memo outside session() (never memoised: nothing would
 # clear it) and inside one before the first display read.
 _NO_SESSION = object()
@@ -69,6 +78,23 @@ def _route_utils():
     # the provisioning layer that imports this module.
     from app.routes import utils
     return utils
+
+
+def _vmid_taken(error: Exception, vmid: int) -> bool:
+    """Whether Proxmox refused a create because the VMID is in use, in its
+    answer or as the exit status of the task, which then made nothing. Another
+    thing that already exists, such as a disk, is no such refusal."""
+    return re.search(rf'unable to create VM {vmid}: config file already exists'
+                     rf'|\b(VM|CT) {vmid} already exists\b', str(error)) is not None
+
+
+def _succeeded(exit_status) -> bool:
+    return str(exit_status).startswith(('OK', 'WARNINGS'))
+
+
+def _unread(what: str, error: Exception) -> BackendError:
+    failure = BackendUnreachable if is_unreachable(error) else BackendError
+    return failure(f'{what} could not be read: {proxmox_service.describe_error(error)}')
 
 
 def _is_template(entry) -> bool:
@@ -254,16 +280,17 @@ class ProxmoxBackend:
     def create(self, spec: VMSpec, location: str, *,
                heartbeat: Callable[[], None],
                clone_semaphores: Optional[Mapping] = None,
-               on_claim: Optional[Callable[[Optional[int], Optional[str]], None]] = None
+               on_claim: Optional[Callable[[Optional[int], Optional[str]], None]] = None,
+               on_task: Optional[Callable[[int, str], None]] = None
                ) -> LaunchedVM:
         """Clone or create the guest on `location`, configure it and start it.
 
         `clone_semaphores` maps node -> the shared per-node ZFS clone limit;
         a node without one clones unlimited, as it always has. `on_claim`
         hears (vmid, node) before each attempt that may leave a guest of ours
-        behind, and (None, None) when Proxmox refused because the VMID was
-        already someone else's, so failed-deploy cleanup targets only guests
-        this create can own.
+        behind, and (None, None) when Proxmox refused it before making
+        anything, so failed-deploy cleanup targets only guests this create can
+        own. `on_task` hears (vmid, UPID) once Proxmox has accepted an attempt.
         """
         # Lazy: app.routes.vm_creation imports the provisioning layer, which
         # imports this module.
@@ -282,25 +309,36 @@ class ProxmoxBackend:
 
         def create_guest(create, target_vmid):
             claim(target_vmid, node)
+            running = False
+
+            def accepted(upid):
+                nonlocal running
+                running = True
+                if on_task is not None:
+                    on_task(target_vmid, upid)
+
             try:
-                return create(target_vmid)
+                return create(target_vmid, accepted)
             except Exception as error:
-                if 'already exists' in str(error).lower():
+                # Any other error leaves open whether a task was started: an
+                # internal error can strike right after it was.
+                if _vmid_taken(error, target_vmid) or (
+                        not running and getattr(error, 'status_code', None) in (400, 403)):
                     claim(None, None)
                 raise
 
-        def clone(target_vmid):
+        def clone(target_vmid, accepted):
             return vm_creation.create_qemu_vm(
                 self._api, node, node, target_vmid, spec.vm_name, source_vmid,
                 config, spec.expires_at, internal_vlan, entry_vlan, lab_nic=spec.lab_nic,
-                deployment_id=spec.deployment_id)
+                deployment_id=spec.deployment_id, on_task=accepted)
 
         def clone_with_collision_retry():
             nonlocal vmid
             try:
                 return create_guest(clone, vmid)
             except Exception as error:
-                if 'already exists' not in str(error).lower() or not spec.deployment_id:
+                if not _vmid_taken(error, vmid) or not spec.deployment_id:
                     raise
                 vmid = proxmox_service.get_next_available_vmid(
                     self._api, reservation_id=spec.deployment_id)
@@ -315,10 +353,10 @@ class ProxmoxBackend:
         if config['type'] == 'lxc':
             self._renew_leases(heartbeat, spec, 'before create')
             create_guest(
-                lambda target_vmid: vm_creation.create_lxc_container(
+                lambda target_vmid, accepted: vm_creation.create_lxc_container(
                     self._api, node, target_vmid, spec.vm_name, config,
                     spec.expires_at, internal_vlan, entry_vlan,
-                    deployment_id=spec.deployment_id),
+                    deployment_id=spec.deployment_id, on_task=accepted),
                 vmid)
         elif config['type'] == 'qemu':
             if not source_vmid:
@@ -366,11 +404,210 @@ class ProxmoxBackend:
             # An ordered lab starts its machines after every clone exists.
             logger.info(f"VM {vmid} ({spec.vm_name}) created on {node}; start deferred")
             return LaunchedVM(vmid=vmid, vm_type=config['type'], location=node,
-                              network_slot=spec.network_slot)
-        vm_creation.start_vm(self._api, node, vmid, config['type'])
-        logger.info(f"VM {vmid} ({spec.vm_name}) created and started on {node}")
+                              network_slot=spec.network_slot, started=False)
+        try:
+            upid = vm_creation.start_vm(self._api, node, vmid, config['type'])
+        except Exception as error:
+            if not proxmox_service.gave_no_answer(error):
+                raise
+            logger.warning("Start of VM %s was not answered: %s", vmid,
+                           proxmox_service.describe_error(error))
+            started = False
+        else:
+            started = self._started(node, vmid, upid)
+        logger.info(f"VM {vmid} ({spec.vm_name}) created on {node}, "
+                    f"{'started' if started else 'start not confirmed'}")
         return LaunchedVM(vmid=vmid, vm_type=config['type'], location=node,
-                          network_slot=spec.network_slot)
+                          network_slot=spec.network_slot, started=started)
+
+    def _started(self, node: str, vmid: int, upid: str) -> bool:
+        """Whether the start task succeeded within START_CONFIRM_SECONDS. One
+        that did not is no failed create: the guest exists and its owner can
+        see that it is off."""
+        try:
+            task = proxmox_service.wait_for_proxmox_task(
+                self._api, node, upid, timeout=START_CONFIRM_SECONDS, poll_interval=1)
+        except TimeoutError as error:
+            task = {'success': False, 'error': str(error)}
+        if not task['success']:
+            logger.warning("Start of VM %s is not confirmed: %s", vmid, task.get('error'))
+        return task['success']
+
+    # Launches nobody confirmed
+
+    @_operation
+    def trace_launches(self, launches: Sequence[Tuple[VMRef, str, float]]) -> list:
+        """What became of each (ref, request id, seconds since it was sent), in
+        order: trace_launch()'s answer, or the error that says why it is open.
+
+        The creates are asked about first and the one inventory is read after
+        them, because what had ended by then cannot add a guest to it later."""
+        # The nodes that do not answer, and the creates running on the others.
+        silent: Dict[str, BackendError] = {}
+        running: Dict[Tuple[str, str], List[dict]] = {}
+        answers = []
+        for ref, request_id, _age in launches:
+            answers.append(self._creation(ref, request_id, silent, running))
+            if is_unreachable(answers[-1]):
+                # Not one node but Proxmox: every further question would wait.
+                return [answers[-1]] * len(launches)
+        try:
+            index = proxmox_service.get_cluster_vm_index(
+                self._api, max_age=0, allow_stale=False)
+        except Exception as error:
+            return [_unread('the cluster inventory', error)] * len(launches)
+        return [answer if isinstance(answer, Exception) else
+                self._launch_outcome(launch, answer, index, silent)
+                for launch, answer in zip(launches, answers)]
+
+    def _launch_outcome(self, launch, creation: str, index, silent):
+        ref, request_id, age = launch
+        entry = index.get(ref.vmid)
+        try:
+            if creation == _RUNNING:
+                raise LaunchUnproven(f'Proxmox is still creating a machine on {ref.location}'
+                                     + (f' (task {request_id})'
+                                        if request_id.startswith('UPID:') else ''))
+            if entry is None:
+                self._ask(ref.location, silent, 'the permissions of the portal',
+                          lambda: self._require(f'/vms/{ref.vmid}', 'VM.Audit'))
+                return (LAUNCH_GONE if creation == _FAILED else LAUNCH_UNSEEN), None
+            identity, reason = self._ask(
+                ref.location, silent, f'the config of VMID {ref.vmid}',
+                lambda: self._identify(ref, entry, created=(request_id, age)))
+        except BackendError as error:
+            # Something is there, whatever it is.
+            return error if entry is None else LaunchUnproven(
+                f'VMID {ref.vmid} is on {entry["node"]}, but: {error}')
+        if identity != GUEST_MATCH:
+            return LaunchUnproven(f'VMID {ref.vmid} is on {entry["node"]}, but {reason}')
+        return LAUNCH_FOUND, ManagedResource(
+            backend=self.name, kind='instance', provider_id=str(ref.vmid),
+            name=entry.get('name') or '', vmid=ref.vmid, location=ref.location,
+            deployment_id=ref.deployment_id, status=entry.get('status'), vm_type=ref.vm_type)
+
+    @staticmethod
+    def _ask(node: str, silent: Dict[str, BackendError], what: str, read: Callable):
+        """read(), or BackendError. A node that gives no answer is asked once:
+        every other guest on it would wait for the same timeout."""
+        if node in silent:
+            raise silent[node]
+        try:
+            return read()
+        except BackendError:
+            raise
+        except Exception as error:
+            failure = _unread(f'{what} on {node}', error)
+            # 595 and up: the cluster's proxy did not get through to the node.
+            if connection_failed(error) or getattr(error, 'status_code', None) in range(595, 600):
+                silent[node] = failure
+        raise failure
+
+    def _creation(self, ref: VMRef, request_id: str, silent, running):
+        """Whether the create that may have made `ref` is _RUNNING, _FAILED or
+        otherwise _OVER, or the error that leaves it open."""
+        try:
+            if request_id.startswith('UPID:'):
+                task = self._ask(ref.location, silent, 'the create task',
+                                 lambda: self._task_status(ref.location, request_id))
+                if task is not None:
+                    if task.get('status') != 'stopped':
+                        return _RUNNING
+                    return _OVER if _succeeded(task.get('exitstatus')) else _FAILED
+            # Without its own task: whether any create still runs on the node.
+            # Proxmox lists a clone under the VMID of its template, so which
+            # machine a running one makes cannot be told.
+            kind = 'vzcreate' if ref.vm_type == 'lxc' else 'qmclone'
+            if (ref.location, kind) not in running:
+                running[ref.location, kind] = [
+                    row for row in self._ask(
+                        ref.location, silent, 'the running tasks',
+                        lambda: self._tasks(ref.location, source='active', typefilter=kind))
+                    if not row.get('endtime')]
+        except BackendError as error:
+            return error
+        return _RUNNING if any(
+            kind == 'qmclone' or str(row.get('id')) == str(ref.vmid)
+            for row in running[ref.location, kind]) else _OVER
+
+    def _task_status(self, node: str, upid: str) -> Optional[dict]:
+        """None when the node no longer has the task's log."""
+        try:
+            return self._api.nodes(node).tasks(upid).status.get()
+        except Exception as error:
+            if 'no such task' in str(error):
+                return None
+            raise
+
+    def _tasks(self, node: str, **query) -> List[dict]:
+        """Tasks from the node's log, which without Sys.Audit would silently
+        leave out everybody else's."""
+        self._require(f'/nodes/{node}', 'Sys.Audit')
+        return self._api.nodes(node).tasks.get(limit=TASKS_READ, **query)
+
+    def _require(self, path: str, privilege: str) -> None:
+        if privilege not in (self._api.access.permissions.get(path=path).get(path) or {}):
+            raise BackendError(f'the portal needs {privilege} on {path} to tell')
+
+    def _identify(self, ref: VMRef, entry, created: Optional[Tuple[str, float]] = None
+                  ) -> Tuple[str, str]:
+        """Whether the guest listed as `entry` is the very one that
+        ref.deployment_id created, by everything but its name, which its owner
+        may change: (GUEST_MATCH, ''), or another GUEST_* and why not.
+
+        Proxmox gives a QEMU guest a new vmgenid when it is cloned or restored,
+        and the portal notes it once a clone is done, so a copy that kept the
+        notes still differs. `created`, (request id, seconds since it was sent)
+        of a launch nobody confirmed, allows for a clone the portal did not get
+        to note it for. That one, and a container, which has no vmgenid, is
+        proven by the node's task log. Raises when something cannot be read."""
+        place = f"a {entry.get('type')} guest on {entry.get('node')}"
+        if (entry.get('node'), entry.get('type')) != (ref.location, ref.vm_type):
+            return GUEST_MISMATCH, f'it is now {place}'
+        endpoint = self._endpoint(ref)
+        config = endpoint.config.get()
+        if _is_template(entry) or _is_template(config):
+            return GUEST_MISMATCH, 'it is now a template'
+        if config.get('lock') in ('clone', 'create'):
+            return GUEST_UNKNOWN, 'its creation is not finished or ended half-way'
+        made_by, noted = proxmox_service.described_generation(config)
+        if not ref.deployment_id or made_by != ref.deployment_id:
+            return GUEST_MISMATCH, 'its notes do not name this launch'
+        generation = config.get('vmgenid')
+        if ref.vm_type == 'qemu' and (noted or not generation or created is None):
+            if noted and noted == generation:
+                return GUEST_MATCH, ''
+            return GUEST_MISMATCH, ('its notes are those of another machine' if noted
+                                    else 'its notes do not say which copy it is')
+        if not self._untouched_since_its_create(ref, created):
+            return GUEST_MISMATCH, ('the task log of its node does not show that it is still '
+                                    'the machine this launch created')
+        if generation:
+            # From here on the notes prove it. Refused if the config was
+            # changed since it was read.
+            endpoint.config.put(
+                description=proxmox_service.with_generation(config['description'], generation),
+                digest=config.get('digest'))
+        return GUEST_MATCH, ''
+
+    def _untouched_since_its_create(self, ref: VMRef, created) -> bool:
+        """Whether the node's task log goes back to the guest's create and shows
+        no destroy and no restore of its VMID since."""
+        own = self._tasks(ref.location, source='all', vmid=ref.vmid)
+        if any(row.get('type') in ('qmrestore', 'vzrestore')
+               or row.get('type') in ('qmdestroy', 'vzdestroy') and _succeeded(row.get('status'))
+               for row in own):
+            return False
+        if ref.vm_type == 'lxc':
+            return any(row.get('type') == 'vzcreate' for row in own)
+        request_id, age = created
+        if request_id.startswith('UPID:'):
+            return any(row.get('upid') == request_id for row in self._tasks(
+                ref.location, source='all', typefilter='qmclone'))
+        # The log drops the tasks that ended first. By the node's own clock.
+        sent_at = int(self._api.nodes(ref.location).time.get()['time'] - age)
+        return any(0 < row.get('endtime', 0) < sent_at for row in self._tasks(
+            ref.location, source='all', until=sent_at))
 
     # Ordered start
 
@@ -423,22 +660,31 @@ class ProxmoxBackend:
 
     @_operation
     def inspect(self, ref: VMRef) -> str:
-        identity = proxmox_service.inspect_vm_guest(
-            self._api, ref.vmid, node=ref.location, vm_name=ref.vm_name,
-            vm_type=ref.vm_type)
-        if identity != GUEST_MATCH or not ref.exact:
-            return identity
+        if not ref.exact:
+            return proxmox_service.inspect_vm_guest(
+                self._api, ref.vmid, node=ref.location, vm_name=ref.vm_name,
+                vm_type=ref.vm_type)
         try:
-            own = proxmox_service.is_deployments_own_guest(
-                self._api, ref.vmid, node=ref.location, vm_type=ref.vm_type,
-                deployment_id=ref.deployment_id)
+            entry = proxmox_service.get_cluster_vm_index(
+                self._api, max_age=0, allow_stale=False).get(ref.vmid)
+            if entry is None:
+                return GUEST_ABSENT
+            identity, reason = self._identify(ref, entry)
         except Exception as error:
             if is_unreachable(error):
                 raise
-            logger.warning("Cannot tell which deployment made VM %s: %s", ref.vmid,
-                           proxmox_service.describe_error(error))
-            return GUEST_UNKNOWN
-        return GUEST_MATCH if own else GUEST_MISMATCH
+            identity, reason = GUEST_UNKNOWN, proxmox_service.describe_error(error)
+        if identity != GUEST_MATCH:
+            logger.warning("VM %s on %s is not proven to be the one its deployment created: %s",
+                           ref.vmid, ref.location, reason)
+        return identity
+
+    @_operation
+    def vlan_tags(self, ref: VMRef) -> Set[int]:
+        """The VLANs the guest's network devices are on, by its config."""
+        return {int(tag) for key, value in self._endpoint(ref).config.get().items()
+                if re.fullmatch(r'net\d+', key)
+                for tag in re.findall(r'\btag=(\d+)', str(value))}
 
     def _wait(self, ref: VMRef, upid, timeout: int):
         # The 60 s stop / 120 s delete, 1 s poll every source path passes.

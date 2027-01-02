@@ -22,6 +22,8 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from sqlalchemy import and_, select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
@@ -37,14 +39,15 @@ from .. import (
     backend_health, deploy_order, deploy_order_log, launch_claims, network_protection,
     vm_provisioning,
 )
+from ..alert_outbox import enqueue_alert
 from ..auth import login_required, get_authenticated_user
 from .. import lab_network, lab_order
 from ..lab_network import lab_catalog_errors
 from ..lab_readiness import ReadyCheck, StartOrderFailed, parse_ready, wait_ready
 from ..backends import enabled_backends, get_backend
 from ..backends.base import (
-    BACKEND_PROXMOX, GUEST_ABSENT, GUEST_MATCH, NO_LIMITS, AdmissionRefused,
-    CapacityExhausted, DestroyPolicy, InventoryUnavailable, LabNic, MachineNeed,
+    BACKEND_PROXMOX, FAILED_DEPLOY_MARKER, GUEST_ABSENT, GUEST_MATCH, NO_LIMITS,
+    AdmissionRefused, CapacityExhausted, DestroyPolicy, InventoryUnavailable, LabNic, MachineNeed,
     PlacementUndecided, VMRef, VMSpec,
 )
 from ..backends.template_spec import (
@@ -80,9 +83,6 @@ NO_OWN_NETWORKS = ('Your account has no lab networks, so it cannot run a lab of 
                    'Choose a student group, or use an administrator account from the roster.')
 STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still runs on its '
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
-# template_name prefix of the promptly-expiring records a failed deploy
-# leaves for guests its cleanup could not confirm gone.
-FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
 RESERVATION_HEARTBEAT_SECONDS = 60
 MAX_CONCURRENT_CLONES = 2  # ZFS limitation
 
@@ -199,8 +199,10 @@ def extract_template_config(template_config):
 # ============================================================================
 
 def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
-                        internal_vlan_tag=None, entry_vlan_tag=None, deployment_id=None):
-    """Create LXC container with VLAN configuration"""
+                        internal_vlan_tag=None, entry_vlan_tag=None, deployment_id=None,
+                        on_task=None):
+    """Create LXC container with VLAN configuration. `on_task` hears the UPID
+    of the create as soon as Proxmox has accepted it."""
     params = {
         'vmid': vmid,
         'hostname': vm_name,
@@ -224,6 +226,8 @@ def create_lxc_container(proxmox, node, vmid, vm_name, config, expiration_time,
     # Proxmox lists the container, locked and without a hostname, before this
     # returns, so cleanup after a timeout finds it and refuses to call it gone.
     task_upid = proxmox.nodes(node).lxc.create(**params)
+    if on_task is not None:
+        on_task(task_upid)
     task_result = wait_for_proxmox_task(proxmox, node, task_upid, timeout=300)
     if not task_result['success']:
         raise Exception(f"Container create failed: {task_result.get('error', 'Unknown')}")
@@ -262,9 +266,10 @@ def _lab_nic_macs(config, lab_nic, entry_vlan_tag):
 
 def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid,
                    config, expiration_time, internal_vlan_tag=None, entry_vlan_tag=None,
-                   lab_nic=None, deployment_id=None):
+                   lab_nic=None, deployment_id=None, on_task=None):
     """Create QEMU VM by cloning from template. `lab_nic` (a LabNic) appends
-    lab MACs to the NIC strings; it never adds, removes or reorders a NIC."""
+    lab MACs to the NIC strings; it never adds, removes or reorders a NIC.
+    `on_task` hears the UPID of the clone as soon as Proxmox has accepted it."""
     lab_macs = _lab_nic_macs(config, lab_nic, entry_vlan_tag)
 
     # Use source node for local storage
@@ -276,7 +281,10 @@ def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid
     full_clone = 1 if config.get('full_clone', True) else 0
     logger.info(f"Cloning VM {vmid} from template {source_vmid} "
                 f"({'full' if full_clone else 'linked'})...")
-    clone_args = {'newid': vmid, 'name': vm_name, 'full': full_clone}
+    # Proxmox writes the name and the notes together while it copies the disks,
+    # so a clone that nobody waited for still says whose it is and when it ends.
+    clone_args = {'newid': vmid, 'name': vm_name, 'full': full_clone,
+                  'description': guest_description(expiration_time, deployment_id)}
     # Proxmox takes a target storage only for full clones. Without a
     # storage_locations entry for this node, omit it so the clone lands on the
     # template's own storage; the legacy 'local-lvm' default exists on neither node.
@@ -284,6 +292,8 @@ def create_qemu_vm(proxmox, target_node, source_node, vmid, vm_name, source_vmid
     if full_clone and node_storage:
         clone_args['storage'] = node_storage
     task_upid = proxmox.nodes(source_node).qemu(source_vmid).clone.post(**clone_args)
+    if on_task is not None:
+        on_task(task_upid)
 
     # Wait for clone to complete
     task_result = wait_for_proxmox_task(proxmox, source_node, task_upid, timeout=300)
@@ -359,6 +369,10 @@ def cleanup_vms(vm_list, *, owns=None, conflicts=None):
     appended to `conflicts`. Without `owns`, the refreshed record decides
     only the identity used for the destroy, as for the callers that build
     their entries from records.
+
+    A Proxmox guest without a record is destroyed only when it is provably the
+    one that the entry's `deployment_id` created: the entry says what was asked
+    for, not what is there.
     """
     destroyed: set = set()
     if not vm_list:
@@ -394,9 +408,8 @@ def cleanup_vms(vm_list, *, owns=None, conflicts=None):
                     record = VMRecord.query.filter_by(vmid=vmid).one_or_none()
                 except Exception:
                     # Cleanup after a failed VMRecord commit must still be able
-                    # to remove the uncommitted guest during a DB outage. The
-                    # caller's exact name plus fresh inventory remain the
-                    # identity boundary in that case.
+                    # to remove the uncommitted guest during a DB outage. It is
+                    # proven like any guest without a record.
                     logger.warning(
                         "cleanup_vms: VMRecord refresh failed for VM %s",
                         vmid, exc_info=True)
@@ -413,24 +426,17 @@ def cleanup_vms(vm_list, *, owns=None, conflicts=None):
             if record is not None:
                 if record.destroyed:
                     continue
-                node = record.node
-                vm_type = record.vm_type
-                vm_name = record.vm_name
-                identity_fields = {
-                    'backend': record.backend or BACKEND_PROXMOX,
-                    'provider_id': record.provider_id,
-                    'deployment_id': record.deployment_id,
-                    'network_slot': record.network_slot,
-                }
+                ref = VMRef.from_record(record)
+            else:
+                ref = VMRef(vmid=vmid, vm_name=vm_name, vm_type=vm_type, location=node,
+                            exact=identity_fields['backend'] == BACKEND_PROXMOX,
+                            **identity_fields)
 
-            if vm_name is None:
+            if ref.vm_name is None:
                 logger.error(
                     "cleanup_vms: refusing to mutate VM %s without an "
                     "expected guest name", vmid)
                 continue
-
-            ref = VMRef(vmid=vmid, vm_name=vm_name, vm_type=vm_type,
-                        location=node, **identity_fields)
             try:
                 if _cleanup_one(get_backend(ref.backend), ref):
                     destroyed.add(vmid)
@@ -458,14 +464,11 @@ def _survivor_view(entry):
     )
 
 
-def _pending_claims(vmid, name):
-    """Pending survivor entries naming this guest, by vmid or by name.
-
-    Raises OSError when the survivor files cannot be read.
-    """
-    return [entry for entry in pending_survivors()
-            if entry.get('vmid') == vmid
-            or (name is not None and entry.get('vm_name') == name)]
+def _unrecorded_guests():
+    """The cleanup entry of every guest that may exist without a record: a
+    failed deploy's pending survivors, and launches nobody confirmed. Raises
+    OSError when the survivor files cannot be read."""
+    return pending_survivors() + launch_claims.entries()
 
 
 def _may_clean(vm_info, record, owns):
@@ -484,7 +487,8 @@ def _may_clean(vm_info, record, owns):
         return not (expected and record.provider_id
                     and expected != record.provider_id)
     try:
-        claims = _pending_claims(vm_info.get('vmid'), None)
+        claims = [entry for entry in pending_survivors()
+                  if entry.get('vmid') == vm_info.get('vmid')]
     except OSError:
         logger.exception("cleanup_vms: survivor files unreadable for VM %s",
                          vm_info.get('vmid'))
@@ -574,82 +578,48 @@ def named_instances(backend, prefix):
     ]
 
 
-def _may_sweep(vm, owns, deployment_id):
-    """True when a guest found only by its name may join a failed deploy's
-    cleanup: no create in progress, live record or pending survivor entry
-    says it is another deployment's. Anything that cannot be checked is left
-    out."""
-    # The reservation before the record: a create releases it only after its
-    # record committed, so one of the two reads sees that create.
-    if is_vmid_reserved(vm['vmid'], besides=deployment_id):
-        return False
-    if has_app_context():
-        try:
-            record = VMRecord.query.filter_by(
-                vmid=vm['vmid'], destroyed=False).first()
-        except Exception:
-            logger.exception("Sweep: could not read the record of VM %s",
-                             vm['vmid'])
-            return False
-        if record is not None and not owns(record):
-            return False
+# Guests staff were told about, once per process.
+_unknown_guests_told: "set[tuple]" = set()
+
+
+def report_unknown_guest(vm):
+    """Tell staff of a Proxmox guest that has the name of a machine of this
+    portal, although no record says whose it is. Nothing removes it: a name
+    proves nothing, and another portal on the same cluster uses the same names.
+    Not told while a create, an open launch claim or a pending cleanup entry
+    accounts for it, because those settle by themselves."""
     try:
-        claims = _pending_claims(vm['vmid'], vm.get('name'))
+        accounted = is_vmid_reserved(vm['vmid']) or any(
+            entry.get('vmid') == vm['vmid'] for entry in _unrecorded_guests())
     except OSError:
-        logger.exception("Sweep: survivor files unreadable for VM %s",
-                         vm['vmid'])
-        return False
-    return all(owns(_survivor_view(entry)) for entry in claims)
+        logger.exception("The failed-deploy survivor files cannot be read")
+        return
+    logger.error("VM %s (%s) on node %s has the name of a machine of this portal, but no record. "
+                 "It was left alone", vm['vmid'], vm['name'], vm['node'])
+    if not accounted:
+        _tell_of_unknown_guest(vm)
 
 
-def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
-                           owner_group_id, koth_game_id, owns, deployment_id):
-    """Add Proxmox guests with this deployment's exact names to `payload`.
-
-    A name is not proof: a guest another deployment's create, record or
-    pending survivor entry claims is left out, whatever it is called.
-    """
-    expected_names = _expected_vm_names(
-        templates,
-        owning_identifier=owning_identifier,
-        owner_group_id=owner_group_id,
-        koth_game_id=koth_game_id,
-    )
-    known = {(vm['vmid'], vm['node']) for vm in payload}
-    for vm in named_instances(get_backend(BACKEND_PROXMOX), prefix):
-        if (vm.get('name') in expected_names
-                and (vm['vmid'], vm['node']) not in known):
-            if not _may_sweep(vm, owns, deployment_id):
-                logger.error(
-                    "Sweep: %s (VM %s) carries this deployment's name but "
-                    "belongs to another; leaving it untouched",
-                    vm.get('name'), vm['vmid'])
-                continue
-            matching_template = next(
-                (
-                    template for template in templates
-                    if vm['name'] in _expected_vm_names(
-                        [template],
-                        owning_identifier=owning_identifier,
-                        owner_group_id=owner_group_id,
-                        koth_game_id=koth_game_id,
-                    )
-                ),
-                {},
-            )
-            config = extract_template_config(
-                backend_block(matching_template, BACKEND_PROXMOX))
-            payload.append({
-                'vmid': vm['vmid'],
-                'node': vm['node'],
-                'vm_type': vm['vm_type'],
-                'vm_name': vm['name'],
-                'vm_display_name': config['name'],
-                'memory': config['memory'],
-                'cores': config['cores'],
-                'storage': config['storage'],
-                'is_entry_point': config['is_entry_point'],
-            })
+def _tell_of_unknown_guest(vm):
+    vmid, name, node = vm['vmid'], vm['name'], vm['node']
+    if (node, vmid, name) in _unknown_guests_told:
+        return
+    try:
+        # Not the caller's transaction, which may still be rolled back.
+        with Session(db.engine) as session:
+            enqueue_alert(
+                session=session, alert_type='unknown_guest', severity='warning',
+                title=f'Nobody knows the Proxmox machine {name}',
+                message=(f"VM {vmid} ({name}) on node {node} has the name of a machine of this "
+                         'portal, but the portal has no record of it. It was left alone. A '
+                         'launch that needs the name is refused until you have removed or '
+                         'renamed the machine. First check that nobody uses it: it may belong '
+                         'to another portal on the same cluster.'),
+                vmid=vmid, vm_name=name, details={'vmid': vmid, 'node': node, 'name': name})
+            session.commit()
+        _unknown_guests_told.add((node, vmid, name))
+    except Exception:
+        logger.exception("Could not alert staff about VM %s", vmid)
 
 
 def _sweep_cloud_by_deployment(payload, created_vms, backend_name):
@@ -680,56 +650,41 @@ def _sweep_cloud_by_deployment(payload, created_vms, backend_name):
             listed.add(id(result))
 
 
-def _cleanup_with_sweep(created_vms, *, templates, owning_identifier,
-                        owner_group_id=None, koth_game_id=None,
-                        attempted_vms=None, backend_name=BACKEND_PROXMOX,
+def _cleanup_with_sweep(created_vms, *, attempted_vms=None, backend_name=BACKEND_PROXMOX,
                         deployment_id=None):
     """Clean every guest this deployment may own; return only confirmed deletions.
 
-    A Proxmox bundle also sweeps its exact names; a cloud bundle matches
-    the backend's instances by deployment and VMID instead, and never sweeps
-    Proxmox by name (a same-named Proxmox lab of the same owner is not this
-    deployment's). ``attempted_vms`` receives the complete cleanup payload
-    when supplied so callers can durably track any guest whose deletion
-    remains uncertain.
+    A cloud bundle also matches the backend's instances by deployment and VMID;
+    on Proxmox launch_claims.settle_now() has looked for each machine already.
+    ``attempted_vms`` receives the complete cleanup payload when supplied so
+    callers can durably track any guest whose deletion remains uncertain.
 
     Only guests this attempt (``deployment_id``) can own are destroyed: a
     guest whose live record or pending survivor entry belongs to another
     deployment is neither swept nor cleaned, even when its name matches.
     """
-    owns = _attempt_owner(deployment_id)
-    prefix = _vm_name_prefix(owning_identifier=owning_identifier,
-                             owner_group_id=owner_group_id,
-                             koth_game_id=koth_game_id)
     payload = [
         vm for vm in created_vms
         if vm.get('vmid') is not None
         and vm.get('node')
         and vm.get('vm_type')
     ]
-    try:
-        if backend_name == BACKEND_PROXMOX:
-            _sweep_proxmox_by_name(
-                payload, prefix=prefix, templates=templates,
-                owning_identifier=owning_identifier,
-                owner_group_id=owner_group_id, koth_game_id=koth_game_id,
-                owns=owns, deployment_id=deployment_id)
-        else:
+    if backend_name != BACKEND_PROXMOX:
+        try:
             _sweep_cloud_by_deployment(payload, created_vms, backend_name)
-    except Exception:
-        logger.exception(
-            "_cleanup_with_sweep: %s inventory sweep failed for %r "
-            "(falling back to known VM results only)", backend_name, prefix)
+        except Exception:
+            logger.exception(
+                "_cleanup_with_sweep: %s inventory sweep failed for deployment %s "
+                "(falling back to known VM results only)", backend_name, deployment_id)
     if attempted_vms is not None:
         attempted_vms.extend(payload)
-    destroyed = cleanup_vms(payload, owns=owns)
-    attempted = [item['vmid'] for item in payload]
-    failed = [vmid for vmid in attempted if vmid not in destroyed]
+    destroyed = cleanup_vms(payload, owns=_attempt_owner(deployment_id))
+    failed = [item['vmid'] for item in payload if item['vmid'] not in destroyed]
     if failed:
         logger.error(
-            "_cleanup_with_sweep: %d/%d VM(s) could not be destroyed for "
-            "prefix %r: %s — durable cleanup tracking required",
-            len(failed), len(attempted), prefix, failed)
+            "_cleanup_with_sweep: %d/%d VM(s) of deployment %s could not be destroyed: "
+            "%s — durable cleanup tracking required",
+            len(failed), len(payload), deployment_id, failed)
     return destroyed
 
 
@@ -746,6 +701,10 @@ def _mark_cleaned_records_destroyed(destroyed_vmids) -> None:
             return
         destroyed_at = datetime.now()
         for record in records:
+            if VMRef.from_record(record).exact and record.koth_game_id is None:
+                # A failed launch's: no lab ever had this machine.
+                db.session.delete(record)
+                continue
             record.destroyed = True
             record.destroyed_at = destroyed_at
         db.session.commit()
@@ -845,14 +804,16 @@ def _preflight_deployment_group(templates, *, owning_identifier,
       entry of another owner, another lab, another backend, or a
       staff-managed lab where this one is not (or the reverse), a record
       whose provider identity differs, or a create that still reserves the
-      VMID. The caller refuses and changes nothing.
+      VMID. So is every Proxmox guest without a record or survivor entry:
+      launch_claims alone finds out whose those are. The caller refuses and
+      changes nothing.
     - ('already_deployed', list[vm]) — every expected VM name is present and
       each is tracked by a live record of this lab. Caller should no-op and
       report success; double-clicking deploy is a free retry.
     - ('partial', list[vm]) — some expected names exist, or some existing
-      ones have no live record. Every listed guest is untracked or this
-      lab's. Caller should destroy the returned list, then proceed with a
-      fresh deploy of all templates.
+      ones have no live record. Every listed guest is this lab's. Caller
+      should destroy the returned list, then proceed with a fresh deploy of
+      all templates.
     - ('fresh', []) — no matching VMs. Caller proceeds normally.
 
     Compares by exact name match, so unrelated VMs sharing the prefix are
@@ -900,9 +861,12 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         koth_game_id=koth_game_id, backend_name=backend_name,
         staff_managed=staff_managed)
     # Before the records: a create releases its reservation only after its
-    # record committed. The allocator never hands out a VMID a guest already
-    # uses, so cleanup under the lifecycle lock need only re-read the record.
+    # record committed, and its claim goes in that commit. The allocator never
+    # hands out a VMID a guest already uses, so cleanup under the lifecycle
+    # lock need only re-read the record.
     reserved = {vm['vmid'] for vm in existing if is_vmid_reserved(vm['vmid'])}
+    claims = launch_claims.entries()
+    db.session.rollback()
     live = {
         record.vmid: record
         for record in VMRecord.query.filter(
@@ -911,7 +875,7 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         ).all()
     }
     try:
-        pending = pending_survivors()
+        survivors = pending_survivors()
     except OSError:
         logger.exception("Pre-flight could not read the failed-deploy "
                          "survivor files for %r", prefix)
@@ -933,19 +897,25 @@ def _preflight_deployment_group(templates, *, owning_identifier,
                 # A failed deploy's leftover is never part of a complete lab.
                 leftovers.append(vm['vmid'])
             continue
-        # A failed deploy's survivor waiting in the fallback file is owned
-        # by that deploy, though no record says so yet.
-        claims = [entry for entry in pending
-                  if entry.get('vmid') == vm['vmid']
-                  or entry.get('vm_name') == vm.get('name')]
-        if not claims and vm['vmid'] in reserved:
+        named = [entry for entry in survivors + claims
+                 if entry.get('vmid') == vm['vmid']
+                 or entry.get('vm_name') == vm.get('name')]
+        if not all(owns(_survivor_view(entry)) for entry in named):
             conflicts.append(vm)
-        elif not claims:
-            untracked.append(vm['vmid'])
-        elif all(owns(_survivor_view(entry)) for entry in claims):
+            continue
+        survivor = next((entry for entry in survivors if entry.get('vmid') == vm['vmid']), None)
+        if survivor is not None:
+            # A failed deploy's survivor waiting in the fallback file is owned
+            # by that deploy, though no record says so yet.
             leftovers.append(vm['vmid'])
-        else:
+            vm['deployment_id'] = vm.get('deployment_id') or survivor.get('deployment_id')
+        elif vm['vmid'] in reserved:
             conflicts.append(vm)
+        elif backend_name == BACKEND_PROXMOX:
+            conflicts.append(vm)
+            report_unknown_guest(vm)
+        else:
+            untracked.append(vm['vmid'])
     if conflicts:
         return ('conflict', conflicts)
 
@@ -999,9 +969,9 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
     `reservation_id` is this machine's admission lease; the caller owns it
     (vm_provisioning.BundleAdmission) and the create fails once it lapsed.
     `node_semaphores` are Proxmox's per-node clone limits (None for a cloud
-    bundle). `owner_facts` (the owner arguments of _survivor_entry) let a cloud
-    launch be claimed before it is sent. Every result names its backend and deployment so finalization
-    can clean up through them.
+    bundle). `owner_facts` (the owner arguments of _survivor_entry) let the
+    launch be claimed before it is sent. Every result names its backend and
+    deployment so finalization can clean up through them.
     """
     config = {}
     spec = None
@@ -1059,10 +1029,13 @@ def create_single_vm_task(vm_index, template_config, assigned_vmid, student_name
             # One connection for this task, as it always opened.
             connection = backend.session()
         claim = None
-        if backend_name != BACKEND_PROXMOX and owner_facts is not None:
+        if owner_facts is not None:
+            on_proxmox = backend_name == BACKEND_PROXMOX
             claim = _survivor_entry({
-                **identity, 'vmid': assigned_vmid, 'vm_name': vm_name, 'vm_type': backend_name,
-                'node': backend_name, 'vm_display_name': config['name'],
+                **identity, 'vmid': assigned_vmid, 'vm_name': vm_name,
+                'vm_type': config['type'] if on_proxmox else backend_name,
+                'node': location if on_proxmox else backend_name,
+                'vm_display_name': config['name'],
                 'memory': config['memory'], 'cores': config['cores'],
                 'storage': config['storage'], 'is_entry_point': config['is_entry_point'],
                 'network_slot': spec.network_slot}, **owner_facts)
@@ -1247,25 +1220,27 @@ def _persist_failed_deploy_leftovers(
 
 
 def _finalize_failed_deployment(
-        vm_results, *, admission, templates,
+        vm_results, *, admission,
         deployment_group_name, owning_identifier, user_id,
         owner_group_id=None, koth_game_id=None, backend_name=BACKEND_PROXMOX,
         staff_managed=False):
-    """Clean a failed deployment and transfer survivors into VMRecords.
+    """Clean a failed deployment and transfer survivors into VMRecords. Returns
+    (destroyed VMIDs, VMIDs that are not confirmed gone); each of those has a
+    cleanup record or keeps its launch claim.
 
     `admission` keeps renewing until every guest is gone or tracked, and only
     then frees the capacity; when this raises, its leases stay held.
     """
     deployment_id = admission.deployment_id
+    on_proxmox = backend_name == BACKEND_PROXMOX
     attempted_vms = list(vm_results)
     admission.renew()
+    if on_proxmox:
+        # What is proven to be this deployment's gets its cleanup record here.
+        launch_claims.settle_now(deployment_id=deployment_id)
     try:
         destroyed = _cleanup_with_sweep(
             vm_results,
-            templates=templates,
-            owning_identifier=owning_identifier,
-            owner_group_id=owner_group_id,
-            koth_game_id=koth_game_id,
             attempted_vms=attempted_vms,
             backend_name=backend_name,
             deployment_id=deployment_id,
@@ -1278,7 +1253,9 @@ def _finalize_failed_deployment(
     _mark_cleaned_records_destroyed(destroyed)
     survivors = _persist_failed_deploy_leftovers(
         attempted_vms,
-        destroyed,
+        # A Proxmox machine with an open claim is not proven to be ours, or not
+        # to be gone: the claim stands for it.
+        destroyed | (_claimed_by(deployment_id) if on_proxmox else set()),
         deployment_group_name=deployment_group_name,
         owning_identifier=owning_identifier,
         user_id=user_id,
@@ -1287,8 +1264,10 @@ def _finalize_failed_deployment(
         staff_managed=staff_managed,
         deployment_id=deployment_id,
     )
-    if (backend_name != BACKEND_PROXMOX and not survivors
-            and not launch_claims.of_deployment(deployment_id)):
+    if not on_proxmox:
+        launch_claims.settle_now(deployment_id=deployment_id)
+    left = {vm['vmid'] for vm in survivors} | _claimed_by(deployment_id)
+    if not on_proxmox and not left:
         # Every launched instance is confirmed gone, so nothing uses the
         # deployment's network. With a survivor or an unsettled launch it
         # stays until that is retired, or for the sweeper.
@@ -1299,14 +1278,22 @@ def _finalize_failed_deployment(
                              "sweeper will retry", deployment_id,
                              backend_name)
     admission.release_admissions()
-    if backend_name != BACKEND_PROXMOX:
+    if not on_proxmox:
         # Slot networks carry no deployment id, so only this release keeps a
         # failed deploy from leaking its subnet. After the
         # bundle's own admissions are gone, which would otherwise hold it.
         for slot in sorted({vm['network_slot'] for vm in vm_results
                             if vm.get('network_slot') is not None}):
             vm_provisioning.release_slot_if_unused(backend_name, slot)
-    return destroyed, survivors
+    return destroyed, sorted(left)
+
+
+def _claimed_by(deployment_id):
+    try:
+        return launch_claims.vmids_of(deployment_id)
+    except SQLAlchemyError:
+        logger.exception("The launch claims of deployment %s cannot be read", deployment_id)
+        return set()
 
 
 class LeftoversTrackedInFile(Exception):
@@ -1359,10 +1346,10 @@ LAUNCH_UNSETTLED = ('A machine from an earlier try may still have been started, 
                     'changed. Try again in about 20 minutes.')
 
 
-def _unsettled_launch_refusal(owning_identifier, owner_group_id, lab=None):
-    """Refuse while a launch of this owner (of `lab` only, when given) may have
-    started a machine nobody knows of: another try could start a second one."""
-    launches = launch_claims.of_owner(owning_identifier, owner_group_id)
+def _unsettled_launch_refusal(launches, lab=None):
+    """Refuse while one of the owner's unsettled `launches` (of `lab` only, when
+    given) may have started a machine nobody knows of: another try could start
+    a second one."""
     if any(lab is None or _record_of_lab(name, lab) for name in launches):
         return jsonify({'success': False, 'error': LAUNCH_UNSETTLED}), 409
     return None
@@ -1380,7 +1367,8 @@ def _only_failed_deploy_leftovers(records):
 def _lab_address_refusal(addresses):
     """Why one of `addresses` cannot be used now, or None. A live record holds
     an address (a failed deploy's cleanup row too), and so does a survivor
-    entry not yet imported. The address string encodes its VLAN.
+    entry not yet imported or a launch nobody confirmed. The address string
+    encodes its VLAN.
 
     Recovery moves a survivor from the pending files into a cleanup row, so
     the files are read first and the records after, on a transaction of
@@ -1390,7 +1378,7 @@ def _lab_address_refusal(addresses):
     if not addresses:
         return None
     try:
-        pending = pending_survivors()
+        pending = _unrecorded_guests()
     except OSError:
         logger.exception("Could not read the failed-deploy survivor files")
         return LAB_ADDRESS_UNKNOWN
@@ -1656,14 +1644,16 @@ def _create_and_commit_bundle(*, deployment_group_name, templates, owning_identi
                 raise _before_create(error, len(templates)) from None
             raise
     try:
-        return _create_admitted_bundle(
-            admission=admission, base_vmid=base_vmid, node_semaphores=node_semaphores,
-            deployment_group_name=deployment_group_name, templates=templates,
-            owning_identifier=owning_identifier, entry_vlan=entry_vlan,
-            internal_vlan=internal_vlan, uptime_minutes=uptime_minutes, user_id=user_id,
-            owner_group_id=owner_group_id, koth_game_id=koth_game_id,
-            backend_name=backend_name, staff_managed=staff_managed, lab_plans=lab_plans,
-            uses_lab_network=uses_lab_network, tier=tier, skipped=skipped, replaces=replaces)
+        with launch_claims.attempt(admission.deployment_id):
+            return _create_admitted_bundle(
+                admission=admission, base_vmid=base_vmid, node_semaphores=node_semaphores,
+                deployment_group_name=deployment_group_name, templates=templates,
+                owning_identifier=owning_identifier, entry_vlan=entry_vlan,
+                internal_vlan=internal_vlan, uptime_minutes=uptime_minutes, user_id=user_id,
+                owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+                backend_name=backend_name, staff_managed=staff_managed, lab_plans=lab_plans,
+                uses_lab_network=uses_lab_network, tier=tier, skipped=skipped,
+                replaces=replaces)
     finally:
         admission.close()
 
@@ -1717,15 +1707,14 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
             raise StartOrderFailed('', 'lease') from None
 
     def finalize_failed(vm_results, failure):
-        """_finalize_failed_deployment; returns the survivors. With fixed
+        """_finalize_failed_deployment; returns the VMIDs left. With fixed
         failure text, cleanup tracking that only the fallback file took
         releases the VMID lease (the survivors are tracked) and, like
         tracking nobody took, ends in DeployFailed(`failure` + fixed text)."""
         try:
-            _destroyed, survivors = _finalize_failed_deployment(
+            _destroyed, left = _finalize_failed_deployment(
                 vm_results,
                 admission=admission,
-                templates=templates,
                 deployment_group_name=deployment_group_name,
                 owning_identifier=owning_identifier,
                 user_id=user_id,
@@ -1744,7 +1733,7 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                 raise
             raise DeployFailed(f"{failure}; {LAB_LEFTOVERS_UNTRACKED}") from None
         admission.release_vmids()
-        return survivors
+        return left
 
     vm_assignments = [
         (idx + 1, template, base_vmid + idx)
@@ -1769,6 +1758,10 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
     created_vms = []
     failed_vms = []
 
+    owner_facts = dict(
+        deployment_group_name=deployment_group_name, owning_identifier=owning_identifier,
+        user_id=user_id, owner_group_id=owner_group_id, koth_game_id=koth_game_id,
+        staff_managed=staff_managed)
     max_workers = min(len(vm_assignments), MAX_CONCURRENT_WORKERS)
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         admission.creating = True
@@ -1781,12 +1774,6 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                 lab_options['lab_plan'] = lab_plans[idx - 1]
             if ordered:
                 lab_options['defer_start'] = True
-            if backend_name != BACKEND_PROXMOX:
-                lab_options['owner_facts'] = dict(
-                    deployment_group_name=deployment_group_name,
-                    owning_identifier=owning_identifier, user_id=user_id,
-                    owner_group_id=owner_group_id, koth_game_id=koth_game_id,
-                    staff_managed=staff_managed)
             try:
                 future = executor.submit(
                     create_single_vm_task,
@@ -1797,6 +1784,7 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                     owner_group_id, koth_game_id, flask_app,
                     admission.deployment_id, backend_name,
                     reservation_id=admission.reservation_ids[idx - 1],
+                    owner_facts=owner_facts,
                     **lab_options,
                 )
             except Exception as submit_error:
@@ -1826,10 +1814,9 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
             result['ready_check'] = ready_check
 
     if failed_vms:
-        survivors = finalize_failed(
+        leftover = finalize_failed(
             created_vms + failed_vms,
             f"failed to create {len(failed_vms)}/{len(vm_assignments)} VM(s)")
-        leftover = [vm['vmid'] for vm in survivors]
         details = ", ".join(
             f"{vm['template_name']}: {vm['error']}"
             for vm in failed_vms)
@@ -1859,8 +1846,7 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                 failure = LAB_START_FAILED
                 logger.exception("deploy_bundle: %s for %r did not start; cleaning up",
                                  deployment_group_name, owning_identifier)
-            survivors = finalize_failed(created_vms, failure)
-            leftover = [vm['vmid'] for vm in survivors]
+            leftover = finalize_failed(created_vms, failure)
             cleanup_msg = (
                 "cleanup of created VMs succeeded" if not leftover
                 else f"cleanup retained {len(leftover)} VM(s) for immediate "
@@ -1896,8 +1882,8 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                 deployment_group_name=deployment_group_name, owner=owning_identifier,
                 outcome=deploy_order_log.PLACED, tier=tier, skipped=skipped,
                 deployment_id=admission.deployment_id)
-        if backend_name != BACKEND_PROXMOX:
-            launch_claims.drop_recorded(admission.deployment_id)
+        launch_claims.drop_recorded(
+            admission.deployment_id, [rec.vmid for rec in vm_records])
         if ordered:
             # The last moment a lost lease can still stop the commit.
             lease_check()
@@ -1930,8 +1916,7 @@ def _create_admitted_bundle(*, admission, base_vmid, node_semaphores,
                            else LAB_RECORDS_FAILED)
             else:
                 failure = f"VMs created in Proxmox but DB logging failed: {db_error}"
-            survivors = finalize_failed(created_vms, failure)
-            leftover = [vm['vmid'] for vm in survivors]
+            leftover = finalize_failed(created_vms, failure)
             cleanup_msg = (
                 "all VMs have been cleaned up" if not leftover
                 else f"cleanup retained {len(leftover)} VM(s) for immediate "
@@ -2711,6 +2696,10 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     lock.
     """
     owner_group_id, owning_identifier, entry_vlan, internal_vlan = target
+    # Recovery turns a claim into a record in one commit. With the claims read
+    # first and every record below on a newer snapshot, one of the two shows it.
+    launches = launch_claims.of_owner(owning_identifier, owner_group_id)
+    db.session.rollback()
     user = db.session.get(User, user_id)
     if user is None or user.disabled:
         return [], (jsonify({'success': False, 'error': 'Authentication required'}), 401)
@@ -2732,7 +2721,7 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
 
     # An administrator may hold any number of labs, so only this lab's count.
     refusal = _unsettled_launch_refusal(
-        owning_identifier, owner_group_id,
+        launches,
         lab=deployment_group_name if user.is_admin or staff_managed else None)
     if refusal is not None:
         return [], refusal

@@ -5,18 +5,14 @@ The pages ask these routes again and again, and nothing in the answers may be
 kept: they depend on who asks and on what that person may see now.
 """
 
-import json
-from contextlib import ExitStack
 from datetime import datetime
 
 from flask import Blueprint, jsonify, request
-from sqlalchemy import select
 
-from .. import coordination, lab_jobs, lab_job_view, lab_view
+from .. import lab_jobs, lab_job_view, lab_view, launch_claims
 from ..alert_outbox import enqueue_alert
 from ..auth import admin_required, get_authenticated_user, login_required
-from ..models import LaunchClaim, VMIDReservation, db
-from ..proxmox_service import vm_lifecycle_lock
+from ..models import db
 from ..template_manager import TemplateConfigError
 
 labs_bp = Blueprint('labs', __name__)
@@ -85,49 +81,6 @@ def dismiss_job(job_id):
     return jsonify({'success': True})
 
 
-class StillWorkedOn(RuntimeError):
-    """The deployment may still create machines."""
-
-
-def _clear_claims(deployment_id, also):
-    """Staff say that a launch has left no machine: drop its claims, and do
-    `also(connection, entries)` in the same commit. Returns the entries of the
-    claims, none if recovery has settled the launch meanwhile. Raises
-    StillWorkedOn."""
-    with ExitStack() as locks:
-        try:
-            with db.engine.connect() as conn:
-                vmids = conn.execute(select(LaunchClaim.vmid).where(
-                    LaunchClaim.deployment_id == deployment_id)).scalars().all()
-            # Nothing may be read on a snapshot from before these locks, under
-            # which recovery decides about each machine.
-            db.session.rollback()
-            for vmid in sorted(vmids):
-                locks.enter_context(vm_lifecycle_lock(vmid))
-            claims = [db.session.get(LaunchClaim, vmid, with_for_update=True)
-                      for vmid in sorted(vmids)]
-            claims = [claim for claim in claims
-                      if claim is not None and claim.deployment_id == deployment_id]
-            # A launch has its lease before its first claim, so a look that
-            # begins now sees the lease of every claim found above.
-            with db.engine.connect() as conn:
-                is_held = conn.execute(select(VMIDReservation.vmid).where(
-                    VMIDReservation.reservation_id == deployment_id,
-                    VMIDReservation.expires_at > coordination.lease_clock())).first() is not None
-            if is_held:
-                raise StillWorkedOn(deployment_id)
-            entries = [json.loads(claim.entry) for claim in claims]
-            for claim in claims:
-                db.session.delete(claim)
-            if entries:
-                also(db.session.connection(), entries)
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            raise
-    return entries
-
-
 @labs_bp.route('/admin/unsettled/<deployment_id>/clear', methods=['POST'])
 @login_required
 @admin_required
@@ -150,9 +103,9 @@ def clear_unsettled(deployment_id):
 
     try:
         if lab_jobs.jobs_of_app().works_on(deployment_id):
-            raise StillWorkedOn(deployment_id)
-        cleared = _clear_claims(deployment_id, close)
-    except StillWorkedOn:
+            raise launch_claims.StillWorkedOn(deployment_id)
+        cleared = launch_claims.clear(deployment_id, close)
+    except launch_claims.StillWorkedOn:
         return jsonify({'success': False, 'error': STILL_WORKED_ON}), 409
     if not cleared:
         return jsonify({'success': False, 'error': ALREADY_SETTLED}), 404

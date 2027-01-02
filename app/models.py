@@ -993,15 +993,16 @@ class BackendHealth(db.Model):
 
 
 class LaunchClaim(db.Model):
-    """A cloud launch that may have started a machine no VMRecord knows
-    (app/launch_claims.py). It counts against the backend's cap."""
+    """A launch that may have started a machine no VMRecord knows
+    (app/launch_claims.py). It counts against the backend's cap and max_vms."""
 
     __tablename__ = 'launch_claims'
 
     vmid = db.Column(db.Integer, primary_key=True, autoincrement=False)
     backend = db.Column(db.String(32), nullable=False)
     deployment_id = db.Column(db.String(64), nullable=False, index=True)
-    # What makes the provider treat a repeated request as the same launch.
+    # What identifies the launch to the provider; on Proxmox the task id once it
+    # is accepted.
     request_id = db.Column(db.String(128), nullable=False)
     student_name = db.Column(db.String(255), nullable=False)
     owner_group_id = db.Column(db.Integer, nullable=True)
