@@ -9,17 +9,10 @@
  * unknown, and a command is never guessed. */
 
 import { externalUrl, html } from '../core/dom.js';
-import { copyButton, countdown, noticeView, rowButton, table } from '../core/ui.js';
-import { jobView } from './jobs.js';
+import { copyButton, countdown, endsSoon, noticeView, rowButton, table } from '../core/ui.js';
+import { byUrgency, jobView } from './jobs.js';
 import { hostState, networkName, pathView } from './path.js';
 import { rdpAccess } from './rdp.js';
-
-/* Less than this, and a lab "ends soon". */
-const SOON_SECONDS = 3600;
-
-function endsSoon(lab) {
-  return lab.seconds_left > 0 && lab.seconds_left < SOON_SECONDS;
-}
 
 
 /* Hosts =================================================================== */
@@ -110,7 +103,7 @@ function headline(lab) {
   else if (lab.state !== 'being_removed' && !isReplaced && lab.seconds_left !== null) {
     if (lab.seconds_left <= 0) return html`<span class="warn">time is up, being removed</span>`;
     const left = html`${countdown(lab.seconds_left)} left`;
-    time = endsSoon(lab) ? html`<span class="warn">${left}, ends soon</span>` : left;
+    time = endsSoon(lab.seconds_left) ? html`<span class="warn">${left}, ends soon</span>` : left;
   }
   return html`<span class="${color}">${word}</span>${isReplaced && ', replaced'}${time && html` &nbsp;${time}`}${
     lab.group && html`, for ${lab.group}`}${lab.managed_by_staff && ', managed by staff'}`;
@@ -158,14 +151,11 @@ export function labView(lab, { isMain = false, busy = null, lastSeen = null } = 
 
 /* Page ==================================================================== */
 
-/* What needs the person, or what they wait for, comes first. */
-const JOB_ORDER = ['running', 'unconfirmed', 'failed', 'done'];
-
 /* The one main action of the page: try again what failed, otherwise extend the
  * lab that ends first. Returns the job or the lab, or undefined. */
 function mainAction(jobs, labs) {
   return jobs.find((job) => job.retry)
-    ?? labs.filter((lab) => lab.can_extend && endsSoon(lab))
+    ?? labs.filter((lab) => lab.can_extend && endsSoon(lab.seconds_left))
       .sort((one, other) => one.seconds_left - other.seconds_left)[0];
 }
 
@@ -187,8 +177,7 @@ export function labsPage({
   /* A launch that is done gives way to its lab as soon as that is listed. */
   const isOver = (job) => job.state === 'done'
     && (!ending.includes(job.id) || (job.kind === 'launch' && isListed(job)));
-  const shownJobs = (jobs ?? []).filter((job) => !isOver(job))
-    .sort((one, other) => JOB_ORDER.indexOf(one.state) - JOB_ORDER.indexOf(other.state));
+  const shownJobs = byUrgency((jobs ?? []).filter((job) => !isOver(job)));
   /* While the portal still works on a lab, its job says more than its panel. That
    * is so for a destroy, and for the last moments of a launch: the lab is listed
    * already, and the job has not ended yet. */

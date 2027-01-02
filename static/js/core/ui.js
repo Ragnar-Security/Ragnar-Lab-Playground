@@ -1,7 +1,7 @@
 /* Parts of the interface that more than one page needs.
  *
- * table, rowButton, copyButton, duration, countdown and elapsed return markup
- * or text and touch nothing, so a view can use them and a test can run them in
+ * table, rowButton, copyButton, plural, duration, countdown and elapsed return
+ * markup or text and touch nothing, so a view can use them and a test can run them in
  * Node. The others work on the page. Dialogs are in dialog.js. */
 
 import { html, render } from './dom.js';
@@ -93,6 +93,15 @@ function dataAttributes(data) {
 }
 
 
+/* Numbers ================================================================= */
+
+/** Returns "1 machine" or "3 machines". `many` is only needed where an "s" is not
+ * enough: plural(2, 'person', 'people'). */
+export function plural(count, one, many = `${one}s`) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+
 /* Time ==================================================================== */
 
 const twoDigits = (number) => String(number).padStart(2, '0');
@@ -118,6 +127,12 @@ export function duration(seconds, { short = false } = {}) {
 export function countdown(seconds, { short = false } = {}) {
   return html`<span role="timer" data-seconds-left="${seconds}" ${short && 'data-short'}>${
     duration(seconds, { short })}</span>`;
+}
+
+/** Whether a lab with so many seconds left "ends soon": in the last hour, when
+ * its time can be extended. */
+export function endsSoon(seconds) {
+  return seconds > 0 && seconds < 3600;
 }
 
 /** Returns a time that counts up, for example how long a launch has been

@@ -5,7 +5,7 @@
  * destroyed, calls showLabSummary() with them, so that the bar stays true. */
 
 import { html, render } from './dom.js';
-import { countdown } from './ui.js';
+import { countdown, endsSoon, plural } from './ui.js';
 
 /** Returns the sentence for the answer of GET /api/labs (scope=mine). Counts
  * launches, like _lab_summary() in app/page_context.py, and leaves out a game
@@ -17,8 +17,8 @@ export function labSummary(labs) {
   if (!running.length) return html`no labs`;
   const count = new Set(running.map((lab) => lab.launch)).size;
   const left = Math.min(...running.map((lab) => lab.seconds_left));
-  return html`${count} lab${count > 1 && 's'}, next ends in
-    <span class="${left < 3600 && 'warn'}">${countdown(left, { short: true })}</span>`;
+  return html`${plural(count, 'lab')}, next ends in
+    <span class="${endsSoon(left) && 'warn'}">${countdown(left, { short: true })}</span>`;
 }
 
 /** Writes the sentence into the status bar. */

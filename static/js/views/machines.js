@@ -8,15 +8,13 @@
 
 import { clockTime } from '../core/connection.js';
 import { html } from '../core/dom.js';
-import { countdown, rowButton, table } from '../core/ui.js';
-import { jobView } from './jobs.js';
+import { countdown, endsSoon, plural, rowButton, table } from '../core/ui.js';
+import { byUrgency, jobView } from './jobs.js';
 import { hostState } from './path.js';
 
 /* The names of the records of a launch that failed and is being removed start
  * with this. */
 const LEFTOVER = 'failed-deploy-leftover/';
-
-const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 
 /* Rows ==================================================================== */
@@ -179,8 +177,8 @@ function leftCell(row) {
     return row.expiresAt && html`<span class="soft">until ${wallTime(row.expiresAt)}</span>`;
   }
   if (row.secondsLeft <= 0) return html`<span class="warn">time is up</span>`;
-  return html`<span class="${row.secondsLeft < 3600 && 'warn'}">${
-    countdown(row.secondsLeft, { short: true })}</span>`;
+  const left = countdown(row.secondsLeft, { short: true });
+  return endsSoon(row.secondsLeft) ? html`<span class="warn">${left} ends soon</span>` : left;
 }
 
 function actionsCell(row) {
@@ -262,15 +260,11 @@ export function destroyQuestion(rows) {
 
 /* Jobs and launches ======================================================= */
 
-/* What runs comes first, then what nobody knows about. */
-const JOB_ORDER = { running: 0, unconfirmed: 1, failed: 2 };
-
 /** The jobs that are not done, each as a panel. `busy` holds the ids of jobs
  * that the page is sending something for, and `lastSeen` the time of the last
  * answer while there is no newer one. */
 export function jobsView(jobs, busy, lastSeen = null) {
-  return html`${jobs.filter((job) => job.state !== 'done')
-    .sort((one, other) => JOB_ORDER[one.state] - JOB_ORDER[other.state])
+  return html`${byUrgency(jobs.filter((job) => job.state !== 'done'))
     .map((job) => jobView(job, { isBusy: busy.has(job.id), lastSeen }))}`;
 }
 

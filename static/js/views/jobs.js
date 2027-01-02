@@ -19,6 +19,14 @@ export function jobWord(job) {
   }[job.state];
 }
 
+/* What needs the person, or what they wait for, comes first. */
+const ORDER = ['running', 'unconfirmed', 'failed', 'done'];
+
+/** Returns the jobs in the order in which a page shows them. */
+export function byUrgency(jobs) {
+  return [...jobs].sort((one, other) => ORDER.indexOf(one.state) - ORDER.indexOf(other.state));
+}
+
 /* 72 seconds are "01:12", and an hour more is "01:01:12". */
 function shortTime(seconds) {
   return duration(seconds).replace(/^00:/, '');
