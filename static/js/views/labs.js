@@ -183,8 +183,11 @@ function mainAction(jobs, labs) {
 export function labsPage({
   jobs, labs, ending = [], busy = {}, problem = null, jobsSeen = null, labsSeen = null,
 }) {
-  const shownJobs = (jobs ?? [])
-    .filter((job) => job.state !== 'done' || ending.includes(job.id))
+  const isListed = (job) => (labs ?? []).some((lab) => lab.launch === job.launch);
+  /* A launch that is done gives way to its lab as soon as that is listed. */
+  const isOver = (job) => job.state === 'done'
+    && (!ending.includes(job.id) || (job.kind === 'launch' && isListed(job)));
+  const shownJobs = (jobs ?? []).filter((job) => !isOver(job))
     .sort((one, other) => JOB_ORDER.indexOf(one.state) - JOB_ORDER.indexOf(other.state));
   /* While the portal still works on a lab, its job says more than its panel. That
    * is so for a destroy, and for the last moments of a launch: the lab is listed

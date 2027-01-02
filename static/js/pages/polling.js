@@ -1,8 +1,9 @@
 /* Asking the portal again and again, as long as somebody can see the page.
  *
  * While the tab is hidden, nothing is asked. When it comes back, or when the
- * device is online again, the page asks at once. After errors it waits longer each time, so that a portal in trouble
- * is not asked by every open tab every two seconds. */
+ * device is online again, the page asks at once. After errors it waits longer
+ * each time, so that a portal in trouble is not asked by every open tab every
+ * two seconds. */
 
 import { get, isCancelled } from '../core/api.js';
 
