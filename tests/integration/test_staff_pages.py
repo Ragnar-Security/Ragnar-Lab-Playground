@@ -145,8 +145,47 @@ def test_a_lost_answer_to_a_change_is_checked_and_never_repeated(page: Page, por
         expect(page.get_by_role('dialog')).to_have_count(0)
         expect(_row(page, STUDENT[0])).to_contain_text('disabled')
     else:
-        expect(_dialog(page).get_by_role('alert')).to_have_text('This was not done. You can try again.')
+        # One look cannot tell that it will not happen, so nothing invites a retry.
+        expect(_dialog(page).get_by_role('alert')).to_contain_text('It may have worked')
+        expect(_dialog(page).get_by_role('button', name='Save')).to_be_disabled()
     assert len(sent) == 1
+
+
+# Catches "not done" for a change that was made, because something else about
+# the account has changed meanwhile.
+def test_a_lost_answer_is_judged_by_what_was_sent(page: Page, portal: Portal):
+    def lose(route):
+        route.fetch()
+        with portal.app.app_context():
+            User.query.filter_by(login_id=STUDENT[0]).one().is_admin = True
+            db.session.commit()
+        route.fulfill(status=502, body='gateway')
+
+    page.route(re.compile(r'/admin/students/\d+$'), lose)
+    _open(page, portal, '/people')
+    page.get_by_role('button', name=f'manage {STUDENT[0]}').click()
+    _dialog(page).get_by_label('state').select_option('disabled')
+    _dialog(page).get_by_role('button', name='Save').click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_row(page, STUDENT[0])).to_contain_text('staff, disabled')
+
+
+# Where the browser does not let the page copy, the link is still within reach
+# of the keyboard.
+def test_a_reset_link_can_be_selected_with_the_keyboard(page: Page, portal: Portal):
+    _open(page, portal, '/people')
+    page.get_by_role('button', name=f'manage {STUDENT[0]}').click()
+    page.get_by_role('button', name='Create reset link').click()
+    page.get_by_role('button', name='Create link').click()
+    field = _dialog(page).get_by_label('reset link', exact=True)
+    expect(field).to_be_focused()
+    expect(field).to_have_attribute('readonly', '')
+    assert field.evaluate('field => field.value.includes("#token=") '
+                          '&& field.selectionStart === 0 && field.selectionEnd === field.value.length')
+    page.keyboard.press('Tab')
+    page.keyboard.press('Shift+Tab')
+    expect(field).to_be_focused()
 
 
 def test_a_reset_link_whose_answer_got_lost_can_be_asked_again(page: Page, portal: Portal):
@@ -159,7 +198,7 @@ def test_a_reset_link_whose_answer_got_lost_can_be_asked_again(page: Page, porta
 
     page.get_by_role('button', name='Create a new link').click()
     page.get_by_role('button', name='Create link').click()
-    expect(_dialog(page).locator('code')).to_contain_text('#token=')
+    expect(_dialog(page).get_by_label('reset link', exact=True)).to_have_value(re.compile('#token='))
 
 
 def test_the_people_page_shows_names_as_text(page: Page, portal: Portal):
@@ -241,7 +280,7 @@ def test_a_group_with_machines_is_saved_without_its_vlans(page: Page, portal: Po
 
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(_detail(page).get_by_role('heading')).to_have_text('Renamed')
-    assert json.loads(sent[0].post_data) == {'display_name': 'Renamed', 'description': ''}
+    assert json.loads(sent[0].post_data) == {'display_name': 'Renamed'}
 
 
 def test_a_group_without_machines_is_saved_with_its_vlans(page: Page, portal: Portal):
@@ -254,8 +293,66 @@ def test_a_group_without_machines_is_saved_with_its_vlans(page: Page, portal: Po
     _dialog(page).get_by_role('button', name='Save').click()
 
     expect(page.get_by_role('dialog')).to_have_count(0)
-    assert json.loads(sent[0].post_data) == {
-        'display_name': 'Team One', 'description': '', 'entry_vlan_tag': 351, 'internal_vlan_tag': 450}
+    assert json.loads(sent[0].post_data) == {'entry_vlan_tag': 351}
+
+
+# Catches an edit that undoes what another administrator did while the dialog was open.
+def test_an_edit_leaves_what_others_changed_meanwhile(page: Page, portal: Portal):
+    group_id = portal.group('team-1', 'Team One')
+    _open(page, portal, '/groups')
+    page.get_by_role('button', name='Edit').click()
+    with portal.app.app_context():
+        db.session.get(StudentGroup, group_id).display_name = 'Renamed by another'
+        db.session.commit()
+    _dialog(page).get_by_label('description').fill('My description')
+    _dialog(page).get_by_role('button', name='Save').click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_detail(page).get_by_role('heading')).to_have_text('Renamed by another')
+    expect(_detail(page)).to_contain_text('My description')
+
+
+def test_saving_an_unchanged_group_sends_nothing(page: Page, portal: Portal):
+    portal.group('team-1', 'Team One')
+    sent = _requests(page, 'PUT', '/admin/groups/')
+    _open(page, portal, '/groups')
+    page.get_by_role('button', name='Edit').click()
+    _dialog(page).get_by_role('button', name='Save').click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_notice(page)).to_contain_text('Nothing was changed.')
+    assert not sent
+
+
+# Catches "Destroy" offered again with the count from before some machines were
+# destroyed.
+def test_a_delete_that_only_partly_worked_starts_over(page: Page, portal: Portal):
+    group_id = portal.group('team-1', 'Team One', machines=2)
+    sent = []
+
+    def answer(route):
+        sent.append(route.request.url.partition('?')[2])
+        if sent[-1]:
+            route.fulfill(status=500, json={'error': 'Cascade destroy partially failed: 1 VM(s) left.',
+                                            'failed_vmids': [1]})
+        else:
+            route.fulfill(status=409, json={'error': 'Group has active VMs.', 'active_vm_count': 2,
+                                            'stranded_vm_count': 0})
+
+    page.route(re.compile(rf'/admin/groups/{group_id}(\?.*)?$'), lambda route: answer(route)
+               if route.request.method == 'DELETE' else route.continue_())
+    _open(page, portal, '/groups')
+    page.get_by_role('button', name='Delete').click()
+    _dialog(page).get_by_role('button', name='Delete').click()
+    _dialog(page).get_by_role('button', name='Destroy and delete').click()
+
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(_notice(page)).to_contain_text('partially failed: 1 VM(s) left.')
+
+    page.get_by_role('button', name='Delete').click()
+    _dialog(page).get_by_role('button', name='Delete').click()
+    expect(_dialog(page)).to_contain_text('Destroy its machines too?')
+    assert sent == ['', 'confirm_destroy=1', '']
 
 
 def test_deleting_a_group_without_machines_asks_once(page: Page, portal: Portal):
@@ -347,6 +444,30 @@ def test_removing_a_member_of_a_group_with_machines_warns(page: Page, portal: Po
     assert _members(portal, 'team-1') == []
 
 
+# Catches an answer about one group that is shown, or typed over, in another.
+def test_the_answer_to_an_add_stays_with_its_group(page: Page, portal: Portal):
+    portal.group('team-1', 'Team One')
+    portal.group('team-2', 'Team Two', vlan=360)
+    held = []
+    page.route(re.compile(r'/admin/groups/\d+/members$'), lambda route: held.append(route)
+               if route.request.method == 'POST' else route.continue_())
+    _open(page, portal, '/groups')
+    field = page.get_by_label('Add a person')
+    field.fill('nobody')
+    field.press('Enter')
+    expect(_detail(page).get_by_role('button', name='add the person')).to_be_disabled()
+
+    _group_button(page, 'team-2').click()
+    expect(_detail(page).get_by_role('heading')).to_have_text('Team Two')
+    field.fill(STUDENT[0])
+    held[0].continue_()
+
+    expect(_notice(page)).to_contain_text('Team One')
+    expect(_notice(page)).to_contain_text("no user with login_id='nobody'")
+    expect(field).to_have_value(STUDENT[0])
+    expect(_detail(page).get_by_role('alert')).to_be_empty()
+
+
 def _upload(page: Page, text: str):
     page.get_by_role('button', name='Upload YAML').click()
     _dialog(page).get_by_label('file').set_input_files(
@@ -373,6 +494,34 @@ def test_staff_preview_and_apply_a_yaml_plan(page: Page, portal: Portal):
     expect(plan).to_be_hidden()
     expect(_group_button(page, 'team-2')).to_be_visible()
     assert _members(portal, 'team-2') == [STUDENT[0]]
+
+
+# Catches a member who was added after the preview being removed unseen.
+def test_a_plan_that_changed_since_the_preview_is_shown_again(page: Page, portal: Portal):
+    portal.group('team-1', 'Old name')
+    group_id = portal.group('team-2', 'Team Two', vlan=360)
+    _open(page, portal, '/groups')
+    _upload(page, 'groups:\n'
+                  '  - name: team-1\n    display_name: New name\n'
+                  '  - name: team-2\n    display_name: Team Two\n')
+    plan = page.locator('#plan')
+    expect(plan.locator('tbody tr')).to_have_count(1)
+    with portal.app.app_context():
+        student = User.query.filter_by(login_id=STUDENT[0]).one()
+        db.session.add(StudentGroupMember(group_id=group_id, user_id=student.id))
+        db.session.commit()
+
+    plan.get_by_role('button', name='Apply changes').click()
+    _dialog(page).get_by_role('button', name='Apply').click()
+    expect(_notice(page)).to_contain_text('have changed since this preview')
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(plan.locator('tbody tr')).to_have_count(2)
+    assert _members(portal, 'team-2') == [STUDENT[0]]
+
+    plan.get_by_role('button', name='Apply changes').click()
+    _dialog(page).get_by_role('button', name='Apply').click()
+    expect(_notice(page)).to_contain_text('Applied: 0 created, 2 updated.')
+    assert _members(portal, 'team-2') == []
 
 
 def test_a_yaml_file_with_errors_cannot_be_applied(page: Page, portal: Portal):

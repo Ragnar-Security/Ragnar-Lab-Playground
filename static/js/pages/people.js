@@ -62,7 +62,9 @@ async function createLink(dialog, person) {
     }
     const link = new URL(answer.reset_url, window.location.origin).href;
     dialog.show(resetLinkView(link, answer.login_id, answer.expires_at));
-    dialog.element.querySelector('[data-part="copy-link"]').focus();
+    const field = dialog.element.querySelector('input[readonly]');
+    field.focus();
+    field.select();
   });
 }
 
@@ -71,17 +73,20 @@ function listenForResetLink(dialog, person) {
     const button = event.target.closest('[data-part="create-link"], [data-part="copy-link"]');
     if (!button) return;
     if (button.dataset.part === 'create-link') createLink(dialog, person);
-    else copyText(dialog.element.querySelector('code').textContent, button);
+    else copyText(dialog.element.querySelector('input[readonly]').value, button);
   });
 }
 
 
 /* Manage ================================================================== */
 
-/* After a lost answer: whether the account is now as the form says. */
-async function isSaved(person, values) {
-  const now = (await fetchPeople()).find((one) => one.id === person.id);
-  return now ? Object.keys(accountChanges(now, values)).length === 0 : null;
+/* After a lost answer. Only what was sent counts: the rest of the account may
+ * have been changed by somebody else. If it is not as sent, the portal may
+ * still be at it, or somebody has changed it back, so that is never "no". */
+async function isSaved(id, changes) {
+  const now = (await fetchPeople()).find((one) => one.id === id);
+  const isAsSent = now && Object.entries(changes).every(([name, value]) => now[name] === value);
+  return isAsSent || null;
 }
 
 async function manage(person) {
@@ -97,7 +102,7 @@ async function manage(person) {
       isSent = true;
       return put(`/admin/students/${person.id}`, changes);
     },
-    check: (values) => isSaved(person, values),
+    check: (values) => isSaved(person.id, accountChanges(person, values)),
     setup: (dialog) => listenForResetLink(dialog, person),
   });
   /* Nothing was sent: the table is still what the portal says, and the button
