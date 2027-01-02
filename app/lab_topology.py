@@ -5,7 +5,7 @@ is known: a network that nobody recorded is None, and two groups of hosts are
 connected only when a host is on both networks.
 """
 
-from typing import Iterable, List, Mapping, Optional, Tuple
+from typing import Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .backends.base import BACKEND_PROXMOX
 from .lab_order import machine_block
@@ -36,6 +36,16 @@ def networks_of(template: Mapping, backend: str) -> Tuple[str, ...]:
     return ('entry', 'internal')
 
 
+def common_networks(template: Mapping, backends: Sequence[str]) -> Optional[Tuple[str, ...]]:
+    """The networks a machine of the catalog gets a card on wherever its lab
+    lands, or None when that depends on the place.
+
+    For a lab with a deploy_order: before the launch nobody knows the place,
+    and afterwards the networks would tell students which one it was."""
+    found = {networks_of(template, backend) for backend in backends}
+    return found.pop() if len(found) == 1 else None
+
+
 def record_networks(record) -> Optional[Tuple[str, ...]]:
     """The networks of a launched machine, or None when they are not known:
     the machine is from before the portal recorded them, or from a release
@@ -53,9 +63,10 @@ def path_of(hosts: Iterable[Mapping], *, router: Optional[str], vpn_mode: str) -
     `hosts` have a `name`, `networks` (None when not known) and `entry`.
     `router` is the region of the router in front of the lab, None without one.
 
-    Hosts stand in the stop of their outermost network. `joined` says that a
-    host of the stop before is on this network too, so there is a way through
-    it. Hosts whose networks are not known come last and are never joined.
+    Hosts stand in the stop of their outermost network. `joined` says that the
+    stop is reached through the one before it: the first one from the person or
+    the router, a later one only if a host of the stop before is on its network
+    too. Hosts whose networks are not known come last and are never joined.
     """
     by_network = {}
     for host in hosts:
@@ -66,11 +77,12 @@ def path_of(hosts: Iterable[Mapping], *, router: Optional[str], vpn_mode: str) -
     stops = [{'kind': 'you', 'note': None if vpn_mode == 'none' else 'vpn'}]
     if router is not None:
         stops.append({'kind': 'router', 'note': router})
-    before = []
+    before = None
     for network in sorted(by_network, key=NETWORKS.index):
         members = by_network[network]
         stops.append(_hosts_stop(
-            network, members, joined=any(network in host['networks'] for host in before)))
+            network, members,
+            joined=before is None or any(network in host['networks'] for host in before)))
         before = members
     if unknown:
         stops.append(_hosts_stop(None, unknown, joined=False))

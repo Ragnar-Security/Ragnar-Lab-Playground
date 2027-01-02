@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.lab_topology import networks_of, path_of
+from app.lab_topology import common_networks, path_of
 from tests.lab_api import (
     JOB, LAB, LAB_HOST, OFFER, REFUSAL, STAFF_JOB, STAFF_LAB, STAFF_OFFER, UNSETTLED, case, cases,
-    check)
+    check, instant)
 
 # Not imported from the preview, which sets up the environment for itself.
 CATALOG = Path(__file__).resolve().parent / 'preview' / 'catalog.yaml'
@@ -27,7 +27,7 @@ ANSWERS = {
     'launch_done_at_once': {'success': {True}, 'job': JOB},
     'destroy_accepted': {'success': {True}, 'job': JOB},
     'bulk_destroy_accepted': {'success': {True}, 'job': STAFF_JOB},
-    'extended': {'success': {True}, 'output': str, 'extended_count': int, 'new_expiration': str},
+    'extended': {'success': {True}, 'output': str, 'extended_count': int, 'new_expiration': instant},
     'dismissed': {'success': {True}},
     'cleared': {'success': {True}},
 }
@@ -261,13 +261,42 @@ def test_nothing_for_students_names_a_machine_of_a_server():
 
 
 def test_students_see_no_place_of_a_lab_with_a_deploy_order():
-    for name in ('deploy_order', 'replaced'):
-        assert LABS[name]['runs_on'] is None
-        assert all('AWS' not in notice['text'] for notice in LABS[name]['notices'])
-    steps = [step['text'] for step in JOBS['running_deploy_order']['steps']]
-    assert 'prepare the network' not in steps
-    for lab in (LABS['deploy_order'], JOBS['running_deploy_order']):
-        assert not [stop for stop in lab['path'] if stop['kind'] == 'router']
+    ordered = {name for name, group in _catalog().items() if 'deploy_order' in group}
+    told = [example for file in FILES for example in cases(file).values()
+            if example.get('viewer') == 'student'
+            and any(lab in json.dumps(_example(file, example)) for lab in ordered)]
+    assert len(told) > 8
+    for example in told:
+        if 'answer' in example and 'deployment_groups' in example['answer']:
+            labs = [lab for lab in example['answer']['deployment_groups']
+                    if lab['display_name'] in ordered]
+        else:
+            labs = [value for value in example.values() if isinstance(value, dict)]
+        text = json.dumps(labs)
+        for place in ('AWS', 'Proxmox', 'Google', 'aws', 'proxmox', 'router',
+                      'prepare the network', 'backend'):
+            assert place not in text, (example['shows'], place)
+
+
+# Catches networks that are only right for one of the places.
+def test_networks_that_depend_on_the_place_are_not_known():
+    service = _catalog()['Linux Service']['templates'][0]
+    assert common_networks(service, ['proxmox']) != common_networks(service, ['aws'])
+    shown = [LABS['deploy_order_differs'], JOBS['running_deploy_order_differs'],
+             *(lab for viewer in ('student', 'staff')
+               for lab in case('templates', viewer)['answer']['deployment_groups']
+               if lab['display_name'] == 'Linux Service')]
+    assert len(shown) == 4
+    for lab in shown:
+        [stop] = [stop for stop in lab['path'] if stop['kind'] == 'hosts' and stop['network'] is None]
+        assert stop['joined'] is False and [host['name'] for host in stop['hosts']] == ['service01']
+    # Once it runs, staff see what it has.
+    assert LABS['all_deploy_order_differs']['hosts'][0]['networks'] == ['entry']
+
+
+def _catalog():
+    groups = yaml.safe_load(CATALOG.read_text(encoding='utf-8'))['deployment_groups']
+    return {group['display_name']: group for group in groups}
 
 
 # ---- The labs on offer -------------------------------------------------------
@@ -305,8 +334,7 @@ def offered(app, monkeypatch):
 def test_the_offer_is_what_the_portal_says_about_the_catalog(offered, viewer):
     example = case('templates', viewer)['answer']
     today = offered(viewer)
-    catalog = {group['display_name']: group for group in
-               yaml.safe_load(CATALOG.read_text(encoding='utf-8'))['deployment_groups']}
+    catalog = _catalog()
     assert example.get('config_errors') == today.get('config_errors')
     assert [lab['display_name'] for lab in example['deployment_groups']] == [
         lab['display_name'] for lab in today['deployment_groups']]
@@ -322,8 +350,9 @@ def test_the_offer_is_what_the_portal_says_about_the_catalog(offered, viewer):
         if lab['display_name'] == 'Broken Lab':
             assert lab['runs_on'] is None and {host['networks'] and 1 for host in lab['hosts']} == {None}
         else:
-            backend = group.get('backend', 'proxmox')
-            assert [tuple(host['networks']) for host in lab['hosts']] == [
-                networks_of(machine, backend) for machine in group['templates']]
-            assert lab['runs_on'] is None if ordered else lab['runs_on']['kind'] == backend
+            backends = ([tier['backend'] for tier in group['deploy_order']] if ordered
+                        else [group.get('backend', 'proxmox')])
+            assert [host['networks'] and tuple(host['networks']) for host in lab['hosts']] == [
+                common_networks(machine, backends) for machine in group['templates']]
+            assert lab['runs_on'] is None if ordered else lab['runs_on']['kind'] == backends[0]
         assert lab['path'] == _drawn_from(lab['hosts'], lab['path'])

@@ -21,7 +21,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
             },
             {
@@ -73,7 +73,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
             },
             {
@@ -152,7 +152,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "desktop", "entry": true}]
             }
           ],
@@ -199,7 +199,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "desktop", "entry": true}]
             }
           ],
@@ -243,7 +243,7 @@
           {
             "kind": "hosts",
             "network": "entry",
-            "joined": false,
+            "joined": true,
             "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
           },
           {
@@ -290,12 +290,7 @@
         "seconds": 2,
         "path": [
           {"kind": "you", "note": "vpn"},
-          {
-            "kind": "hosts",
-            "network": "entry",
-            "joined": false,
-            "hosts": [{"name": "desktop", "entry": true}]
-          }
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
         ],
         "hosts": [],
         "steps": [
@@ -331,7 +326,7 @@
           {
             "kind": "hosts",
             "network": "entry",
-            "joined": false,
+            "joined": true,
             "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
           },
           {
@@ -400,9 +395,9 @@
     "status": 200,
     "answer": {
       "success": true,
-      "output": "Deployment group \"Windows Desktop\" extended by 120 minutes. New expiration: 2027-01-01T12:42:10",
+      "output": "Deployment group \"Windows Desktop\" extended by 120 minutes. New expiration: 2027-01-01T12:42:10-05:00",
       "extended_count": 1,
-      "new_expiration": "2027-01-01T12:42:10"
+      "new_expiration": "2027-01-01T12:42:10-05:00"
     }
   },
   "dismissed": {

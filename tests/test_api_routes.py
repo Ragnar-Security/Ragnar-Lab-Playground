@@ -457,6 +457,10 @@ class TestAPIRoutes(unittest.TestCase):
             # Verify expiration was extended
             updated_vm = VMRecord.query.filter_by(vmid=100).first()
             self.assertGreater(updated_vm.expires_at, original_expiration)
+            # With its offset, or a browser takes it for its own local time.
+            told = datetime.fromisoformat(data['new_expiration'])
+            self.assertIsNotNone(told.utcoffset())
+            self.assertEqual(told.timestamp(), vm2.expires_at.timestamp())
 
     def test_admin_extend_only_named_students_live_vms(self):
         """Admin extension must not cross student or destroyed-record boundaries."""

@@ -10,6 +10,7 @@ from jinja2 import UndefinedError
 
 from app.models import KothGame, StudentGroup, StudentGroupMember, User, VMRecord, db
 from app.routes.vm_creation import FAILED_DEPLOY_MARKER
+from tests.js_views import render_view
 
 EVERYONES_PAGES = ('/launch', '/labs', '/vpn')
 STAFF_PAGES = ('/machines', '/people', '/groups', '/access', '/settings')
@@ -223,6 +224,39 @@ def test_status_bar_counts_what_staff_launched_for_a_group(app, staff):
         _machine(1, User.query.one().id, owner_group_id=group.id)
         db.session.commit()
     assert _status(staff)[0] == '1 lab'
+
+
+# A page writes the sentence again when the labs change. Catches two wordings.
+@pytest.mark.parametrize('minutes', [(), (200,), (200, 30)])
+def test_the_script_says_about_the_labs_what_the_server_says(app, student, minutes):
+    with app.app_context():
+        me = User.query.one().id
+        for number, left in enumerate(minutes):
+            _machine(number, me, f'lab {number}/x', minutes=left)
+        _machine(90, me, 'replaced/x', minutes=5, replaced_at=datetime.now())
+        db.session.commit()
+
+    def lab(name, seconds, *notices):
+        return {'name': name, 'group': None, 'seconds_left': seconds,
+                'notices': [{'kind': notice, 'text': ''} for notice in notices]}
+
+    def read(markup):
+        text = re.sub(r'\s+', ' ', re.sub(r'<[^>]*>', ' ', markup)).strip()
+        return re.sub(r' \d\d:\d\d$', '', text).replace(' ,', ','), 'class="warn"' in markup
+
+    html = student.get('/launch').get_data(as_text=True)
+    from_server = re.search(r'id="lab-summary">(.*?)</div>', html, re.S).group(1)
+    from_script = render_view('../core/lab_summary', 'labSummary', [
+        *(lab(f'lab {number}', left * 60 - 1) for number, left in enumerate(minutes)),
+        lab('expired', 0), lab('replaced', 300, 'replaced'), lab('game', None)])
+    assert read(from_script) == read(from_server)
+
+
+def test_the_vpn_page_knows_whether_there_is_a_key_but_not_the_key(app, student):
+    with app.app_context():
+        User.query.one().headscale_key = 'hskey-secret'
+        db.session.commit()
+    assert 'hskey-secret' not in student.get('/vpn').get_data(as_text=True)
 
 
 # ---- Markup ------------------------------------------------------------------

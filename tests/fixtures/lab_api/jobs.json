@@ -16,7 +16,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -56,7 +56,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -96,7 +96,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -133,7 +133,7 @@
       "seconds": 9,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [{"name": "desktop", "state": "waiting"}],
       "steps": [
@@ -162,7 +162,7 @@
       "seconds": 151,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "attacker", "entry": true}]},
         {
           "kind": "hosts",
           "network": "internal",
@@ -204,7 +204,7 @@
       "seconds": 97,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "attacker", "entry": true}]},
         {
           "kind": "hosts",
           "network": "internal",
@@ -250,7 +250,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "recon-target", "entry": true}]
         }
       ],
@@ -284,7 +284,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "workstation", "entry": true}]
         }
       ],
@@ -293,6 +293,36 @@
         {"text": "check the lab", "state": "done", "at": 0, "reason": null},
         {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
         {"text": "create workstation and start it", "state": "running", "at": 7, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_deploy_order_differs": {
+    "shows": "The same, for a lab whose networks depend on the place: they are \"not known\".",
+    "viewer": "student",
+    "job": {
+      "id": "b9fd87ad59a85d1a92ae1edc51b02342",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Linux Service",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 24,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "store", "entry": false}]},
+        {"kind": "hosts", "network": null, "joined": false, "hosts": [{"name": "service01", "entry": true}]}
+      ],
+      "hosts": [{"name": "service01", "state": "started"}, {"name": "store", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 2 machines", "state": "done", "at": 6, "reason": null},
+        {"text": "create service01 and start it", "state": "done", "at": 7, "reason": null},
+        {"text": "create store and start it", "state": "running", "at": 7, "reason": null},
         {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
       ],
       "message": null,
@@ -314,7 +344,7 @@
       "seconds": 31,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "gateway", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
       ],
       "hosts": [{"name": "gateway", "state": "starting"}, {"name": "srv01", "state": "starting"}],
@@ -347,7 +377,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -393,7 +423,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -430,7 +460,7 @@
       "seconds": 2,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [],
       "steps": [
@@ -461,7 +491,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -503,7 +533,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -547,7 +577,7 @@
       "seconds": 645,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "attacker", "entry": true}]},
         {
           "kind": "hosts",
           "network": "internal",
@@ -594,7 +624,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "workstation", "entry": true}]
         }
       ],
@@ -629,7 +659,7 @@
       "seconds": 1,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "gateway", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
       ],
       "hosts": [],
@@ -664,7 +694,7 @@
       "seconds": 130,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "gateway", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
       ],
       "hosts": [],
@@ -695,7 +725,7 @@
       "seconds": 380,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [],
       "steps": [
@@ -724,7 +754,7 @@
       "seconds": 60,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [],
       "steps": [
@@ -752,7 +782,7 @@
       "seconds": 5410,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [],
       "steps": [
@@ -794,7 +824,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -831,7 +861,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -872,7 +902,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
@@ -906,7 +936,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "recon-target", "entry": true}]
         }
       ],
@@ -938,7 +968,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "recon-target", "entry": true}]
         }
       ],
@@ -971,7 +1001,7 @@
       "seconds": 58,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "app01", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "app01", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": false, "hosts": [{"name": "db01", "entry": false}]}
       ],
       "hosts": [],
@@ -999,7 +1029,7 @@
       "seconds": 3,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
       ],
       "hosts": [],
       "steps": [
@@ -1032,7 +1062,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
         }
       ],
@@ -1070,7 +1100,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
         }
       ],
@@ -1109,7 +1139,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "workstation", "entry": true}]
         }
       ],
@@ -1145,7 +1175,7 @@
       "seconds": 151,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "gateway", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
       ],
       "hosts": [],
@@ -1186,7 +1216,7 @@
       "seconds": 3,
       "path": [
         {"kind": "you", "note": "vpn"},
-        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "gateway", "entry": true}]},
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
       ],
       "hosts": [],
@@ -1225,7 +1255,7 @@
         {
           "kind": "hosts",
           "network": "entry",
-          "joined": false,
+          "joined": true,
           "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
         },
         {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}

@@ -41,7 +41,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
             },
             {
@@ -78,7 +78,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "desktop", "entry": true}]
             }
           ],
@@ -111,7 +111,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "recon-target", "entry": true}]
             }
           ],
@@ -152,12 +152,7 @@
           ],
           "path": [
             {"kind": "you", "note": "vpn"},
-            {
-              "kind": "hosts",
-              "network": "entry",
-              "joined": false,
-              "hosts": [{"name": "app01", "entry": true}]
-            },
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "app01", "entry": true}]},
             {
               "kind": "hosts",
               "network": "internal",
@@ -205,7 +200,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}]
             },
             {
@@ -242,8 +237,49 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "workstation", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student"
+        },
+        {
+          "description": "A service and the machine that stores its data.",
+          "display_name": "Linux Service",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "name": "service01",
+              "type": null,
+              "memory": null,
+              "cores": null,
+              "storage": null,
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"}
+            },
+            {"name": "store", "type": null, "memory": null, "cores": null, "storage": null, "connect": null}
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "service01", "networks": null, "entry": true},
+            {"name": "store", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "store", "entry": false}]
+            },
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "service01", "entry": true}]
             }
           ],
           "runs_on": null,
@@ -284,7 +320,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "gateway", "entry": true}]
             },
             {
@@ -327,7 +363,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
             }
           ],
@@ -358,7 +394,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
             }
           ],
@@ -442,7 +478,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
             },
             {
@@ -480,7 +516,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "desktop", "entry": true}]
             }
           ],
@@ -514,7 +550,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "recon-target", "entry": true}]
             }
           ],
@@ -556,12 +592,7 @@
           ],
           "path": [
             {"kind": "you", "note": "vpn"},
-            {
-              "kind": "hosts",
-              "network": "entry",
-              "joined": false,
-              "hosts": [{"name": "app01", "entry": true}]
-            },
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "app01", "entry": true}]},
             {
               "kind": "hosts",
               "network": "internal",
@@ -610,7 +641,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "attacker", "entry": true}]
             },
             {
@@ -658,8 +689,77 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "workstation", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "A service and the machine that stores its data.",
+          "display_name": "Linux Service",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "alternatives": [
+                {
+                  "cores": null,
+                  "machine_type": "t3.small",
+                  "memory": null,
+                  "name": "service01",
+                  "storage": null,
+                  "type": "aws"
+                }
+              ],
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "service01",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {
+              "alternatives": [
+                {
+                  "cores": null,
+                  "machine_type": "t3.micro",
+                  "memory": null,
+                  "name": "store",
+                  "storage": null,
+                  "type": "aws"
+                }
+              ],
+              "connect": null,
+              "cores": 1,
+              "memory": 1024,
+              "name": "store",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "service01", "networks": null, "entry": true},
+            {"name": "store", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "store", "entry": false}]
+            },
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "service01", "entry": true}]
             }
           ],
           "runs_on": null,
@@ -702,7 +802,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "gateway", "entry": true}]
             },
             {
@@ -746,7 +846,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
             }
           ],
@@ -778,7 +878,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
             }
           ],
@@ -808,7 +908,7 @@
           "hosts": [{"name": "demo", "networks": ["entry", "internal"], "entry": true}],
           "path": [
             {"kind": "you", "note": "vpn"},
-            {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "demo", "entry": true}]}
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
           ],
           "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
           "login": "ssh as student",
@@ -837,7 +937,7 @@
             {
               "kind": "hosts",
               "network": "entry",
-              "joined": false,
+              "joined": true,
               "hosts": [{"name": "web", "entry": true}, {"name": "mail", "entry": true}]
             },
             {

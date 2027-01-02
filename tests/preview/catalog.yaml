@@ -135,6 +135,34 @@ deployment_groups:
         template_locations: {node1: 7106, node2: 7206}
         aws: {image_id: "ami-00000000000000003", instance_type: "t3.small"}
 
+  # The same, but its first machine is on both networks on Proxmox and on one
+  # network on AWS. Nobody is told which before the lab runs.
+  - display_name: "Linux Service"
+    description: "A service and the machine that stores its data."
+    enabled: true
+    deploy_order:
+      - {backend: proxmox, max_memory_percent: 80}
+      - {backend: aws, max_vms: 30}
+    uptime_minutes: 480
+    extend_time_minutes: 240
+    templates:
+      - name: "service01"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7117, node2: 7217}
+        aws: {image_id: "ami-00000000000000005", instance_type: "t3.small"}
+      - name: "store"
+        type: "qemu"
+        memory: 1024
+        cores: 1
+        storage: 10
+        template_locations: {node1: 7118, node2: 7218}
+        aws: {image_id: "ami-00000000000000006", instance_type: "t3.micro"}
+
   # One lab for a whole student group
   - display_name: "Team Lab"
     description: "Work on one network as a team."

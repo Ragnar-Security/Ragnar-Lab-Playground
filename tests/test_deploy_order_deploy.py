@@ -719,7 +719,10 @@ def stranded(world, clock):
 def test_a_replacement_needs_an_explicit_yes(world, stranded):
     status, answer = deploy(stranded)
     assert status == 409 and answer['replacement_available'] is True
-    assert 'Proxmox is down' in answer['error']
+    # It says what happens to the old lab, and not where that one is.
+    assert 'the place it runs on is down' in answer['error']
+    assert 'any work on it are deleted when that place is back' in answer['error']
+    assert 'Proxmox' not in answer['error'] and 'AWS' not in answer['error']
     assert world.records() == [('s', 'proxmox', 1, False)]
     status, answer = replace_lab(stranded)
     assert answer['success']
@@ -736,7 +739,7 @@ def test_a_student_cannot_collect_machines(world, stranded, clock):
     for lab in ('Lab', 'Second'):
         status, answer = replace_lab(stranded, lab)
         assert status == 409 and 'replacement_available' not in answer
-        assert 'already replaced' in answer['error']
+        assert 'already replaced' in answer['error'] and 'AWS' not in answer['error']
     assert world.gcp.creates == 0
     assert len(world.records()) == 2
 
@@ -1014,6 +1017,7 @@ def test_a_source_that_returns_keeps_its_lab(world, stranded, clock, monkeypatch
     monkeypatch.setattr(vm_creation, '_replacement', returns_right_after)
     status, answer = confirm(stranded, offer, 'Second')
     assert status == 409 and 'can be reached again' in answer['error']
+    assert 'Proxmox' not in answer['error']
     assert world.records() == [('s', 'proxmox', 1, False)] and world.aws.creates == 0
     assert len(world.cluster.guests) == 2
 
@@ -1048,6 +1052,18 @@ def test_a_lab_on_a_backend_the_order_dropped_gets_no_twin(world):
     status, answer = deploy(admin)
     assert status == 409 and 'already runs on AWS' in answer['error']
     assert world.gcp.creates == 0 and world.places() == ['aws']
+
+
+# Staff can use the name of the place; a student is not told it.
+def test_only_staff_read_where_a_lost_lab_is(world, clock):
+    world.lab()
+    world.order('proxmox', 'aws')
+    admin = world.user('root', admin=True)
+    assert deploy(admin)[1]['success']
+    clock['now'] += 60
+    world.down('proxmox')
+    answer = deploy(admin)[1]
+    assert answer['replacement_available'] and 'Proxmox is down' in answer['error']
 
 
 def test_a_lost_lab_on_a_backend_the_order_dropped_can_be_replaced(world, stranded):

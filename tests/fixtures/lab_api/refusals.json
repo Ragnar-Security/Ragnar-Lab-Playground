@@ -21,7 +21,7 @@
           {
             "kind": "hosts",
             "network": "entry",
-            "joined": false,
+            "joined": true,
             "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
           },
           {
@@ -67,7 +67,7 @@
     "status": 409,
     "answer": {
       "success": false,
-      "error": "Your lab Linux Basics cannot be reached because AWS is down. You can start a replacement on another backend. The old lab and any work on it are deleted when AWS is back.",
+      "error": "Your lab Linux Basics cannot be reached because the place it runs on is down. You can start a replacement somewhere else. The old lab and any work on it are deleted when that place is back.",
       "replacement_available": true,
       "replacement_confirmation": "6dff9f494bd318abf8bd5453494318425b5dc8c2f5bf10bd1a865db390823a98"
     }
@@ -79,7 +79,7 @@
     "status": 409,
     "answer": {
       "success": false,
-      "error": "Your labs changed since you were asked. Your lab Linux Basics cannot be reached because AWS is down. You can start a replacement on another backend. The old lab and any work on it are deleted when AWS is back.",
+      "error": "Your labs changed since you were asked. Your lab Linux Basics cannot be reached because the place it runs on is down. You can start a replacement somewhere else. The old lab and any work on it are deleted when that place is back.",
       "replacement_available": true,
       "replacement_confirmation": "f313960306b23ba4c9be6c7acdcb1683d2a85831d2e2c26dd0e907f1be52b4fa"
     }
@@ -281,7 +281,7 @@
           {
             "kind": "hosts",
             "network": "entry",
-            "joined": false,
+            "joined": true,
             "hosts": [{"name": "workstation", "entry": true}]
           }
         ],
