@@ -1,0 +1,1387 @@
+{
+  "running_check": {
+    "shows": "It has just begun: one step runs, the others wait.",
+    "viewer": "student",
+    "job": {
+      "id": "a400537ddde939044951752db4ffbc8d",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 1,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "waiting"},
+        {"name": "web01", "state": "waiting"},
+        {"name": "files", "state": "waiting"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "running", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "waiting", "at": null, "reason": null},
+        {"text": "create attacker and start it", "state": "waiting", "at": null, "reason": null},
+        {"text": "create web01 and start it", "state": "waiting", "at": null, "reason": null},
+        {"text": "create files and start it", "state": "waiting", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_create": {
+    "shows": "Machines are created at the same time: one is done, two steps run at once.",
+    "viewer": "student",
+    "job": {
+      "id": "e534fae71088bae92ca9666179a0a22f",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 72,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "started"},
+        {"name": "web01", "state": "starting"},
+        {"name": "files", "state": "starting"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "create files and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_start_requested": {
+    "shows": "The server took the order to start two machines but did not confirm it: \"start requested\" is not \"started\".",
+    "viewer": "student",
+    "job": {
+      "id": "de282bd786f4661d4877a331a2d5501d",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 95,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "started"},
+        {"name": "web01", "state": "start_requested"},
+        {"name": "files", "state": "start_requested"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "running", "at": 94, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_clear": {
+    "shows": "An earlier try left something behind, which is removed first: a step nobody could foresee.",
+    "viewer": "student",
+    "job": {
+      "id": "55365d29c9cb3ce1c33a6b92f87cd03e",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 9,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [{"name": "desktop", "state": "waiting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "remove what an earlier try left", "state": "running", "at": 2, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "waiting", "at": null, "reason": null},
+        {"text": "create desktop and start it", "state": "waiting", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_ordered": {
+    "shows": "Machines that start one after the other. One answers already (\"up\"), two are being started.",
+    "viewer": "student",
+    "job": {
+      "id": "ba196e0328a63fdfeb605c3e87c2e004",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Small Domain",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 151,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [
+        {"name": "dc01", "state": "up"},
+        {"name": "srv01", "state": "starting"},
+        {"name": "attacker", "state": "starting"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create 3 machines", "state": "done", "at": 2, "reason": null},
+        {"text": "start dc01", "state": "done", "at": 88, "reason": null},
+        {"text": "wait until dc01 answers", "state": "done", "at": 90, "reason": null},
+        {"text": "start srv01", "state": "running", "at": 148, "reason": null},
+        {"text": "start attacker", "state": "running", "at": 148, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_ordered_wait": {
+    "shows": "The same lab earlier: everything waits for the first machine to answer.",
+    "viewer": "student",
+    "job": {
+      "id": "c81222ff438f14bee962b3af42f1a48c",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Small Domain",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 97,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [
+        {"name": "dc01", "state": "started"},
+        {"name": "srv01", "state": "waiting"},
+        {"name": "attacker", "state": "waiting"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create 3 machines", "state": "done", "at": 2, "reason": null},
+        {"text": "start dc01", "state": "done", "at": 88, "reason": null},
+        {"text": "wait until dc01 answers", "state": "running", "at": 90, "reason": null},
+        {"text": "start srv01", "state": "waiting", "at": null, "reason": null},
+        {"text": "start attacker", "state": "waiting", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_cloud": {
+    "shows": "A cloud lab: it has a step for the network, and a router.",
+    "viewer": "student",
+    "job": {
+      "id": "690687dbd024a89c6c48218540d765d3",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Active Recon",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 24,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [{"name": "recon-target", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {"text": "prepare the network", "state": "running", "at": 2, "reason": null},
+        {"text": "create recon-target and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_deploy_order": {
+    "shows": "A lab that may run in several places. Nothing tells a student where: no router, no step for the network.",
+    "viewer": "student",
+    "job": {
+      "id": "fcb1c1badcf59211cee845096a6d2029",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Linux Basics",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 24,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [{"name": "workstation", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
+        {"text": "create workstation and start it", "state": "running", "at": 7, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_group": {
+    "shows": "A launch for the person's group that somebody else started. They can follow it, nothing more.",
+    "viewer": "student",
+    "job": {
+      "id": "33f4f48c6c87a328117563147ba090ae",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Team Lab",
+      "group": "Team One",
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 31,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [{"name": "gateway", "state": "starting"}, {"name": "srv01", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 2 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create gateway and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "create srv01 and start it", "state": "running", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "running_cleanup": {
+    "shows": "A machine failed, and what was created is being removed. The steps after the failure are skipped.",
+    "viewer": "student",
+    "job": {
+      "id": "3abc815cb3627019a46a1c176c8fe7e8",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 143,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "started"},
+        {"name": "web01", "state": "failed"},
+        {"name": "files", "state": "started"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "create web01 and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "remove what was created", "state": "running", "at": 140, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "done": {
+    "shows": "The lab is recorded, so the job names its launch.",
+    "viewer": "student",
+    "job": {
+      "id": "0a92ae847b6f2b0572817ec37b400528",
+      "kind": "launch",
+      "state": "done",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 97,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {"name": "attacker", "state": "started"},
+        {"name": "web01", "state": "started"},
+        {"name": "files", "state": "start_requested"}
+      ],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "save the lab and start its clock", "state": "done", "at": 96, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "done_already_there": {
+    "shows": "The lab was there already, so nothing was created.",
+    "viewer": "student",
+    "job": {
+      "id": "6e9295200b9156924dc069d40643cc90",
+      "kind": "launch",
+      "state": "done",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 2,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "skipped", "at": null, "reason": null},
+        {"text": "create desktop and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "failed": {
+    "shows": "One machine could not be created; everything else was removed again.",
+    "viewer": "student",
+    "job": {
+      "id": "45ba04db266364ee474fe7fbc151d784",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 151,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "create web01 and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "remove what was created", "state": "done", "at": 140, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Pivot Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "retry": {"deployment_group": "Pivot Lab"},
+      "can_dismiss": true
+    }
+  },
+  "failed_left": {
+    "shows": "The same, but one machine could not be removed. Staff see it on their page until it is gone.",
+    "viewer": "student",
+    "job": {
+      "id": "3a76773f1d7a736fbb05206c60b2e574",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 271,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "create web01 and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "remove what was created",
+          "state": "failed",
+          "at": 140,
+          "reason": "could not be removed yet; the portal keeps trying"
+        },
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Pivot Lab did not start: no answer from the server it runs on. A machine could not be removed yet; the portal keeps trying.",
+      "retry": {"deployment_group": "Pivot Lab"},
+      "can_dismiss": true
+    }
+  },
+  "failed_not_ready": {
+    "shows": "A machine started but did not become ready in time.",
+    "viewer": "student",
+    "job": {
+      "id": "d5c0691525367f535c338e8b797050ed",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Small Domain",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 645,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create 3 machines", "state": "done", "at": 2, "reason": null},
+        {"text": "start dc01", "state": "done", "at": 88, "reason": null},
+        {
+          "text": "wait until dc01 answers",
+          "state": "failed",
+          "at": 90,
+          "reason": "it did not become ready in time"
+        },
+        {"text": "remove what was created", "state": "done", "at": 631, "reason": null},
+        {"text": "start srv01", "state": "skipped", "at": null, "reason": null},
+        {"text": "start attacker", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Small Domain did not start: dc01 did not become ready in time. Nothing is left running, so you can try again.",
+      "retry": {"deployment_group": "Small Domain"},
+      "can_dismiss": true
+    }
+  },
+  "failed_no_place": {
+    "shows": "There was no room, so nothing was created.",
+    "viewer": "student",
+    "job": {
+      "id": "e378858f901fb9147cd332e24c6c6285",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Linux Basics",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 4,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {
+          "text": "check the lab",
+          "state": "failed",
+          "at": 0,
+          "reason": "all lab capacity is in use right now"
+        },
+        {"text": "reserve a place for 1 machine", "state": "skipped", "at": null, "reason": null},
+        {"text": "create workstation and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
+      "retry": {"deployment_group": "Linux Basics"},
+      "can_dismiss": true
+    }
+  },
+  "failed_name_taken": {
+    "shows": "Another lab uses the same machine names. A student does not learn which.",
+    "viewer": "student",
+    "job": {
+      "id": "8974f2c9d6d160328d8937a111f2520a",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Team Lab",
+      "group": "Team One",
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 1,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {
+          "text": "check the lab",
+          "state": "failed",
+          "at": 0,
+          "reason": "another lab already uses the same machine names"
+        },
+        {"text": "reserve a place for 2 machines", "state": "skipped", "at": null, "reason": null},
+        {"text": "create gateway and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "create srv01 and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Team Lab did not start: another lab already uses the same machine names. Nothing was changed.",
+      "retry": {"deployment_group": "Team Lab"},
+      "can_dismiss": true
+    }
+  },
+  "failed_by_a_mate": {
+    "shows": "Somebody else's launch for the group: no try again and no hide.",
+    "viewer": "student",
+    "job": {
+      "id": "df88018116789ab77c8e4fa640b06cba",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Team Lab",
+      "group": "Team One",
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 130,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 2 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create gateway and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create srv01 and start it", "state": "failed", "at": 2, "reason": "it did not start"},
+        {"text": "remove what was created", "state": "done", "at": 121, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Team Lab did not start: srv01 did not start. Nothing is left running.",
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "failed_restarted": {
+    "shows": "The portal restarted during the launch, and has found out that nothing is left.",
+    "viewer": "student",
+    "job": {
+      "id": "fc2ec6a4ddbb5ad036fb9346df68b5a6",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 380,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {"text": "create desktop and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "find out what was created", "state": "done", "at": 61, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Windows Desktop did not start: the portal restarted. Nothing is left running, so you can try again.",
+      "retry": {"deployment_group": "Windows Desktop"},
+      "can_dismiss": true
+    }
+  },
+  "failed_not_begun": {
+    "shows": "The portal could not begin: no step ever ran.",
+    "viewer": "student",
+    "job": {
+      "id": "7b451268dff3f8e6e4056226ab34ac86",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 60,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "skipped", "at": null, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "skipped", "at": null, "reason": null},
+        {"text": "create desktop and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "The portal could not start this; nothing was changed. You can try again.",
+      "retry": {"deployment_group": "Windows Desktop"},
+      "can_dismiss": true
+    }
+  },
+  "failed_cleared": {
+    "shows": "Nobody could prove what became of it, so staff looked and closed it.",
+    "viewer": "student",
+    "job": {
+      "id": "ebfe9b0b5f95827e15adc6bd3939fad7",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 5410,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {
+          "text": "create desktop and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {
+          "text": "remove what was created",
+          "state": "failed",
+          "at": 302,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Staff checked this launch and closed it. You can launch again.",
+      "retry": {"deployment_group": "Windows Desktop"},
+      "can_dismiss": true
+    }
+  },
+  "unconfirmed_restarted": {
+    "shows": "The portal restarted during the launch and is finding out what was created. No try again until that is known.",
+    "viewer": "student",
+    "job": {
+      "id": "5213ab9e0844f4ab5859b44c1dd13221",
+      "kind": "launch",
+      "state": "unconfirmed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 84,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "create files and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "unconfirmed_not_recorded": {
+    "shows": "The lab was created, but the database did not say whether it took it.",
+    "viewer": "student",
+    "job": {
+      "id": "0d09521692c76d6783ab73f81e4caa1b",
+      "kind": "launch",
+      "state": "unconfirmed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 112,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create files and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "save the lab and start its clock",
+          "state": "failed",
+          "at": 96,
+          "reason": "the lab was created, but the portal does not know yet whether it was saved"
+        }
+      ],
+      "message": "Pivot Lab was created, but the portal does not know yet whether it was saved. It finds out by itself.",
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "destroy_running": {
+    "shows": "Machines are deleted one after the other.",
+    "viewer": "student",
+    "job": {
+      "id": "6a2b9e147fa1d2392aa22e2fd3adc28e",
+      "kind": "destroy",
+      "state": "running",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 31,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete attacker", "state": "done", "at": 0, "reason": null},
+        {"text": "delete web01", "state": "running", "at": 14, "reason": null},
+        {"text": "delete files", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "destroy_running_cloud": {
+    "shows": "The last machine is gone, and its network goes as well.",
+    "viewer": "student",
+    "job": {
+      "id": "62e377936e525ea59f4e5c0eb940856f",
+      "kind": "destroy",
+      "state": "running",
+      "lab": "Active Recon",
+      "group": null,
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 46,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete recon-target", "state": "done", "at": 0, "reason": null},
+        {"text": "remove the network", "state": "running", "at": 44, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "destroy_done": {
+    "shows": "Everything is gone. The network is still in use by another lab, which is not a failure.",
+    "viewer": "student",
+    "job": {
+      "id": "3926e8b1230e88c194526069b5257e60",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "Active Recon",
+      "group": null,
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 52,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete recon-target", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "remove the network",
+          "state": "done",
+          "at": 44,
+          "reason": "still in use or not answering; the portal removes it later"
+        }
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "destroy_unconfirmed": {
+    "shows": "The server did not answer, so the machine may still be there. The lab stays listed.",
+    "viewer": "student",
+    "job": {
+      "id": "f99600619bf99e7bede1f4db19fef92b",
+      "kind": "destroy",
+      "state": "unconfirmed",
+      "lab": "Cloud Database",
+      "group": null,
+      "launch": "a5c9fcff3db0d2d75b191ea86ff3df43",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 58,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "app01", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": false, "hosts": [{"name": "db01", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete app01", "state": "done", "at": 0, "reason": null},
+        {"text": "delete db01", "state": "failed", "at": 6, "reason": "no answer from the server it runs on"},
+        {"text": "remove the network", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "The portal could not confirm that Cloud Database is gone: no answer from the server it runs on. It is still listed.",
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "destroy_not_ours": {
+    "shows": "The machine with that number is another one, so it was left alone.",
+    "viewer": "student",
+    "job": {
+      "id": "dcfa63de61c969d5de97d78754b92e33",
+      "kind": "destroy",
+      "state": "failed",
+      "lab": "Windows Desktop",
+      "group": null,
+      "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 3,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {
+          "text": "delete desktop",
+          "state": "failed",
+          "at": 0,
+          "reason": "the machine there is not the one that was launched, so it was left alone"
+        }
+      ],
+      "message": "Windows Desktop was not removed: the machine there is not the one that was launched, so it was left alone.",
+      "retry": null,
+      "can_dismiss": true
+    }
+  },
+  "long_name": {
+    "shows": "Names without a space that are wider than a phone.",
+    "viewer": "student",
+    "job": {
+      "id": "5fd529e4903137a309a675fbc95c454b",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 12,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
+        }
+      ],
+      "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {
+          "text": "create a-machine-name-of-sixty-characters-that-never-ends-012345678 and start it",
+          "state": "running",
+          "at": 2,
+          "reason": null
+        },
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false
+    }
+  },
+  "hostile_name": {
+    "shows": "Names with markup in them, also in steps, message and form fields. They stay text.",
+    "viewer": "student",
+    "job": {
+      "id": "4b35476d335a63a37cafbcc91b83055b",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 12,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+        {
+          "text": "create <b onclick=\"x\">box and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "remove what was created", "state": "done", "at": 9, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "<img src=x onerror=\"document.title='broken'\"> & 'Co' did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "retry": {"deployment_group": "<img src=x onerror=\"document.title='broken'\"> & 'Co'"},
+      "can_dismiss": true
+    }
+  },
+  "staff_running": {
+    "shows": "For staff: who owns the lab and who started it, and the places that had no room.",
+    "viewer": "staff",
+    "job": {
+      "id": "687434ab224bba64f818450db7af5fb3",
+      "kind": "launch",
+      "state": "running",
+      "lab": "Linux Basics",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 24,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [{"name": "workstation", "state": "starting"}],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
+        {"text": "prepare the network", "state": "running", "at": 7, "reason": null},
+        {"text": "create workstation and start it", "state": "running", "at": 7, "reason": null},
+        {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {
+        "owner": "student02",
+        "starter": "student02",
+        "detail": "Proxmox: full, 84 of 80 percent of the memory"
+      }
+    }
+  },
+  "staff_failed": {
+    "shows": "For staff: the raw error, and \"try again\" for the same group.",
+    "viewer": "staff",
+    "job": {
+      "id": "5bc90149adc6fdbb1b6c5ba170add423",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Team Lab",
+      "group": "Team One",
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 151,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 2 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create gateway and start it", "state": "done", "at": 2, "reason": null},
+        {
+          "text": "create srv01 and start it",
+          "state": "failed",
+          "at": 2,
+          "reason": "no answer from the server it runs on"
+        },
+        {"text": "remove what was created", "state": "done", "at": 140, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Team Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
+      "retry": {"deployment_group": "Team Lab", "deploy_for": "group", "group_slug": "team-1"},
+      "can_dismiss": true,
+      "staff": {
+        "owner": "team-1",
+        "starter": "staff",
+        "detail": "HTTPSConnectionPool(host='192.0.2.10', port=8006): Max retries exceeded with url: /api2/json/nodes/node1/qemu/7102/clone"
+      }
+    }
+  },
+  "staff_failed_for_me": {
+    "shows": "For staff: \"try again\" for a group lab they launched just for themselves.",
+    "viewer": "staff",
+    "job": {
+      "id": "48ab4734dfc0090aa2bbbbd5e469d7df",
+      "kind": "launch",
+      "state": "failed",
+      "lab": "Team Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 3,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "reserve a place for 2 machines",
+          "state": "failed",
+          "at": 1,
+          "reason": "staff have to fix a problem first; they have been told"
+        },
+        {"text": "create gateway and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "create srv01 and start it", "state": "skipped", "at": null, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "Team Lab did not start: staff have to fix a problem first; they have been told. Nothing was changed.",
+      "retry": {"deployment_group": "Team Lab", "deploy_for": "me"},
+      "can_dismiss": true,
+      "staff": {"owner": "staff", "starter": "staff", "detail": "no node has a template for machine srv01"}
+    }
+  },
+  "staff_unconfirmed": {
+    "shows": "For staff: a student's launch that is not settled. Its machines are under \"unsettled\".",
+    "viewer": "staff",
+    "job": {
+      "id": "c522ea9fe165b48efbdb53441dd7941f",
+      "kind": "launch",
+      "state": "unconfirmed",
+      "lab": "Pivot Lab",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 84,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+        {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+        {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+        {"text": "create web01 and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "create files and start it", "state": "failed", "at": 2, "reason": "the portal restarted"},
+        {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
+        {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+      ],
+      "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it.",
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {
+        "owner": "student02",
+        "starter": "student02",
+        "detail": "The portal restarted. Two machines are not accounted for."
+      }
+    }
+  },
+  "staff_bulk_running": {
+    "shows": "Machines of several labs and owners, chosen by staff. The steps name lab and owner; there is no path and no launch.",
+    "viewer": "staff",
+    "job": {
+      "id": "f6d76785615fb1186e46a32f128e769d",
+      "kind": "destroy",
+      "state": "running",
+      "lab": "3 machines",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 20,
+      "path": [],
+      "hosts": [],
+      "steps": [
+        {"text": "delete srv01 of Small Domain, student02", "state": "done", "at": 0, "reason": null},
+        {"text": "delete workstation of Linux Basics, student02", "state": "running", "at": 9, "reason": null},
+        {
+          "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
+          "state": "waiting",
+          "at": null,
+          "reason": null
+        }
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "", "starter": "staff", "detail": null}
+    }
+  },
+  "staff_bulk_done": {
+    "shows": "The same when it has ended.",
+    "viewer": "staff",
+    "job": {
+      "id": "3f90fa3062263048a7fe68ae1e2daae8",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "3 machines",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 41,
+      "path": [],
+      "hosts": [],
+      "steps": [
+        {"text": "delete srv01 of Small Domain, student02", "state": "done", "at": 0, "reason": null},
+        {"text": "delete workstation of Linux Basics, student02", "state": "done", "at": 9, "reason": null},
+        {
+          "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
+          "state": "done",
+          "at": 27,
+          "reason": null
+        }
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "", "starter": "staff", "detail": null}
+    }
+  },
+  "staff_bulk_unconfirmed": {
+    "shows": "The same when one server did not answer.",
+    "viewer": "staff",
+    "job": {
+      "id": "ecbc4f758beee11c44fd41411a060294",
+      "kind": "destroy",
+      "state": "unconfirmed",
+      "lab": "3 machines",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 97,
+      "path": [],
+      "hosts": [],
+      "steps": [
+        {"text": "delete srv01 of Small Domain, student02", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "delete workstation of Linux Basics, student02",
+          "state": "failed",
+          "at": 9,
+          "reason": "no answer from the server it runs on"
+        },
+        {
+          "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
+          "state": "done",
+          "at": 64,
+          "reason": null
+        }
+      ],
+      "message": "The portal could not confirm that 1 of 3 machines is gone: no answer from the server it runs on. It is still listed.",
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {
+        "owner": "",
+        "starter": "staff",
+        "detail": "aws: EndpointConnectionError: Could not connect to the endpoint URL"
+      }
+    }
+  },
+  "staff_bulk_failed": {
+    "shows": "The person lost the administrator role while it ran: the rest was left alone.",
+    "viewer": "staff",
+    "job": {
+      "id": "c35ffdae95be72f36b99dd874b4500dd",
+      "kind": "destroy",
+      "state": "failed",
+      "lab": "3 machines",
+      "group": null,
+      "launch": null,
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 12,
+      "path": [],
+      "hosts": [],
+      "steps": [
+        {"text": "delete srv01 of Small Domain, student02", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "delete workstation of Linux Basics, student02",
+          "state": "failed",
+          "at": 9,
+          "reason": "an error the portal did not expect"
+        },
+        {
+          "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
+          "state": "skipped",
+          "at": null,
+          "reason": null
+        }
+      ],
+      "message": "2 of 3 machines were not removed.",
+      "retry": null,
+      "can_dismiss": false,
+      "staff": {"owner": "", "starter": "staff02", "detail": "staff02 is not an administrator any more"}
+    }
+  }
+}

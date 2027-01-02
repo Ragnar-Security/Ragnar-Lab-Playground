@@ -1,0 +1,1768 @@
+{
+  "up": {
+    "shows": "Three hosts and a way in through the first. Two hosts share the outer network; one has a web address, one has no login the portal knows.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.12",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.12"}
+        },
+        {
+          "name": "web01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.13",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "http", "port": 8080, "username": null},
+          "start": {"kind": "http", "command": "http://10.101.4.13:8080/"}
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.4.11",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null
+        }
+      ]
+    }
+  },
+  "ends_soon": {
+    "shows": "Less than an hour left, so it can be extended. A desktop with a first command of its own: the .rdp file is offered as well.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 2530,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"}
+        }
+      ]
+    }
+  },
+  "recon": {
+    "shows": "A cloud lab behind a router. Its host has no login: protocol \"none\" is a fact, no login at all is null.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "name": "Active Recon",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "gcp", "name": "Google Cloud", "region": "us-east1"},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "recon-target",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.21.47.194",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "none", "port": null, "username": null},
+          "start": {"kind": "custom", "command": "nmap -Pn 172.21.47.194"}
+        }
+      ]
+    }
+  },
+  "cloud_two_networks": {
+    "shows": "A cloud lab on two networks. No host is on both, so no line is drawn between them. ssh on another port, and ssh without a user name, which gives no command. This cloud has no router.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "a1234b3161b4fbfdfb96dd576b65bbea",
+      "name": "Cloud Database",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "app01", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": false, "hosts": [{"name": "db01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "app01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.20.12.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 2222, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@172.20.12.5 -p 2222"}
+        },
+        {
+          "name": "db01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "172.20.112.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": null},
+          "start": null
+        }
+      ]
+    }
+  },
+  "masked": {
+    "shows": "A host whose address is hidden: its last number is missing and there is no command for it. Another host is reached by rdp on another port.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "ad5f82e879a9c5d6b5b442eb37e50551",
+      "name": "Small Domain",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "dc01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.4.xxx",
+          "masked": true,
+          "through": null,
+          "connect": null,
+          "start": null
+        },
+        {
+          "name": "srv01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3390, "username": "student"},
+          "start": {"kind": "rdp", "command": "xfreerdp3 /v:10.201.4.21:3390 /u:student"}
+        },
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.31",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.31"}
+        }
+      ]
+    }
+  },
+  "group_through": {
+    "shows": "A group's lab. Its members reach the inner host from the gateway only.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "f894427cc1c571f79da49605ef8b112f",
+      "name": "Team Lab",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 20000,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "gateway",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.5"}
+        },
+        {
+          "name": "srv01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.161.1.9",
+          "masked": false,
+          "through": "gateway",
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.161.1.9"}
+        }
+      ]
+    }
+  },
+  "staff_managed": {
+    "shows": "A lab that staff run for the person's group: to be seen and used, not to be changed.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "name": "Staff Demo",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 9000,
+      "until_game_ends": false,
+      "managed_by_staff": true,
+      "can_extend": false,
+      "can_destroy": false,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "demo",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.30",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.30"}
+        }
+      ]
+    }
+  },
+  "no_address": {
+    "shows": "Just started: the machines run, and two have no address yet.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "3ace973ced2d6da134c0879a8bf671a7",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "up",
+      "seconds_left": 28790,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.12",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.12"}
+        },
+        {
+          "name": "web01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "no_address",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "http", "port": 8080, "username": null},
+          "start": null
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "no_address",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null
+        }
+      ]
+    }
+  },
+  "partly": {
+    "shows": "One machine is off.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "10a46762ac7a31faa07d9e6784170760",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "partly",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.12",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.12"}
+        },
+        {
+          "name": "web01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.13",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "http", "port": 8080, "username": null},
+          "start": {"kind": "http", "command": "http://10.101.4.13:8080/"}
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "off",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null
+        }
+      ]
+    }
+  },
+  "off": {
+    "shows": "No machine runs.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "8aa35bdaabc13cca2bb3bd742be2844d",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "off",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "off",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": null
+        }
+      ]
+    }
+  },
+  "broken": {
+    "shows": "The server cannot read the settings of a machine; only staff can repair that.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "cac5b6d36f335244cb0096246f8b74eb",
+      "name": "Team Lab",
+      "group": "Team One",
+      "state": "partly",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "gateway",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.5"}
+        },
+        {
+          "name": "srv01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "broken",
+          "address": null,
+          "masked": false,
+          "through": "gateway",
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": null
+        }
+      ]
+    }
+  },
+  "unreachable": {
+    "shows": "The place it runs on does not answer. One address is still known from before, and its command may work.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "a5c9fcff3db0d2d75b191ea86ff3df43",
+      "name": "Cloud Database",
+      "group": null,
+      "state": "unknown",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+      "access_note": null,
+      "notices": [
+        {
+          "kind": "unreachable",
+          "text": "AWS does not answer right now, so the state of this lab is not known. It runs on until its time is up."
+        }
+      ],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "app01", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": false, "hosts": [{"name": "db01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "app01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "unknown",
+          "address": "172.20.12.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 2222, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@172.20.12.5 -p 2222"}
+        },
+        {
+          "name": "db01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "unknown",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": null},
+          "start": null
+        }
+      ]
+    }
+  },
+  "unknown": {
+    "shows": "The state of one host could not be read; the lab as a whole answers.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "d5db5ef27fa0f98e422eaea3c0628147",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "partly",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.12",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.12"}
+        },
+        {
+          "name": "web01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "unknown",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "http", "port": 8080, "username": null},
+          "start": null
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.4.11",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null
+        }
+      ]
+    }
+  },
+  "replaced": {
+    "shows": "Its owner has started a replacement: a card of its own, without buttons.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "fe35b4c3c0dce6a7bb43e163ae3d49c2",
+      "name": "Linux Basics",
+      "group": null,
+      "state": "unknown",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": false,
+      "runs_on": null,
+      "access_note": null,
+      "notices": [
+        {
+          "kind": "unreachable",
+          "text": "The place this lab runs on does not answer right now, so its state is not known."
+        },
+        {
+          "kind": "replaced",
+          "text": "You have started a replacement for this lab. The portal deletes this one and everything on it as soon as it can be reached again."
+        }
+      ],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "workstation",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "unknown",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": null
+        }
+      ]
+    }
+  },
+  "deploy_order": {
+    "shows": "A lab that may run in several places. Students are not told where: runs_on is null and there is no router.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "e206a54e97690cce50cc872dd70ee896",
+      "name": "Linux Basics",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": null,
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "workstation",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.20.13.7",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@172.20.13.7"}
+        }
+      ]
+    }
+  },
+  "access_note": {
+    "shows": "A site tells how to reach one of its places.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "6f984f439fabd0aacda79fbca596e02e",
+      "name": "Active Recon",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "gcp", "name": "Google Cloud", "region": "us-east1"},
+      "access_note": "Connect to the second VPN before you start.",
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "recon-target",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.21.47.194",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "none", "port": null, "username": null},
+          "start": {"kind": "custom", "command": "nmap -Pn 172.21.47.194"}
+        }
+      ]
+    }
+  },
+  "no_vpn": {
+    "shows": "The same on a site without a VPN: \"you\" carries no word.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "0e92bf902d2585441e7b1cf41f145a22",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": null},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"}
+        }
+      ]
+    }
+  },
+  "legacy_networks": {
+    "shows": "Launched before the portal recorded networks. Its first host may or may not be on both, so nothing is classified, joined or \"through\".",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "04aa109c49c134295815ec1211da6fba",
+      "name": "Team Lab",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": null,
+          "joined": false,
+          "hosts": [{"name": "gateway", "entry": true}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "gateway",
+          "networks": null,
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.5"}
+        },
+        {
+          "name": "srv01",
+          "networks": null,
+          "entry": false,
+          "state": "up",
+          "address": "10.161.1.9",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.161.1.9"}
+        }
+      ]
+    }
+  },
+  "legacy_record": {
+    "shows": "A machine from before launches had a number. Each one is a lab of its own.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "record-3",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": null, "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": null,
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"}
+        }
+      ]
+    }
+  },
+  "expired": {
+    "shows": "The time is up and the portal is about to remove it.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "493fb62d6b5bce44276861e07114ad8f",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 0,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"}
+        }
+      ]
+    }
+  },
+  "long_name": {
+    "shows": "Names without a space that are wider than a phone.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "0f5264038205edfb1ac05fbb0e8c5e94",
+      "name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
+      "group": null,
+      "state": "up",
+      "seconds_left": 1740,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.41",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "https", "port": 8443, "username": null},
+          "start": {"kind": "https", "command": "https://10.101.4.41:8443/"}
+        }
+      ]
+    }
+  },
+  "hostile_name": {
+    "shows": "Names with markup in them. They stay text.",
+    "viewer": "student",
+    "scope": "mine",
+    "lab": {
+      "launch": "bae60998ffe4923b131e3d6e4c19993e",
+      "name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+      "group": null,
+      "state": "up",
+      "seconds_left": 1200,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "<b onclick=\"x\">box",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.51",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "<i>root"},
+          "start": {"kind": "ssh", "command": "ssh <i>root@10.101.4.51"}
+        }
+      ]
+    }
+  },
+  "launched_by_staff": {
+    "shows": "What an administrator sees on their own page of a lab they run for a group.",
+    "viewer": "staff",
+    "scope": "mine",
+    "lab": {
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "name": "Staff Demo",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 9000,
+      "until_game_ends": false,
+      "managed_by_staff": true,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "demo",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.30",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.30"}
+        }
+      ]
+    }
+  },
+  "all_up": {
+    "shows": "The same lab as \"up\", for staff: with its owner and the numbers of its machines.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "files", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.12",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.4.12"},
+          "staff": {"record_id": 1, "vmid": 9001, "node": "node1", "tier": null}
+        },
+        {
+          "name": "web01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.13",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "http", "port": 8080, "username": null},
+          "start": {"kind": "http", "command": "http://10.101.4.13:8080/"},
+          "staff": {"record_id": 2, "vmid": 9002, "node": "node1", "tier": null}
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.4.11",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 3, "vmid": 9003, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student"}
+    }
+  },
+  "all_ends_soon": {
+    "shows": "The same lab as \"ends_soon\".",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 2530,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"},
+          "staff": {"record_id": 4, "vmid": 9004, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student"}
+    }
+  },
+  "all_recon": {
+    "shows": "The same lab as \"recon\".",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "name": "Active Recon",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "gcp", "name": "Google Cloud", "region": "us-east1"},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "recon-target",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.21.47.194",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "none", "port": null, "username": null},
+          "start": {"kind": "custom", "command": "nmap -Pn 172.21.47.194"},
+          "staff": {"record_id": 5, "vmid": 9005, "node": "us-east1-b", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student"}
+    }
+  },
+  "all_group": {
+    "shows": "A group's lab: the owner is the short name of the group.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "f894427cc1c571f79da49605ef8b112f",
+      "name": "Team Lab",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 20000,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "gateway", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "srv01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "gateway",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.5"},
+          "staff": {"record_id": 6, "vmid": 9006, "node": "node1", "tier": null}
+        },
+        {
+          "name": "srv01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.161.1.9",
+          "masked": false,
+          "through": "gateway",
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.161.1.9"},
+          "staff": {"record_id": 7, "vmid": 9007, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "team-1"}
+    }
+  },
+  "all_managed": {
+    "shows": "The same lab as \"staff_managed\". Staff can change it.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "name": "Staff Demo",
+      "group": "Team One",
+      "state": "up",
+      "seconds_left": 9000,
+      "until_game_ends": false,
+      "managed_by_staff": true,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "demo", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "demo",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.151.1.30",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.151.1.30"},
+          "staff": {"record_id": 8, "vmid": 9008, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "team-1"}
+    }
+  },
+  "all_long_name": {
+    "shows": "The same lab as \"long_name\".",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "0f5264038205edfb1ac05fbb0e8c5e94",
+      "name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
+      "group": null,
+      "state": "up",
+      "seconds_left": 1740,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.41",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "https", "port": 8443, "username": null},
+          "start": {"kind": "https", "command": "https://10.101.4.41:8443/"},
+          "staff": {"record_id": 9, "vmid": 9009, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student"}
+    }
+  },
+  "all_hostile_name": {
+    "shows": "The same lab as \"hostile_name\".",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "bae60998ffe4923b131e3d6e4c19993e",
+      "name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+      "group": null,
+      "state": "up",
+      "seconds_left": 1200,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": true,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "<b onclick=\"x\">box",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.4.51",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "<i>root"},
+          "start": {"kind": "ssh", "command": "ssh <i>root@10.101.4.51"},
+          "staff": {"record_id": 10, "vmid": 9010, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student"}
+    }
+  },
+  "all_masked": {
+    "shows": "Staff see the whole address of a hidden host.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "96895d71108d2b1a4b656a0db5fe2a89",
+      "name": "Small Domain",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]},
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "dc01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.5.10",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 11, "vmid": 9011, "node": "node1", "tier": null}
+        },
+        {
+          "name": "srv01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.201.5.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3390, "username": "student"},
+          "start": {"kind": "rdp", "command": "xfreerdp3 /v:10.201.5.21:3390 /u:student"},
+          "staff": {"record_id": 12, "vmid": 9012, "node": "node1", "tier": null}
+        },
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.101.5.31",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@10.101.5.31"},
+          "staff": {"record_id": 13, "vmid": 9013, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student02"}
+    }
+  },
+  "all_deploy_order": {
+    "shows": "A lab that landed on the second place of its order. Staff see where, and the tier.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "ea49cf8683ad25158ad59c1c0018b5d5",
+      "name": "Linux Basics",
+      "group": null,
+      "state": "up",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "workstation",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "172.20.13.7",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@172.20.13.7"},
+          "staff": {"record_id": 14, "vmid": 9014, "node": "us-east-1a", "tier": 2}
+        }
+      ],
+      "staff": {"owner": "student02"}
+    }
+  },
+  "all_unreachable": {
+    "shows": "A lab on a place that does not answer.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "ebfffc0d8a0b22c939bcaed7aedb9eec",
+      "name": "Cloud Database",
+      "group": null,
+      "state": "unknown",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+      "access_note": null,
+      "notices": [
+        {
+          "kind": "unreachable",
+          "text": "AWS does not answer right now, so the state of this lab is not known. It runs on until its time is up."
+        }
+      ],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "app01", "entry": true}]},
+        {"kind": "hosts", "network": "internal", "joined": false, "hosts": [{"name": "db01", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "app01",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "unknown",
+          "address": "172.20.12.5",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 2222, "username": "student"},
+          "start": {"kind": "ssh", "command": "ssh student@172.20.12.5 -p 2222"},
+          "staff": {"record_id": 15, "vmid": 9015, "node": "us-east-1a", "tier": null}
+        },
+        {
+          "name": "db01",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "unknown",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": null},
+          "start": null,
+          "staff": {"record_id": 16, "vmid": 9016, "node": "us-east-1a", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student03"}
+    }
+  },
+  "all_replaced": {
+    "shows": "A lab that its owner has replaced; the portal removes it.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "fb54abc3c78867c2337cc4db68b763bf",
+      "name": "Linux Basics",
+      "group": null,
+      "state": "unknown",
+      "seconds_left": 14261,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": false,
+      "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+      "access_note": null,
+      "notices": [
+        {
+          "kind": "unreachable",
+          "text": "AWS does not answer right now, so the state of this lab is not known. It runs on until its time is up."
+        },
+        {
+          "kind": "replaced",
+          "text": "You have started a replacement for this lab. The portal deletes this one and everything on it as soon as it can be reached again."
+        }
+      ],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "workstation", "entry": true}]
+        }
+      ],
+      "hosts": [
+        {
+          "name": "workstation",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "unknown",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": null,
+          "staff": {"record_id": 17, "vmid": 9017, "node": "us-east-1a", "tier": 2}
+        }
+      ],
+      "staff": {"owner": "student03"}
+    }
+  },
+  "all_leftover": {
+    "shows": "What a failed launch left behind. Only staff see it.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "1969662f3f336a2ab6c277433961cd75",
+      "name": "Pivot Lab",
+      "group": null,
+      "state": "being_removed",
+      "seconds_left": 0,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": "entry", "joined": false, "hosts": [{"name": "attacker", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "attacker",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "off",
+          "address": null,
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "ssh", "port": 22, "username": "student"},
+          "start": null,
+          "staff": {"record_id": 18, "vmid": 9018, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "student03"}
+    }
+  },
+  "all_legacy": {
+    "shows": "A machine from before launches and networks were recorded.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "record-19",
+      "name": "Windows Desktop",
+      "group": null,
+      "state": "up",
+      "seconds_left": 7200,
+      "until_game_ends": false,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": true,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "hosts", "network": null, "joined": false, "hosts": [{"name": "desktop", "entry": true}]}
+      ],
+      "hosts": [
+        {
+          "name": "desktop",
+          "networks": null,
+          "entry": true,
+          "state": "up",
+          "address": "10.101.6.21",
+          "masked": false,
+          "through": null,
+          "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+          "start": {"kind": "custom", "command": "nmap -Pn 10.101.6.21"},
+          "staff": {"record_id": 19, "vmid": 9019, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "first.middle.last-name-that-goes-on@students.example.edu"}
+    }
+  },
+  "all_game": {
+    "shows": "The machines of a running game. They end with the game and are managed on its page.",
+    "viewer": "staff",
+    "scope": "all",
+    "lab": {
+      "launch": "f2f645b7cf0962908fdb5bb485bd0cad",
+      "name": "Arena",
+      "group": null,
+      "state": "up",
+      "seconds_left": null,
+      "until_game_ends": true,
+      "managed_by_staff": false,
+      "can_extend": false,
+      "can_destroy": false,
+      "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+      "access_note": null,
+      "notices": [],
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": false,
+          "hosts": [{"name": "web", "entry": true}, {"name": "mail", "entry": true}]
+        },
+        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "vault", "entry": false}]}
+      ],
+      "hosts": [
+        {
+          "name": "web",
+          "networks": ["entry", "internal"],
+          "entry": true,
+          "state": "up",
+          "address": "10.190.0.11",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 20, "vmid": 9020, "node": "node1", "tier": null}
+        },
+        {
+          "name": "mail",
+          "networks": ["entry"],
+          "entry": true,
+          "state": "up",
+          "address": "10.190.0.13",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 21, "vmid": 9021, "node": "node1", "tier": null}
+        },
+        {
+          "name": "vault",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.191.0.12",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 22, "vmid": 9022, "node": "node1", "tier": null}
+        }
+      ],
+      "staff": {"owner": "koth-1"}
+    }
+  }
+}

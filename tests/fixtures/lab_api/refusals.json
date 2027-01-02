@@ -1,0 +1,306 @@
+{
+  "launch_in_progress": {
+    "shows": "A launch of the same owner runs already, and this person may see it: the page can go to its job.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "Another deploy for 'student' is already in progress. Please wait for it to complete.",
+      "job": {
+        "id": "e534fae71088bae92ca9666179a0a22f",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Pivot Lab",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 72,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": false,
+            "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+          },
+          {
+            "kind": "hosts",
+            "network": "internal",
+            "joined": true,
+            "hosts": [{"name": "files", "entry": false}]
+          }
+        ],
+        "hosts": [
+          {"name": "attacker", "state": "started"},
+          {"name": "web01", "state": "starting"},
+          {"name": "files", "state": "starting"}
+        ],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+          {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+          {"text": "create web01 and start it", "state": "running", "at": 2, "reason": null},
+          {"text": "create files and start it", "state": "running", "at": 2, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "retry": null,
+        "can_dismiss": false
+      }
+    }
+  },
+  "launch_in_progress_hidden": {
+    "shows": "The same when the person may not see that job: no job in the answer.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "Another deploy for 'team-1' is already in progress. Please wait for it to complete."
+    }
+  },
+  "replacement_offer": {
+    "shows": "The old lab cannot be reached and may be replaced. The same form sent again with replacement_confirmation does it.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "Your lab Linux Basics cannot be reached because AWS is down. You can start a replacement on another backend. The old lab and any work on it are deleted when AWS is back.",
+      "replacement_available": true,
+      "replacement_confirmation": "6dff9f494bd318abf8bd5453494318425b5dc8c2f5bf10bd1a865db390823a98"
+    }
+  },
+  "replacement_changed": {
+    "shows": "The labs changed between the question and the answer, so it is asked again with another confirmation.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "Your labs changed since you were asked. Your lab Linux Basics cannot be reached because AWS is down. You can start a replacement on another backend. The old lab and any work on it are deleted when AWS is back.",
+      "replacement_available": true,
+      "replacement_confirmation": "f313960306b23ba4c9be6c7acdcb1683d2a85831d2e2c26dd0e907f1be52b4fa"
+    }
+  },
+  "launch_unsettled": {
+    "shows": "An earlier launch may still have a machine somewhere.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "A machine from an earlier try may still have been started, so nothing was changed. Try again in about 20 minutes."
+    }
+  },
+  "has_lab": {
+    "shows": "The person has a lab already. An old answer of the portal: its status is 200, only \"success\" says that nothing was done.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 200,
+    "answer": {
+      "success": false,
+      "error": "You already have an active deployment group. Please destroy your existing VMs before launching a new one."
+    }
+  },
+  "not_available": {
+    "shows": "A lab that is hidden from this person, or that does not exist.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 403,
+    "answer": {"success": false, "error": "This lab is not available to you."}
+  },
+  "choose_who_for": {
+    "shows": "Staff launch a group lab and did not say for whom.",
+    "viewer": "staff",
+    "request": ["POST /create"],
+    "status": 400,
+    "answer": {"success": false, "error": "Choose who this lab is for: a student group, or just you."}
+  },
+  "names_busy": {
+    "shows": "Another lab with the same machine names is being created right now.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {
+      "success": false,
+      "error": "Another lab with the same machine names is being deployed; nothing was changed. Try again when it finishes."
+    }
+  },
+  "paused_by_game": {
+    "shows": "A game has paused all other launches.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 409,
+    "answer": {"success": false, "error": "Deployments paused: KOTH game in progress."}
+  },
+  "job_not_stored": {
+    "shows": "The portal could not store the job, or does not know whether it did.",
+    "viewer": "student",
+    "request": ["POST /create", "POST /destroy", "POST /admin/bulk-destroy"],
+    "status": 503,
+    "answer": {"success": false, "error": "The portal could not start this. Reload the page to see whether it did."}
+  },
+  "just_started": {
+    "shows": "The portal has just started and does not know yet what was running. Reading works.",
+    "viewer": "student",
+    "request": ["POST /create", "POST /destroy", "POST /extend", "POST /admin/bulk-destroy", "POST /admin/bulk-extend"],
+    "status": 503,
+    "answer": {
+      "success": false,
+      "error": "The portal has just started and is checking what was running. Try again in a minute."
+    }
+  },
+  "launch_missing": {
+    "shows": "A page from before the update, which does not name the launch.",
+    "viewer": "student",
+    "request": ["POST /destroy", "POST /extend"],
+    "status": 400,
+    "answer": {"success": false, "error": "Reload the page and try again."}
+  },
+  "launch_gone": {
+    "shows": "The launch is over, was never there, or is somebody else's: always the same answer.",
+    "viewer": "student",
+    "request": ["POST /destroy", "POST /extend"],
+    "status": 404,
+    "answer": {"success": false, "error": "This lab is already gone."}
+  },
+  "destroy_in_progress_hidden": {
+    "shows": "Somebody destroys it already, and this person may not see that job. Whoever may see it gets 202 and the running job.",
+    "viewer": "student",
+    "request": ["POST /destroy"],
+    "status": 409,
+    "answer": {"success": false, "error": "This lab is already being removed."}
+  },
+  "managed_by_staff": {
+    "shows": "A member tries to change a lab that staff run for the group.",
+    "viewer": "student",
+    "request": ["POST /destroy", "POST /extend"],
+    "status": 403,
+    "answer": {"success": false, "error": "This lab is managed by staff."}
+  },
+  "extend_too_early": {
+    "shows": "More than an hour is left. Status 200, as today.",
+    "viewer": "student",
+    "request": ["POST /extend"],
+    "status": 200,
+    "answer": {
+      "success": false,
+      "error": "Deployment group cannot be extended yet. At least one VM must have less than 60 minutes remaining."
+    }
+  },
+  "extend_in_progress": {
+    "shows": "Another device extends it at the same moment.",
+    "viewer": "student",
+    "request": ["POST /extend"],
+    "status": 409,
+    "answer": {"success": false, "error": "This deployment is already being extended."}
+  },
+  "nothing_chosen": {
+    "shows": "No machine was chosen.",
+    "viewer": "staff",
+    "request": ["POST /admin/bulk-destroy"],
+    "status": 400,
+    "answer": {"success": false, "error": "vm_ids required"}
+  },
+  "job_gone": {
+    "shows": "Hide a job that is not there, that still runs, or that somebody else started: always the same answer.",
+    "viewer": "student",
+    "request": ["POST /api/jobs/<id>/dismiss"],
+    "status": 404,
+    "answer": {"success": false, "error": "This entry is already gone."}
+  },
+  "clear_busy": {
+    "shows": "The launch is still being worked on.",
+    "viewer": "staff",
+    "request": ["POST /admin/unsettled/<deployment_id>/clear"],
+    "status": 409,
+    "answer": {"success": false, "error": "This launch is still being worked on. Try again when it has ended."}
+  },
+  "clear_gone": {
+    "shows": "It has been settled meanwhile.",
+    "viewer": "staff",
+    "request": ["POST /admin/unsettled/<deployment_id>/clear"],
+    "status": 404,
+    "answer": {"success": false, "error": "This launch is already settled."}
+  },
+  "staff_only": {
+    "shows": "What only administrators may ask for.",
+    "viewer": "student",
+    "request": [
+      "GET /api/jobs?scope=all",
+      "GET /api/labs?scope=all",
+      "POST /admin/bulk-destroy",
+      "POST /admin/unsettled/<deployment_id>/clear"
+    ],
+    "status": 403,
+    "answer": {"success": false, "error": "Admin privileges required"}
+  },
+  "signed_out": {
+    "shows": "The session has ended. The page goes to the sign-in form.",
+    "viewer": "student",
+    "request": [
+      "GET /api/jobs",
+      "GET /api/labs",
+      "GET /templates",
+      "POST /create",
+      "POST /destroy",
+      "POST /extend",
+      "POST /api/jobs/<id>/dismiss"
+    ],
+    "status": 401,
+    "answer": {"success": false, "error": "Authentication required"}
+  },
+  "catalog_unusable": {
+    "shows": "The catalog cannot be read. Status 200, as today.",
+    "viewer": "student",
+    "request": ["GET /templates"],
+    "status": 200,
+    "answer": {"success": false, "error": "An unexpected error occurred"}
+  },
+  "launch_failed_at_once": {
+    "shows": "The job had ended when the answer was sent, and it failed: status 200, \"error\" is its message.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 200,
+    "answer": {
+      "success": false,
+      "error": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
+      "job": {
+        "id": "e378858f901fb9147cd332e24c6c6285",
+        "kind": "launch",
+        "state": "failed",
+        "lab": "Linux Basics",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 4,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": false,
+            "hosts": [{"name": "workstation", "entry": true}]
+          }
+        ],
+        "hosts": [],
+        "steps": [
+          {
+            "text": "check the lab",
+            "state": "failed",
+            "at": 0,
+            "reason": "all lab capacity is in use right now"
+          },
+          {"text": "reserve a place for 1 machine", "state": "skipped", "at": null, "reason": null},
+          {"text": "create workstation and start it", "state": "skipped", "at": null, "reason": null},
+          {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+        ],
+        "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
+        "retry": {"deployment_group": "Linux Basics"},
+        "can_dismiss": true
+      }
+    }
+  }
+}

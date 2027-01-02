@@ -1,0 +1,263 @@
+# The labs of the preview (app.py): one of each kind that the pages show in a
+# way of its own. Nothing here exists; the preview talks to pretend servers.
+# tests/fixtures/lab_api/templates.json holds what the portal answers for it.
+deployment_groups:
+  # Three machines, and a way in through the first one
+  - display_name: "Pivot Lab"
+    description: "Reach a server that your own machine cannot see."
+    enabled: true
+    uptime_minutes: 480
+    extend_time_minutes: 240
+    templates:
+      - name: "attacker"
+        type: "qemu"
+        memory: 4096
+        cores: 2
+        storage: 40
+        entry_point: true
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7101, node2: 7201}
+      - name: "web01"
+        type: "qemu"
+        memory: 2048
+        cores: 1
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        connect: {protocol: "http", port: 8080}
+        template_locations: {node1: 7102, node2: 7202}
+      - name: "files"
+        type: "lxc"
+        memory: 1024
+        cores: 1
+        storage: 10
+        ostemplate: "local:vztmpl/example.tar.zst"
+
+  # A desktop with a first command of its own
+  - display_name: "Windows Desktop"
+    description: "A Windows desktop with the usual tools."
+    enabled: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "desktop"
+        type: "qemu"
+        memory: 8192
+        cores: 4
+        storage: 80
+        entry_point: true
+        internal_nic: false
+        connect: {protocol: "rdp", port: 3389, username: "student"}
+        start_here: "nmap -Pn {address}"
+        template_locations: {node1: 7103, node2: 7203}
+
+  # No login, on a cloud with a router
+  - display_name: "Active Recon"
+    description: "Scan one server and find everything it offers."
+    enabled: true
+    backend: gcp
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "recon-target"
+        entry_point: true
+        connect: {protocol: "none"}
+        start_here: "nmap -Pn {address}"
+        gcp: {image: "projects/example/global/images/recon", machine_type: "e2-medium"}
+
+  # Two networks on a cloud: no machine is on both
+  - display_name: "Cloud Database"
+    description: "An application server and its database, each on a network of its own."
+    enabled: true
+    backend: aws
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "app01"
+        entry_point: true
+        connect: {protocol: "ssh", port: 2222, username: "student"}
+        aws: {image_id: "ami-00000000000000001", instance_type: "t3.medium"}
+      - name: "db01"
+        connect: {protocol: "ssh", port: 22}
+        aws: {image_id: "ami-00000000000000002", instance_type: "t3.small"}
+
+  # Machines that start one after the other, and one whose address is hidden
+  - display_name: "Small Domain"
+    description: "Map a small Windows domain and find a path to its administrator."
+    enabled: true
+    uptime_minutes: 480
+    extend_time_minutes: 240
+    templates:
+      - name: "dc01"
+        type: "qemu"
+        memory: 4096
+        cores: 2
+        storage: 60
+        mask_ip: true
+        ready: {agent: true}
+        template_locations: {node1: 7104, node2: 7204}
+      - name: "srv01"
+        type: "qemu"
+        memory: 4096
+        cores: 2
+        storage: 60
+        start_after: ["dc01"]
+        connect: {protocol: "rdp", port: 3390, username: "student"}
+        template_locations: {node1: 7105, node2: 7205}
+      - name: "attacker"
+        type: "qemu"
+        memory: 4096
+        cores: 2
+        storage: 40
+        entry_point: true
+        start_after: ["dc01"]
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7101, node2: 7201}
+
+  # Runs wherever there is room. Students are not told where.
+  - display_name: "Linux Basics"
+    description: "One Linux machine to practise on."
+    enabled: true
+    deploy_order:
+      - {backend: proxmox, max_memory_percent: 80}
+      - {backend: aws, max_vms: 30}
+    uptime_minutes: 4320
+    extend_time_minutes: 1440
+    templates:
+      - name: "workstation"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7106, node2: 7206}
+        aws: {image_id: "ami-00000000000000003", instance_type: "t3.small"}
+
+  # One lab for a whole student group
+  - display_name: "Team Lab"
+    description: "Work on one network as a team."
+    enabled: true
+    group_mode: true
+    uptime_minutes: 480
+    extend_time_minutes: 240
+    templates:
+      - name: "gateway"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7107, node2: 7207}
+      - name: "srv01"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7108, node2: 7208}
+
+  # Names as bad as they get
+  - display_name: "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789"
+    description: "A-description-that-has-no-space-either-and-goes-on-for-longer-than-a-phone-is-wide."
+    enabled: true
+    uptime_minutes: 45
+    extend_time_minutes: 30
+    templates:
+      - name: "a-machine-name-of-sixty-characters-that-never-ends-012345678"
+        type: "qemu"
+        memory: 1024
+        cores: 1
+        storage: 10
+        entry_point: true
+        connect: {protocol: "https", port: 8443}
+        template_locations: {node1: 7109, node2: 7209}
+  - display_name: "<img src=x onerror=\"document.title='broken'\"> & 'Co'"
+    description: "<script>document.title = 'broken'</script> is text, & so is this."
+    enabled: true
+    uptime_minutes: 60
+    extend_time_minutes: 30
+    templates:
+      - name: "<b onclick=\"x\">box"
+        type: "qemu"
+        memory: 1024
+        cores: 1
+        storage: 10
+        entry_point: true
+        internal_nic: false
+        connect: {protocol: "ssh", port: 22, username: "<i>root"}
+        template_locations: {node1: 7110, node2: 7210}
+
+  # Only staff see the rest.
+  - display_name: "Staff Demo"
+    description: "A lab to show in front of a class."
+    enabled: true
+    admin_only: true
+    group_mode: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "demo"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        connect: {protocol: "ssh", port: 22, username: "student"}
+        template_locations: {node1: 7111, node2: 7211}
+  - display_name: "Arena"
+    description: "The machines of a game."
+    enabled: true
+    koth_mode: true
+    group_mode: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "web"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        koth_services: [{name: "http", port: 80, points: 3}]
+        template_locations: {node1: 7112, node2: 7212}
+      - name: "mail"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        mask_ip: true
+        template_locations: {node1: 7113, node2: 7213}
+      - name: "vault"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        koth_claim_file: "/srv/vault/claim"
+        template_locations: {node1: 7114, node2: 7214}
+  # A mistake in the catalog: one lab cannot be split over two places.
+  - display_name: "Broken Lab"
+    description: "Its machines name two places."
+    enabled: true
+    uptime_minutes: 240
+    extend_time_minutes: 120
+    templates:
+      - name: "here"
+        type: "qemu"
+        entry_point: true
+        template_locations: {node1: 7115, node2: 7215}
+      - name: "there"
+        backend: aws
+        aws: {image_id: "ami-00000000000000004", instance_type: "t3.small"}
+  - display_name: "Next Term"
+    description: "Not offered yet."
+    enabled: false
+    templates:
+      - name: "later"
+        type: "qemu"
+        entry_point: true
+        template_locations: {node1: 7116, node2: 7216}
