@@ -19,6 +19,13 @@
 -- BACK UP FIRST. mysqldump, and keep the file. This deletes rows that no
 -- application path can recreate.
 --
+-- NOTHING MAY BE UNDER WAY. While a launch or a destroy runs, or the portal is
+-- still finding out what became of one, the rows below are all that leads to
+-- its machines. The purge then refuses with "Duplicate entry 'PURGE REFUSED
+-- ...'", which is the only way for a script of plain SQL to stop with a message,
+-- and changes nothing. Wait until the portal has settled them, and run it again.
+-- This also holds when the file is run by hand.
+--
 -- The order below is the foreign key order. Children die before parents:
 -- koth_* reference koth_games, koth_teams, koth_boxes, users and
 -- student_groups; vm_records reference users and student_groups;
@@ -32,7 +39,24 @@
 -- them. A session that drops while COMMIT is in flight leaves the outcome
 -- unknown; count the student rows to tell which happened.
 
+-- Dropped when the connection ends, and before it if it is left from a try.
+DROP TEMPORARY TABLE IF EXISTS purge_check;
+CREATE TEMPORARY TABLE purge_check (reason VARCHAR(190) NOT NULL PRIMARY KEY);
+
 START TRANSACTION;
+
+-- Inserting the same reason twice is the error that stops the script. Reading
+-- the tables for an INSERT also locks them until COMMIT, so that nothing new
+-- begins in between.
+INSERT INTO purge_check
+SELECT CONCAT('PURGE REFUSED, nothing was changed: ', found.jobs,
+              ' launches or destroys are running or not confirmed, ', found.claims,
+              ' machines are not settled')
+  FROM (SELECT (SELECT COUNT(*) FROM lab_jobs
+                 WHERE state NOT IN ('done', 'failed')) AS jobs,
+               (SELECT COUNT(*) FROM launch_claims) AS claims) AS found
+  JOIN (SELECT 1 AS twice UNION ALL SELECT 2) AS copies
+ WHERE found.jobs + found.claims > 0;
 
 SET @admins := (SELECT GROUP_CONCAT(id) FROM users WHERE is_admin = 1);
 SELECT CONCAT('admins preserved: ', IFNULL(@admins, 'NONE')) AS note;

@@ -11,7 +11,9 @@ the examples.
     markup = render_view('jobs', 'jobView', case('jobs', 'failed')['job'])
 
 Every example says in `shows` what it is there for, and in `viewer` who gets it:
-"student" or "staff".
+"student", "staff" or "everyone". `scope` is the list it is in: "mine", or "all"
+for what administrators only get with ?scope=all. sequences.json puts examples in
+the order in which one person sees them after a change.
 
 Rules that a shape cannot say:
 

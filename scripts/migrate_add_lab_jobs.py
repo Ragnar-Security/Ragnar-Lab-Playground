@@ -9,11 +9,18 @@ the group they belong to, so it can still delete those.
 
 Every change is a statement of its own that MySQL commits at once. A run that
 was interrupted is finished by the next one.
+
+A change of a table has to wait until no transaction uses it, and everybody who
+asks for the table afterwards waits behind it. So a run gives up after
+LOCK_WAIT_SECONDS, says so and can be repeated. The column is only added if
+MySQL can do so without copying the table.
 """
 
 import os
+import sys
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 
 db_user = os.environ.get("MYSQL_USER", "proxmox_user")
@@ -21,6 +28,13 @@ db_password = os.environ.get("MYSQL_PASSWORD", "proxmox_password")
 db_host = os.environ.get("MYSQL_HOST", "mysql")
 db_name = os.environ.get("MYSQL_DATABASE", "proxmox_automation")
 db_url = f"mysql+pymysql://{db_user}:{db_password}@{db_host}/{db_name}"
+
+LOCK_WAIT_SECONDS = 5
+# MySQL's error numbers
+LOCK_WAIT_TIMEOUT = 1205
+# Not instantly, for this table or any more: ALGORITHM is not supported, is not
+# supported for a reason it names, and too many instant changes before.
+NOT_INSTANT = (1845, 1846, 4092)
 
 TABLE = "vm_records"
 COLUMNS = (
@@ -61,22 +75,53 @@ def _exists(conn, view, **names):
     return result.fetchone()[0] > 0
 
 
+class CannotRunNow(RuntimeError):
+    """Nothing is half done: the message says what to do, then run it again."""
+
+
+def _change(conn, statement, table):
+    try:
+        conn.execute(text(statement))
+    except DBAPIError as error:
+        number = error.orig.args[0] if error.orig.args else None
+        if number == LOCK_WAIT_TIMEOUT:
+            raise CannotRunNow(
+                f"{table} could not be changed within {LOCK_WAIT_SECONDS} seconds, because a "
+                "transaction is open, for example of a launch or a backup. This "
+                "step changed nothing. Run this migration again in a few minutes, or stop "
+                "the portal first.") from None
+        if number in NOT_INSTANT:
+            plain = statement.replace(", ALGORITHM=INSTANT", "")
+            raise CannotRunNow(
+                f"MySQL has to copy {table} for this change and would block the portal "
+                f"meanwhile ({error.orig.args[-1]}). This step changed nothing. Stop the "
+                f"portal, back up the database, run this statement in it and then this "
+                f"migration again:\n  {plain};") from None
+        raise
+
+
 def run_migration(engine=None):
     engine = engine or create_engine(db_url)
     with engine.begin() as conn:
+        conn.execute(text(f"SET SESSION lock_wait_timeout = {LOCK_WAIT_SECONDS}"))
         for column, ddl in COLUMNS:
             if _exists(conn, "COLUMNS", table_name=TABLE, column_name=column):
                 print(f"{TABLE}.{column} already exists")
                 continue
-            conn.execute(text(f"ALTER TABLE {TABLE} ADD COLUMN {column} {ddl}"))
+            _change(conn, f"ALTER TABLE {TABLE} ADD COLUMN {column} {ddl}, ALGORITHM=INSTANT",
+                    TABLE)
             print(f"Added {TABLE}.{column}")
         for table, ddl in TABLES:
             if _exists(conn, "TABLES", table_name=table):
                 print(f"{table} already exists")
                 continue
-            conn.execute(text(f"CREATE TABLE {table} ({ddl})"))
+            # Its foreign keys need the tables they refer to for a moment.
+            _change(conn, f"CREATE TABLE {table} ({ddl})", table)
             print(f"Added table {table}")
 
 
 if __name__ == "__main__":
-    run_migration()
+    try:
+        run_migration()
+    except CannotRunNow as problem:
+        sys.exit(f"Not finished: {problem}")

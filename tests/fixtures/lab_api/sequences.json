@@ -1,0 +1,61 @@
+{
+  "launch": {
+    "shows": "A launch from the first step to a lab with addresses.",
+    "viewer": "student",
+    "answer": "launch_accepted",
+    "then": [
+      {"after": 0, "jobs": ["running_check"], "labs": []},
+      {"after": 4, "jobs": ["running_create"], "labs": []},
+      {"after": 8, "jobs": ["running_start_requested"], "labs": []},
+      {"after": 12, "jobs": ["done"], "labs": ["no_address"]},
+      {"after": 24, "jobs": ["done"], "labs": ["up"]}
+    ]
+  },
+  "replacement": {
+    "shows": "A lab that cannot be reached is replaced. The old one is listed until the portal could remove it.",
+    "viewer": "student",
+    "refusal": "replacement_offer",
+    "answer": "replacement_accepted",
+    "then": [
+      {"after": 0, "jobs": ["running_deploy_order"], "labs": ["replaced"]},
+      {"after": 8, "jobs": ["done_deploy_order"], "labs": ["replaced", "deploy_order"]},
+      {"after": 20, "jobs": ["done_deploy_order"], "labs": ["deploy_order"]}
+    ]
+  },
+  "destroy": {
+    "shows": "A destroy until the lab is gone.",
+    "viewer": "student",
+    "answer": "destroy_accepted",
+    "then": [
+      {"after": 0, "jobs": ["destroy_running"], "labs": ["up"]},
+      {"after": 8, "jobs": ["destroy_done_several"], "labs": []}
+    ]
+  },
+  "staff_launch": {
+    "shows": "Staff launch a lab for a group.",
+    "viewer": "staff",
+    "answer": "launch_accepted_staff",
+    "then": [
+      {"after": 0, "jobs": ["staff_started_running"], "labs": []},
+      {"after": 8, "jobs": ["staff_started_done"], "labs": ["launched_by_staff"]}
+    ]
+  },
+  "staff_destroy": {
+    "shows": "Staff destroy the lab of a group.",
+    "viewer": "staff",
+    "answer": "destroy_accepted_staff",
+    "then": [
+      {"after": 0, "jobs": ["staff_destroy_running"], "labs": ["launched_by_staff"]},
+      {"after": 8, "jobs": ["staff_destroy_done"], "labs": []}
+    ]
+  },
+  "bulk_destroy": {
+    "shows": "Staff destroy machines of several labs. Their own labs are not among them.",
+    "viewer": "staff",
+    "answer": "bulk_destroy_accepted",
+    "then": [
+      {"after": 0, "jobs": ["staff_bulk_running"], "labs": ["launched_by_staff"]},
+      {"after": 8, "jobs": ["staff_bulk_done"], "labs": ["launched_by_staff"]}
+    ]
+  }
+}

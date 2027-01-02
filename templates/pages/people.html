@@ -1,8 +1,20 @@
-{# Page /people: everyone with an account, for staff. #}
+{# Page /people: everyone with an account, for staff. static/js/pages/people.js
+   loads the accounts, fills the table and opens the "manage" dialog. #}
 {% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import filter %}
 
 {% block title %}People{% endblock %}
 
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
+
+{% block actions %}<p class="soft" id="people-counts"></p>{% endblock %}
+
 {% block content %}
-<div id="people"></div>
+{{ filter('people-filter', 'filter by name or login') }}
+{# data-viewer: nobody changes their own role or state here. #}
+<section class="panel" id="people" aria-label="Accounts" data-viewer="{{ viewer.login }}">
+  <p class="panel__body weak">Loading.</p>
+</section>
 {% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/people.js') }}"></script>{% endblock %}

@@ -8,7 +8,7 @@
       "success": false,
       "error": "Another deploy for 'student' is already in progress. Please wait for it to complete.",
       "job": {
-        "id": "e534fae71088bae92ca9666179a0a22f",
+        "id": "a400537ddde939044951752db4ffbc8d",
         "kind": "launch",
         "state": "running",
         "lab": "Pivot Lab",
@@ -86,7 +86,7 @@
   },
   "launch_unsettled": {
     "shows": "An earlier launch may still have a machine somewhere.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /create"],
     "status": 409,
     "answer": {
@@ -120,7 +120,7 @@
   },
   "names_busy": {
     "shows": "Another lab with the same machine names is being created right now.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /create"],
     "status": 409,
     "answer": {
@@ -137,14 +137,14 @@
   },
   "job_not_stored": {
     "shows": "The portal could not store the job, or does not know whether it did.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /create", "POST /destroy", "POST /admin/bulk-destroy"],
     "status": 503,
     "answer": {"success": false, "error": "The portal could not start this. Reload the page to see whether it did."}
   },
   "just_started": {
     "shows": "The portal has just started and does not know yet what was running. Reading works.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /create", "POST /destroy", "POST /extend", "POST /admin/bulk-destroy", "POST /admin/bulk-extend"],
     "status": 503,
     "answer": {
@@ -154,14 +154,14 @@
   },
   "launch_missing": {
     "shows": "A page from before the update, which does not name the launch.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /destroy", "POST /extend"],
     "status": 400,
     "answer": {"success": false, "error": "Reload the page and try again."}
   },
   "launch_gone": {
     "shows": "The launch is over, was never there, or is somebody else's: always the same answer.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /destroy", "POST /extend"],
     "status": 404,
     "answer": {"success": false, "error": "This lab is already gone."}
@@ -182,7 +182,7 @@
   },
   "extend_too_early": {
     "shows": "More than an hour is left. Status 200, as today.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /extend"],
     "status": 200,
     "answer": {
@@ -192,7 +192,7 @@
   },
   "extend_in_progress": {
     "shows": "Another device extends it at the same moment.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /extend"],
     "status": 409,
     "answer": {"success": false, "error": "This deployment is already being extended."}
@@ -206,7 +206,7 @@
   },
   "job_gone": {
     "shows": "Hide a job that is not there, that still runs, or that somebody else started: always the same answer.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["POST /api/jobs/<id>/dismiss"],
     "status": 404,
     "answer": {"success": false, "error": "This entry is already gone."}
@@ -239,7 +239,7 @@
   },
   "signed_out": {
     "shows": "The session has ended. The page goes to the sign-in form.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": [
       "GET /api/jobs",
       "GET /api/labs",
@@ -254,7 +254,7 @@
   },
   "catalog_unusable": {
     "shows": "The catalog cannot be read. Status 200, as today.",
-    "viewer": "student",
+    "viewer": "everyone",
     "request": ["GET /templates"],
     "status": 200,
     "answer": {"success": false, "error": "An unexpected error occurred"}

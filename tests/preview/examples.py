@@ -4,28 +4,34 @@ The pages for launching and watching labs ask for /api/jobs, /api/labs and
 /templates, and send launches, destroys and extensions. The preview answers
 with examples:
 
-- always, while the portal itself has no /api/labs;
+- always, while the portal itself has no /api/labs. A launch, a destroy or a
+  replacement can then be followed to its end: sequences.json says which
+  examples the lists show how many seconds after it was accepted.
 - for a page whose address names examples, also afterwards: /labs?case=failed
   shows the example "failed" and nothing else. Several names stand with commas
   between them, and "all" means every example the account may see. An example
   of a refusal is the answer to what it refuses: open /launch?case=just_started
   and press Launch.
 
-/preview/cases lists all examples with a link to each.
+Nobody gets an example that is for another account, or for the list of all labs
+when they ask for their own. /preview/cases lists all examples with a link to
+each.
 """
 
 import re
+import time
 from urllib.parse import parse_qs, urlsplit
 
-from flask import jsonify, request
+from flask import jsonify, request, session
 
 from app.auth import get_authenticated_user
 from app.page_context import render_page
 from app.routes.pages import page_login_required
 from tests.lab_api import cases
 
-# What somebody sees who names no example. The labs have the same numbers as
-# the machines that scenarios/seed.py puts into the database.
+# What somebody sees who names no example and has not changed anything. The labs
+# have the same numbers as the machines that scenarios/seed.py puts into the
+# database.
 STUDENT_JOBS = ('running_ordered', 'failed')
 STUDENT_LABS = ('up', 'ends_soon', 'recon', 'group_through', 'staff_managed', 'long_name',
                 'hostile_name')
@@ -34,9 +40,9 @@ STAFF_LABS = ('launched_by_staff',)
 ALL_JOBS = ('staff_running', 'staff_unconfirmed', 'staff_bulk_running', 'staff_failed')
 UNSETTLED = ('after_restart', 'not_provable', 'hostile_name')
 
-# Files whose examples answer a request of their own. The other three are lists
-# that fill the answers to GET /api/jobs, /api/labs and /templates.
-WHOLE_ANSWERS = ('refusals', 'answers')
+# These pages have examples of their own, which scenarios/ brings.
+OTHER_PAGES = re.compile(r'/people|/groups|/settings|/preview/.*')
+LISTS = ('jobs', 'labs', 'templates', 'unsettled')
 
 
 def register(app, preview):
@@ -45,22 +51,25 @@ def register(app, preview):
 
     @app.before_request
     def answer_with_examples():
-        if not any(map(_answers_this_request, _whole_answers().values())):
+        page = urlsplit(request.headers.get('Referer', ''))
+        if (OTHER_PAGES.fullmatch(page.path)
+                or not any(map(_is_about_this_request, _whole_answers().values()))):
             return None
-        names = _names_asked_for()
+        query = request.args.get('case') or parse_qs(page.query).get('case', [''])[0]
+        names = [name for name in query.split(',') if name]
         if not names and has_own_answers:
             return None
         user = get_authenticated_user()
         if user is None:
             return _whole_answer('signed_out')
-        return _answer(names, user.is_admin)
+        return _answer(names, 'staff' if user.is_admin else 'student')
 
     @preview.route('/preview/cases')
     @page_login_required
     def example_list(user):
         return render_page('cases.html', user, 'labs', files={
             file: [(name, _page_for(file, example), example) for name, example in cases(file).items()]
-            for file in ('jobs', 'labs', 'templates', 'unsettled', 'refusals')})
+            for file in (*LISTS, 'refusals')})
 
 
 def _whole_answers():
@@ -69,70 +78,124 @@ def _whole_answers():
     return {**cases('answers'), **cases('refusals')}
 
 
-def _answers_this_request(example):
-    here = f'{request.method} {request.path}'
-    # "<id>" in the address of an example stands for any.
-    return any(re.fullmatch(re.sub(r'<\w+>', '[^/]+', line.partition('?')[0]), here)
-               for line in example['request'])
-
-
 def _whole_answer(name):
     example = _whole_answers()[name]
     return jsonify(example['answer']), example['status']
 
 
-def _names_asked_for():
-    """The examples named in the address of the page that sends this request."""
-    query = request.args.get('case')
-    if query is None:
-        page = parse_qs(urlsplit(request.headers.get('Referer', '')).query)
-        query = page.get('case', [''])[0]
-    return [name for name in query.split(',') if name]
+def _scope():
+    return request.args.get('scope', 'mine')
 
 
-def _answer(names, is_staff):
-    whole_answers = _whole_answers()
-    known = {'all', *whole_answers}.union(*map(cases, ('jobs', 'labs', 'templates', 'unsettled')))
-    unknown = sorted(set(names) - known)
-    if unknown:
-        return jsonify({'success': False, 'error': f'There is no example {unknown}.'}), 404
-    wants_all = request.args.get('scope') == 'all'
-    if wants_all and not is_staff:
+def _is_about_this_request(example, *, scope=None):
+    """Whether `example` answers this method and address. `scope` also compares
+    that part of the address."""
+    here = f'{request.method} {request.path}'
+    for line in example['request']:
+        path, _, query = line.partition('?')
+        # "<id>" in the address of an example stands for any.
+        if (re.fullmatch(re.sub(r'<\w+>', '[^/]+', path), here)
+                and scope in (None, parse_qs(query).get('scope', ['mine'])[0])):
+            return True
+    return False
+
+
+def _is_for(example, viewer):
+    return example['viewer'] in (viewer, 'everyone')
+
+
+def _not_for_you(name, whom):
+    return jsonify({'success': False, 'error': f'The example "{name}" is for {whom}.'}), 403
+
+
+def _answer(names, viewer):
+    if _scope() == 'all' and viewer != 'staff':
         return _whole_answer('staff_only')
     for name in names:
-        if name in whole_answers and _answers_this_request(whole_answers[name]):
+        # A name can stand in several files.
+        found = [cases(file)[name] for file in (*LISTS, 'answers', 'refusals') if name in cases(file)]
+        if not found and name != 'all':
+            return jsonify({'success': False, 'error': f'There is no example "{name}".'}), 404
+        if found and not any(_is_for(example, viewer) for example in found):
+            return _not_for_you(name, found[0]['viewer'])
+
+    confirmation = request.form.get('replacement_confirmation')
+    for name in names:
+        example = _whole_answers().get(name)
+        if example is None or not _is_about_this_request(example):
+            continue
+        if not _is_about_this_request(example, scope=_scope()):
+            return _not_for_you(name, 'the other scope')
+        if confirmation is None or 'replacement_confirmation' not in example['answer']:
             return _whole_answer(name)
+    if confirmation is not None:
+        offers = {example['answer'].get('replacement_confirmation')
+                  for example in cases('refusals').values()}
+        return (_begin('replacement') if confirmation in offers
+                else _whole_answer('replacement_changed'))
 
-    def chosen(file, part, default, may_see):
-        examples = cases(file)
-        if 'all' in names:
-            picked = [name for name, example in examples.items() if may_see(example)]
-        else:
-            picked = [name for name in names if name in examples] if names else default
-        return [examples[name][part] for name in picked]
+    if request.method == 'GET':
+        return _list(names, viewer)
+    for name, sequence in cases('sequences').items():
+        if (sequence['viewer'] == viewer and 'refusal' not in sequence
+                and _is_about_this_request(cases('answers')[sequence['answer']])):
+            return _begin(name)
+    for name, example in cases('answers').items():
+        if _is_about_this_request(example) and _is_for(example, viewer):
+            return _whole_answer(name)
+    # Only its refusals have examples: the portal answers, with the seeded data.
+    return None
 
-    viewer = 'staff' if is_staff else 'student'
-    if request.path == '/api/jobs':
-        default = ALL_JOBS if wants_all else STAFF_JOBS if is_staff else STUDENT_JOBS
-        answer = {'success': True, 'jobs': chosen(
-            'jobs', 'job', default, lambda example: example['viewer'] == viewer)}
-        if wants_all:
-            answer['unsettled'] = chosen('unsettled', 'unsettled', UNSETTLED, lambda example: True)
-        return jsonify(answer)
-    if request.path == '/api/labs':
-        scope = 'all' if wants_all else 'mine'
-        default = ([name for name, example in cases('labs').items() if example['scope'] == 'all']
-                   if wants_all else STAFF_LABS if is_staff else STUDENT_LABS)
-        return jsonify({'success': True, 'labs': chosen(
-            'labs', 'lab', default,
-            lambda example: (example['viewer'], example['scope']) == (viewer, scope))})
+
+def _begin(sequence):
+    """Accept a change. From now on the lists show what becomes of it."""
+    session['preview_sequence'] = [sequence, time.time()]
+    return _whole_answer(cases('sequences')[sequence]['answer'])
+
+
+def _frame():
+    """What the lists show at this moment, or None before the first change."""
+    name, began = session.get('preview_sequence', (None, 0))
+    if name is None:
+        return None
+    return [frame for frame in cases('sequences')[name]['then']
+            if frame['after'] <= time.time() - began][-1]
+
+
+def _list(names, viewer):
+    """The answer to GET /api/jobs, /api/labs or /templates."""
     if request.path == '/templates':
         offers = cases('templates')
-        name = next((name for name in names if name in offers), viewer)
-        return jsonify(offers[name]['answer'])
-    # A change that no example makes fail
-    return _whole_answer(next(
-        name for name, example in cases('answers').items() if _answers_this_request(example)))
+        return jsonify(offers[next((name for name in names if name in offers), viewer)]['answer'])
+
+    scope, frame = _scope(), _frame()
+    is_staff = viewer == 'staff'
+    if request.path == '/api/labs':
+        default = ([name for name, example in cases('labs').items() if example['scope'] == 'all']
+                   if scope == 'all' else frame['labs'] if frame
+                   else STAFF_LABS if is_staff else STUDENT_LABS)
+        # Staff get other facts about a lab in each of the two lists.
+        return _examples('labs', 'lab', names, default, viewer, (scope,))
+
+    default = (frame['jobs'] if frame else ALL_JOBS if scope == 'all'
+               else STAFF_JOBS if is_staff else STUDENT_JOBS)
+    answer = _examples('jobs', 'job', names, default, viewer, {scope, 'mine'})
+    if scope == 'all' and isinstance(answer, dict):
+        answer['unsettled'] = _examples('unsettled', 'unsettled', names, UNSETTLED, viewer)['unsettled']
+    return answer
+
+
+def _examples(file, part, names, default, viewer, scopes=()):
+    examples = {name: example for name, example in cases(file).items() if _is_for(example, viewer)}
+    fitting = [name for name, example in examples.items() if not scopes or example['scope'] in scopes]
+    if 'all' in names:
+        picked = fitting
+    else:
+        picked = [name for name in names if name in examples] if names else default
+        for name in picked:
+            if name not in fitting:
+                return _not_for_you(name, f"scope={examples[name]['scope']}")
+    return {'success': True, file: [examples[name][part] for name in picked]}
 
 
 def _page_for(file, example):
