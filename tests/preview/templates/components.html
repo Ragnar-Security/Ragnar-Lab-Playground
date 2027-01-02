@@ -154,7 +154,7 @@
       <p class="prose">This key is yours alone.</p>
       <div class="command command--block">
         <code>client up --login-server=https://vpn.example.edu --auth-key=<span class="weak">hidden</span> --accept-routes</code>
-        <div class="actions">{{ button('show', 'inline') }}{{ button('copy', 'inline') }}</div>
+        <div class="actions">{{ button('show', 'inline', aria_label='show the key') }}{{ button('copy', 'inline', aria_label='copy the command with the key') }}</div>
       </div>
     </li>
     <li class="steps__item">
@@ -268,6 +268,8 @@
       {{ button('Question', id='open-confirm', aria_haspopup='dialog') }}
       {{ button('Dangerous question', id='open-danger', aria_haspopup='dialog') }}
       {{ button('Form', id='open-form', aria_haspopup='dialog') }}
+      {{ button('Result that stays', id='open-result', aria_haspopup='dialog') }}
+      {{ button('Lost answer', id='open-lost', aria_haspopup='dialog') }}
       {{ button('Notice: done', id='notice-ok') }}
       {{ button('Notice: note', id='notice-warn') }}
       {{ button('Notice: error', id='notice-bad') }}

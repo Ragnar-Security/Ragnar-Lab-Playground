@@ -1,8 +1,8 @@
 /* Parts of the interface that more than one page needs.
  *
- * table, duration, countdown, elapsed and copyButton return markup or text and
- * touch nothing, so a view can use them and a test can run them in Node.
- * The others work on the page: notice, confirmDialog, formDialog, copyText. */
+ * table, rowButton, copyButton, duration, countdown and elapsed return markup
+ * or text and touch nothing, so a view can use them and a test can run them in
+ * Node. The others work on the page. Dialogs are in dialog.js. */
 
 import { html, render } from './dom.js';
 
@@ -29,7 +29,11 @@ function columnClass({ class: name = '', wide = false }) {
  *       columns: [
  *         { head: 'host', cell: (host) => host.name },
  *         { head: 'size', cell: (host) => host.size, class: 'soft', wide: true },
- *         { head: 'actions', cell: () => html`<button ...>`, class: 'row-actions' },
+ *         {
+ *           head: 'actions',
+ *           cell: (host) => rowButton('restart', host.name, { action: 'restart', id: host.id }),
+ *           class: 'row-actions',
+ *         },
  *       ],
  *       empty: 'This lab has no hosts.',
  *     })
@@ -64,6 +68,24 @@ export function table({
     </table>`;
 }
 
+/** Returns a small button for one row of a table or a list. `name` is the name
+ * of the row: who cannot see the table would otherwise hear "manage, manage,
+ * manage". `data` becomes data attributes, for the one click listener of the
+ * page: rowButton('manage', 'student01', { action: 'manage', id: 7 }). */
+export function rowButton(text, name, data = {}) {
+  return html`<button class="button button--inline" type="button" aria-label="${text} ${name}"${
+    dataAttributes(data)}>${text}</button>`;
+}
+
+/* The names are written in the scripts of the portal and never come from data;
+ * this stops a mistake. */
+function dataAttributes(data) {
+  return Object.entries(data).map(([name, value]) => {
+    if (!/^[a-z]+(-[a-z]+)*$/.test(name)) throw new Error(`not a data attribute: ${name}`);
+    return html` data-${name}="${value}"`;
+  });
+}
+
 
 /* Time ==================================================================== */
 
@@ -83,7 +105,10 @@ export function duration(seconds, { short = false } = {}) {
 /** Returns a time that counts down to zero, for example how long a lab still
  * runs. Takes the seconds that are left, not the time of the end: the clock
  * of the person's computer may be wrong. What happens at zero is up to the
- * page; the portal decides when a lab ends. */
+ * page; the portal decides when a lab ends.
+ *
+ * To correct a time that is on the page, write the new number into its
+ * data-seconds-left (or data-seconds-since): tick() starts over from there. */
 export function countdown(seconds, { short = false } = {}) {
   return html`<span role="timer" data-seconds-left="${seconds}" ${short && 'data-short'}>${
     duration(seconds, { short })}</span>`;
@@ -95,8 +120,9 @@ export function elapsed(seconds) {
   return html`<span role="timer" data-seconds-since="${seconds}">${duration(seconds)}</span>`;
 }
 
-/* Moment on this computer's clock at which each running time was at zero */
-const zeroPoints = new WeakMap();
+/* For each running time: the number it started from, and the moment on this
+ * computer's clock at which it is or was at zero */
+const starts = new WeakMap();
 
 /** Writes the current value into every running time of the page. shell.js calls
  * it once per second; a page does not have to. */
@@ -104,12 +130,15 @@ export function tick() {
   const now = Date.now() / 1000;
   for (const timer of document.querySelectorAll('[data-seconds-left], [data-seconds-since]')) {
     const { secondsLeft, secondsSince } = timer.dataset;
-    if (!zeroPoints.has(timer)) {
-      zeroPoints.set(timer, secondsLeft ? now + Number(secondsLeft) : now - Number(secondsSince));
+    const from = secondsLeft ?? secondsSince;
+    if (starts.get(timer)?.from !== from) {
+      starts.set(timer, { from, zero: secondsLeft ? now + Number(from) : now - Number(from) });
     }
-    const zero = zeroPoints.get(timer);
-    const short = 'short' in timer.dataset;
-    timer.textContent = duration(secondsLeft ? zero - now : now - zero, { short });
+    const { zero } = starts.get(timer);
+    const text = duration(secondsLeft ? zero - now : now - zero, { short: 'short' in timer.dataset });
+    /* A short time changes once per minute, so most of the time there is
+     * nothing to write. */
+    if (timer.textContent !== text) timer.textContent = text;
   }
 }
 
@@ -120,8 +149,11 @@ export function tick() {
  * the text. Do not use it for a secret, because the text is in the page: give
  * such a button its own handler, which calls copyText(). */
 export function copyButton(text) {
-  return html`<button class="button button--inline" type="button" data-copy="${text}">copy</button>`;
+  return rowButton('copy', text, { copy: text });
 }
+
+/* Timer that gives a button its word back, one per button */
+const wordTimers = new WeakMap();
 
 /** Copies `text` and says so on the button for two seconds. Use it when the
  * text has to be fetched first; copyButton() covers the rest. */
@@ -130,7 +162,8 @@ export async function copyText(text, button) {
   const done = await writeToClipboard(text);
   button.textContent = done ? 'copied' : 'not copied';
   announce(done ? 'Copied' : 'Could not copy. Select the text and copy it yourself.');
-  setTimeout(() => { button.textContent = button.dataset.word; }, 2000);
+  clearTimeout(wordTimers.get(button));
+  wordTimers.set(button, setTimeout(() => { button.textContent = button.dataset.word; }, 2000));
 }
 
 async function writeToClipboard(text) {
@@ -138,15 +171,21 @@ async function writeToClipboard(text) {
   if (navigator.clipboard) {
     return navigator.clipboard.writeText(text).then(() => true, () => false);
   }
+  const focused = document.activeElement;
   const field = document.createElement('textarea');
   field.value = text;
   field.className = 'visually-hidden';
   /* In an open dialog, nothing outside of it can be selected. */
-  (document.querySelector('dialog[open]') ?? document.body).append(field);
-  field.select();
-  const done = document.execCommand('copy');
-  field.remove();
-  return done;
+  (topDialog() ?? document.body).append(field);
+  try {
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    field.remove();
+    focused?.focus();
+  }
 }
 
 
@@ -163,152 +202,25 @@ export function notice(text, kind = 'ok') {
     <div class="notice"><span class="${kind}">${NOTICE_WORDS[kind]}</span><p class="prose">${text}</p></div>` : html``);
 }
 
+/* The dialog on top of all others, if one is open */
+function topDialog() {
+  return [...document.querySelectorAll('dialog[open]')].at(-1);
+}
+
+/** Gives a dialog a place for announce(). dialog.js and shell.js call it for
+ * every dialog they open. */
+export function addLiveRegion(dialog) {
+  if (dialog.querySelector('.js-announce')) return;
+  const place = document.createElement('p');
+  place.className = 'visually-hidden js-announce';
+  place.setAttribute('role', 'status');
+  dialog.append(place);
+}
+
 /** Lets a screen reader say something that others can see, for example that a
- * button now says "copied". */
+ * button now says "copied". While a dialog is open, the page behind it is
+ * silent, so the dialog says it. */
 export function announce(text) {
-  document.getElementById('announce').textContent = text;
-}
-
-
-/* Dialogs ================================================================= */
-
-let dialogCount = 0;
-
-/* Opens a dialog with a form and resolves when it closes: null if the person
- * cancelled, and what `read` returns if not. `body` gets a prefix for ids. */
-function openDialog({ title, body, action, danger, read, send }) {
-  dialogCount += 1;
-  const id = `dialog-${dialogCount}`;
-  const dialog = document.createElement('dialog');
-  dialog.className = 'dialog';
-  dialog.setAttribute('aria-labelledby', id);
-  render(dialog, html`
-    <form>
-      <div class="panel__head"><h2 id="${id}">${title}</h2></div>
-      <div class="panel__body">${body(id)}<p class="hint bad" role="alert" hidden></p></div>
-      <div class="dialog__actions">
-        <button class="button" type="button">Cancel</button>
-        <button class="button ${danger ? 'button--danger' : 'button--main'}">${action}</button>
-      </div>
-    </form>`);
-  document.body.append(dialog);
-
-  const form = dialog.querySelector('form');
-  const [cancel, submit] = dialog.querySelectorAll('.dialog__actions > button');
-  const error = dialog.querySelector('[role="alert"]');
-  let result = null;
-
-  /* While the portal works on the answer, it is too late to cancel. */
-  const setBusy = (busy) => { submit.disabled = cancel.disabled = busy; };
-  dialog.addEventListener('cancel', (event) => { if (cancel.disabled) event.preventDefault(); });
-  cancel.addEventListener('click', () => dialog.close());
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const values = read(form);
-    setBusy(true);
-    error.hidden = true;
-    try {
-      await send?.(values);
-      result = values;
-      dialog.close();
-    } catch (problem) {
-      error.textContent = problem.message;
-      error.hidden = false;
-      setBusy(false);
-      submit.focus();
-    }
-  });
-
-  /* "close" also follows Escape. The browser then gives the focus back to the
-   * button that opened the dialog. */
-  return new Promise((resolve) => {
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(result);
-    });
-    dialog.showModal();
-  });
-}
-
-/** Asks before something that cannot be undone or that hits other people.
- * Resolves to true or false. `text` says what will happen, with numbers and
- * names; `action` is the verb on the button ("Destroy", never "OK").
- *
- *     if (await confirmDialog({
- *       title: 'Destroy this lab?', text: 'Its 3 machines are deleted.',
- *       action: 'Destroy', danger: true,
- *     })) { ... } */
-export async function confirmDialog({ title, text, action, danger = false }) {
-  const answer = await openDialog({
-    title, action, danger, body: () => html`<p class="prose">${text}</p>`, read: () => true,
-  });
-  return answer === true;
-}
-
-function formField(field, id) {
-  const {
-    name, label, type = 'text', value = '', options = [], hint, required = false,
-    disabled = false, attributes = {},
-  } = field;
-  const shared = html`id="${id}" name="${name}" ${required && 'required'} ${disabled && 'disabled'}
-    ${hint && html`aria-describedby="${id}-hint"`}
-    ${Object.entries(attributes).map(([key, setting]) => html`${key}="${setting}" `)}`;
-  const hintLine = hint && html`<p class="hint weak" id="${id}-hint">${hint}</p>`;
-
-  if (type === 'checkbox') {
-    return html`<label class="check"><input type="checkbox" ${shared} ${value && 'checked'}>
-      <span>${label}</span></label>${hintLine}`;
-  }
-  let control;
-  if (type === 'select') {
-    control = html`<select ${shared}>${options.map((option) => html`
-      <option value="${option.value}" ${String(option.value) === String(value) && 'selected'}>${option.label}</option>`)}</select>`;
-  } else if (type === 'textarea') {
-    control = html`<textarea ${shared}>${value}</textarea>`;
-  } else {
-    control = html`<input type="${type}" value="${value}" ${shared}>`;
-  }
-  return html`<label class="label" for="${id}">${label}</label>
-    <div class="field">${control}</div>${hintLine}`;
-}
-
-function formValues(form) {
-  const values = {};
-  for (const control of form.elements) {
-    if (!control.name || control.disabled) continue;
-    if (control.type === 'checkbox') values[control.name] = control.checked;
-    else if (control.type === 'file') values[control.name] = control.files[0] ?? null;
-    else values[control.name] = control.value;
-  }
-  return values;
-}
-
-/** Asks for a few values. Resolves to an object with one entry per field, or to
- * null if the person cancelled. For one yes-or-no question use confirmDialog(),
- * for more than about six fields a page.
- *
- *     const group = await formDialog({
- *       title: 'New group', action: 'Create',
- *       fields: [{ name: 'display_name', label: 'name', required: true }],
- *       send: (values) => post('/admin/groups', values),
- *     });
- *
- * - fields  name and label. Optional: type (any input type, select, textarea
- *           or checkbox), value, options ([{ value, label }]) for a select,
- *           hint, required, disabled, and attributes ({ min: 1 }) for the rest.
- *           The value is a string, for a check box true or false, for a file
- *           the File or null. A disabled field is left out.
- * - text    a sentence above the fields
- * - send    what to do with the values. If it fails, the dialog stays open,
- *           shows the message and keeps what was typed. */
-export function formDialog({ title, text, fields, action, danger = false, send }) {
-  return openDialog({
-    title,
-    action,
-    danger,
-    send,
-    read: formValues,
-    body: (id) => html`${text && html`<p class="prose">${text}</p>`}${
-      fields.map((field, index) => formField(field, `${id}-field-${index}`))}`,
-  });
+  const place = topDialog()?.querySelector('.js-announce') ?? document.getElementById('announce');
+  place.textContent = text;
 }

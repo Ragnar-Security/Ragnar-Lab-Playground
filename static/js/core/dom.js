@@ -7,8 +7,8 @@
 
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
-/* A piece of finished HTML. Not exported: only `html` and `raw` make one, so
- * an object that came from the server can never pass for one. */
+/* A piece of finished HTML. Not exported: only `html` makes one, so nothing
+ * that came from the server, string or object, can ever pass for one. */
 class Markup {
   #text;
 
@@ -38,17 +38,12 @@ function toMarkup(value) {
  *   For an attribute that needs the word, write ${String(isOpen)}.
  *
  * Always put quotes around an attribute. Never put a value into a script, a
- * style or an event attribute, and check an address before it goes into href:
- * escaping does not make "javascript:..." harmless. */
+ * style, an event attribute or the name of an attribute. An address for href
+ * goes through sitePath() or externalUrl() first: escaping does not make
+ * "javascript:..." harmless. */
 export function html(strings, ...values) {
   return new Markup(strings.reduce(
     (text, part, index) => text + toMarkup(values[index - 1]) + part));
-}
-
-/** Declares a string to be safe HTML. Only for tests: in a page it would
- * switch off the protection that `html` gives. */
-export function raw(text) {
-  return new Markup(String(text));
 }
 
 /** Replaces the content of an element. The only place that sets innerHTML;
@@ -59,4 +54,35 @@ export function render(element, markup) {
     throw new TypeError('render() needs markup made with html`...`');
   }
   element.innerHTML = String(markup);
+}
+
+/* A host that no address can name, to see whether a path stays on the site */
+const THIS_SITE = 'http://this-site.invalid';
+
+function parseUrl(value, base) {
+  if (typeof value !== 'string') return null;
+  try {
+    return new URL(value, base);
+  } catch {
+    return null;
+  }
+}
+
+/** Checks a link to a page of this portal, such as "/labs" or "/launch#lab=x".
+ * Returns it, or null if it leads anywhere else. Leave the link out then:
+ *
+ *     ${path && html`<a class="link" href="${path}">open</a>`} */
+export function sitePath(value) {
+  const url = parseUrl(value, THIS_SITE);
+  if (!url || url.origin !== THIS_SITE || !value.startsWith('/')) return null;
+  return url.pathname + url.search + url.hash;
+}
+
+/** Checks a link to another website, such as the VPN instructions of an
+ * operator. Returns the full address, or null if it is not http or https, or
+ * if it holds a user name, which can make it look like another site. */
+export function externalUrl(value) {
+  const url = parseUrl(value);
+  if (!url || !['http:', 'https:'].includes(url.protocol)) return null;
+  return url.username || url.password ? null : url.href;
 }

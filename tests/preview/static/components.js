@@ -1,13 +1,14 @@
 /* The parts of the components page that are built in the browser. */
 
 import { html, render } from '/static/js/core/dom.js';
+import { ApiError } from '/static/js/core/api.js';
+import { confirmDialog, formDialog, formFields, openDialog } from '/static/js/core/dialog.js';
 import {
-  confirmDialog, copyButton, countdown, duration, elapsed, formDialog, notice, table,
+  copyButton, copyText, countdown, duration, elapsed, notice, rowButton, table,
 } from '/static/js/core/ui.js';
 
 const byId = (id) => document.getElementById(id);
 const { long: LONG, hostile: HOSTILE } = byId('names').dataset;
-const small = (text) => html`<button class="button button--inline" type="button">${text}</button>`;
 
 
 /* Times =================================================================== */
@@ -52,7 +53,12 @@ addTable('table-machines', {
     { head: 'address', cell: (machine) => machine.address, class: 'short' },
     { head: 'runs on', cell: (machine) => machine.place, class: 'soft', wide: true },
     { head: 'left', cell: (machine) => countdown(machine.left, { short: true }), class: 'short' },
-    { head: 'actions', cell: () => html`${small('extend')} ${small('destroy')}`, class: 'row-actions' },
+    {
+      head: 'actions',
+      cell: ({ name }) => html`${rowButton('extend', name, { action: 'extend' })} ${
+        rowButton('destroy', name, { action: 'destroy' })}`,
+      class: 'row-actions',
+    },
   ],
   rows: [
     { name: 'attacker', owner: 'student01', lab: 'scan', address: '10.0.0.12', place: 'gcp us-east1', left: 14_220 },
@@ -66,7 +72,7 @@ addTable('table-people', {
     { head: 'name', cell: (person) => person.name, class: 'text' },
     { head: 'role', cell: (person) => person.role, class: 'short', wide: true },
     { head: 'labs', cell: (person) => person.labs, class: 'num' },
-    { head: 'actions', cell: () => small('manage'), class: 'row-actions' },
+    { head: 'actions', cell: ({ login }) => rowButton('manage', login), class: 'row-actions' },
   ],
   rows: [
     { login: 'student01', name: 'Sam Sample', role: 'student', labs: 1 },
@@ -131,6 +137,41 @@ byId('open-form').addEventListener('click', async () => {
     send: async (values) => {
       if (values.name === 'taken') throw new Error('This name is taken.');
     },
+  }));
+});
+
+/* Own content, and a result that stays open: a link that is shown once. It is
+ * fetched when the button is pressed and gone from the page afterwards. */
+byId('open-result').addEventListener('click', async () => {
+  showAnswer(await openDialog({
+    title: 'Manage student01',
+    body: html`
+      <p class="prose">A link lets this person choose a new password.</p>
+      ${formFields([{ name: 'minutes', label: 'valid for (minutes)', type: 'number', value: 60 }])}`,
+    action: 'Create link',
+    send: async (values, dialog) => {
+      const link = 'https://portal.example.edu/reset-password#token=example-only';
+      dialog.show(html`
+        <p class="prose">Send this link to the person. It is shown only now.</p>
+        <div class="command command--block"><code>${link}</code>
+          <button class="button button--inline" type="button" id="copy-link">copy</button></div>`);
+      const button = byId('copy-link');
+      button.addEventListener('click', () => copyText(link, button));
+    },
+  }));
+});
+
+/* The answer gets lost. The first time nobody knows what happened; with the
+ * name "check", the page finds out that nothing was done. */
+byId('open-lost').addEventListener('click', async () => {
+  showAnswer(await formDialog({
+    title: 'Lost answer',
+    action: 'Save',
+    fields: [{ name: 'name', label: 'name', value: 'check' }],
+    send: async () => {
+      throw new ApiError('The portal did not confirm this. It may have worked: look before you try again.', { lost: true });
+    },
+    check: async (values) => (values.name === 'check' ? false : null),
   }));
 });
 

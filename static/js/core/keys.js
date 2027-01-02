@@ -1,8 +1,8 @@
 /* Keyboard shortcuts: which key press means which shortcut.
  *
  * To give something a key, write data-shortcut on it: "1" to "9" for the
- * pages, "/" for the filter, "Enter" for the main action, "?" for the help.
- * shell.js clicks the element, or puts the cursor into it if it is a field.
+ * pages, "/" for the filter, "Enter" for the main action. shell.js clicks the
+ * element, or puts the cursor into it if it is a field. "?" opens the help.
  * A key must never be the only way: what it does is also there to click. */
 
 const SHORTCUTS = /^([1-9/?]|Enter)$/;
