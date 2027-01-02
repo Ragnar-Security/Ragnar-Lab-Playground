@@ -357,14 +357,14 @@ def test_the_token_on_the_page_is_the_one_that_works(page: Page, portal: Portal)
     game_id = portal.game()
     portal.open(page, 'player', '/koth')
     page.get_by_role('button', name='show your token').click()
-    expect(page.locator('#koth-claim')).to_contain_text('token-of-red')
+    expect(page.locator('#koth-token')).to_contain_text('token-of-red')
     with portal.app.app_context():
         team_id = KothTeam.query.filter_by(color='red').one().id
     new = _staff_post(portal, f'/koth/api/games/{game_id}/teams/{team_id}/rotate-token').get_json()
     portal.tick(game_id)
-    expect(page.locator('#koth-claim')).not_to_contain_text('token-of-red')
+    expect(page.locator('#koth-token')).not_to_contain_text('token-of-red')
     page.get_by_role('button', name='show your token').click()
-    expect(page.locator('#koth-claim')).to_contain_text(new['team']['submission_token'])
+    expect(page.locator('#koth-token')).to_contain_text(new['team']['submission_token'])
 
     with portal.app.app_context():
         koth_scorer.mark_game_ended(db.session.get(KothGame, game_id), 'ended_by_admin')
@@ -410,11 +410,84 @@ def test_copied_commands_have_the_token_and_the_file_of_the_host(page: Page, por
     portal.game()
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
     portal.open(page, 'player', '/koth')
-    page.get_by_role('button', name='copy the command: a file, on vault').click()
+    page.get_by_text('file on vault', exact=True).click()
+    page.get_by_role('button', name='copy the command: file on vault').click()
     assert page.evaluate('navigator.clipboard.readText()') == "echo 'token-of-red' > /srv/vault/claim"
     assert 'token-of-' not in page.content()
     page.get_by_role('button', name='show your token').click()
     expect(page.get_by_text('token-of-red')).to_be_visible()
+
+
+def _box(place):
+    return place.bounding_box()
+
+
+# Catches a choice that moves the page, that needs a mouse, or that is gone after
+# a new state or a reload.
+def test_the_way_of_claiming_is_chosen_with_the_keyboard(page: Page, portal: Portal):
+    game_id = portal.game()
+    with portal.app.app_context():
+        db.session.query(KothGame).update({'claim_mode': 'both'})
+        db.session.commit()
+    portal.open(page, 'player', '/koth')
+    choice = page.get_by_role('radiogroup', name='claim a host')
+    expect(choice.get_by_role('radio')).to_have_count(4)
+    expect(choice.get_by_role('radio', name='listener on linux')).to_be_checked()
+    command = page.locator('.claim-commands > .is-chosen')
+    choice.get_by_role('radio', checked=True).focus()
+    where = _box(command), _box(page.locator('#koth-events'))
+    for name, text in (('listener on windows', 'powershell'), ('file on linux', '/koth/claim'),
+                       ('file on vault', '/srv/vault/claim')):
+        page.keyboard.press('ArrowRight')
+        expect(choice.get_by_role('radio', name=name)).to_be_focused()
+        expect(choice.get_by_role('radio', name=name)).to_be_checked()
+        expect(command).to_contain_text(text)
+        expect(page.get_by_role('button', name=re.compile('^copy the command'))).to_have_count(1)
+        assert (_box(command), _box(page.locator('#koth-events'))) == where
+    portal.tick(game_id)
+    expect(page.locator('#koth-round')).to_have_text('round 1')
+    expect(choice.get_by_role('radio', name='file on vault')).to_be_checked()
+    page.reload()
+    expect(choice.get_by_role('radio', name='file on vault')).to_be_checked()
+    expect(command).to_contain_text('/srv/vault/claim')
+
+
+# Catches a column with nothing beside it, and events that make the page longer.
+def test_the_parts_of_the_page_fill_its_width(page: Page, portal: Portal):
+    _serve(page, '**/koth/api/state', examples.state(claim_mode='both'))
+    _serve(page, '**/koth/api/my-team', {'team': examples.own_team()})
+    claim = {'game_id': 1, 'team_id': 2, 'team_color': 'green', 'box_id': 1, 'box_name': 'web01'}
+    events = ''.join(f'event: claim\ndata: {json.dumps(claim)}\n\n' for _ in range(30))
+    page.set_viewport_size({'width': 1440, 'height': 900})
+    page.route('**/koth/api/stream', lambda route: route.fulfill(
+        body=f'event: ping\ndata: {{}}\n\n{events}', content_type='text/event-stream'))
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-events li')).to_have_count(30)
+    hosts, team, log, score = (_box(page.locator(name)) for name in (
+        '#koth-hosts', '#koth-team', '.koth-news__events', '.koth-news__score'))
+    assert hosts['width'] == team['width'] == score['x'] + score['width'] - log['x']
+    assert hosts['y'] < team['y'] < log['y'] == score['y'] and log['height'] == score['height'] < 500
+    assert log['width'] > 1.8 * score['width']
+    # The heads of the last two can be seen without scrolling.
+    assert log['y'] + 40 < _box(page.locator('.statusbar'))['y']
+    page.locator('#koth-events').evaluate('log => log.focus({ preventScroll: true })')
+    page.keyboard.press('End')
+    page.wait_for_timeout(500)
+    assert page.evaluate('[scrollY, document.getElementById("koth-events").scrollTop > 100]') == [0, True]
+
+    page.set_viewport_size({'width': 390, 'height': 844})
+    tops = [_box(page.locator(name)) for name in (
+        '#koth-hosts', '#koth-flag-form', '#koth-token', '#koth-claim', '.koth-news__score', '.koth-news__events')]
+    assert [top['y'] for top in tops] == sorted(top['y'] for top in tops) and tops[-1]['height'] < 450
+
+
+def test_without_a_team_one_line_says_so(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/koth')
+    place = page.locator('#koth-watching')
+    expect(place).to_have_text('You are not on a team of this game, so you can only watch.')
+    assert _box(place)['height'] < 70 and _box(place)['width'] == _box(page.locator('#koth-hosts'))['width']
+    expect(page.locator('#koth-team')).to_be_hidden()
 
 
 # ---- Manage page -------------------------------------------------------------------

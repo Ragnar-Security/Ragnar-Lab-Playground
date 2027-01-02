@@ -164,16 +164,16 @@ def _commands(state):
             for one in _value('koth', 'claimCommands', state)}
 
 
-LISTENERS = ['a listener, on linux', 'a listener, on windows']
+LISTENERS = ['listener on linux', 'listener on windows']
 
 
 def test_the_commands_follow_the_way_of_claiming():
     assert list(_commands(examples.state(claim_mode='beacon'))) == LISTENERS
-    assert list(_commands(examples.state(claim_mode='file'))) == ['a file, on every host']
+    assert list(_commands(examples.state(claim_mode='file'))) == ['file on linux']
     both = _commands(examples.state(claim_mode='both'))
-    assert list(both) == [*LISTENERS, 'a file, on every host']
-    assert both['a listener, on linux'] == "while :; do echo 'TOKEN' | nc -lN -p 31337; done &"
-    assert both['a listener, on windows'] == (
+    assert list(both) == [*LISTENERS, 'file on linux']
+    assert both['listener on linux'] == "while :; do echo 'TOKEN' | nc -lN -p 31337; done &"
+    assert both['listener on windows'] == (
         'powershell -c "$l=[Net.Sockets.TcpListener]31337;$l.Start();while($true){$c=$l.AcceptTcpClient();'
         "$w=New-Object IO.StreamWriter($c.GetStream());$w.WriteLine('TOKEN');$w.Flush();$c.Close()}\"")
 
@@ -185,27 +185,40 @@ def test_a_host_with_its_own_file_has_its_own_command():
     state['boxes'][2]['claim_path'] = '/srv/my vault/claim'
     state['boxes'][3]['claim_path'] = None
     assert _commands(state) == {
-        'a file, on web01, files, build': "echo 'TOKEN' > /koth/claim",
-        'a file, on mail': 'echo TOKEN > C:\\hill\\claim',
-        'a file, on shop': "echo 'TOKEN' > '/srv/my vault/claim'"}
+        'file on linux': "echo 'TOKEN' > /koth/claim",
+        'file on mail': 'echo TOKEN > C:\\hill\\claim',
+        'file on shop': "echo 'TOKEN' > '/srv/my vault/claim'"}
+    for box in state['boxes'][1:]:
+        box['claim_path'] = 'C:\\koth\\claim'
+    assert list(_commands(state)) == ['file on linux', 'file on windows']
 
 
 def test_without_the_hosts_the_usual_files_are_named():
     state = examples.state(hosts=False, claim_mode='file')
-    usual = {'a file, usually on linux': "echo 'TOKEN' > /koth/claim",
-             'a file, usually on windows': 'echo TOKEN > C:\\koth\\claim'}
+    usual = {'file on linux': "echo 'TOKEN' > /koth/claim",
+             'file on windows': 'echo TOKEN > C:\\koth\\claim'}
     assert _commands(state) == usual
     state['boxes'][0]['claim_path'] = '/srv/vault/claim'
-    assert _commands(state) == {**usual, 'a file, on web01': "echo 'TOKEN' > /srv/vault/claim"}
+    assert _commands(state) == {**usual, 'file on web01': "echo 'TOKEN' > /srv/vault/claim"}
 
 
 # Catches a token that stands on a page that somebody shows to the class.
 def test_the_token_is_in_the_page_only_when_asked_for():
     team = examples.own_team()
-    hidden = render_view('koth', 'claimView', examples.state(), team)
-    assert team['submission_token'] not in hidden and 'your-token' in hidden
-    shown = render_view('koth', 'claimView', examples.state(), team, {'isTokenShown': True})
+    assert team['submission_token'] not in render_view('koth', 'tokenView', team)
+    shown = render_view('koth', 'tokenView', team, {'isShown': True})
     assert shown.count(team['submission_token']) == 1
+
+
+# Catches a page that forgets the choice, and one without any command because the
+# choice is from another game.
+def test_one_way_of_claiming_is_chosen():
+    for way, chosen in ((None, 'listener on linux'), ('listener windows', 'listener on windows'),
+                        ('file /koth/claim', 'file on linux'), ('file /of/another/game', 'listener on linux')):
+        markup = render_view('koth', 'claimView', examples.state(), way)
+        assert re.findall(r'checked>([^<]+)<', markup) == [chosen]
+        [command] = re.findall(r'is-chosen".*?</button>', markup, re.DOTALL)
+        assert f'copy the command: {chosen}"' in command and 'your-token' in command
 
 
 # ---- Flags and events --------------------------------------------------------------
@@ -237,7 +250,7 @@ def test_names_are_text_everywhere():
     team = {**examples.own_team(), 'display_name': examples.HOSTILE_NAME}
     event = {'team': team, 'text': examples.HOSTILE_NAME, 'time': '10:00:00'}
     for markup in (_hosts(state, team), render_view('koth', 'scoreView', state, team),
-                   render_view('koth', 'claimView', state, team), render_view('koth', 'eventLine', event),
+                   render_view('koth', 'claimView', state, None), render_view('koth', 'eventLine', event),
                    *(render_view('koth_manage', function, *args) for function, args in _manage_views(
                        examples.managed(long_names=True)))):
         assert '&lt;img' in markup and '<img' not in markup
