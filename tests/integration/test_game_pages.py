@@ -110,6 +110,18 @@ def _dialog(page):
     return page.get_by_role('dialog').last
 
 
+LAST_SEEN = re.compile(r'What you see was last seen at \d\d:\d\d\. This page is checking by itself\.')
+
+
+def _expect_connection(place, *texts):
+    """`place` says that only the answer is missing, and calls nothing a failure."""
+    for text in texts:
+        expect(place).to_contain_text(text)
+    expect(place.locator('.warn')).to_have_text('connection')
+    expect(place.locator('.bad')).to_have_count(0)
+    expect(place).not_to_contain_text(re.compile('fail|error', re.I))
+
+
 def _sent(page, method, part):
     found = []
     page.on('request', lambda request: found.append(request)
@@ -176,10 +188,82 @@ def test_without_a_stream_the_page_asks_by_itself(page: Page, portal: Portal):
     page.route('**/koth/api/stream', lambda route: route.fulfill(status=502, body='gateway'))
     asked = _sent(page, 'GET', '/koth/api/state')
     portal.open(page, 'player', '/koth')
-    expect(page.locator('#koth-connection')).to_have_text('reconnecting')
+    expect(page.locator('#koth-connection')).to_have_text(re.compile(r'^reconnecting, last seen \d\d:\d\d$'))
     expect(_host(page, 'web01')).to_be_visible()
     page.wait_for_timeout(300)
     assert len(asked) == 1
+    # The portal answers, so nothing else is wrong.
+    expect(page.locator('#koth-problem')).to_be_empty()
+
+
+# Catches a page that goes blank, or looks current, when the device loses its
+# network, and a flag that is called refused or is gone although it was not sent.
+def test_an_offline_player_keeps_the_game_and_the_flag(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(page.locator('#koth-team')).to_be_visible()
+    problem, result = page.locator('#koth-problem'), page.locator('#koth-flag-result')
+    sent = _sent(page, 'POST', '/flags/submit')
+    page.context.set_offline(True)
+    _expect_connection(problem, 'This device is offline.', LAST_SEEN)
+    expect(page.locator('#koth-connection')).to_have_text(re.compile(r'^reconnecting, last seen \d\d:\d\d$'))
+    expect(page.locator('#koth-connection')).to_have_class('warn')
+    expect(_host(page, 'web01')).to_be_visible()
+
+    field = page.get_by_label('submit a flag')
+    field.fill('flag{one}')
+    page.keyboard.press('Enter')
+    expect(result).to_have_text('This device is offline, so the flag was not submitted. It stays in the field.')
+    expect(result).to_have_class('hint warn')
+    expect(field).to_have_value('flag{one}')
+    assert sent == []
+
+    page.context.set_offline(False)
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(problem).to_be_empty()
+    expect(result).to_have_text('This device is online again. The flag was not submitted, so submit it now.')
+    expect(field).to_have_value('flag{one}')
+    field.press('Enter')
+    expect(result).to_have_text('Accepted: mail spool, +5.')
+    assert len(sent) == 1
+
+
+# Catches a page that gives up after the browser has given up its stream.
+def test_a_page_finds_its_way_back_to_a_silent_portal(page: Page, portal: Portal):
+    portal.game()
+    page.clock.install()
+    page.route('**/koth/api/stream', lambda route: route.fulfill(status=502, body='gateway'))
+    portal.open(page, 'player', '/koth')
+    expect(_host(page, 'web01')).to_be_visible()
+    page.route('**/koth/api/state', lambda route: route.fulfill(status=502, body='gateway'))
+    page.clock.run_for(20_000)
+    _expect_connection(page.locator('#koth-problem'), 'The portal did not answer.', LAST_SEEN)
+    expect(_host(page, 'web01')).to_be_visible()
+    page.unroute('**/koth/api/stream')
+    page.unroute('**/koth/api/state')
+    page.clock.run_for(20_000)
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(page.locator('#koth-problem')).to_be_empty()
+
+
+# Catches a refusal that is called a lost connection, on both pages.
+@pytest.mark.parametrize('login, path, asked, place', [
+    ('player', '/koth', '**/koth/api/state', '#koth-problem'),
+    ('staff', '/admin/koth', '**/games/current', '#game-loading')])
+def test_a_refusal_and_a_missing_answer_look_different(page: Page, portal: Portal, login, path, asked, place):
+    answers = {'now': {'status': 409, 'json': {'error': 'Not now.'}}}
+    page.route(asked, lambda route: route.fulfill(**answers['now']))
+    portal.open(page, login, path)
+    place = page.locator(place)
+    expect(place).to_contain_text('Not now.')
+    expect(place.locator('.bad')).to_have_count(1)
+    expect(place.locator('.warn')).to_have_count(0)
+    answers['now'] = {'status': 502, 'body': 'gateway'}
+    page.reload()
+    expect(place).to_contain_text('The portal did not answer.')
+    expect(place.locator('.warn')).to_have_count(1)
+    expect(place.locator('.bad')).to_have_count(0)
 
 
 # Catches a page that says "live" and shows a game that ended while its stream
@@ -274,7 +358,9 @@ def test_a_flag_is_submitted_with_the_keyboard(page: Page, portal: Portal):
     page.route('**/flags/submit', lambda route: route.fulfill(status=502, body='gateway'))
     field.fill('flag{two}')
     page.keyboard.press('Enter')
-    expect(result).to_contain_text('did not answer')
+    expect(result).to_have_text(
+        'The portal did not answer. Your flag may have arrived. Submit it again: it counts only once.')
+    expect(result).to_have_class('hint warn')
     expect(field).to_have_value('flag{two}')
 
 
@@ -323,6 +409,8 @@ def test_a_question_goes_with_its_game(page: Page, portal: Portal, status, butto
     page.clock.fast_forward(31_000)
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(page.locator('#notice')).to_contain_text('Friday Game is no longer the current game')
+    # The button that had the focus is gone.
+    expect(page.get_by_role('heading', level=1)).to_be_focused()
     assert changes == []
 
 
@@ -400,6 +488,54 @@ def test_switches_change_the_game(page: Page, portal: Portal):
         assert (game.show_network_map, game.show_scoreboard) == (False, True)
 
 
+# Catches a game that looks current without a connection, a switch that looks
+# changed although nothing was sent, and a form that is emptied.
+def test_offline_staff_keep_the_game_and_change_nothing(page: Page, portal: Portal):
+    portal.game()
+    portal.open(page, 'staff', '/admin/koth')
+    switch = page.get_by_label('Show the hosts to players')
+    expect(switch).to_be_checked()
+    page.get_by_label('port of the listener').fill('4444')
+    sent = _sent(page, 'PATCH', '/koth/api/')
+    page.context.set_offline(True)
+    _expect_connection(page.locator('#game-problem'), 'This device is offline.', LAST_SEEN)
+    expect(page.locator('#game-panel .panel__head')).to_contain_text(re.compile(r', last seen \d\d:\d\d'))
+    switch.click()
+    _expect_connection(page.locator('#notice'), 'This device is offline, so nothing was sent.')
+    expect(switch).to_be_checked()
+    assert sent == []
+
+    page.context.set_offline(False)
+    expect(page.locator('#game-problem')).to_be_empty()
+    expect(page.locator('#game-panel')).not_to_contain_text('last seen')
+    expect(page.locator('#notice')).to_contain_text('This device is online again. Nothing was sent, so try again.')
+    expect(page.get_by_label('port of the listener')).to_have_value('4444')
+    switch.click()
+    expect(page.locator('#notice')).to_contain_text('Saved.')
+    expect(switch).not_to_be_checked()
+
+
+# Catches a change that is called refused although only its answer is missing.
+def test_a_change_without_an_answer_is_not_called_refused(page: Page, portal: Portal):
+    portal.game()
+    page.route(re.compile(r'/koth/api/games/\d+$'), lambda route: route.fulfill(status=502, body='gateway'))
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_label('Show the hosts to players').click()
+    _expect_connection(page.locator('#notice'), 'It may have worked: look before you try again.')
+
+
+# Catches a button that loses the focus because its word changes.
+def test_a_secret_is_shown_and_hidden_with_the_keyboard(page: Page, portal: Portal):
+    _serve(page, '**/games/current', examples.managed())
+    portal.open(page, 'staff', '/admin/koth')
+    for what in ('the value of mail spool, flag 1', 'the token of Team 1'):
+        page.get_by_role('button', name=f'show {what}').focus()
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('button', name=f'hide {what}')).to_be_focused()
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('button', name=f'show {what}')).to_be_focused()
+
+
 # Catches a switch that shows what was pressed and not what is true.
 @pytest.mark.parametrize('text', ['Show the scoreboard to players', 'Show the hosts to players'])
 def test_a_refused_switch_says_why_and_goes_back(page: Page, portal: Portal, text):
@@ -409,6 +545,7 @@ def test_a_refused_switch_says_why_and_goes_back(page: Page, portal: Portal, tex
     portal.open(page, 'staff', '/admin/koth')
     page.get_by_label(text).click()
     expect(page.locator('#notice')).to_contain_text('settings are unavailable')
+    expect(page.locator('#notice .bad')).to_have_text('error')
     expect(page.get_by_label(text)).to_be_checked()
 
 

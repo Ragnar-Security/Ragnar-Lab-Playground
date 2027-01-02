@@ -285,6 +285,12 @@ def test_a_deploy_that_was_cut_off_says_so():
     assert 'deploy cut off' not in _words(_game('deploying'))
 
 
+# Catches a game that looks current while the portal does not answer.
+def test_a_game_that_is_not_current_says_when_it_was_seen():
+    assert '5 hosts, last seen 21:14' in _words(_game('active', lastSeen='21:14')).replace(' ,', ',')
+    assert 'last seen' not in _words(_game('active'))
+
+
 def test_nothing_can_be_pressed_while_something_long_runs():
     markup = _game('active', busy='ending')
     assert '<span class="warn">ending</span>' in markup
