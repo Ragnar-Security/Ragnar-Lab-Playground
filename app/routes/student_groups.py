@@ -19,15 +19,16 @@ from ..models import (
 from ..backends import get_backend
 from ..backends.base import BACKEND_PROXMOX, VMRef
 from ..proxmox_service import is_vmid_reserved
+from ..lab_jobs import lab_change
 from ..template_manager import load_template_config
 from ..vlan_allocator import (
     _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
     VlanLayoutStale, VlanPoolExhausted,
 )
-from .. import network_protection, vm_provisioning
+from .. import launch_claims, network_protection, vm_provisioning
 from .vm_creation import (
     _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
-    named_instances,
+    named_instances, report_unknown_guest,
 )
 from ..untracked_survivors import pending_survivors
 
@@ -242,6 +243,7 @@ def _update_group_locked(group_id, data):
 @student_groups_bp.route('/admin/groups/<int:group_id>', methods=['DELETE'])
 @login_required
 @admin_required
+@lab_change
 def delete_group(group_id):
     group = db.session.get(StudentGroup, group_id)
     if not group:
@@ -280,8 +282,14 @@ def _survivors_unreadable(group_id):
 
 def _survivor_refusal(group_id):
     """The error response while a machine of this group waits in the survivor
-    files, on any backend; None otherwise. Such a machine may still use the
-    group's networks, though no record, and perhaps no listing, shows it."""
+    files, or a launch of it is not settled, on any backend; None otherwise.
+    Such a machine may still use the group's networks, though no record, and
+    perhaps no listing, shows it."""
+    unsettled = launch_claims.of_network_owner(owner_group_id=group_id)
+    if unsettled:
+        return jsonify({
+            'error': f'{unsettled} The group was not changed.',
+        }), 409
     try:
         machines = [f"{entry['vm_name']} (VMID {entry['vmid']})"
                     for entry in pending_survivors()
@@ -291,20 +299,17 @@ def _survivor_refusal(group_id):
     return _still_being_cleaned_up(': ' + ', '.join(machines)) if machines else None
 
 
-def _split_stranded(candidates, group_id, expected_names):
-    """(the group's own, unclear) among guests whose name starts like the
-    group's.
+def _unclear_guests(candidates, group_id, expected_names):
+    """Those of the guests named like the group's, and not among its records,
+    that may be the group's all the same, so it cannot be deleted now.
 
     A live record or a pending survivor entry for the VMID says whose a guest
-    is; one that is another owner's is in neither list. An entry that only
-    shares the name proves nothing, but entries that disagree, or one that
-    names no group (a corrupt line), make the guest unclear.
-    A guest without such proof is unclear while a create reserves its
-    VMID or when its name starts like another group's too: group and machine
-    names both may hold hyphens, and a lab since dropped from the catalog may
-    have made it. Otherwise it is the group's if the catalog has its name, and
-    is left alone if not. Raises OSError when the survivor files cannot be
-    read.
+    is, and another owner's is no concern of this group. Without one, a guest
+    is unclear while a create reserves its VMID or an entry has its name, when
+    the catalog has its name, or when the name starts like another group's too:
+    group and machine names both may hold hyphens, and a lab since dropped from
+    the catalog may have made it. Nobody's guest is ever destroyed; staff are
+    told of it. Raises OSError when the survivor files cannot be read.
     """
     from ..models import VMRecord
     # A create releases its reservation, and recovery drops a survivor entry,
@@ -320,25 +325,22 @@ def _split_stranded(candidates, group_id, expected_names):
         _vm_name_prefix(owning_identifier=slug, owner_group_id=other_id)
         for other_id, slug in db.session.query(StudentGroup.id, StudentGroup.name)
         .filter(StudentGroup.id != group_id))
-    own, unclear = [], []
+    unclear = []
     for vm in candidates:
-        proven = {entry.get('owner_group_id') for entry in pending
+        owners = {entry.get('owner_group_id') for entry in pending
                   if entry.get('vmid') == vm['vmid']}
         if vm['vmid'] in recorded:
-            proven.add(recorded[vm['vmid']])
-        claimed = proven | {entry.get('owner_group_id') for entry in pending
-                            if entry.get('vm_name') == vm['name']}
-        if len(claimed) > 1 or None in claimed:
+            owners.add(recorded[vm['vmid']])
+        if len(owners) == 1 and not owners & {None, group_id}:
+            continue
+        if (owners or vm['vmid'] in reserved
+                or any(entry.get('vm_name') == vm['name'] for entry in pending)):
             unclear.append(vm)
-        elif proven:
-            if proven == {group_id}:
-                own.append(vm)
-        elif (vm['vmid'] in reserved or vm['name'].startswith(other_prefixes)
-              or claimed - {group_id}):
+            continue
+        report_unknown_guest(vm)
+        if vm['name'].startswith(other_prefixes) or vm['name'] in expected_names:
             unclear.append(vm)
-        elif vm['name'] in expected_names:
-            own.append(vm)
-    return own, unclear
+    return unclear
 
 
 def _koth_games_of(group_id):
@@ -371,11 +373,9 @@ def _delete_group_locked(group_id):
     def owns(record):
         return record.owner_group_id == group_id
 
-    # Collect everything we'd need to destroy: live VMRecords AND any
-    # Proxmox VMs matching this group's name prefix that have no live
-    # record (orphans from a prior failed-deploy cleanup race or a SIGTERM'd
-    # worker — gating on active_count alone would miss those and let us
-    # delete the group row while leaving artifacts in Proxmox forever).
+    # Destroy what the records name. A Proxmox machine that only has this
+    # group's name is nobody's to destroy; where it may be the group's, the
+    # group stays until staff have looked.
     #
     # Plain values, not the objects: each rollback and commit below expires
     # those, and one whose row another request retired would then raise.
@@ -409,8 +409,7 @@ def _delete_group_locked(group_id):
             group_name)
     candidates = []
     try:
-        # Group labs on a cloud are all tracked by record; the prefix sweep
-        # recovers Proxmox clones whose record never landed.
+        # Group labs on a cloud are all tracked by record.
         candidates = [
             vm for vm in named_instances(get_backend(BACKEND_PROXMOX),
                                          f"group-{group_name}-")
@@ -419,10 +418,10 @@ def _delete_group_locked(group_id):
         logger.exception(
             "delete_group: name-prefix sweep failed for group %s "
             "(continuing with VMRecord-known VMs only)", group_name)
-    stranded, unclear = [], []
+    unclear = []
     if candidates:
         try:
-            stranded, unclear = _split_stranded(candidates, group_id, expected_names)
+            unclear = _unclear_guests(candidates, group_id, expected_names)
         except OSError:
             return _survivors_unreadable(group_id)
     if unclear:
@@ -436,31 +435,18 @@ def _delete_group_locked(group_id):
                       'remove the machine in Proxmox once nobody needs it, then retry.'),
         }), 409
 
-    total_to_destroy = len(active) + len(stranded)
     confirm = request.args.get('confirm_destroy', '').lower() in ('1', 'true', 'yes')
 
-    if total_to_destroy > 0 and not confirm:
+    if active and not confirm:
         return jsonify({
-            'error': ('Group has active VMs (or Proxmox orphans). '
+            'error': ('Group has active VMs. '
                       'Pass ?confirm_destroy=1 to cascade-destroy.'),
             'active_vm_count': len(active),
-            'stranded_vm_count': len(stranded),
         }), 409
 
-    if total_to_destroy > 0:
-        # `vm_type` is required by cleanup_vms — the previous payload omitted
-        # it, causing a per-VM KeyError that was silently swallowed and left
-        # every VM as a Proxmox orphan while the DB was wiped.
-        cleanup_payload = list(active)
-        for vm in stranded:
-            cleanup_payload.append({
-                'vmid': vm['vmid'], 'node': vm['node'],
-                'vm_type': vm['vm_type'], 'vm_name': vm.get('name'),
-                'template_name': None, 'db_record_id': None,
-            })
-
+    if active:
         try:
-            destroyed = cleanup_vms(cleanup_payload, owns=owns)
+            destroyed = cleanup_vms(active, owns=owns)
         except Exception as e:
             logger.exception("Failed to cascade-destroy VMs for group %s", group_name)
             return jsonify({'error': f'Destroy failed: {e}'}), 500
@@ -484,11 +470,7 @@ def _delete_group_locked(group_id):
         for ref in retired:
             vm_provisioning.after_record_retired(ref)
 
-        # Failure check covers BOTH active and stranded — a stranded VM that
-        # Proxmox refused to destroy is just as much an orphan blocker as
-        # an active one.
-        attempted_vmids = [item['vmid'] for item in cleanup_payload]
-        failed_vmids = [vmid for vmid in attempted_vmids if vmid not in destroyed]
+        failed_vmids = [item['vmid'] for item in active if item['vmid'] not in destroyed]
         if failed_vmids:
             logger.error(
                 "delete_group: %d VM(s) could not be destroyed for group %s: %s — "
@@ -531,7 +513,6 @@ def _delete_group_locked(group_id):
     return jsonify({
         'deleted': True,
         'active_vms_destroyed': len(active),
-        'stranded_vms_destroyed': len(stranded),
     })
 
 
@@ -792,6 +773,7 @@ def preview_yaml():
 @student_groups_bp.route('/admin/groups/yaml/apply', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def apply_yaml():
     file = request.files.get('file')
     plan_token = request.form.get('plan_token', '')

@@ -83,8 +83,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         db.session.add_all([other, StudentGroupMember(
             group_id=other_group.id, user_id=self.outsider.id)])
         box_ids = []
-        for vmid, name, ip in [(401, 'own-box', '10.0.0.41'),
-                               (402, 'other-box', '10.0.0.42')]:
+        # Addresses of VLAN 150, an entry VLAN of the default layout
+        self.game.entry_vlan_tag = 150
+        for vmid, name, ip in [(401, 'own-box', '10.150.0.41'),
+                               (402, 'other-box', '10.150.0.42')]:
             vm = VMRecord(vmid=vmid, vm_name=name, vm_type='qemu', node='pve',
                           template_name=f'arena/{name}', student_name='arena',
                           koth_game_id=self.game.id, ip_address=ip,
@@ -149,10 +151,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self.assertNotIn(b'Other bonus', red_frames)
         self.assertNotIn(b'event: claim', visitor_frames)
         self.assertNotIn(b'event: flag', visitor_frames)
-        self.assertNotIn(b'10.0.0.42', visitor_frames)
+        self.assertNotIn(b'10.150.0.42', visitor_frames)
         self.assertIn(b'other-box', staff_frames)
         self.assertIn(b'Other bonus', staff_frames)
-        self.assertIn(b'10.0.0.42', staff_frames)
+        self.assertIn(b'10.150.0.42', staff_frames)
 
         state = red.get('/koth/api/state').json
         self.assertEqual(set(state['scores']), {str(team_id)})
@@ -164,11 +166,11 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
 
         with patch('app.routes.vm_listing.backend_for', side_effect=RuntimeError('offline')):
             self.assertEqual(red.get('/api/vms/401').status_code, 200)
-            self.assertEqual(red.get('/api/vms/402').status_code, 403)
-            self.assertEqual(visitor.get('/api/vms/402').status_code, 403)
+            self.assertEqual(red.get('/api/vms/402').status_code, 404)
+            self.assertEqual(visitor.get('/api/vms/402').status_code, 404)
             self.assertEqual(staff.get('/api/vms/402').status_code, 200)
             self.assertEqual(red.get('/api/vms').json['vms'], [])
-            self.assertEqual(red.get('/list').json['students'], [])
+            self.assertEqual(red.get('/api/labs').json['labs'], [])
 
     def test_hiding_arena_redacts_already_queued_scan_frames(self):
         admin, spectator, _, _ = self._arena()
@@ -195,10 +197,10 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.get_json()['team']['submission_token'], 'tok-3.2')
 
-    def test_my_team_404_for_non_member(self):
+    def test_my_team_is_empty_for_a_non_member(self):
         self._login(self.outsider)
         r = self.client.get('/koth/api/my-team')
-        self.assertEqual(r.status_code, 404)
+        self.assertEqual((r.status_code, r.get_json()), (200, {'team': None}))
 
     def test_no_active_game_returns_204(self):
         self.game.status = 'ended'
@@ -228,7 +230,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self._login(self.student)
         with patch.object(koth_scorer, 'event_bus', bus):
             response = self.client.get('/koth/api/stream', buffered=False)
-            self.assertEqual(next(response.response), b'retry: 5000\n\n')
+            self.assertEqual(next(response.response), b'retry: 5000\nevent: ping\ndata: {}\n\n')
             checks = self._count_session_checks()
             game_id = self.game.id
             for i in range(1, 6):
@@ -246,14 +248,14 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
 
     def _open_stream(self, bus, client=None):
         response = (client or self.client).get('/koth/api/stream', buffered=False)
-        self.assertEqual(next(response.response), b'retry: 5000\n\n')
+        self.assertEqual(next(response.response), b'retry: 5000\nevent: ping\ndata: {}\n\n')
         return response
 
     def _seconds_until_stream_ends(self, response, limit=20.0):
         """Read until the generator stops; fail on anything but pings."""
         started = time.monotonic()
         for frame in response.response:
-            self.assertEqual(frame, b': ping\n\n')
+            self.assertEqual(frame, b'event: ping\ndata: {}\n\n')
             self.assertLess(time.monotonic() - started, limit)
         return time.monotonic() - started
 
@@ -381,7 +383,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
                 db.session.get(KothGame, game_id).is_active = True
                 db.session.commit()
                 koth_scorer.run_tick(game_id)
-                self.assertEqual(next(stream.response), b': ping\n\n')
+                self.assertEqual(next(stream.response), b'event: ping\ndata: {}\n\n')
                 clock.monotonic = lambda: 30
                 koth_scorer.run_tick(game_id)
                 self.assertTrue(next(stream.response).startswith(b'event: scan'))
@@ -402,7 +404,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             # every tab reconnect every 5 s until a game starts).
             deadline = time.monotonic() + 3 * self.BOUND
             while time.monotonic() < deadline:
-                self.assertEqual(next(response.response), b': ping\n\n')
+                self.assertEqual(next(response.response), b'event: ping\ndata: {}\n\n')
             game2 = KothGame(name='g2', deployment_group_name='x',
                              entry_vlan_tag=552, internal_vlan_tag=553,
                              status='active', is_active=True)
@@ -410,7 +412,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             db.session.commit()
             deadline = time.monotonic() + 2 * self.BOUND
             while time.monotonic() < deadline:
-                self.assertEqual(next(response.response), b': ping\n\n')
+                self.assertEqual(next(response.response), b'event: ping\ndata: {}\n\n')
             game2.status = 'ended'
             game2.is_active = False
             db.session.commit()

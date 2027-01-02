@@ -39,12 +39,13 @@ __version__ = "2.3.1"
 __all__ = ["create_app", "db"]
 
 
-def create_app(testing=False, test_config=None, start_background_tasks=True,
-               check_vlan_layout=True):
+def create_app(testing=False, test_config=None, check_vlan_layout=True):
     """
     Application factory function
 
     Creates and configures the Flask application with all blueprints and settings.
+    It starts nothing, so one-shot tools may use it beside a live server; the
+    background tasks are started by run_prod.py and run.py.
 
     Args:
         testing: If True, use SQLite in-memory and skip config validation
@@ -52,10 +53,6 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
             before the database is initialized, e.g. a per-test
             SQLALCHEMY_DATABASE_URI. Flask-SQLAlchemy builds the engine in
             init_app, so setting the URI afterwards has no effect.
-        start_background_tasks: If False, skip the server's KOTH boot
-            recovery and scorer resume. One-shot tools (the network-slot
-            export) run beside a live server and must not revert its
-            in-flight deploy to draft or start a second scorer.
         check_vlan_layout: If False, skip the startup VLAN layout checks;
             only scripts/accept_vlan_layout.py, which exists to resolve
             what they refuse, passes it.
@@ -128,11 +125,22 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
     from . import csrf
     csrf.init_app(app)
 
+    from . import lab_jobs
+    lab_jobs.init_app(app, testing=testing)
+
     # Register blueprints
     from .routes import api
     from .auth import auth
     app.register_blueprint(api)
     app.register_blueprint(auth, url_prefix='/auth')
+
+    # Before the supervisor goes on with the destroys of the last process
+    from .lab_destroy import work_of
+    app.extensions['lab_jobs'].destroy_work = work_of
+
+    from .page_context import keep_answers_private, restrict_pages
+    app.after_request(keep_answers_private)
+    app.after_request(restrict_pages)
 
     @app.context_processor
     def inject_site_configuration():
@@ -140,6 +148,7 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
             'site_name': app.config['SITE_NAME'],
             'site_brand_tag': app.config['SITE_BRAND_TAG'],
             'site_org': app.config['SITE_ORG'],
+            'support_contact': app.config['SUPPORT_CONTACT'],
             'vpn_login_server': app.config['VPN_LOGIN_SERVER'],
             'vpn_mode': app.config['VPN_MODE'],
             'vpn_name': app.config['VPN_NAME'],
@@ -150,28 +159,5 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
 
     
     # Database tables are managed externally (e.g., with migrations)
-
-    # KOTH boot recovery + scheduler resume.
-    if start_background_tasks and not app.config.get('TESTING'):
-        with app.app_context():
-            try:
-                from .models import db as _db, KothGame
-                # Any game stuck in 'deploying' (Flask crashed mid-deploy)
-                # gets reverted to 'draft' so the admin can retry.
-                stuck = KothGame.query.filter_by(status='deploying').all()
-                if stuck:
-                    for g in stuck:
-                        app.logger.warning(
-                            "KOTH game %d (%r) was stuck in 'deploying' on boot; "
-                            "reverting to 'draft'", g.id, g.name)
-                        g.status = 'draft'
-                    _db.session.commit()
-                # Resume the scoring loop if a game is currently active.
-                if KothGame.query.filter_by(is_active=True).first():
-                    from . import koth_scorer
-                    koth_scorer.start_scheduler(app)
-            except Exception as e:
-                app.logger.warning(
-                    "Could not run KOTH boot recovery: %s", e)
 
     return app

@@ -9,8 +9,8 @@ import logging
 import threading
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
-from flask import request, jsonify, render_template
-from sqlalchemy import or_
+from flask import request, jsonify
+from sqlalchemy import or_, select
 
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import (
@@ -18,28 +18,33 @@ from ..models import (
     KothFlagSubmission, KothClaimEvent, VMRecord,
 )
 from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
-from .. import network_protection, tasks, untracked_survivors
+from .. import launch_claims, network_protection, tasks, untracked_survivors
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
     admin_only_group_names, load_template_config, get_deployment_group_by_name,
     get_koth_groups, get_koth_services, get_koth_claim_file, is_admin_only,
     TemplateConfigError,
 )
+from ..lab_jobs import lab_change
 from ..lab_network import lab_catalog_errors
 from ..koth_layout import compute_layout
-from ..proxmox_service import ProxmoxConnectionError
+from ..page_context import render_page
+from ..proxmox_service import ProxmoxConnectionError, staff_reason
 from .koth import koth_bp
-from ..backends import get_backend
-from ..backends.base import BACKEND_PROXMOX
+from .pages import page_admin_required
+from ..backends import enabled_backends, get_backend
+from ..backends.base import BACKEND_PROXMOX, VMRef
 from ..backends.template_spec import backend_block, resolve_group_backend
 from .vm_creation import (
     FAILED_DEPLOY_MARKER, deploy_bundle, DeployFailed, cleanup_vms, named_instances,
+    report_unknown_guest,
 )
 
 logger = logging.getLogger(__name__)
 
 STAFF_ONLY_KOTH = ('deployment group {name!r} is deployed by staff only and '
                    'cannot host a KOTH game')
+GAME_IS_OVER = 'This game has ended.'
 
 
 # The portal runs one worker, so the expiry pass can distinguish a live
@@ -71,38 +76,102 @@ def _survivors_of_game(game_id: int, entries, vmids=()) -> list:
             or entry.get('vmid') in vmids]
 
 
+def _unknown_machines(game_id: int) -> List[str]:
+    """The machines on this game's networks that have its name, and that
+    neither a record nor an open launch claim accounts for; one text each.
+
+    Nothing removes them, because a name proves nothing, and nothing is put
+    beside them. A machine with the name but on other networks is another
+    portal's: two portals on one cluster number their games alike."""
+    if BACKEND_PROXMOX not in enabled_backends():
+        return []
+    backend = get_backend(BACKEND_PROXMOX)
+    try:
+        listed = named_instances(backend, f'koth-{game_id}-')
+    except Exception:
+        logger.exception("KOTH inventory unavailable for game %d", game_id)
+        return ['the Proxmox inventory could not be read']
+    # The claims before the records, which they may turn into.
+    accounted = {entry['vmid'] for entry in launch_claims.entries()}
+    with db.engine.connect() as connection:
+        accounted |= set(connection.execute(select(VMRecord.vmid).where(
+            VMRecord.destroyed.is_not(True))).scalars())
+        tags = set(connection.execute(select(
+            KothGame.entry_vlan_tag, KothGame.internal_vlan_tag).where(
+            KothGame.id == game_id)).first() or ())
+    found = []
+    for vm in listed:
+        if vm['vmid'] in accounted:
+            continue
+        report_unknown_guest(vm)
+        try:
+            shared = sorted(tags & backend.vlan_tags(VMRef(
+                vmid=vm['vmid'], vm_name=vm['name'], vm_type=vm['vm_type'],
+                location=vm['node'], backend=BACKEND_PROXMOX)))
+            where = ' and '.join(f'VLAN {tag}' for tag in shared)
+        except Exception as error:
+            logger.error("The networks of VM %s cannot be read: %s", vm['vmid'],
+                         staff_reason(error))
+            where = 'networks that cannot be read'
+        if where:
+            found.append(f"{vm['name']} (VMID {vm['vmid']} on {vm['node']}) is on {where} and the "
+                         'portal has no record of it. Find out whose it is, then remove it or '
+                         'move it to another network')
+    return found
+
+
+def _arena_blockers(game_id: int, vmids=()) -> List[str]:
+    """Why something that no record shows may be on this game's networks:
+    a launch that is not settled, a survivor entry waiting to be imported
+    (for one of `vmids` too), or a machine nobody knows. Launches that can be
+    settled now are; the caller holds the game's lock, so none is running."""
+    launch_claims.settle_now(koth_game_id=game_id)
+    unsettled = launch_claims.of_network_owner(koth_game_id=game_id)
+    reasons = [unsettled.rstrip('.')] if unsettled else []
+    try:
+        waiting = _survivors_of_game(game_id, untracked_survivors.pending_survivors(), vmids)
+    except OSError:
+        logger.exception("KOTH: cannot read the pending survivor file")
+        reasons.append('the pending survivor file cannot be read')
+    else:
+        if waiting:
+            names = sorted({f"{entry.get('vm_name') or 'a machine'} (VMID {entry.get('vmid')})"
+                            for entry in waiting})
+            reasons.append(f"a failed deploy is still being cleaned up: {', '.join(names)}; "
+                           'try again in a few minutes')
+    return reasons + _unknown_machines(game_id)
+
+
 def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
-    """Destroy all KOTH VMs for this game — both the ones we have a
-    VMRecord for AND any stranded VMs in Proxmox whose record never landed
-    (e.g. the deploy worker was SIGTERM'd mid-clone).
+    """Destroy the machines this game has records of, after every launch that a
+    dead deploy left open was given its record, if its machine is provably that
+    launch's (launch_claims). The caller holds the game's lock.
 
-    Stranded VMs are found by name prefix `koth-<game_id>-` (set by
-    `vm_creation.build_koth_vm_name`). This is the only safe recovery for
-    SIGTERM'd deploys, since SIGTERM doesn't trigger our Python except
-    handlers — Proxmox is the source of truth here, not our DB.
-
-    Returns the number confirmed destroyed. Redeploy supplies `blockers`
-    to require fresh inventory confirmation before it can clone again, and
-    to destroy nothing while a survivor entry waits to be imported: its guest
-    may be listed under another name, or not at all.
+    Returns the number confirmed destroyed. Redeploy and reset supply
+    `blockers`: nothing is destroyed while something without a record may be on
+    the game's networks, and afterwards fresh inventory has to confirm that
+    every machine is gone.
     """
     # KOTH is Proxmox-only (template validation refuses a cloud KOTH group).
-
-    survivors = []
-    if blockers is not None:
-        # Before the records: an entry leaves the file once its record committed.
-        try:
-            survivors = untracked_survivors.pending_survivors()
-        except OSError:
-            logger.exception("KOTH redeploy: cannot read the pending survivor file")
-            blockers.append('the pending survivor file cannot be read')
+    record_vmids = [vmid for (vmid,) in db.session.query(VMRecord.vmid).filter(
+        VMRecord.koth_game_id == game_id, VMRecord.destroyed.is_not(True))]
+    unaccounted = _arena_blockers(game_id, record_vmids)
+    if unaccounted:
+        logger.warning("KOTH game %d: %s", game_id, '; '.join(unaccounted))
+        if blockers is not None:
+            blockers.extend(unaccounted)
             return 0
-
-    # 1. Destroy any VMs we have a record for.
+    db.session.rollback()
     record_vms = VMRecord.query.filter(
         VMRecord.koth_game_id == game_id, VMRecord.destroyed.is_not(True)).all()
+    if not record_vms:
+        return 0
     record_ids = {v.vmid: v.id for v in record_vms}
-    record_infos = [
+    # cleanup_vms returns the set of vmids it actually destroyed (or
+    # were already 404'd). Mark VMRecord.destroyed only for those — Proxmox
+    # can refuse a destroy (lock, snapshot, storage) and the previous code
+    # would mark the row anyway, hiding orphans.
+    destroyed = cleanup_vms([
         {
             'vmid': v.vmid,
             'node': v.node,
@@ -111,50 +180,13 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
             'provider_id': v.provider_id,
         }
         for v in record_vms
-    ]
-
-    # 2. Sweep Proxmox for stranded VMs matching the name prefix that we
-    # have NO record for. These are the SIGTERM-orphaned ones.
-    prefix = f'koth-{game_id}-'
-    stranded_infos = []
-    try:
-        backend = get_backend(BACKEND_PROXMOX)
-        stranded_infos = [
-            dict(vm, vm_name=vm['name'])
-            for vm in named_instances(backend, prefix)
-            if vm['vmid'] not in record_ids
-        ]
-    except Exception:
-        logger.exception("KOTH inventory unavailable for game %d", game_id)
-        if blockers is not None:
-            blockers.append('Proxmox inventory could not be read')
-            return 0
-
-    all_infos = record_infos + stranded_infos
-    waiting = _survivors_of_game(game_id, survivors, {info['vmid'] for info in all_infos})
-    if waiting:
-        names = sorted({f"{entry.get('vm_name') or 'a machine'} (VMID {entry.get('vmid')})"
-                        for entry in waiting})
-        blockers.append(f"a failed deploy is still being cleaned up: {', '.join(names)}; "
-                        'try again in a few minutes')
-        return 0
-    if not all_infos:
-        return 0
-    # cleanup_vms now returns the set of vmids it actually destroyed (or
-    # were already 404'd). Mark VMRecord.destroyed only for those — Proxmox
-    # can refuse a destroy (lock, snapshot, storage) and the previous code
-    # would mark the row anyway, hiding orphans.
-    destroyed = cleanup_vms(all_infos, owns=lambda record: record.koth_game_id == game_id)
-    targets = {info['vmid'] for info in all_infos}
+    ], owns=lambda record: record.koth_game_id == game_id)
+    targets = set(record_ids)
     remaining = targets - destroyed
     if blockers is not None:
         try:
-            present = {
-                vm.vmid for vm in backend.list_managed()
-                if vm.kind == 'instance' and vm.vmid is not None
-                and (vm.vmid in targets or (not vm.is_template
-                                           and (vm.name or '').startswith(prefix)))
-            }
+            present = {vm.vmid for vm in get_backend(BACKEND_PROXMOX).list_managed()
+                       if vm.kind == 'instance' and vm.vmid in targets}
         except Exception:
             logger.exception("KOTH post-cleanup inventory unavailable for game %d", game_id)
             blockers.append('Proxmox inventory could not be read after cleanup')
@@ -166,7 +198,7 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
             destroyed = targets - present
         blockers.extend(f'VM {vmid} not confirmed gone' for vmid in sorted(remaining))
 
-    retired_ids = [record_ids[vmid] for vmid in destroyed if vmid in record_ids]
+    retired_ids = [record_ids[vmid] for vmid in destroyed]
     if retired_ids:
         VMRecord.query.filter(VMRecord.id.in_(retired_ids),
                               VMRecord.koth_game_id == game_id).update({
@@ -178,9 +210,7 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
         logger.error(
             "KOTH game %d: %d VM(s) could not be destroyed: %s — VMRecord(s) "
             "left active for retry", game_id, len(missing), missing)
-    logger.info(
-        "KOTH game %d: destroyed %d/%d VMs (%d from VMRecord, %d stranded)",
-        game_id, len(destroyed), len(all_infos), len(record_vms), len(stranded_infos))
+    logger.info("KOTH game %d: destroyed %d/%d VMs", game_id, len(destroyed), len(record_vms))
     return len(destroyed)
 
 
@@ -232,29 +262,18 @@ def _wipe_ended_games() -> Dict[int, List[str]]:
     return _guarded_delete_games(ended_ids)
 
 
-def _deletion_blockers(game_id: int, survivors) -> List[str]:
-    """Why this game's rows cannot go yet: a VM record not marked destroyed
-    (NULL included), or a pending survivor entry for one of its guests.
-    `survivors` is None when the pending survivor file cannot be read."""
-    reasons = []
+def _network_blockers(game_id: int, arena: List[str]) -> List[str]:
+    """Why this game's networks are not free: a VM record not marked destroyed
+    (NULL included), or what `_arena_blockers` found before, in `arena`."""
     unaccounted = (VMRecord.query
                    .filter(VMRecord.koth_game_id == game_id,
                            or_(VMRecord.destroyed.is_(None),
                                VMRecord.destroyed == False))  # noqa: E712
                    .count())
-    if unaccounted:
-        reasons.append(f'{unaccounted} VM record(s) of this game are not marked destroyed; '
-                       f'POST /koth/api/games/{game_id}/cleanup-vms first')
-    if survivors is None:
-        reasons.append("the pending survivor file cannot be read, so this game's guests "
-                       "cannot be ruled out")
-    else:
-        pending = _survivors_of_game(game_id, survivors)
-        if pending:
-            reasons.append(f'{len(pending)} pending survivor entry(ies) name guests of this '
-                           'game; the next expiry pass imports them as VM records, then POST '
-                           f'/koth/api/games/{game_id}/cleanup-vms')
-    return reasons
+    if not unaccounted:
+        return arena
+    return [*arena, f'{unaccounted} VM record(s) of this game are not marked destroyed; '
+                    f'POST /koth/api/games/{game_id}/cleanup-vms first']
 
 
 def _guarded_delete_games(game_ids) -> Dict[int, List[str]]:
@@ -265,7 +284,7 @@ def _guarded_delete_games(game_ids) -> Dict[int, List[str]]:
     of it runs meanwhile (end_game marks a game ended and then tears its
     VMs down under that lock). Then, in one transaction on rows read after
     the locks, a game is deleted only if it is a draft or ended and
-    `_deletion_blockers` finds nothing. Returns the games kept, with their
+    `_network_blockers` finds nothing. Returns the games kept, with their
     reasons; a kept game keeps its rows and so its VLANs.
     """
     blocked: Dict[int, List[str]] = {}
@@ -280,14 +299,11 @@ def _guarded_delete_games(game_ids) -> Dict[int, List[str]]:
             else:
                 locks.append(lock)
                 locked.append(game_id)
+        # Before the transaction that locks the rows: this asks Proxmox.
+        arenas = {game_id: _arena_blockers(game_id) for game_id in locked}
         # Read every row below after the locks, not in the request's
         # earlier snapshot.
         db.session.rollback()
-        try:
-            survivors = untracked_survivors.pending_survivors()
-        except OSError:
-            logger.exception("KOTH deletion: cannot read the pending survivor file")
-            survivors = None
         deletable = []
         for game_id in locked:
             game = (KothGame.query.filter_by(id=game_id).with_for_update().first())
@@ -296,7 +312,7 @@ def _guarded_delete_games(game_ids) -> Dict[int, List[str]]:
             if game.status not in ('draft', 'ended'):
                 blocked[game_id] = [f'the game is {game.status}; end it before deleting']
                 continue
-            reasons = _deletion_blockers(game_id, survivors)
+            reasons = _network_blockers(game_id, arenas[game_id])
             if reasons:
                 blocked[game_id] = reasons
             else:
@@ -363,15 +379,15 @@ def _compute_ends_at(game) -> Optional[datetime]:
 
 
 @koth_bp.route('/admin/koth', methods=['GET'])
-@login_required
-@admin_required
-def admin_page():
-    return render_template('koth_admin.html')
+@page_admin_required
+def admin_page(user):
+    return render_page('pages/koth_manage.html', user, 'koth')
 
 
 @koth_bp.route('/koth/api/games', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def create_game():
     data = request.get_json(silent=True)
     if data is None:
@@ -640,8 +656,12 @@ def _update_settings(game_id, data):
     if 'duration_minutes' in data or 'extend_minutes' in data:
         game.ends_at = _compute_ends_at(game)
     if 'show_scoreboard' in data or 'show_network_map' in data:
+        from .. import koth_scorer
         from .koth_player import commit_visibility_settings
         commit_visibility_settings()
+        # Open pages follow at once, also while nothing else is sent because
+        # the boxes are being deployed.
+        koth_scorer.publish_state(game_id)
     else:
         db.session.commit()
     if 'scan_interval_sec' in data:
@@ -654,6 +674,7 @@ def _update_settings(game_id, data):
 @koth_bp.route('/koth/api/games/<int:game_id>/end', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def end_game(game_id):
     """End game: stop scheduler, mark ended, tell open scoreboards, then
     destroy all KOTH VMs in Proxmox.
@@ -676,6 +697,8 @@ def end_game(game_id):
         game = db.session.get(KothGame, game_id)
         if game is None:
             return jsonify({'error': 'not found'}), 404
+        if game.status == 'draft':
+            return jsonify({'error': 'This game is a draft. Delete it instead.'}), 409
         koth_scorer.mark_game_ended(game, 'ended_by_admin')
         destroyed = _destroy_game_vms(game_id)
         return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
@@ -686,6 +709,7 @@ def end_game(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/cleanup-vms', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def cleanup_game_vms(game_id):
     """Destroy any non-destroyed VMRecords for this KOTH game.
 
@@ -710,6 +734,7 @@ def cleanup_game_vms(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>', methods=['DELETE'])
 @login_required
 @admin_required
+@lab_change
 def delete_game(game_id):
     game = db.session.get(KothGame, game_id)
     if game is None:
@@ -761,8 +786,11 @@ def current_game():
             'submission_count_limit': f.submission_count_limit,
         } for f in flags],
         # Minimal box list for the edit-flag dropdown's box-scope choices.
-        # Empty on draft (boxes only materialize at deploy time).
+        # Empty until the first deploy, which is when boxes materialize.
         'boxes': [{'id': b.id, 'name': b.name} for b in boxes],
+        # False for a game that says 'deploying' although nothing works on it
+        # any more, because the portal was restarted: it needs a force reset.
+        'deploy_is_alive': game_lock_held(game.id),
     })
 
 
@@ -934,6 +962,8 @@ def delete_flag(game_id, flag_id):
     flag = db.session.get(KothFlag, flag_id)
     if flag is None or flag.game_id != game_id:
         return jsonify({'error': 'not found'}), 404
+    if db.session.get(KothGame, game_id).status == 'ended':
+        return jsonify({'error': GAME_IS_OVER}), 409
     accepted = KothFlagSubmission.query.filter_by(flag_id=flag.id, accepted=True).count()
     force = request.args.get('force') == '1'
     if accepted and not force:
@@ -1043,6 +1073,8 @@ def rotate_token(game_id, team_id):
     team = db.session.get(KothTeam, team_id)
     if team is None or team.game_id != game_id:
         return jsonify({'error': 'not found'}), 404
+    if db.session.get(KothGame, game_id).status == 'ended':
+        return jsonify({'error': GAME_IS_OVER}), 409
     team.submission_token = KothTeam.new_token()
     db.session.commit()
     return jsonify({'team': team.to_dict(include_token=True)})
@@ -1239,6 +1271,7 @@ def _recover_crashed_deploy(game_id, status):
 @koth_bp.route('/koth/api/games/<int:game_id>/deploy', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def deploy(game_id):
     """Deploy a draft game via the shared deploy_bundle orchestration.
 
@@ -1263,6 +1296,10 @@ def deploy(game_id):
         group, err = _resolve_koth_group(game)
         if err is not None:
             return err
+        blockers = _network_blockers(game_id, _arena_blockers(game_id))
+        if blockers:
+            return jsonify({'error': 'deploy blocked: ' + '; '.join(blockers),
+                            'blockers': blockers}), 409
 
         game.status = 'deploying'
         db.session.commit()
@@ -1285,7 +1322,8 @@ def deploy(game_id):
                 koth_game_id=game.id,
                 backend_name=BACKEND_PROXMOX,
             )
-            boxes = _materialize_koth_boxes(game, group, vm_records, reuse_existing=False)
+            # A draft has boxes when a redeploy was cut off and reset.
+            boxes = _materialize_koth_boxes(game, group, vm_records, reuse_existing=True)
             game.status = 'active'
             game.is_active = True
             game.started_at = datetime.now()
@@ -1325,6 +1363,7 @@ def deploy(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/redeploy', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def redeploy(game_id):
     """Destroy current KOTH VMs, re-clone templates via deploy_bundle, refresh
     KothBox rows in place.
@@ -1332,10 +1371,12 @@ def redeploy(game_id):
     Preserves: KothGame, KothTeam (incl. tokens), KothScoreSnapshot, KothClaimEvent.
     Resets: KothBox.owner_team_id, claimed_at. New ips/vm_record_id.
     """
+    from .. import koth_scorer
     actor_id = get_authenticated_user().id
     lock = _acquire_game_lock(game_id)
     if lock is None:
         return jsonify({'error': 'another operation in progress for this game'}), 409
+    has_started = False
     try:
         # Do not read protection from a snapshot taken before the game lock.
         db.session.rollback()
@@ -1350,6 +1391,10 @@ def redeploy(game_id):
 
         game.status = 'deploying'
         db.session.commit()
+        # From here on nobody holds a box, and no page shows one.
+        has_started = True
+        koth_scorer.retire_arena()
+        koth_scorer.publish_state(game_id)
 
         blockers = []
         try:
@@ -1400,6 +1445,9 @@ def redeploy(game_id):
             'boxes': [b.to_dict() for b in KothBox.query.filter_by(game_id=game.id).all()],
         })
     finally:
+        # However it ended: open pages have been without boxes since the start.
+        if has_started:
+            koth_scorer.publish_state(game_id)
         lock.release()
 
 
@@ -1429,43 +1477,69 @@ def refresh_ips(game_id):
 @koth_bp.route('/koth/api/games/<int:game_id>/force-reset', methods=['POST'])
 @login_required
 @admin_required
+@lab_change
 def force_reset(game_id):
     """Manual recovery for a game stuck in 'deploying'.
 
     A network drop / timeout / killed worker can leave a game with
     status='deploying' even after the bulletproof exception path was added,
     if the request died before the rollback ran (e.g. the user closed the
-    tab and the WSGI worker SIGTERM'd). This endpoint is the in-UI escape
-    hatch: revert to 'draft' and clean up any partial VMs.
+    tab and the WSGI worker SIGTERM'd). This endpoint is the one way out of
+    that, for a deploy and for a redeploy: clean up the VMs, then make the
+    game a draft that can be deployed again. Teams, tokens, flags and scores
+    stay.
 
-    Idempotent for non-deploying games — they're returned unchanged with a
-    descriptive error.
+    Refused while a deploy is alive: it holds the game's lock, and its machines
+    would be destroyed under it. The lock lives in this process, so after a
+    crash or a restart nobody holds it, which is the case this is for.
+
+    If it is not certain that every VM is gone, nothing but the VMs changes:
+    the game stays 'deploying', the answer says what is left, and the reset can
+    be sent again. A draft would be deployed onto machines that still run.
     """
-    game = db.session.get(KothGame, game_id)
-    if game is None:
-        return jsonify({'error': 'not found'}), 404
-    if game.status != 'deploying':
-        return jsonify({
-            'error': f"force-reset only applies to 'deploying' games (current: {game.status})"
-        }), 409
-    # Bypass the in-process lock: that lock was held by whichever request
-    # got stuck, and that request is gone. Holding it would make this
-    # endpoint useless. The only risk is racing a still-live deploy worker,
-    # which would re-flip the status — but a still-live worker would not
-    # leave us in 'deploying' to begin with.
-    destroyed = 0
+    from .. import koth_scorer
+    lock = _acquire_game_lock(game_id)
+    if lock is None:
+        return jsonify({'error': 'This game is still being deployed.'}), 409
     try:
-        destroyed = _destroy_game_vms(game.id)
-    except Exception:
-        logger.exception('force-reset: VM cleanup failed (continuing with status revert)')
-    game.status = 'draft'
-    db.session.commit()
-    # Clear the lock dict entry so future operations get a fresh lock.
-    with _game_locks_mutex:
-        _game_locks.pop(game.id, None)
-    logger.warning("KOTH game %d (%r) force-reset to draft; cleaned up %d VM(s)",
-                   game.id, game.name, destroyed)
-    return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
+        # Read the status after the lock, not in the request's earlier snapshot.
+        db.session.rollback()
+        game = db.session.get(KothGame, game_id)
+        if game is None:
+            return jsonify({'error': 'not found'}), 404
+        if game.status != 'deploying':
+            return jsonify({
+                'error': f"force-reset only applies to 'deploying' games (current: {game.status})"
+            }), 409
+        destroyed = 0
+        blockers = []
+        try:
+            destroyed = _destroy_game_vms(game_id, blockers=blockers)
+        except Exception:
+            logger.exception('force-reset: VM cleanup failed')
+            db.session.rollback()
+            blockers.append('the cleanup stopped with an error; see the portal log')
+        if blockers:
+            return jsonify({
+                'error': f"The reset is not finished: {'; '.join(blockers)}. "
+                         'The game was not changed. Reset it again when this is solved.',
+                'blockers': blockers,
+            }), 409
+        # A redeploy that was cut off leaves the game active: players still have
+        # it on their pages, and it pauses other launches.
+        was_active = game.is_active
+        game.status = 'draft'
+        game.is_active = False
+        game.started_at = game.ends_at = None
+        db.session.commit()
+        if was_active:
+            koth_scorer.stop_scheduler(game_id=game_id)
+            koth_scorer.event_bus.publish('game_ended', {'game_id': game_id, 'reason': 'reset'})
+        logger.warning("KOTH game %d (%r) force-reset to draft; cleaned up %d VM(s)",
+                       game_id, game.name, destroyed)
+        return jsonify({'game': game.to_dict(), 'destroyed_vms': destroyed})
+    finally:
+        lock.release()
 
 
 @koth_bp.route('/koth/api/_diag', methods=['GET'])

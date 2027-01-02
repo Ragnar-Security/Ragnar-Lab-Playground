@@ -1,0 +1,15 @@
+{#
+  Status bar of wide screens: how many labs run, when the next one ends, and the
+  help for the keys. Small screens have no such bar.
+#}
+<footer class="statusbar only-wide">
+  {# showLabSummary() in static/js/core/lab_summary.js writes it again when the labs change. #}
+  <span id="lab-summary">
+    {%- if summary.labs == 0 %}no labs
+    {%- else %}{{ summary.labs }} lab{{ 's' if summary.labs > 1 }}, next ends in
+    {# The script counts down from data-seconds-left. #}
+    <span {% if summary.seconds_left < 3600 %}class="warn" {% endif %}role="timer" data-short data-seconds-left="{{ summary.seconds_left }}"></span>
+    {%- endif %}
+  </span>
+  <button class="statusbar__button" type="button" data-dialog="keys-help"><kbd>?</kbd> keys</button>
+</footer>

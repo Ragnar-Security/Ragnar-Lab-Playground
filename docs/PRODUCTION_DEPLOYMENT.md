@@ -95,6 +95,7 @@ ADMIN_PASSWORD=<choose-a-password>
 SITE_NAME="Lab Playground"
 SITE_BRAND_TAG=
 SITE_ORG=
+SUPPORT_CONTACT=
 VPN_LOGIN_SERVER=https://vpn.example.edu
 SITE_DOMAIN=lab.example.edu
 ACME_EMAIL=admin@example.edu
@@ -145,8 +146,8 @@ PERMANENT_SESSION_LIFETIME=7200
 `docker-compose.prod.yml` additionally requires `SECRET_KEY`, `MYSQL_USER`,
 `MYSQL_PASSWORD`, `MYSQL_DATABASE` and `MYSQL_ROOT_PASSWORD` to be set.
 
-`SITE_BRAND_TAG`, `SITE_ORG`, and `VPN_LOGIN_SERVER` may be empty. Empty
-branding fields are omitted, and an empty `VPN_LOGIN_SERVER` makes the UI
+`SITE_BRAND_TAG`, `SITE_ORG`, `SUPPORT_CONTACT` and `VPN_LOGIN_SERVER` may be
+empty. Empty branding fields and an empty contact are omitted, and an empty `VPN_LOGIN_SERVER` makes the UI
 omit the `--login-server` flag. When set, `VPN_LOGIN_SERVER` must include its
 scheme (`https://vpn.example.edu`, not `vpn.example.edu`). `SITE_DOMAIN` and
 `ACME_EMAIL` are passed to Caddy by `docker-compose.prod.yml`.
@@ -161,8 +162,8 @@ anyone who knows a student's login and SIS ID reset that student's password
 without an administrator, so leave it off unless that risk is acceptable.
 
 Admin-issued reset links are the recommended recovery path and work whatever
-`SELF_SERVICE_PASSWORD_RESET` says. An admin creates one from the key button
-in the Students tab, sees it once, and hands it to the student. Each link is
+`SELF_SERVICE_PASSWORD_RESET` says. An admin creates one on the people page
+("manage", then "Create reset link"), sees it once, and hands it to the student. Each link is
 single-use, expires after `PASSWORD_RESET_TOKEN_TTL_MINUTES`, and dies when a
 newer one is issued for the same student; the database holds at most one link
 per student, so two admins issuing at once leave only the later link working.
@@ -200,6 +201,29 @@ token name is not one Proxmox accepts or has whitespace or control characters,
 when the secret has whitespace, control or non-ASCII characters (often a copied
 line break) or is not a UUID, or when only one of the two token settings is
 set. The messages name the setting, never its value.
+
+The portal's Proxmox user needs `Sys.Audit` on every node that runs labs and
+`VM.Audit` on the VMIDs of the labs, besides the privileges to create, start, stop
+and delete them. Without `Sys.Audit` the portal cannot place labs by memory, and it
+cannot be sure that no clone runs any more when the answer to a launch was lost.
+Without `VM.Audit` it cannot tell a machine that is gone from one that Proxmox hides.
+It then deletes and gives up nothing, and leaves the launch or the record to you ("A
+launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`). Grant `VM.Audit` on `/vms`, so
+that it also covers a machine that is gone: when Proxmox destroys a machine it removes
+it from its pool, and removes the grant on its own `/vms/<VMID>`. Check both for the
+token that the portal uses, on the Proxmox server:
+
+```bash
+# Sys.Audit: run this for every node that runs labs.
+pveum user token permissions <user@realm> <token name> --path /nodes/<node>
+# VM.Audit: on a lab's machine, and on a VMID in the range that no machine has.
+pveum user token permissions <user@realm> <token name> --path /vms/<a lab's VMID>
+pveum user token permissions <user@realm> <token name> --path /vms/<an unused VMID>
+```
+
+A portal that signs in with a password has `pveum user permissions <user@realm>
+--path <path>` instead. The unused number matters: a grant on single machines or
+on a pool shows `VM.Audit` on a lab's machine and not on a number that is free.
 
 The preflight and `setup-production.sh` read `.env` as Compose does. A value in
 single quotes is literal, apart from `\'` for a quote, so `${NAME}` inside it
@@ -275,17 +299,44 @@ chmod 755 data backups
 
 ## Deployment
 
+### Which Compose files
+
+Name the files of a production host once, in `.env`, as `COMPOSE_FILE`. Then
+every command is plain `docker compose`, and backup, migration, start, check and
+rollback all mean the same stack.
+
+| Host | `COMPOSE_FILE` |
+|---|---|
+| builds from the checkout | `docker-compose.prod.yml` |
+| runs a release image | `docker-compose.prod.yml:docker-compose.release.yml` |
+| cloud keys or a key file (`docs/CLOUD_BACKENDS.md`) | add `:docker-compose.cloud.yml` |
+| changes of its own | add `:docker-compose.override.yml` |
+
+For a host that has no such line yet and builds from the checkout:
+
+```bash
+grep -q '^COMPOSE_FILE=' .env || printf '\nCOMPOSE_FILE=docker-compose.prod.yml\n' >> .env
+```
+
+If the host was started with `-f` options, name those files instead, in the same
+order. Once the line is there, never add `-f`: it replaces the whole list, and
+`up` then recreates the app without what the other files give it, such as cloud
+credentials. Without the line, a bare `docker compose` reads
+`docker-compose.yml`, which is the development stack.
+(`scripts/backup-database.sh` names `docker-compose.prod.yml` itself. It only
+runs a dump inside the database container, which changes no container.)
+
 ### Option 1: Using Production Docker Compose (Recommended)
 
 ```bash
 # Build and start containers
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose up -d --build
 
 # Verify containers are running
-docker compose -f docker-compose.prod.yml ps
+docker compose ps
 
 # Check logs
-docker compose -f docker-compose.prod.yml logs -f
+docker compose logs -f
 ```
 
 ### Option 2: Using Standard Docker Compose
@@ -316,11 +367,11 @@ one and disable it (the default login is `teststudent`, or the value of
 `TEST_STUDENT_LOGIN_ID`):
 
 ```bash
-docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
+docker compose exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User, db
-app = create_app(start_background_tasks=False)
+app = create_app()
 with app.app_context():
     user = User.query.filter_by(login_id='teststudent').first()
     if user is None:
@@ -386,7 +437,8 @@ requires them:
 - `PASSWORD_RESET_TOKEN_TTL_MINUTES` only to change the 60-minute lifetime of
   admin-issued reset links;
 - `TRUSTED_PROXY_HOPS` is preset to `1` by `docker-compose.prod.yml`; do not
-  set it unless the app is exposed without Caddy.
+  set it unless the app is exposed without Caddy;
+- `COMPOSE_FILE=docker-compose.prod.yml` ("Which Compose files" above).
 
 Then check the file:
 
@@ -419,10 +471,10 @@ chmod 644 templates.yaml
 **5. Start and verify:**
 
 ```bash
-docker compose -f docker-compose.prod.yml up -d --build
-docker compose -f docker-compose.prod.yml ps
+docker compose up -d --build
+docker compose ps
 curl -fsS https://<SITE_DOMAIN>/health
-docker compose -f docker-compose.prod.yml exec vm-automation \
+docker compose exec vm-automation \
   python -c "from app.config import proxmox_tls_verify as v; print(v())"
 ```
 
@@ -442,10 +494,12 @@ Run this procedure from the checkout directory, for example
 Do not redeploy during a King of the Hill game. The restart drops every
 Server-Sent Events stream and restarts the scoring loop.
 
-**1. Back up the database first.** Keep the rollback commit with it.
+**1. Back up the database first.** Keep the rollback commit with it. The host's
+`.env` must name its Compose files ("Which Compose files" above).
 
 ```bash
 cd /opt/lab-playground
+grep '^COMPOSE_FILE=' .env
 scripts/backup-database.sh
 git rev-parse --short HEAD    # write this down; it is the rollback target
 ```
@@ -482,18 +536,91 @@ ACME_EMAIL=<current-acme-email>
 Do not substitute the neutral example values for an existing site's values.
 Keep the existing strong `ADMIN_PASSWORD`.
 
-**2. Take the new code.**
+**2. Let the portal finish what it is doing, and stop it.** Do this for every
+planned change of the image, a rollback included, and for a purge or a term
+changeover. The portal is down from here to step 5.
+
+**From a release that has `scripts/list_unsettled.py`:**
+
+1. While the portal serves, run the list until it exits with status 0:
+
+   ```bash
+   docker compose exec -T vm-automation python scripts/list_unsettled.py
+   ```
+
+2. Stop the portal, and run it again in a one-off container of the same image,
+   to catch what began between the look and the stop:
+
+   ```bash
+   docker compose stop vm-automation
+   docker compose run --rm -T vm-automation python scripts/list_unsettled.py
+   ```
+
+3. Status 0: take the new code, below. Anything else: start the same image again
+   (`docker compose start vm-automation`), wait, and go back to 1.
+
+It prints one line for each launch or destroy that runs or is not confirmed, for
+each machine that may have been started without a record, and for each King of
+the Hill game that is being deployed. Exit status 0: nothing; 1: something, so
+leave the portal running until it has settled that; 2: the database could not be
+read, so nothing is known. Neither 1 nor 2 allows the change. It only reads.
+
+A launch that is not confirmed is settled by the portal itself, usually within
+half an hour; staff clear one that cannot be on the **all labs** page
+(`docs/CLOUD_BACKENDS.md`, "A launch nobody confirmed"). A game that stays
+"being deployed" after the portal was restarted is not being worked on: press
+"Force reset" on its page.
+
+**From an earlier release** (2.3.x and before), which has no such script:
+
+1. Close the portal to new requests. This stops the bundled proxy; requests that
+   are under way go on in the app. With a proxy of your own, block every request
+   that changes something there instead.
+
+   ```bash
+   docker compose stop caddy
+   ```
+
+2. Run this until every count is 0, and then wait two more minutes for destroys
+   that are under way. A launch that was cut off earlier keeps its count for up
+   to 15 minutes:
+
+   ```bash
+   docker compose exec -T db sh -c \
+     'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+   SELECT 'vmid reservations' AS still_open, COUNT(*) AS n
+     FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'node memory reservations', COUNT(*)
+     FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'games being deployed', COUNT(*)
+     FROM koth_games WHERE status = 'deploying';
+   SQL
+   ```
+
+3. `docker compose stop vm-automation`, and run the query once more. A count
+   above 0: `docker compose start vm-automation`, wait, and go back to 2. The
+   `docker compose up -d` of step 5 opens the portal again.
+
+A game that stays `deploying` because the portal was once restarted under it is
+not being worked on: `docker compose start caddy`, press the force reset button
+on its page, and begin again.
+
+**Then take the new code and build its image.** A release image is not built
+here: "Running a released image" below.
 
 ```bash
 git fetch origin
 git merge --ff-only origin/main
 ```
 
-On the first cutover only, restore the catalog as an untracked file before
-running migrations or restarting:
+On the first cutover only, restore the catalog as an untracked file:
 
 ```bash
 cp -p /root/backups/site-config-cutover/templates.yaml templates.yaml
+```
+
+```bash
+docker compose build vm-automation
 ```
 
 **3. Run every migration the release needs, from the new image, before the
@@ -551,6 +678,21 @@ and `ready_check` to `vm_records`, all nullable, and the
 the new code reads the schema for ordinary deployments too. The old code
 ignores the additions, and its inserts leave the new columns empty.
 
+`migrate_add_deploy_order.py` adds `deploy_tier` and `replaced_at` to
+`vm_records`, both nullable, and the `backend_health`, `deploy_order_events` and
+`launch_claims` tables. Run it even when the catalog has no
+`deploy_order`: the new code reads the columns for every machine. The old code
+ignores the additions, and its inserts leave the new columns empty.
+
+`migrate_add_lab_jobs.py` adds `networks`, `address_hidden` and `catalog_name`
+to `vm_records`, all nullable, and the `lab_jobs` and `lab_job_steps` tables,
+which hold the launches and destroys the portal runs. The old code ignores them,
+and its inserts leave the new columns empty. It waits at most five seconds for a
+lock and adds columns without copying the table, so run it with the old portal
+stopped. Afterwards the portal refuses to start while a column is missing, and
+names the migration to run. The new `purge_roster.sql` needs the `CREATE
+TEMPORARY TABLES` right.
+
 `migrate_koth_flag_submission_index.py` repairs `koth_flag_submissions` where
 `db.create_all()` built its one-accept-per-team index as a plain
 `UNIQUE(flag_id, team_id)`; on such a table a team's second wrong flag guess
@@ -565,16 +707,7 @@ The migrations run in one-off containers of the **new** image
 (`docker compose run --rm`), so every script runs with the code it was
 written for. Never `exec` them in the running container: the old image lacks
 the new scripts, and a new script copied into it imports modules the old
-release does not have. Build the new image (a host running a released image
-pulls it instead), then stop the old portal:
-
-```bash
-# A host that builds from the checkout has no COMPOSE_FILE in .env; a host
-# running a released image sets it there ("Running a released image").
-grep -q '^COMPOSE_FILE=' .env || export COMPOSE_FILE=docker-compose.prod.yml
-docker compose build vm-automation    # a released image: docker compose pull vm-automation
-docker compose stop vm-automation
-```
+release does not have.
 
 Pre-check, which changes nothing and prints the row count and the change the
 KOTH index repair would make:
@@ -596,7 +729,8 @@ bash ignores `set -e` inside one that is followed by `&&` or `||`.)
                    migrate_add_coordination_tables.py migrate_add_alert_outbox.py \
                    migrate_add_vm_backend.py migrate_add_protected_vlans.py \
                    migrate_koth_flag_submission_index.py migrate_add_staff_managed.py \
-                   migrate_add_vm_lab_network.py; do
+                   migrate_add_vm_lab_network.py \
+                   migrate_add_deploy_order.py migrate_add_lab_jobs.py; do
     docker compose run --rm -T vm-automation python scripts/$migration
   done
   echo "migrations: ok"
@@ -645,27 +779,29 @@ for `docker compose run -e` and the audit variables.
 Keep the new catalog entries unavailable until activation (when needed) and
 the site checks pass.
 
-**4. Rebuild and restart.** Confirm that the target host has enough free
-memory and CPU for the stack and the expected class load.
+**4. Check the catalog with the new image**, which may refuse what the old one
+accepted:
+
+```bash
+docker compose run --rm -T vm-automation python -c \
+  'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+```
+
+**5. Start.** Confirm that the host has enough free memory and CPU for the stack
+and the expected class load.
 
 ```bash
 free -m
-docker compose -f ./docker-compose.prod.yml down && \
-  docker compose -f ./docker-compose.prod.yml up -d --build
+docker compose up -d
 ```
 
-A host whose `.env` sets `COMPOSE_FILE` (a release image, or the cloud
-credentials override in `docs/CLOUD_BACKENDS.md`) runs plain
-`docker compose down && docker compose up -d --build` instead; an explicit
-`-f docker-compose.prod.yml` would drop the override.
-
-**5. Verify.** All five checks must pass.
+**6. Verify.** All five checks must pass.
 
 ```bash
 docker ps --format '{{.Names}}\t{{.Status}}'      # all three healthy
-docker compose -f docker-compose.prod.yml logs --tail=25 vm-automation
+docker compose logs --tail=25 vm-automation
 curl -s https://lab.example.edu/auth/health      # {"status":"ok",...}
-curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/list      # 401
+curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/api/labs  # 401
 curl -s -o /dev/null -w '%{http_code}\n' https://lab.example.edu/koth/api/_diag  # 401
 ```
 
@@ -684,13 +820,12 @@ a disabled account (for example the built-in `admin` after it is disabled)
 is correctly refused with `401`, which would look like a failed deploy.
 
 ```bash
-docker compose -f docker-compose.prod.yml exec -T -e PYTHONPATH=/app \
+docker compose exec -T -e PYTHONPATH=/app \
   vm-automation python - <<'PY'
 from app import create_app
 from app.models import User
-# start_background_tasks=False: no KOTH boot recovery or second scorer beside
-# the live server.
-app = create_app(start_background_tasks=False)
+# create_app() starts no background work, so no second scorer beside the server.
+app = create_app()
 with app.app_context():
     admin = User.query.filter_by(is_admin=True, disabled=False).first()
 c = app.test_client()
@@ -698,7 +833,7 @@ with c.session_transaction() as s:
     s['user_id'] = admin.id
     s['session_version'] = admin.session_version
 print('_diag', c.get('/koth/api/_diag').status_code)   # 200
-print('list ', c.get('/list').status_code)             # 200
+print('labs ', c.get('/api/labs').status_code)         # 200
 PY
 ```
 
@@ -711,7 +846,25 @@ port on a test guest's internal address, and verify that guests cannot
 reach any TCP port on the portal's tailnet address. Follow the
 [TCP readiness network path](MULTI_MACHINE_LABS.md#tcp-readiness-network-path).
 
-**6. Roll back** if any check fails.
+**7. Roll back** if any check fails. First drain the newer release, as in step 2:
+`list_unsettled.py` while it serves, stop it, `list_unsettled.py` again.
+
+**Rolling back to a release without jobs.** Every release before this one has no
+`lab_jobs`: a destroy that was cut short is not continued, and its lab stays
+listed. So drain before you stop it, and follow "Turn it off or roll back"
+in `docs/CLOUD_BACKENDS.md` if the catalog used `deploy_order`. The database
+stays: the old code ignores the added tables and columns, and its own inserts
+leave the columns empty. An emergency rollback without the drain leaves:
+
+- **A destroy that had begun.** Part of the lab is gone. The other machines run
+  on, and the older version lists them until somebody destroys them or their time
+  is up. The job stays in `lab_jobs`, which the older version ignores. **When the
+  newer release returns, it goes on with that destroy** and deletes the rest of
+  the launch, even if people have used it meanwhile. Only exactly those machines
+  are deleted: the record, the VMID and the launch are compared.
+- **A launch that was running.** Machines may exist without a record. An older
+  version does not know `launch_claims`, so it neither shows nor removes them
+  before their end time. The newer release finds them when it returns.
 
 Before rolling back to a release without multi-machine lab support:
 
@@ -747,21 +900,26 @@ Before rolling back to a release without multi-machine lab support:
    WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
    ```
 
-For a checkout that builds its own image, switch the code and rebuild:
+For a checkout that builds its own image, with the portal stopped, switch the
+code and rebuild:
 
 ```bash
 git checkout <rollback-commit>
-
-# Only if a migration must also be undone:
-docker compose -f docker-compose.prod.yml down
-docker compose -f docker-compose.prod.yml up -d db
-gunzip -c /root/backups/vmdatabase-YYYYMMDD-HHMMSS.sql.gz | \
-  docker compose -f docker-compose.prod.yml exec -T db \
-  sh -c 'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"'
-
-docker compose -f docker-compose.prod.yml down && \
-  docker compose -f docker-compose.prod.yml up -d --build
+docker compose build vm-automation
+docker compose up -d
 ```
+
+Only if a migration must also be undone, restore the backup before the `up -d`:
+
+```bash
+docker compose up -d db
+gunzip -c /root/backups/vmdatabase-YYYYMMDD-HHMMSS.sql.gz | \
+  docker compose exec -T db \
+  sh -c 'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"'
+```
+
+A release image: set `LAB_PLAYGROUND_VERSION` back, then
+`docker compose pull vm-automation` and `docker compose up -d`.
 
 **A rollback from 2.0.0 to 1.1.0 is not a code rollback alone.** Follow
 `docs/INTERNAL_VLAN_ROLLOUT.md`, section 8, item 5: drain the staff-only
@@ -792,7 +950,7 @@ the old release:
    response").
 
    ```bash
-   docker compose -f docker-compose.prod.yml exec -T db \
+   docker compose exec -T db \
      sh -c 'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE" -e \
      "SELECT backend, COUNT(*) FROM vm_records WHERE destroyed = 0 GROUP BY backend"'
    ```
@@ -806,7 +964,7 @@ the old release:
    because it may describe a cloud machine.
 
    ```bash
-   docker compose -f docker-compose.prod.yml run --rm --no-deps -T vm-automation \
+   docker compose run --rm --no-deps -T vm-automation \
      python - <<'PY'
    import json, os
    from app.config import untracked_survivors_file
@@ -844,9 +1002,9 @@ release can import those lines and destroy their machines:
    query lists only `proxmox`. A cloud record that stays is a machine the
    portal could not destroy; resolve it by the teardown procedure.
 
-Then stop the app (`docker compose -f docker-compose.prod.yml stop
+Then stop the app (`docker compose stop
 vm-automation`), so no deploy can record a new survivor, and run both checks
-once more before the rollback in step 6.
+once more before the rollback in step 7.
 
 A build before v1.0.0 never reads the survivor files (see
 [Failed-deploy survivors](#failed-deploy-survivors-recorded-during-a-database-outage)).
@@ -883,6 +1041,67 @@ destroys it. Choose one of these:
 The `.lock` and `.import.lock` files beside them are empty lock files. They
 are harmless, and can be deleted whenever the app is stopped.
 
+### The whole sequence on a Google Cloud only site
+
+This is the upgrade from a 2.3.x checkout with `ENABLED_BACKENDS=gcp`, in one
+piece. `.env` has `COMPOSE_FILE=docker-compose.prod.yml:docker-compose.cloud.yml`
+with a service account key file, or `COMPOSE_FILE=docker-compose.prod.yml` with
+the metadata server. There are no Proxmox privileges to grant.
+
+```bash
+cd /opt/lab-playground
+grep -E '^(COMPOSE_FILE|ENABLED_BACKENDS)=' .env
+scripts/backup-database.sh
+git rev-parse --short HEAD                  # the rollback commit
+
+# Close the portal and let it finish.
+docker compose stop caddy
+docker compose exec -T db sh -c \
+  'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+SELECT 'vmid reservations' AS still_open, COUNT(*) AS n
+  FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP()
+UNION ALL SELECT 'node memory reservations', COUNT(*)
+  FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP()
+UNION ALL SELECT 'games being deployed', COUNT(*)
+  FROM koth_games WHERE status = 'deploying';
+SQL
+# Every count 0, and two minutes later:
+docker compose stop vm-automation
+# The same query once more. Still 0: go on.
+
+# Take the new release and migrate.
+git fetch origin
+git merge --ff-only origin/main
+docker compose build vm-automation
+docker compose run --rm -T vm-automation python scripts/migrate_add_deploy_order.py \
+  && docker compose run --rm -T vm-automation python scripts/migrate_add_lab_jobs.py \
+  && echo "migrations: ok"                  # go on only after this line
+docker compose run --rm -T vm-automation python -c \
+  'from app.template_manager import load_template_config; load_template_config(); print("catalog: ok")'
+
+docker compose up -d
+docker compose ps                           # all three healthy
+curl -s https://lab.example.edu/auth/health
+```
+
+From an older release than 2.3.x, run the migrations of step 3 above instead of
+these two. Then sign in, launch a lab, and destroy it.
+
+To go back:
+
+```bash
+cd /opt/lab-playground
+docker compose exec -T vm-automation python scripts/list_unsettled.py   # until status 0
+docker compose stop vm-automation
+docker compose run --rm -T vm-automation python scripts/list_unsettled.py
+git checkout <rollback-commit>
+docker compose build vm-automation
+docker compose up -d
+```
+
+If the catalog used `deploy_order`, follow "Turn it off or roll back" in
+`docs/CLOUD_BACKENDS.md` before you stop the portal. The database stays.
+
 ### Running a released image
 
 The redeploy above builds the image from the checkout, and it stays the
@@ -894,46 +1113,48 @@ It needs Docker Compose 2.24.0 or later. The release's version is then the
 rollback target. A host without a checkout uses the release's deploy bundle
 instead; its `DEPLOY-FROM-RELEASE.md` has the steps.
 
-Check out the release tag, so that the compose files and migrations match
-the image, and set both keys in `.env`. With `COMPOSE_FILE` set, a plain
-`docker compose` (no `-f`) uses the release image for every command:
+To switch to a release image, or to a newer one:
 
-```bash
-git fetch --tags origin
-git checkout vX.Y.Z
-cat >> .env <<'EOF'
-COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml
-LAB_PLAYGROUND_VERSION=X.Y.Z
-EOF
-gh attestation verify oci://ghcr.io/ragnar-security/lab-playground:X.Y.Z \
-  -R Ragnar-Security/Ragnar-Lab-Playground \
-  --signer-workflow Ragnar-Security/Ragnar-Lab-Playground/.github/workflows/release.yml \
-  --source-ref refs/tags/vX.Y.Z
-```
+1. Do steps 1 and 2 of the redeploy above: back up, let the portal finish and
+   stop it. Build nothing.
+2. Check out the release tag, so that the compose files and migrations match the
+   image:
 
-`LAB_PLAYGROUND_VERSION` may pin the digest too (`X.Y.Z@sha256:<digest>`,
-from the release notes); the preflight refuses a moving tag such as `latest`.
-Then follow steps 1, 3 and 5 of the redeploy above, and replace step 4 with:
+   ```bash
+   git fetch --tags origin
+   git checkout vX.Y.Z
+   ```
 
-```bash
-docker compose pull vm-automation
-docker compose up -d
-curl -s https://lab.example.edu/auth/health   # "version": "X.Y.Z", "revision": "<commit>"
-```
+3. Set these two lines in `.env`. Edit a `COMPOSE_FILE` line that is there
+   already, and keep its cloud override and other files in the list:
 
-A source build reports `"revision": null`. To upgrade, check out the new tag,
-change `LAB_PLAYGROUND_VERSION`, and follow the same steps again: step 3 pulls
-the new image and runs its migrations before it serves. To roll back, change
-`LAB_PLAYGROUND_VERSION`, then `docker compose pull vm-automation` and
-`docker compose up -d`.
+   ```bash
+   COMPOSE_FILE=docker-compose.prod.yml:docker-compose.release.yml
+   LAB_PLAYGROUND_VERSION=X.Y.Z
+   ```
 
-**On such a host, never pass `-f docker-compose.prod.yml` alone to `up`.**
-An explicit `-f` replaces `COMPOSE_FILE`, so the app service gets its
-`build:` back: `up --build` builds from the checkout, and a plain `up -d`
-silently switches to whatever locally built image is still on the host. The
-other commands in this guide that name `-f docker-compose.prod.yml` (`exec`,
-`logs`, the backup script's `exec db`) never recreate a container and are
-safe; dropping the `-f` is simpler.
+4. Check who built the image, and pull it:
+
+   ```bash
+   gh attestation verify oci://ghcr.io/ragnar-security/lab-playground:X.Y.Z \
+     -R Ragnar-Security/Ragnar-Lab-Playground \
+     --signer-workflow Ragnar-Security/Ragnar-Lab-Playground/.github/workflows/release.yml \
+     --source-ref refs/tags/vX.Y.Z
+   docker compose pull vm-automation
+   ```
+
+5. Go on with steps 3 to 6 of the redeploy. `/auth/health` then answers
+   `"version": "X.Y.Z"` and the commit as `"revision"`; a source build reports
+   `"revision": null`.
+
+`LAB_PLAYGROUND_VERSION` may pin the digest too (`X.Y.Z@sha256:<digest>`, from
+the release notes); the preflight refuses a moving tag such as `latest`. To roll
+back, drain and stop the same way, set `LAB_PLAYGROUND_VERSION` back, then
+`docker compose pull vm-automation` and `docker compose up -d`.
+
+**On such a host, never add `-f`.** `-f docker-compose.prod.yml` alone gives the
+app its `build:` back: `up --build` then builds from the checkout, and a plain
+`up -d` switches to whatever locally built image is still on the host.
 
 ### Watch a King of the Hill game
 
@@ -975,10 +1196,10 @@ https://lab.example.edu
 
 Login with the admin credentials and verify:
 - [ ] Login works correctly
-- [ ] VM list loads
-- [ ] Can create a test VM
-- [ ] Can view VM details
-- [ ] Can destroy VMs
+- [ ] **my labs** loads
+- [ ] A test lab launches and reaches **up**
+- [ ] It can be destroyed
+- [ ] The staff pages (all labs, people, settings) load, and settings shows no catalog errors
 - [ ] Background expiration checker is running
 
 ### 3. Database Verification
@@ -1015,10 +1236,10 @@ Logs are automatically rotated (max 10MB per file, 3 files retained).
 
 ```bash
 # View real-time logs
-docker compose -f docker-compose.prod.yml logs -f vm-automation
+docker compose logs -f vm-automation
 
 # View last 100 lines
-docker compose -f docker-compose.prod.yml logs --tail=100 vm-automation
+docker compose logs --tail=100 vm-automation
 
 # Export logs for analysis
 docker logs proxmox-vm-automation-prod > app-logs-$(date +%Y%m%d).log
@@ -1044,7 +1265,7 @@ Proxmox by hand, and delete its line once the guest is gone. Until then no lab
 can use the fixed address (`lab_address`) that the line names, and no lab with
 fixed addresses can start at all if a cut-off line may have named one. To find
 the guest of a cut-off line, compare the guests in Proxmox with the live records
-under All VMs; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
+on the **all labs** page; the failed deploy is in the portal log. A log line saying the guests are `UNTRACKED` means the
 file could not be written either. Until someone removes those guests, only
 the orphan reaper (after their `Expires:` time plus grace) will.
 
@@ -1087,21 +1308,9 @@ GROUP BY table_schema;
 
 ### Updates and Upgrades
 
-```bash
-# Pull latest code
-cd /opt/lab-playground
-git pull
-
-# Backup database before updating
-scripts/backup-database.sh
-
-# Rebuild and restart using the production procedure
-docker compose -f ./docker-compose.prod.yml down && \
-  docker compose -f ./docker-compose.prod.yml up -d --build
-
-# Verify deployment
-docker compose -f docker-compose.prod.yml logs -f
-```
+Follow "Redeploy an Existing Production Host" above for every update. Never
+`git pull` and rebuild under a running portal: that cuts off launches and skips
+migrations.
 
 ## Backup and Recovery
 
@@ -1167,16 +1376,16 @@ through an upgrade, a rollback and a database restore (see
 cd /opt/lab-playground
 
 # Stop the application, then start only MySQL
-docker compose -f docker-compose.prod.yml down
-docker compose -f docker-compose.prod.yml up -d db
+docker compose down
+docker compose up -d db
 
 # Restore a compressed backup
 gunzip -c /root/backups/vmdatabase-YYYYMMDD-HHMMSS.sql.gz | \
-  docker compose -f docker-compose.prod.yml exec -T db \
+  docker compose exec -T db \
   sh -c 'exec mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"'
 
 # Restart the full stack
-docker compose -f docker-compose.prod.yml up -d
+docker compose up -d
 ```
 
 ## Security Considerations
@@ -1197,7 +1406,7 @@ A loopback port is still reachable by every local user on the host. The shipped
 backup script (`scripts/backup-database.sh`) and the maintenance commands in this
 guide use `docker compose exec`, not the port. If nothing on the host connects to
 `127.0.0.1:3306`, remove the publish with a Compose override, named last in
-`COMPOSE_FILE` or with `-f`:
+`COMPOSE_FILE`:
 
 ```yaml
 # docker-compose.override.yml
@@ -1236,15 +1445,18 @@ add the `ports: !reset []` override from "Database port" above and recreate the
 database container:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f docker-compose.override.yml up -d db
+docker compose up -d db
 ```
+
+The override has to be in `COMPOSE_FILE` ("Which Compose files").
 
 ### 5. Regular Security Updates
 
 ```bash
-# Update base images monthly
-docker compose -f docker-compose.prod.yml pull
-docker compose -f docker-compose.prod.yml up -d --build
+# Update base images monthly. This replaces containers: first let the portal
+# finish and stop it (step 2 of "Redeploy an Existing Production Host").
+docker compose pull
+docker compose up -d --build
 
 # Update Python dependencies. uv.lock is the authority; requirements.txt is
 # generated from it and is what the images install (with --require-hashes).
@@ -1285,7 +1497,7 @@ print('Connection successful')
 "
 
 # Reset database connection
-docker compose -f docker-compose.prod.yml restart vm-automation
+docker compose restart vm-automation
 ```
 
 ### Proxmox Connection Issues
@@ -1308,8 +1520,8 @@ scheduler and split SSE subscribers.
 
 ```bash
 docker stats proxmox-vm-automation-prod
-docker compose -f docker-compose.prod.yml logs --tail=100 vm-automation
-docker compose -f docker-compose.prod.yml restart vm-automation
+docker compose logs --tail=100 vm-automation
+docker compose restart vm-automation
 ```
 
 ### Expired VMs Not Being Destroyed
@@ -1319,7 +1531,7 @@ docker compose -f docker-compose.prod.yml restart vm-automation
 docker logs proxmox-vm-automation-prod 2>&1 | grep -i "expiration\|expired"
 
 # Restart the application container if the expiry loop is not running
-docker compose -f docker-compose.prod.yml restart vm-automation
+docker compose restart vm-automation
 ```
 
 Do not invoke `check_and_destroy_expired_vms()` from a separate Python

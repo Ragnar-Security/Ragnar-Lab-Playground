@@ -31,7 +31,9 @@ NODE_ADMISSION = 'node_admission'
 VMID_ALLOCATOR = 'vmid_allocator'
 # Serializes every attempt limiter: sign-in and registration as well as reset.
 PASSWORD_RESET_LIMITER = 'password_reset_limiter'
-LOCK_ROWS = (NODE_ADMISSION, VMID_ALLOCATOR, PASSWORD_RESET_LIMITER)
+# Held while the whole list of one lab's assignments is compared and replaced.
+LAB_ASSIGNMENTS = 'lab_assignments'
+LOCK_ROWS = (NODE_ADMISSION, VMID_ALLOCATOR, PASSWORD_RESET_LIMITER, LAB_ASSIGNMENTS)
 
 _STATE = CoordinationState.__table__
 _LEASE_TABLES = (NodeMemoryReservation.__table__, VMIDReservation.__table__)
@@ -48,6 +50,15 @@ def lease_clock() -> float:
     written before a host reboot must not outlive it by the old uptime.
     """
     return time.time()
+
+
+def database_clock(conn) -> float:
+    """Seconds by the database server's clock, for a time that is compared
+    later, perhaps by another process on another host. On SQLite, which has no
+    server, lease_clock()."""
+    if conn.dialect.name == 'mysql':
+        return float(conn.execute(text('SELECT UNIX_TIMESTAMP(NOW(6))')).scalar())
+    return lease_clock()
 
 
 # ---- which database --------------------------------------------------------
@@ -285,6 +296,9 @@ def reset_for_tests(tables: Iterable, state_rows: Iterable[str] = ()) -> None:
 
 # GET_LOCK rejects longer names with an error.
 MYSQL_LOCK_NAME_MAX_LENGTH = 64
+# One statement waits this long at most, and is then sent again: a connection
+# that says nothing for longer is given up (MYSQL_LIMITS in app/config.py).
+NAMED_LOCK_WAIT_SECONDS = 30
 
 
 @contextmanager
@@ -308,9 +322,13 @@ def mysql_named_lock(engine: Engine, name: str, timeout_seconds: int):
     acquired = None
     try:
         connection = engine.connect()
-        acquired = connection.execute(
-            text('SELECT GET_LOCK(:name, :timeout)'),
-            {'name': name, 'timeout': timeout_seconds}).scalar()
+        for waited in range(0, max(timeout_seconds, 1), NAMED_LOCK_WAIT_SECONDS):
+            acquired = connection.execute(
+                text('SELECT GET_LOCK(:name, :timeout)'),
+                {'name': name, 'timeout': min(
+                    timeout_seconds - waited, NAMED_LOCK_WAIT_SECONDS)}).scalar()
+            if acquired != 0:
+                break
     except SQLAlchemyError:
         logger.warning("Database lock %s unavailable; continuing under the "
                        "process lock only", name, exc_info=True)

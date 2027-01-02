@@ -202,19 +202,23 @@ def _status(app, game_id):
         return db.session.get(KothGame, game_id).status
 
 
-# Catches the safety check failing for the wrong reason: the server path must
-# still revert a stuck deploy and resume scoring.
-def test_server_start_up_still_recovers_koth(app, production_db):
+# Catches a new worker that scores, and ends, a game while the one before it
+# still runs; and a portal that never goes on with the scoring. A deploy it has
+# lost waits for the reset by staff.
+def test_scoring_goes_on_only_when_the_background_tasks_start(app, production_db):
     from app import create_app
+    from app.tasks import resume_koth
 
     game_id, started = production_db
-    create_app()
-    assert _status(app, game_id) == "draft"
+    portal = create_app()
+    assert started == []
+    resume_koth(portal)
+    assert _status(app, game_id) == "deploying"
     assert len(started) == 1
 
 
-# Catches an export (even a dry run) during a KOTH deploy reverting the live
-# game to draft or starting a second scorer.
+# Catches an export (even a dry run) during a KOTH deploy changing the game or
+# starting a second scorer.
 def test_export_leaves_a_deploying_game_and_the_scorer_alone(app, production_db, capsys):
     game_id, started = production_db
     assert export_network_slots.main() == 0

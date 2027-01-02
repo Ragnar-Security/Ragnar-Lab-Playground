@@ -388,7 +388,7 @@ def _start(app, monkeypatch):
     monkeypatch.setattr(app_package.config, "SQLALCHEMY_ENGINE_OPTIONS", {}, raising=False)
     monkeypatch.setattr(app_package.config, "TESTING", False)
     monkeypatch.setattr(app_package, "validate_config", lambda: None)
-    return app_package.create_app(start_background_tasks=False)
+    return app_package.create_app()
 
 
 def _student(model, login, entry, internal):
@@ -635,11 +635,11 @@ def test_an_old_layout_process_refuses_to_deploy_after_an_accept(app, monkeypatc
     with app.app_context():
         accept_vlan_layout_locked(SHIFTED)  # another process accepted SHIFTED
         with pytest.raises(AdmissionRefused, match="differs from the recorded layout — restart required"):
-            reserve_cloud_capacity("aws", "zone-a", 5, "r-old")
+            reserve_cloud_capacity("aws", "zone-a", 5, ["r-old"])
         assert NodeMemoryReservation.query.count() == 0
     monkeypatch.setattr(_config(), "VLAN_BANDS", SHIFTED)  # the restarted process
     with app.app_context():
-        assert reserve_cloud_capacity("aws", "zone-a", 5, "r-new") == "zone-a"
+        assert reserve_cloud_capacity("aws", "zone-a", 5, ["r-new"]) == ["zone-a"]
 
 
 # Catches the accept skipping the admission lock: while an admission holds

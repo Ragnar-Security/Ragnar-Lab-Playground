@@ -11,7 +11,7 @@ arguments, so they do not show up in `ps` or shell history.
 
 Two columns hold a student's key. `student_whitelist.headscale_key` seeds the
 account at registration; `users.headscale_key` is what a registered student
-sees on the dashboard. Updating only one leaves the student looking at a key
+sees on the VPN page. Updating only one leaves the student looking at a key
 that is about to be expired, so both change in a single transaction or not at
 all. The CSV alone is not enough: init_db.py imports it only while the
 whitelist is empty.

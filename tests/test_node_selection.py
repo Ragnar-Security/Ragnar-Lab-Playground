@@ -12,8 +12,8 @@ from app.proxmox_service import (
     _clear_node_reservations,
     _filter_suitable_nodes,
     get_node_resources,
-    select_best_node,
 )
+from tests.admission import place_one
 
 GIB = 1024 ** 3
 LB_ON = {'enabled': True, 'cpu_threshold': 80.0, 'memory_threshold': 85.0}
@@ -38,7 +38,7 @@ class TestNodeSelectionMemory(unittest.TestCase):
             'total': 92 * GIB, 'used': 35 * GIB,
             'free': 2 * GIB, 'available': 56 * GIB,
         })
-        node = select_best_node(proxmox, required_memory_mb=6144, required_cores=4,
+        node = place_one(proxmox, required_memory_mb=6144, required_cores=4,
                                 load_balancing_config=LB_ON, available_nodes=['pve'])
         self.assertEqual(node, 'pve')
 
@@ -47,7 +47,7 @@ class TestNodeSelectionMemory(unittest.TestCase):
             'total': 92 * GIB, 'used': 30 * GIB,
             'free': 20 * GIB, 'available': 6 * GIB,
         })
-        node = select_best_node(proxmox, required_memory_mb=6144, required_cores=4,
+        node = place_one(proxmox, required_memory_mb=6144, required_cores=4,
                                 load_balancing_config=LB_ON, available_nodes=['pve'])
         self.assertIsNone(node)
 
@@ -55,7 +55,7 @@ class TestNodeSelectionMemory(unittest.TestCase):
         proxmox = _proxmox_with_memory({
             'total': 92 * GIB, 'used': 35 * GIB, 'free': 6 * GIB,
         })
-        node = select_best_node(proxmox, required_memory_mb=6144, required_cores=4,
+        node = place_one(proxmox, required_memory_mb=6144, required_cores=4,
                                 load_balancing_config=LB_ON, available_nodes=['pve'])
         self.assertEqual(node, 'pve')
 
@@ -81,7 +81,7 @@ LB_OFF = {'enabled': False, 'fixed_node': '',
 
 
 def _select(proxmox, mem_mb=6144, cores=4, config=LB_ON, **kwargs):
-    return select_best_node(proxmox, required_memory_mb=mem_mb,
+    return place_one(proxmox, required_memory_mb=mem_mb,
                             required_cores=cores,
                             load_balancing_config=config, **kwargs)
 
@@ -193,7 +193,7 @@ class TestBufferBoundary(_NodeSelectionEdgeCase):
                 exact = -(-mem_mb * 1024 * 1024 * 11 // 10)
                 self.assertEqual(self._suitable(exact - 1, mem_mb), [])
 
-    def test_exact_boundary_through_select_best_node(self):
+    def test_exact_boundary_through_placement(self):
         # 10 GiB VM needs exactly 11 GiB; 11 GiB available is enough.
         ok = _proxmox_with_memory({'total': 64 * GIB, 'used': 53 * GIB,
                                    'available': 11 * GIB})
@@ -273,55 +273,6 @@ class TestNodeAvailability(_NodeSelectionEdgeCase):
             _select(proxmox, available_nodes=['node-a', 'node-b'])
             for _ in range(200)}
         self.assertEqual(picked, {'node-a', 'node-b'})
-
-
-class TestCachedResources(_NodeSelectionEdgeCase):
-
-    @staticmethod
-    def _cached(**overrides):
-        node = {'node': 'pve', 'cpu_usage': 5.0, 'memory_usage': 40.0,
-                'memory_available': 40 * GIB, 'memory_free': 40 * GIB,
-                'memory_linux_free': 1 * GIB, 'memory_total': 92 * GIB,
-                'cpu_count': 32, 'online': True}
-        node.update(overrides)
-        return [node]
-
-    def test_cached_snapshot_is_used_without_re_reading_node_status(self):
-        proxmox = _proxmox_with_memory({'total': 1, 'used': 1, 'available': 0})
-        self.assertEqual(
-            _select(proxmox, cached_resources=self._cached(),
-                    available_nodes=['pve']), 'pve')
-        proxmox.nodes.return_value.status.get.assert_not_called()
-
-    def test_selection_does_not_mutate_the_cached_snapshot(self):
-        cached = self._cached()
-        before = [dict(node) for node in cached]
-        _select(MagicMock(), cached_resources=cached, available_nodes=['pve'])
-        self.assertEqual(cached, before)
-
-    def test_reservations_are_applied_fresh_to_a_stale_cached_snapshot(self):
-        # The cache says 40 GiB available forever; the reservation ledger is
-        # live. Each 16 GiB request needs 17.6 GiB, so the third must see the
-        # first two reservations (40 - 32 = 8 GiB left).
-        cached = self._cached()
-        picks = [
-            _select(MagicMock(), mem_mb=16 * 1024, cores=1,
-                    cached_resources=cached, available_nodes=['pve'],
-                    reservation_id=f'r{i}')
-            for i in range(3)]
-        self.assertEqual(picks, ['pve', 'pve', None])
-
-    def test_cached_legacy_memory_free_only_snapshot_still_works(self):
-        cached = self._cached()
-        del cached[0]['memory_available']
-        self.assertEqual(
-            _select(MagicMock(), cached_resources=cached,
-                    available_nodes=['pve']), 'pve')
-
-    def test_cached_offline_node_stays_excluded(self):
-        self.assertIsNone(
-            _select(MagicMock(), cached_resources=self._cached(online=False),
-                    available_nodes=['pve']))
 
 
 if __name__ == '__main__':

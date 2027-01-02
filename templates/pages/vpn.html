@@ -1,0 +1,68 @@
+{# Page /vpn: how to reach the labs. With VPN_MODE=headscale the steps of the
+   portal's own VPN, with VPN_MODE=external the words of the operator. Without a
+   VPN there is no such page. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button, command %}
+
+{% block title %}VPN{% endblock %}
+
+{% block content %}
+{% if vpn_mode == 'external' %}
+{# The operator's own VPN. The portal knows its name and nothing else. #}
+<section class="panel" aria-labelledby="vpn-external">
+  <div class="panel__head"><h2 id="vpn-external">Connect to your labs</h2></div>
+  <div class="panel__body">
+    <p class="prose">Your labs have private addresses. Connect to {{ vpn_name }} before you use them.</p>
+    {% if vpn_instructions %}
+    <div class="panel__section" id="vpn-instructions">
+      {% for line in vpn_instructions.splitlines() if line.strip() %}
+      <p class="prose">{{ line }}</p>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if vpn_instructions_url %}
+    <p class="panel__section"><a class="button" id="vpn-instructions-link" href="{{ vpn_instructions_url }}" target="_blank" rel="noopener noreferrer">How to connect to {{ vpn_name }}</a></p>
+    {% endif %}
+  </div>
+</section>
+
+{% else %}
+<section class="panel" aria-labelledby="vpn-steps">
+  <div class="panel__head"><h2 id="vpn-steps">Connect a machine</h2></div>
+  <ol class="steps">
+    <li class="steps__item">
+      <h3>Install Tailscale</h3>
+      <p class="prose">Do this on the machine you work with, ideally a Kali Linux one. The labs have private addresses, so you need it before you connect to one.</p>
+      {{ command('curl -fsSL https://tailscale.com/install.sh | sh') }}
+    </li>
+
+    <li class="steps__item">
+      <h3>Join the network of the labs</h3>
+      {% if has_vpn_key %}
+      <p class="prose">This key is yours alone. Copying includes it, even while it is hidden here.</p>
+      {# The key is never in this page. js/pages/vpn.js fetches it when somebody
+         presses one of the two buttons, and writes it into data-part="key". #}
+      <div class="command command--block" id="vpn-join">
+        <code>sudo tailscale up{% if vpn_login_server %} --login-server={{ vpn_login_server }}{% endif %} --auth-key=<span class="weak" data-part="key">hidden</span> --accept-routes</code>
+        <div class="actions">
+          {{ button('show', 'inline', data_part='show', aria_label='show the key') }}
+          {{ button('copy', 'inline', data_part='copy', aria_label='copy the command with the key') }}
+        </div>
+      </div>
+      <p class="hint bad" id="vpn-problem" role="alert"></p>
+      {% else %}
+      <p class="prose" id="vpn-no-key">Your account has no key yet. Ask your instructor.</p>
+      {% endif %}
+    </li>
+
+    <li class="steps__item">
+      <h3>Check it</h3>
+      <p class="prose">Your machine should be in this list, with an address of its own.</p>
+      {{ command('tailscale status') }}
+    </li>
+  </ol>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block script %}{% if vpn_mode == 'headscale' and has_vpn_key %}<script type="module" src="{{ url_for('static', filename='js/pages/vpn.js') }}"></script>{% endif %}{% endblock %}

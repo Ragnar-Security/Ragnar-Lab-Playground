@@ -1,0 +1,35 @@
+{# The sign-in form. Whoever is signed in does not see it: the portal sends
+   them on, to ?next= if that is one of its pages. static/js/pages/account.js. #}
+{% extends 'layout/bare.html' %}
+{% from 'macros/ui.html' import button, field %}
+
+{% block title %}Sign in{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/account.css') }}">{% endblock %}
+
+{% block content %}
+<h1>{{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}</h1>
+<p class="prose">Sign in to start your labs.</p>
+
+<noscript><p class="prose bad">This page needs JavaScript. Turn it on, then load the page again.</p></noscript>
+{# method="post" and the button that is off until the script runs: a browser
+   must never put a password into the address of a page. #}
+<form id="signin-form" class="account" method="post">
+  {{ field('login_id', 'login id', autocomplete='username', autocapitalize='none', spellcheck='false', required=true) }}
+  {{ field('password', 'password', type='password', autocomplete='current-password', required=true) }}
+  <p class="hint bad" role="alert" data-part="error"></p>
+  {{ button('Sign in', 'main wide', type='submit', shortcut='Enter', disabled=true) }}
+</form>
+
+<p class="account__links">
+  <a class="link" href="/register">Create an account</a>
+  {% if self_service_password_reset %}<a class="link" href="/reset-password">Forgot password</a>{% endif %}
+</p>
+{% if not self_service_password_reset %}
+<p class="prose">Forgot your password? Ask an administrator for a password reset link.</p>
+{% endif %}
+{% include 'partials/contact.html' %}
+{% if site_org %}<p class="hint weak">{{ site_org }}</p>{% endif %}
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/account.js') }}"></script>{% endblock %}

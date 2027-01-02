@@ -15,7 +15,7 @@ backlog = 2048
 #   - The in-memory event_bus only fans SSE out to subscribers in the same
 #     process, so multi-worker would break SSE delivery.
 #   - The orphan reaper's sweep schedule, so every worker would sweep.
-#   - The note_vm_state sighting counters that reconcile and /list use to
+#   - The note_vm_state sighting counters that reconcile and /api/labs use to
 #     confirm a guest is missing.
 #   - Alert outbox delivery reads pending rows without claiming them, so
 #     every worker's expiry loop would send each alert.

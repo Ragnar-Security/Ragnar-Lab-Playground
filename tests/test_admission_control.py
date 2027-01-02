@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 from flask import Flask
+from proxmoxer.core import ResourceException
 from sqlalchemy import event
 
 from app.models import VMRecord, db
@@ -26,8 +27,9 @@ from app.proxmox_service import (
     release_vmid_reservation,
     renew_node_reservation,
     renew_vmid_reservation,
-    select_best_node,
 )
+
+from tests.admission import place_one
 
 GIB = 1024 ** 3
 LB_ON = {'enabled': True, 'cpu_threshold': 80.0, 'memory_threshold': 85.0}
@@ -100,7 +102,7 @@ class AdmissionMemoryMathTestCase(unittest.TestCase):
             'app.proxmox_service._load_live_vm_records',
             return_value=records,
         ):
-            selected = select_best_node(
+            selected = place_one(
                 proxmox,
                 required_memory_mb=1024,
                 required_cores=1,
@@ -130,13 +132,13 @@ class AdmissionMemoryMathTestCase(unittest.TestCase):
             proxmox.nodes.get.return_value = [{'node': name}, {'node': 'pve'}]
             with patch('app.proxmox_service._load_live_vm_records', return_value=[]):
                 for _ in range(20):  # weighted-random selection
-                    self.assertEqual(select_best_node(
+                    self.assertEqual(place_one(
                         proxmox, required_memory_mb=1024, required_cores=1,
                         load_balancing_config=LB_ON), 'pve')
 
             proxmox.nodes.get.return_value = [{'node': name}]
             with patch('app.proxmox_service._load_live_vm_records', return_value=[]):
-                self.assertIsNone(select_best_node(
+                self.assertIsNone(place_one(
                     proxmox, required_memory_mb=1024, required_cores=1,
                     load_balancing_config=LB_ON, reservation_id='cloud-named'))
             self.assertFalse(release_node_reservation('cloud-named'))
@@ -156,7 +158,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
         def select(index):
             start.wait()
             reservation_id = f'concurrent-{index}'
-            node = select_best_node(
+            node = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -183,7 +185,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
 
         for suffix in ('after-success', 'after-failure'):
             self.assertEqual(
-                select_best_node(
+                place_one(
                     proxmox,
                     required_memory_mb=3072,
                     required_cores=1,
@@ -198,7 +200,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
         proxmox = _proxmox(available_gib=4)
 
         with patch('app.proxmox_service.time.time', return_value=10.0):
-            first = select_best_node(
+            first = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -210,7 +212,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
             'app.proxmox_service.time.time',
             return_value=10.0 + RESERVATION_TTL_SECONDS + 1,
         ):
-            replacement = select_best_node(
+            replacement = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -227,7 +229,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
 
         with patch('app.proxmox_service.time.time', return_value=10.0):
             self.assertEqual(
-                select_best_node(
+                place_one(
                     proxmox,
                     required_memory_mb=3072,
                     required_cores=1,
@@ -246,7 +248,7 @@ class ReservationLedgerTestCase(unittest.TestCase):
             'app.proxmox_service.time.time',
             return_value=10.0 + RESERVATION_TTL_SECONDS + 1,
         ):
-            contender = select_best_node(
+            contender = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -330,6 +332,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
         vmid_reservation_id = 'queued-bundle'
         assigned_vmid = get_next_available_vmid(
             proxmox, count=1, reservation_id=vmid_reservation_id)
+        place_one(proxmox, 3072, 1, LB_ON, ['pve'], reservation_id='queued-machine')
         with patch('app.proxmox_service.ProxmoxAPI', return_value=proxmox), \
              patch(
                  'app.proxmox_service.renew_node_reservation',
@@ -341,18 +344,19 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                  side_effect=renew_vmid_reservation,
              ) as renew_vmid:
             result = create_single_vm_task(
-                1, template, assigned_vmid, 'student', LB_ON, 101, 201,
+                1, template, assigned_vmid, 'student', 'pve', 101, 201,
                 datetime.now() + timedelta(hours=1),
                 {'pve': semaphore},
                 flask_app=self.app,
                 vmid_reservation_id=vmid_reservation_id,
+                reservation_id='queued-machine',
             )
 
         self.assertTrue(result['success'])
         self.assertGreaterEqual(renew.call_count, 2)
         self.assertGreaterEqual(renew_vmid.call_count, 2)
         self.assertEqual(semaphore.acquire_calls, 2)
-        release_node_reservation(result['_reservation_id'])
+        release_node_reservation('queued-machine')
         release_vmid_reservation(vmid_reservation_id)
 
     def test_expired_reservation_does_not_leak_clone_slot(self):
@@ -384,7 +388,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                  return_value=False,
              ):
             result = create_single_vm_task(
-                1, template, 100, 'student', LB_ON, 101, 201,
+                1, template, 100, 'student', 'pve', 101, 201,
                 datetime.now() + timedelta(hours=1),
                 {'pve': semaphore},
                 flask_app=self.app,
@@ -446,7 +450,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
             worker.start()
             self.assertTrue(clone_started.wait(timeout=5))
 
-            contender = select_best_node(
+            contender = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -470,7 +474,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
             'node': 'pve',
             'mem': 3072 * 1024 * 1024,
         }]
-        replacement = select_best_node(
+        replacement = place_one(
             proxmox,
             required_memory_mb=3072,
             required_cores=1,
@@ -483,7 +487,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
 
     def test_failed_create_releases_reservation(self):
         def failed_clone(**kwargs):
-            raise RuntimeError('clone failed')
+            raise ResourceException(400, 'Bad Request', 'clone refused')
 
         proxmox = self._proxmox_for_create(failed_clone)
         outcome = {}
@@ -494,7 +498,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
 
         self.assertFalse(worker.is_alive())
         self.assertIsInstance(outcome.get('error'), DeployFailed)
-        replacement = select_best_node(
+        replacement = place_one(
             proxmox,
             required_memory_mb=3072,
             required_cores=1,
@@ -506,7 +510,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
         release_node_reservation('after-failure')
 
     def test_failed_bundle_tracks_survivor_before_releasing_capacity(self):
-        proxmox = _proxmox(available_gib=4)
+        proxmox = _proxmox(available_gib=7)
         templates = [
             {
                 'name': f'windows-{index}',
@@ -527,7 +531,6 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                     'template_name': template['name'],
                     'error': 'clone failed',
                     'vm_index': index,
-                    '_reservation_id': 'failed-reservation',
                 }
             return {
                 'success': True,
@@ -541,22 +544,15 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                 'cores': 1,
                 'storage': 20,
                 'is_entry_point': False,
-                '_reservation_id': 'survivor-reservation',
             }
 
         def checked_release(reservation_id):
             release_saw_record.append(
-                reservation_id,
-            )
-            if reservation_id == 'survivor-reservation':
-                self.assertEqual(
-                    VMRecord.query.filter_by(
-                        vm_name='student-student-windows-0',
-                        destroyed=False,
-                    ).count(),
-                    1,
-                )
-            return True
+                VMRecord.query.filter_by(
+                    vm_name='student-student-windows-0',
+                    destroyed=False,
+                ).count() == 1)
+            return release_node_reservation(reservation_id)
 
         with patch('app.proxmox_service.ProxmoxAPI', return_value=proxmox), \
              patch(
@@ -585,11 +581,12 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
         self.assertLessEqual(survivor.expires_at, datetime.now())
         self.assertTrue(
             survivor.template_name.startswith('failed-deploy-leftover/'))
-        self.assertIn('survivor-reservation', release_saw_record)
+        self.assertEqual(release_saw_record, [True, True])
 
-        contender = select_best_node(
+        contender = place_one(
             proxmox,
-            required_memory_mb=3072,
+            # Fits the 7 GiB node only if the survivor's memory is forgotten.
+            required_memory_mb=5120,
             required_cores=1,
             load_balancing_config=LB_ON,
             available_nodes=['pve'],
@@ -619,7 +616,6 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                     'template_name': template['name'],
                     'error': 'clone failed',
                     'vm_index': index,
-                    '_reservation_id': 'failed-reservation',
                 }
             return {
                 'success': True,
@@ -633,16 +629,14 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                 'cores': 1,
                 'storage': 20,
                 'is_entry_point': False,
-                '_reservation_id': 'survivor-reservation',
             }
 
         def checked_release(reservation_id):
-            if reservation_id == 'survivor-reservation':
-                release_saw_record.append(
-                    VMRecord.query.filter_by(
-                        vm_name='student-student-windows-0',
-                        destroyed=False,
-                    ).count() == 1)
+            release_saw_record.append(
+                VMRecord.query.filter_by(
+                    vm_name='student-student-windows-0',
+                    destroyed=False,
+                ).count() == 1)
             return True
 
         with patch('app.proxmox_service.ProxmoxAPI', return_value=proxmox), \
@@ -668,7 +662,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                     load_balancing_config=LB_ON,
                 )
 
-        self.assertEqual(release_saw_record, [True])
+        self.assertEqual(release_saw_record, [True, True])
         self.assertEqual(VMRecord.query.filter_by(destroyed=False).count(), 1)
 
     def test_partial_executor_submission_tracks_completed_guest(self):
@@ -695,12 +689,12 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
             def __exit__(self, exc_type, exc_value, traceback):
                 return False
 
-            def submit(self, function, *args):
+            def submit(self, function, *args, **kwargs):
                 self.submit_count += 1
                 if self.submit_count == 2:
                     raise RuntimeError('executor rejected submission')
                 future = Future()
-                future.set_result(function(*args))
+                future.set_result(function(*args, **kwargs))
                 return future
 
         def create_result(index, template, vmid, *args, **kwargs):
@@ -716,7 +710,6 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                 'cores': 1,
                 'storage': 20,
                 'is_entry_point': False,
-                '_reservation_id': f'reservation-{index}',
             }
 
         with patch('app.proxmox_service.ProxmoxAPI', return_value=proxmox), \
@@ -771,7 +764,6 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                     'template_name': template['name'],
                     'error': 'clone failed',
                     'vm_index': index,
-                    '_reservation_id': None,
                 }
             return {
                 'success': True,
@@ -785,7 +777,6 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
                 'cores': 1,
                 'storage': 20,
                 'is_entry_point': False,
-                '_reservation_id': None,
             }
 
         heartbeat_returning = threading.Event()
@@ -794,7 +785,7 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
 
         def on_heartbeat():
             return (threading.current_thread().name
-                    == 'failed-deploy-reservation-heartbeat')
+                    == 'deployment-lease-renewer')
 
         def is_survivor_insert(statement):
             return statement.lstrip().upper().startswith(
@@ -831,7 +822,8 @@ class CreationReservationLifecycleTestCase(unittest.TestCase):
         for target, name, listener in listeners:
             event.listen(target, name, listener)
         try:
-            with patch('app.proxmox_service.ProxmoxAPI',
+            with patch('app.routes.vm_creation.RESERVATION_HEARTBEAT_SECONDS', 0.01), \
+                 patch('app.proxmox_service.ProxmoxAPI',
                        return_value=proxmox), \
                  patch(
                      'app.routes.vm_creation.create_single_vm_task',

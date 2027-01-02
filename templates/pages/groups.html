@@ -1,0 +1,57 @@
+{# Page /groups: groups and their members, for staff. static/js/pages/groups.js
+   fills it; a group is chosen with /groups#group=<id>. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button %}
+
+{% block title %}Groups{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
+
+{% block actions %}
+<div class="actions">
+  {{ button('Upload YAML', data_action='upload', aria_haspopup='dialog') }}
+  {{ button('New group', data_action='new', aria_haspopup='dialog') }}
+</div>
+{% endblock %}
+
+{% block content %}
+{# What an uploaded file would change. Shown after "Upload YAML". #}
+<section class="panel plan" id="plan" aria-labelledby="plan-title" hidden></section>
+
+{# Says so if the groups or members could not be loaded again. #}
+<div id="groups-problem" role="status"></div>
+
+<div id="groups"><p class="weak">Loading.</p></div>
+
+{# The list at the left and the chosen group at the right, as on the launch
+   page. The script puts it into #groups once there is a group. #}
+<template id="groups-layout">
+  <div class="launch">
+    <section class="launch__list" aria-label="Groups" data-part="list"></section>
+
+    <section class="panel launch__detail" aria-labelledby="group-title">
+      <div class="panel__head">
+        <h2 id="group-title" tabindex="-1"></h2>
+        {# On a small screen, the way back to the list. Beside the name, so that
+           it is there even if the group cannot be loaded. #}
+        <a class="button only-small" href="#">All groups</a>
+        <div class="actions" data-part="actions" hidden>
+          {{ button('Edit', data_action='edit', aria_haspopup='dialog') }}
+          {{ button('Delete', data_action='delete', aria_haspopup='dialog') }}
+        </div>
+      </div>
+      <div class="panel__body" data-part="facts"></div>
+      <div data-part="members"></div>
+      <div class="panel__foot">
+        <form class="field field--grow" autocomplete="off">
+          <input name="login_id" placeholder="login id" aria-label="Add a person" autocapitalize="none" spellcheck="false">
+          {{ button('add', 'inline', type='submit', aria_label='add the person') }}
+        </form>
+        <p class="hint bad" role="alert" data-part="add-error"></p>
+      </div>
+    </section>
+  </div>
+</template>
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/groups.js') }}"></script>{% endblock %}

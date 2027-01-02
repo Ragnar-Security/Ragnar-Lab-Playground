@@ -19,7 +19,8 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from app.models import VMRecord, db
-from app.proxmox_service import _clear_node_reservations, _clear_vmid_reservations
+from app.proxmox_service import (
+    _clear_node_reservations, _clear_vmid_reservations, guest_description)
 from app.routes.vm_creation import deploy_bundle
 from app.tasks import initialize_vm_monitoring
 from tests.test_admission_control import LB_ON, _proxmox
@@ -70,7 +71,6 @@ def _create_result(index, template, vmid, *args, **kwargs):
             'template_name': template['name'],
             'error': 'clone failed',
             'vm_index': index,
-            '_reservation_id': 'failed-reservation',
         }
     return {
         'success': True,
@@ -84,7 +84,7 @@ def _create_result(index, template, vmid, *args, **kwargs):
         'cores': 1,
         'storage': 20,
         'is_entry_point': False,
-        '_reservation_id': 'survivor-reservation',
+        'deployment_id': args[9],
     }
 
 
@@ -144,7 +144,7 @@ def test_database_outage_records_survivor_in_durable_fallback_file(
     assert stat.S_IMODE(os.stat(survivors_file).st_mode) == 0o600
     # The lease stays held exactly as before: capacity is only released
     # once tracking is durable in the database.
-    assert 'survivor-reservation' not in released
+    assert released == []
     with app.app_context():
         assert VMRecord.query.count() == 0
 
@@ -344,6 +344,9 @@ def test_expiry_loop_destroys_survivor_recorded_during_outage(
     vmid = _lines(survivors_file)[0]['vmid']
     proxmox, endpoints = _proxmox_with_qemu_endpoints(
         mock_api, [vmid], names={vmid: SURVIVOR_NAME})
+    endpoints[vmid].config.get.return_value = {
+        'name': SURVIVOR_NAME, 'vmgenid': 'g1', 'description': guest_description(
+            datetime.now(), _lines(survivors_file)[0]['deployment_id'], 'g1')}
     endpoints[vmid].delete.return_value = f'delete-{vmid}'
     _set_task_results(proxmox, {})
 

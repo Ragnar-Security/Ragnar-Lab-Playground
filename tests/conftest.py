@@ -18,7 +18,7 @@ from app.models import db
 
 
 @pytest.fixture
-def app():
+def app(monkeypatch):
     """Create application for testing, backed by its own SQLite file.
 
     A file, not create_app(testing=True)'s in-memory default: that engine is
@@ -32,6 +32,9 @@ def app():
         'SQLALCHEMY_DATABASE_URI': f'sqlite:///{db_path}',
         'WTF_CSRF_ENABLED': False,
     })
+
+    # A destroy that gets no answer waits before it asks again.
+    monkeypatch.setattr('app.lab_destroy.RETRY_AFTER', (0, 0, 0))
 
     # Create tables
     with app.app_context():

@@ -1,0 +1,68 @@
+{# Page /koth: the running game, for players and for everyone who watches.
+   static/js/pages/koth.js fills it and keeps it up to date. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button %}
+
+{% block title %}King of the Hill{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/koth.css') }}">{% endblock %}
+
+{% block actions %}
+<div class="actions koth-head">
+  {# Name of the game, and whether this page gets its news: live, or
+     reconnecting and when the portal was last seen #}
+  <p class="soft"><span id="koth-name"></span> <span id="koth-connection" class="weak">connecting</span></p>
+  <p class="clock" id="koth-clock"></p>
+  {% if viewer.is_staff %}<a class="button" href="/admin/koth">Manage game</a>{% endif %}
+</div>
+{% endblock %}
+
+{% block content %}
+{# What is wrong, while the portal does not answer #}
+<div id="koth-problem" role="status"></div>
+
+{# Shown instead of a game, while there is none #}
+<div id="koth-none"><p class="weak">Loading.</p></div>
+
+<div id="koth" data-access="{{ 'from your network' if vpn_mode == 'none' else 'through the vpn' }}" hidden>
+  <section class="panel" id="koth-hosts" aria-label="Hosts"></section>
+
+  {# Instead of the next one, for somebody without a team #}
+  <section class="panel" id="koth-watching" hidden><p class="panel__body prose">You are not on a team of this game, so you can only watch.</p></section>
+
+  <section class="panel" id="koth-team" aria-labelledby="team-title" hidden>
+    <div class="panel__head"><h2 id="team-title">Your team</h2><p id="koth-team-name"></p></div>
+    <div class="panel__body koth-team">
+      <div>
+        <form id="koth-flag-form" autocomplete="off">
+          <label class="label" for="koth-flag">submit a flag</label>
+          <div class="field">
+            <input id="koth-flag" name="value" placeholder="flag value" required autocapitalize="none" spellcheck="false">
+            {{ button('submit', 'inline', type='submit') }}
+          </div>
+          <p class="hint" id="koth-flag-result" role="status"></p>
+        </form>
+        <div id="koth-token"></div>
+      </div>
+      <div id="koth-claim"></div>
+    </div>
+  </section>
+
+  {# The score comes first, because on a phone it stands above the events. #}
+  <div class="koth-news">
+    <section class="panel koth-news__score" aria-labelledby="score-title">
+      <div class="panel__head"><h2 id="score-title">Score</h2><p class="weak" id="koth-round"></p></div>
+      <div id="koth-score"></div>
+    </section>
+
+    <section class="panel koth-news__events" aria-labelledby="events-title">
+      <div class="panel__head"><h2 id="events-title">Events since you opened this page</h2></div>
+      <p class="panel__body prose" id="koth-quiet">Nothing has happened yet.</p>
+      {# tabindex: it scrolls, so the keyboard has to reach it. #}
+      <ol class="log" id="koth-events" role="log" aria-labelledby="events-title" tabindex="0"></ol>
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/koth.js') }}"></script>{% endblock %}

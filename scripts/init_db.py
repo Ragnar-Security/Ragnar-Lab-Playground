@@ -14,18 +14,56 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import create_app, db
 from app import production_policy
 from app.config import is_production
-from app.models import User, StudentWhitelist, VMRecord
+from app.models import LabJob, LabJobStep, User, StudentWhitelist, VMRecord
 from app.vlan_allocator import (
     VlanPoolExhausted, accounts_without_pair, check_vlan_layout_record,
     choose_student_pairs, vlan_layout,
 )
 from app.template_manager import TemplateConfigError
-from sqlalchemy import inspect
+from sqlalchemy import UniqueConstraint, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 
 class AdminConfigurationError(RuntimeError):
     """Raised when privileged account seeding would use unsafe configuration."""
+
+
+class SchemaOutOfDate(RuntimeError):
+    """The database lacks columns or tables that this version reads."""
+
+
+def _columns_of(model):
+    return tuple(model.__table__.columns.keys())
+
+
+def _indexes_of(model):
+    table = model.__table__
+    unique = [found.name for found in table.constraints if isinstance(found, UniqueConstraint)]
+    return tuple(sorted(unique + [index.name for index in table.indexes]))
+
+
+# What a migration adds to tables of an earlier release, newest last. Every
+# request reads these tables, so without one of the columns nothing works.
+# create_all() makes missing tables and never changes an existing one.
+MIGRATIONS = (
+    ('migrate_db.py', {
+        'vm_records': ('created_by_user_id',), 'users': ('headscale_key',),
+        'student_whitelist': ('headscale_key',)}),
+    ('migrate_add_staff_managed.py', {'vm_records': ('staff_managed',)}),
+    ('migrate_add_vm_lab_network.py', {
+        'vm_records': ('lab_address', 'start_wave', 'ready_check'),
+        'lab_network_activation': ()}),
+    ('migrate_add_deploy_order.py', {
+        'vm_records': ('deploy_tier', 'replaced_at'),
+        'backend_health': (), 'deploy_order_events': (), 'launch_claims': ()}),
+    ('migrate_add_lab_jobs.py', {
+        'vm_records': ('networks', 'address_hidden', 'catalog_name'),
+        'lab_jobs': _columns_of(LabJob), 'lab_job_steps': _columns_of(LabJobStep)}),
+)
+# Without one of these, requests work but mean something else: the same launch
+# could be made twice.
+INDEXES = {'migrate_add_lab_jobs.py': {
+    'lab_jobs': _indexes_of(LabJob), 'lab_job_steps': _indexes_of(LabJobStep)}}
 
 
 def database_error_classes(error):
@@ -79,15 +117,16 @@ def init_database():
     
     while retry_count < max_retries:
         try:
-            app = create_app(start_background_tasks=False)
+            app = create_app()
             with app.app_context():
                 # Create all tables
                 db.create_all()
                 print("✓ Database initialized successfully")
                 
-                # Verify schema
-                verify_schema()
-                
+                missing = verify_schema()
+                if missing:
+                    raise SchemaOutOfDate(missing)
+
                 # Create admin account if it doesn't exist
                 create_admin_account()
                 
@@ -105,10 +144,11 @@ def init_database():
                     create_test_student()
 
                 return
-        except (AdminConfigurationError, TemplateConfigError, ValueError):
+        except (AdminConfigurationError, SchemaOutOfDate, TemplateConfigError, ValueError):
             # Configuration errors (validate_config, SESSION_COOKIE_SAMESITE,
-            # the catalog, the admin password) never fix themselves; retrying
-            # them would report a misconfigured .env as "Database not ready".
+            # the catalog, the admin password) and a migration that has not run
+            # never fix themselves; retrying them would report a misconfigured
+            # .env as "Database not ready".
             raise
         except Exception as e:
             retry_count += 1
@@ -126,76 +166,57 @@ def init_database():
                 raise
 
 
+def _index_names(inspector, table):
+    found = inspector.get_indexes(table) + inspector.get_unique_constraints(table)
+    return {index['name'] for index in found}
+
+
 def verify_schema():
-    """Verify that the database schema matches the models"""
+    """Compare the database with MIGRATIONS and say what is missing.
+
+    Returns a message for the operator, which names the migrations to run, or
+    '' when nothing is missing."""
+    inspector = inspect(db.engine)
+    columns = {table: {column['name'] for column in inspector.get_columns(table)}
+               for table in inspector.get_table_names()}
+    problems = []
+    for migration, needed in MIGRATIONS:
+        missing = [f'the {table} table' for table in needed if table not in columns]
+        missing += [f'{table}.{name}' for table, names in needed.items() if table in columns
+                    for name in names if name not in columns[table]]
+        missing += [f'the index {name} of {table}'
+                    for table, names in INDEXES.get(migration, {}).items() if table in columns
+                    for name in names if name not in _index_names(inspector, table)]
+        if missing:
+            problems.append(
+                f"{', '.join(missing)}\n   Run migration: docker compose run --rm "
+                f"vm-automation python scripts/{migration}")
+    if problems:
+        message = ("The portal was not started, because the database is from an earlier "
+                   "version. Missing:\n" + '\n'.join(f' - {problem}' for problem in problems)
+                   + "\nRun what is named above in this order, then start the portal again.")
+        print(f"⚠️  {message}")
+        return message
+    print("✓ Schema verified")
+
+    # Migration: vm_name used to be UNIQUE, which blocked re-launching a lab
+    # after a previous run left a (soft-deleted or otherwise stale) row behind.
+    # Drop the unique constraint if present and replace with a plain index.
     try:
-        inspector = inspect(db.engine)
-        
-        # Check vm_records table
-        if 'vm_records' in inspector.get_table_names():
-            columns = [col['name'] for col in inspector.get_columns('vm_records')]
-
-            if 'created_by_user_id' in columns:
-                print("✓ Schema verified: vm_records.created_by_user_id exists")
-            else:
-                print("⚠️  WARNING: vm_records table exists but missing created_by_user_id column")
-                print("   Run migration: docker exec proxmox-vm-automation python scripts/migrate_db.py")
-
-            if 'staff_managed' in columns:
-                print("✓ Schema verified: vm_records.staff_managed exists")
-            else:
-                print("⚠️  WARNING: vm_records table missing staff_managed column")
-                print("   Run migration: docker compose run --rm vm-automation "
-                      "python scripts/migrate_add_staff_managed.py")
-
-            missing = [name for name in ('lab_address', 'start_wave', 'ready_check')
-                       if name not in columns]
-            if 'lab_network_activation' not in inspector.get_table_names():
-                missing.append('the lab_network_activation table')
-            if missing:
-                print(f"⚠️  WARNING: lab network schema missing {', '.join(missing)}")
-                print("   Run migration: docker compose run --rm vm-automation "
-                      "python scripts/migrate_add_vm_lab_network.py")
-            else:
-                print("✓ Schema verified: lab network columns and activation table exist")
-
-            # Migration: vm_name used to be UNIQUE, which blocked re-launching a lab
-            # after a previous run left a (soft-deleted or otherwise stale) row behind.
-            # Drop the unique constraint if present and replace with a plain index.
-            try:
-                indexes = inspector.get_indexes('vm_records')
-                vm_name_idx = next((i for i in indexes if i.get('column_names') == ['vm_name']), None)
-                if vm_name_idx and vm_name_idx.get('unique'):
-                    idx_name = vm_name_idx['name']
-                    print(f"  Migrating: dropping UNIQUE index {idx_name} on vm_records.vm_name")
-                    with db.engine.begin() as conn:
-                        from sqlalchemy import text
-                        conn.execute(text(f"ALTER TABLE vm_records DROP INDEX {idx_name}"))
-                        conn.execute(text(f"CREATE INDEX {idx_name} ON vm_records (vm_name)"))
-                    print("✓ Schema migrated: vm_records.vm_name is no longer UNIQUE")
-                else:
-                    print("✓ Schema verified: vm_records.vm_name index is non-unique")
-            except Exception as mig_err:
-                print(f"⚠️  Could not migrate vm_records.vm_name uniqueness: {mig_err}")
-
-        # Check headscale_key columns
-        if 'users' in inspector.get_table_names():
-            user_columns = [col['name'] for col in inspector.get_columns('users')]
-            if 'headscale_key' in user_columns:
-                print("✓ Schema verified: users.headscale_key exists")
-            else:
-                print("⚠️  WARNING: users table missing headscale_key column")
-                print("   Run migration: docker exec proxmox-vm-automation python scripts/migrate_db.py")
-
-        if 'student_whitelist' in inspector.get_table_names():
-            wl_columns = [col['name'] for col in inspector.get_columns('student_whitelist')]
-            if 'headscale_key' in wl_columns:
-                print("✓ Schema verified: student_whitelist.headscale_key exists")
-            else:
-                print("⚠️  WARNING: student_whitelist table missing headscale_key column")
-                print("   Run migration: docker exec proxmox-vm-automation python scripts/migrate_db.py")
-    except Exception as e:
-        print(f"Note: Could not verify schema: {e}")
+        indexes = inspector.get_indexes('vm_records')
+        vm_name_idx = next((i for i in indexes if i.get('column_names') == ['vm_name']), None)
+        if vm_name_idx and vm_name_idx.get('unique'):
+            idx_name = vm_name_idx['name']
+            print(f"  Migrating: dropping UNIQUE index {idx_name} on vm_records.vm_name")
+            with db.engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE vm_records DROP INDEX {idx_name}"))
+                conn.execute(text(f"CREATE INDEX {idx_name} ON vm_records (vm_name)"))
+            print("✓ Schema migrated: vm_records.vm_name is no longer UNIQUE")
+        else:
+            print("✓ Schema verified: vm_records.vm_name index is non-unique")
+    except Exception as mig_err:
+        print(f"⚠️  Could not migrate vm_records.vm_name uniqueness: {mig_err}")
+    return ''
 
 
 def create_admin_account():
@@ -203,7 +224,8 @@ def create_admin_account():
     Create default admin account if it doesn't exist
     Also creates accounts for additional admin users listed in ADMIN_USERS
     """
-    admin_login = os.getenv('ADMIN_LOGIN_ID', 'admin')
+    # Compose passes an empty value for a setting that is not in .env.
+    admin_login = (os.getenv('ADMIN_LOGIN_ID') or '').strip() or 'admin'
     configured_password = os.getenv('ADMIN_PASSWORD')
 
     seed = production_policy.seed_admin_account(os.getenv('SEED_ADMIN_ACCOUNT'))
@@ -400,5 +422,9 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
 
 
 if __name__ == '__main__':
-    init_database()
+    try:
+        init_database()
+    except SchemaOutOfDate:
+        # verify_schema() has printed the message; a traceback would bury it.
+        sys.exit(1)
 

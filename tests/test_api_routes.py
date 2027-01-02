@@ -21,7 +21,9 @@ from app.routes.utils import VM_PRESENT
 from app.models import (
     db, User, VMIDReservation, VMRecord, StudentGroup, StudentGroupMember,
 )
+from tests.admission import place_all_on
 from tests.backends.fake_backend import StaticDisplayBackend, registered_fake_backend
+from tests.launches import destroy, extend, reason_of
 from tests.test_live_contract_guards import FakeProxmox
 
 
@@ -96,218 +98,62 @@ class TestAPIRoutes(unittest.TestCase):
             self.assertEqual(len(data['deployment_groups']), 1)
             self.assertEqual(data['deployment_groups'][0]['display_name'], 'homework1')
     
-    def test_list_vms_empty(self):
-        """Test listing VMs when none exist"""
+    def _labs(self, client=None, *, scope='mine', templates=()):
+        """What the list of labs says while every machine answers."""
+        config = {'deployment_groups': [
+            {'display_name': 'homework1', 'templates': list(templates)}]}
         with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(VM_PRESENT)):
-            response = self.client.get('/list')
-
-        data = json.loads(response.data)
+                   return_value=StaticDisplayBackend(VM_PRESENT, ips=['10.101.4.56'])), \
+             patch('app.lab_view.load_template_config', return_value=config):
+            response = (client or self.client).get(f'/api/labs?scope={scope}')
         self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        self.assertEqual(len(data['students']), 0)
-    
-    def test_list_vms_with_data(self):
-        """Test listing VMs with existing data"""
-        # Create test VM records
-        expires_at = datetime.now() + timedelta(hours=2)
-        vm1 = VMRecord(
-            vmid=100,
-            vm_name='student-testuser-webserver',
-            vm_type='lxc',
-            node='pve1',
-            template_name='homework1/webserver',
-            student_name='testuser',
-            memory=2048,
-            cores=2,
-            storage=20,
-            ip_address='10.0.0.100',
-            expires_at=expires_at,
-            created_by_user_id=self.test_user.id
-        )
-        vm2 = VMRecord(
-            vmid=101,
-            vm_name='student-testuser-database',
-            vm_type='lxc',
-            node='pve1',
-            template_name='homework1/database',
-            student_name='testuser',
-            memory=4096,
-            cores=4,
-            storage=40,
-            ip_address='10.0.0.101',
-            expires_at=expires_at,
-            created_by_user_id=self.test_user.id
-        )
-        
-        db.session.add_all([vm1, vm2])
+        return response.get_json()['labs']
+
+    def _add_machines(self, *hosts, first_vmid=100, owner=None, lab='homework1'):
+        """One launch of `lab` with these machines."""
+        owner = owner or self.test_user
+        for vmid, host in enumerate(hosts, start=first_vmid):
+            db.session.add(VMRecord(
+                vmid=vmid, vm_name=f'student-{owner.login_id}-{host}', vm_type='lxc',
+                node='pve1', template_name=f'{lab}/{host}', student_name=owner.login_id,
+                is_entry_point=True, expires_at=datetime.now() + timedelta(hours=2),
+                created_by_user_id=owner.id, deployment_id=f'{first_vmid:032x}'))
         db.session.commit()
 
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(VM_PRESENT, ips=[])):
-            response = self.client.get('/list')
+    def test_no_labs(self):
+        self.assertEqual(self._labs(), [])
 
-        data = json.loads(response.data)
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        self.assertEqual(len(data['students']), 1)
-        student = data['students'][0]
-        self.assertEqual(len(student['deployment_groups']), 1)
-        self.assertEqual(student['deployment_groups'][0]['vm_count'], 2)
-        self.assertEqual(student['deployment_groups'][0]['group_name'], 'homework1')
-    
-    def test_list_vms_masks_ip_for_non_admin_when_flag_set(self):
-        """Non-admin should see masked IP (10.x.x.xxx) when template has mask_ip: true."""
-        expires_at = datetime.now() + timedelta(hours=2)
-        vm = VMRecord(
-            vmid=200, vm_name='student-testuser-target', vm_type='lxc',
-            node='pve1', template_name='homework1/target',
-            student_name='testuser', is_entry_point=True,
-            expires_at=expires_at, created_by_user_id=self.test_user.id,
-        )
-        db.session.add(vm)
-        db.session.commit()
+    def test_the_machines_of_one_launch_are_one_lab(self):
+        self._add_machines('webserver', 'database')
+        [lab] = self._labs()
+        self.assertEqual(lab['name'], 'homework1')
+        self.assertEqual([host['name'] for host in lab['hosts']], ['webserver', 'database'])
 
-        masked_config = {
-            'deployment_groups': [
-                {
-                    'display_name': 'homework1',
-                    'templates': [{'name': 'target', 'mask_ip': True}],
-                }
-            ]
-        }
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(
-                       VM_PRESENT, ips=['10.101.4.56'])), \
-             patch('app.routes.vm_listing.load_template_config',
-                   return_value=masked_config):
-            response = self.client.get('/list')
+    def test_a_hidden_address_is_hidden_from_students_only(self):
+        self._add_machines('target', 'open')
+        templates = [{'name': 'target', 'mask_ip': True}, {'name': 'open'}]
+        [lab] = self._labs(templates=templates)
+        self.assertEqual([host['address'] for host in lab['hosts']],
+                         ['10.101.4.xxx', '10.101.4.56'])
 
-        data = json.loads(response.data)
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        vms = data['students'][0]['deployment_groups'][0]['vms']
-        self.assertEqual(vms[0]['ip_address'], '10.101.4.xxx')
-
-    def test_list_vms_does_not_mask_when_flag_unset(self):
-        """Default behavior (no mask_ip flag) shows full IP."""
-        expires_at = datetime.now() + timedelta(hours=2)
-        vm = VMRecord(
-            vmid=201, vm_name='student-testuser-open', vm_type='lxc',
-            node='pve1', template_name='homework1/open',
-            student_name='testuser', is_entry_point=True,
-            expires_at=expires_at, created_by_user_id=self.test_user.id,
-        )
-        db.session.add(vm)
-        db.session.commit()
-
-        unmasked_config = {
-            'deployment_groups': [
-                {
-                    'display_name': 'homework1',
-                    'templates': [{'name': 'open'}],
-                }
-            ]
-        }
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(
-                       VM_PRESENT, ips=['10.101.4.56'])), \
-             patch('app.routes.vm_listing.load_template_config',
-                   return_value=unmasked_config):
-            response = self.client.get('/list')
-
-        data = json.loads(response.data)
-        vms = data['students'][0]['deployment_groups'][0]['vms']
-        self.assertEqual(vms[0]['ip_address'], '10.101.4.56')
-
-    def test_list_vms_admin_sees_real_ip_even_with_mask_flag(self):
-        """Admin always sees the full IP, even when template has mask_ip: true."""
-        admin = User(login_id='admin', full_name='Admin', is_admin=True,
-                     entry_vlan_tag=102, internal_vlan_tag=202)
+        admin = User(login_id='admin', full_name='Admin', is_admin=True)
         admin.set_password('adminpass')
         db.session.add(admin)
         db.session.commit()
+        client = self.app.test_client()
+        client.post('/auth/login', json={'login_id': 'admin', 'password': 'adminpass'})
+        [lab] = self._labs(client, scope='all', templates=templates)
+        self.assertEqual([host['address'] for host in lab['hosts']], ['10.101.4.56'] * 2)
 
-        expires_at = datetime.now() + timedelta(hours=2)
-        vm = VMRecord(
-            vmid=202, vm_name='student-testuser-target', vm_type='lxc',
-            node='pve1', template_name='homework1/target',
-            student_name='testuser', is_entry_point=True,
-            expires_at=expires_at, created_by_user_id=self.test_user.id,
-        )
-        db.session.add(vm)
+    def test_users_see_only_their_own_labs(self):
+        other = User(login_id='otheruser', full_name='Other User')
+        other.set_password('password')
+        db.session.add(other)
         db.session.commit()
+        self._add_machines('vm1')
+        self._add_machines('vm1', first_vmid=200, owner=other, lab='homework2')
+        self.assertEqual([lab['name'] for lab in self._labs()], ['homework1'])
 
-        admin_client = self.app.test_client()
-        admin_client.post('/auth/login',
-            data=json.dumps({'login_id': 'admin', 'password': 'adminpass'}),
-            content_type='application/json')
-
-        masked_config = {
-            'deployment_groups': [
-                {
-                    'display_name': 'homework1',
-                    'templates': [{'name': 'target', 'mask_ip': True}],
-                }
-            ]
-        }
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(
-                       VM_PRESENT, ips=['10.101.4.56'])), \
-             patch('app.routes.vm_listing.load_template_config',
-                   return_value=masked_config):
-            response = admin_client.get('/list')
-
-        data = json.loads(response.data)
-        self.assertTrue(data['success'])
-        # Admin sees their student bucket containing the testuser VM
-        all_vms = [
-            v for s in data['students']
-            for g in s['deployment_groups']
-            for v in g['vms']
-        ]
-        self.assertEqual(all_vms[0]['ip_address'], '10.101.4.56')
-
-    def test_list_vms_multiple_students(self):
-        """Test that users only see their own VMs"""
-        # Create another user
-        other_user = User(login_id='otheruser', full_name='Other User')
-        other_user.set_password('password')
-        db.session.add(other_user)
-        db.session.commit()
-        
-        # Create VMs for both users
-        expires_at = datetime.now() + timedelta(hours=2)
-        my_vm = VMRecord(
-            vmid=100, vm_name='student-testuser-vm', vm_type='lxc',
-            node='pve1', template_name='hw1/vm1', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
-        )
-        other_vm = VMRecord(
-            vmid=101, vm_name='student-otheruser-vm', vm_type='lxc',
-            node='pve1', template_name='hw1/vm1', student_name='otheruser',
-            expires_at=expires_at, created_by_user_id=other_user.id
-        )
-        
-        db.session.add_all([my_vm, other_vm])
-        db.session.commit()
-
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(VM_PRESENT, ips=[])):
-            response = self.client.get('/list')
-
-        data = json.loads(response.data)
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-
-        # Should only see own VMs
-        total_vms = sum(
-            group['vm_count']
-            for student in data['students']
-            for group in student['deployment_groups']
-        )
-        self.assertEqual(total_vms, 1)
-    
     def test_partial_preflight_passes_expected_guest_name_to_cleanup(self):
         template = {
             'name': 'webserver',
@@ -353,10 +199,6 @@ class TestAPIRoutes(unittest.TestCase):
                          'student-testuser-webserver')
 
     @patch(
-        'app.routes.vm_creation.renew_vmid_reservation',
-        new=lambda reservation_id: True,
-    )
-    @patch(
         'app.proxmox_service.renew_vmid_reservation',
         new=lambda reservation_id: True,
     )
@@ -368,12 +210,12 @@ class TestAPIRoutes(unittest.TestCase):
     @patch('app.routes.vm_creation.wait_for_proxmox_task')
     @patch('app.proxmox_service.ProxmoxAPI')
     @patch('app.routes.vm_creation.get_next_available_vmid')
-    @patch('app.proxmox_service.select_best_node')
+    @patch('app.proxmox_service.plan_bundle_placement')
     def test_create_vm_success(self, mock_select_node, mock_vmid, mock_proxmox, mock_wait_task, mock_find_vms):
         """Test successful VM creation with pre-allocated VMIDs"""
         # Setup mocks
         mock_vmid.return_value = 100  # Base VMID for pre-allocation
-        mock_select_node.return_value = 'pve1'  # Node selection
+        mock_select_node.side_effect = place_all_on('pve1')  # Node selection
         mock_wait_task.return_value = {'success': True, 'status': 'stopped'}  # Task monitoring
         mock_find_vms.return_value = []  # Pre-flight sweep finds no orphans
 
@@ -414,7 +256,8 @@ class TestAPIRoutes(unittest.TestCase):
             data = json.loads(response.data)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(data['success'])
-            self.assertEqual(data['vm_count'], 1)
+            record = VMRecord.query.one()
+            self.assertEqual(record.template_name, 'homework1/webserver')
     
     def test_extend_deployment_group(self):
         """Test extending deployment group expiration time"""
@@ -424,12 +267,14 @@ class TestAPIRoutes(unittest.TestCase):
         vm1 = VMRecord(
             vmid=100, vm_name='student-testuser-vm1', vm_type='lxc',
             node='pve1', template_name='homework1/vm1', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
         vm2 = VMRecord(
             vmid=101, vm_name='student-testuser-vm2', vm_type='lxc',
             node='pve1', template_name='homework1/vm2', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
 
         db.session.add_all([vm1, vm2])
@@ -449,9 +294,7 @@ class TestAPIRoutes(unittest.TestCase):
             }
             mock_proxmox.return_value = MagicMock()
 
-            response = self.client.post('/extend',
-                data={'deployment_group': 'homework1'}
-            )
+            response = extend(self.client, 'homework1')
 
             data = json.loads(response.data)
             self.assertEqual(response.status_code, 200)
@@ -460,6 +303,10 @@ class TestAPIRoutes(unittest.TestCase):
             # Verify expiration was extended
             updated_vm = VMRecord.query.filter_by(vmid=100).first()
             self.assertGreater(updated_vm.expires_at, original_expiration)
+            # With its offset, or a browser takes it for its own local time.
+            told = datetime.fromisoformat(data['new_expiration'])
+            self.assertIsNotNone(told.utcoffset())
+            self.assertEqual(told.timestamp(), vm2.expires_at.timestamp())
 
     def test_admin_extend_only_named_students_live_vms(self):
         """Admin extension must not cross student or destroyed-record boundaries."""
@@ -512,10 +359,7 @@ class TestAPIRoutes(unittest.TestCase):
                  'type': 'qemu', 'status': 'running'}]
             (cluster.nodes.return_value.qemu.return_value
              .config.get.return_value) = {'name': 'student-testuser-vm'}
-            response = self.client.post('/extend', data={
-                'deployment_group': 'homework1',
-                'student_name': 'testuser',
-            })
+            response = extend(self.client, 'homework1', 'testuser')
 
         self.assertTrue(response.get_json()['success'])
         self.assertEqual(response.get_json()['extended_count'], 1)
@@ -530,25 +374,6 @@ class TestAPIRoutes(unittest.TestCase):
             .config.put.call_count,
             1,
         )
-
-    def test_admin_extend_requires_student_name(self):
-        admin = User(login_id='adminuser', full_name='Admin User', is_admin=True)
-        admin.set_password('adminpass')
-        db.session.add(admin)
-        db.session.commit()
-        self.client.post(
-            '/auth/login',
-            data=json.dumps({'login_id': 'adminuser', 'password': 'adminpass'}),
-            content_type='application/json',
-        )
-
-        with patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
-            response = self.client.post(
-                '/extend', data={'deployment_group': 'homework1'})
-
-        self.assertFalse(response.get_json()['success'])
-        self.assertIn('student_name', response.get_json()['error'])
-        proxmox_api.assert_not_called()
 
     def test_student_extend_does_not_touch_another_students_vm(self):
         other = User(login_id='otheruser', full_name='Other User')
@@ -578,8 +403,7 @@ class TestAPIRoutes(unittest.TestCase):
         with patch('app.template_manager.load_template_config',
                    return_value=config), \
              patch('app.proxmox_service.ProxmoxAPI'):
-            response = self.client.post(
-                '/extend', data={'deployment_group': 'homework1'})
+            response = extend(self.client, 'homework1', 'testuser')
 
         self.assertTrue(response.get_json()['success'])
         self.assertEqual(db.session.get(VMRecord, own_vm.id).expires_at,
@@ -610,19 +434,18 @@ class TestAPIRoutes(unittest.TestCase):
         db.session.commit()
         return individual.id, group_vm.id, expires_at
 
-    def _extend(self, **form):
+    def _extend(self, owner=None, **which):
         config = {'deployment_groups': [{
             'display_name': 'homework1', 'extend_time_minutes': 60}]}
         with patch('app.template_manager.load_template_config',
                    return_value=config), \
              patch('app.proxmox_service.ProxmoxAPI'):
-            return self.client.post(
-                '/extend', data={'deployment_group': 'homework1', **form})
+            return extend(self.client, 'homework1', owner, **which)
 
     def test_student_extend_individual_scope_leaves_group_deployment(self):
         individual_id, group_id, expires_at = self._same_named_deployments()
 
-        response = self._extend(deployment_scope='individual')
+        response = self._extend(in_group=False)
 
         self.assertTrue(response.get_json()['success'])
         self.assertEqual(db.session.get(VMRecord, individual_id).expires_at,
@@ -633,25 +456,12 @@ class TestAPIRoutes(unittest.TestCase):
     def test_student_extend_group_scope_leaves_individual_deployment(self):
         individual_id, group_id, expires_at = self._same_named_deployments()
 
-        response = self._extend(deployment_scope='group')
+        response = self._extend(in_group=True)
 
         self.assertTrue(response.get_json()['success'])
         self.assertEqual(db.session.get(VMRecord, group_id).expires_at,
                          expires_at + timedelta(minutes=60))
         self.assertEqual(db.session.get(VMRecord, individual_id).expires_at,
-                         expires_at)
-
-    def test_student_extend_without_scope_refuses_ambiguous_name(self):
-        """A cached pre-fix page must not extend two deployments at once."""
-        individual_id, group_id, expires_at = self._same_named_deployments()
-
-        response = self._extend()
-
-        self.assertFalse(response.get_json()['success'])
-        self.assertIn('reload', response.get_json()['error'].lower())
-        self.assertEqual(db.session.get(VMRecord, individual_id).expires_at,
-                         expires_at)
-        self.assertEqual(db.session.get(VMRecord, group_id).expires_at,
                          expires_at)
 
     def test_admin_extend_scope_separates_student_and_same_named_group(self):
@@ -667,8 +477,7 @@ class TestAPIRoutes(unittest.TestCase):
             content_type='application/json',
         )
 
-        response = self._extend(student_name='testuser',
-                                deployment_scope='group')
+        response = self._extend('testuser', in_group=True)
 
         self.assertTrue(response.get_json()['success'])
         self.assertEqual(db.session.get(VMRecord, group_id).expires_at,
@@ -676,79 +485,39 @@ class TestAPIRoutes(unittest.TestCase):
         self.assertEqual(db.session.get(VMRecord, individual_id).expires_at,
                          expires_at)
 
-    def test_list_gives_each_deployment_its_own_scoped_card(self):
-        """The Extend button can only name a deployment the list told it."""
-        self._same_named_deployments(group_slug='testuser')
+    @staticmethod
+    def _empty_cluster():
+        proxmox = MagicMock()
+        proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
+        return proxmox
 
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(VM_PRESENT, ips=[])):
-            response = self.client.get('/list')
-
-        cards = [
-            (card['group_name'], card['deployment_scope'],
-             [vm['vmid'] for vm in card['vms']])
-            for student in response.get_json()['students']
-            for card in student['deployment_groups']
-        ]
-        self.assertCountEqual(cards, [
-            ('homework1', 'individual', [120]),
-            ('homework1', 'group', [121]),
-        ])
-
-    def _destroy(self, **form):
+    def _destroy(self, owner=None, **which):
         with patch('app.proxmox_service.ProxmoxAPI',
-                   return_value=MagicMock()), \
+                   return_value=self._empty_cluster()), \
              patch('app.proxmox_service.wait_for_proxmox_task',
                    return_value={'success': True, 'status': 'stopped'}):
-            return self.client.post(
-                '/destroy', data={'deployment_group': 'homework1', **form})
+            return destroy(self.client, 'homework1', owner, **which)
 
     def test_student_destroy_individual_scope_leaves_group_deployment(self):
         """The individual card's Destroy must not wipe the team's lab."""
         individual_id, group_id, _ = self._same_named_deployments()
 
-        response = self._destroy(deployment_scope='individual')
+        response = self._destroy(in_group=False)
 
         body = response.get_json()
         self.assertTrue(body['success'], body)
-        self.assertEqual(body['destroyed_count'], 1)
         self.assertIsNone(db.session.get(VMRecord, individual_id))
         self.assertIsNotNone(db.session.get(VMRecord, group_id))
 
     def test_student_destroy_group_scope_leaves_individual_deployment(self):
         individual_id, group_id, _ = self._same_named_deployments()
 
-        response = self._destroy(deployment_scope='group')
+        response = self._destroy(in_group=True)
 
         body = response.get_json()
         self.assertTrue(body['success'], body)
-        self.assertEqual(body['destroyed_count'], 1)
         self.assertIsNone(db.session.get(VMRecord, group_id))
         self.assertIsNotNone(db.session.get(VMRecord, individual_id))
-
-    def test_student_destroy_without_scope_refuses_ambiguous_name(self):
-        """A cached pre-fix page must not destroy two deployments at once."""
-        individual_id, group_id, _ = self._same_named_deployments()
-
-        with patch('app.proxmox_service.ProxmoxAPI') as prox:
-            response = self.client.post(
-                '/destroy', data={'deployment_group': 'homework1'})
-
-        body = response.get_json()
-        self.assertFalse(body['success'])
-        self.assertIn('reload', body['error'].lower())
-        prox.assert_not_called()
-        self.assertIsNotNone(db.session.get(VMRecord, individual_id))
-        self.assertIsNotNone(db.session.get(VMRecord, group_id))
-
-    def test_destroy_rejects_unknown_scope(self):
-        individual_id, group_id, _ = self._same_named_deployments()
-
-        response = self._destroy(deployment_scope='everything')
-
-        self.assertFalse(response.get_json()['success'])
-        self.assertIsNotNone(db.session.get(VMRecord, individual_id))
-        self.assertIsNotNone(db.session.get(VMRecord, group_id))
 
     def _two_groups_with_same_lab(self):
         """testuser deployed homework1 in team1, then moved to team2, which
@@ -778,26 +547,11 @@ class TestAPIRoutes(unittest.TestCase):
         db.session.commit()
         return ids, expires_at
 
-    def test_extend_group_scope_refuses_when_two_groups_share_the_lab(self):
+    def test_extend_group_scope_with_group_id_extends_only_that_group(self):
         [(_, first_id), (_, second_id)], expires_at = \
             self._two_groups_with_same_lab()
 
-        response = self._extend(deployment_scope='group')
-
-        body = response.get_json()
-        self.assertFalse(body['success'])
-        self.assertIn('reload', body['error'].lower())
-        self.assertEqual(db.session.get(VMRecord, first_id).expires_at,
-                         expires_at)
-        self.assertEqual(db.session.get(VMRecord, second_id).expires_at,
-                         expires_at)
-
-    def test_extend_group_scope_with_group_id_extends_only_that_group(self):
-        [(_, first_id), (second_group, second_id)], expires_at = \
-            self._two_groups_with_same_lab()
-
-        response = self._extend(deployment_scope='group',
-                                group_id=str(second_group))
+        response = self._extend('team2')
 
         body = response.get_json()
         self.assertTrue(body['success'], body)
@@ -806,73 +560,35 @@ class TestAPIRoutes(unittest.TestCase):
         self.assertEqual(db.session.get(VMRecord, first_id).expires_at,
                          expires_at)
 
-    def test_destroy_group_scope_refuses_when_two_groups_share_the_lab(self):
-        [(_, first_id), (_, second_id)], _ = self._two_groups_with_same_lab()
-
-        response = self._destroy(deployment_scope='group')
-
-        body = response.get_json()
-        self.assertFalse(body['success'])
-        self.assertIn('reload', body['error'].lower())
-        self.assertIsNotNone(db.session.get(VMRecord, first_id))
-        self.assertIsNotNone(db.session.get(VMRecord, second_id))
-
     def test_destroy_group_scope_with_group_id_destroys_only_that_group(self):
-        [(_, first_id), (second_group, second_id)], _ = \
+        [(_, first_id), (_, second_id)], _ = \
             self._two_groups_with_same_lab()
 
-        response = self._destroy(deployment_scope='group',
-                                 group_id=str(second_group))
+        response = self._destroy('team2')
 
         body = response.get_json()
         self.assertTrue(body['success'], body)
-        self.assertEqual(body['destroyed_count'], 1)
         self.assertIsNone(db.session.get(VMRecord, second_id))
         self.assertIsNotNone(db.session.get(VMRecord, first_id))
 
-    def test_group_id_of_a_group_the_student_left_is_refused(self):
-        [(first_group, first_id), (_, second_id)], _ = \
+    def test_the_lab_of_a_group_the_student_left_is_refused(self):
+        [(_, first_id), (_, second_id)], _ = \
             self._two_groups_with_same_lab()
 
-        response = self._destroy(deployment_scope='group',
-                                 group_id=str(first_group))
+        response = self._destroy('team1')
 
         self.assertFalse(response.get_json()['success'])
         self.assertIsNotNone(db.session.get(VMRecord, first_id))
         self.assertIsNotNone(db.session.get(VMRecord, second_id))
 
-    def test_malformed_group_id_is_refused(self):
-        [(_, first_id), (_, second_id)], _ = self._two_groups_with_same_lab()
+    def test_each_launch_is_listed_with_the_group_that_owns_it(self):
+        """The lab of the group the student left is not listed at all: group
+        labs are shown by current membership, not by who launched them."""
+        self._two_groups_with_same_lab()
+        self._add_machines('vm')
+        self.assertCountEqual([(lab['name'], lab['group']) for lab in self._labs()],
+                              [('homework1', 'team2'), ('homework1', None)])
 
-        response = self._destroy(deployment_scope='group', group_id='team1')
-
-        self.assertFalse(response.get_json()['success'])
-        self.assertIsNotNone(db.session.get(VMRecord, first_id))
-        self.assertIsNotNone(db.session.get(VMRecord, second_id))
-
-    def test_list_card_names_the_group_that_owns_it(self):
-        """The buttons can only send the group id the list gave the card.
-
-        The lab of the group the student left is not listed at all: group
-        labs are shown by current membership, not by who deployed them.
-        """
-        [(_first_group, _), (second_group, _)], _ = \
-            self._two_groups_with_same_lab()
-
-        with patch('app.routes.vm_listing.backend_for',
-                   return_value=StaticDisplayBackend(VM_PRESENT, ips=[])):
-            response = self.client.get('/list')
-
-        cards = [
-            (card['deployment_scope'], card['group_id'],
-             [vm['vmid'] for vm in card['vms']])
-            for student in response.get_json()['students']
-            for card in student['deployment_groups']
-        ]
-        self.assertCountEqual(cards, [
-            ('group', second_group, [131]),
-        ])
-    
     @patch('app.proxmox_service.wait_for_proxmox_task',
            return_value={'success': True, 'status': 'stopped'})
     @patch('app.proxmox_service.ProxmoxAPI')
@@ -883,29 +599,27 @@ class TestAPIRoutes(unittest.TestCase):
         vm1 = VMRecord(
             vmid=100, vm_name='student-testuser-vm1', vm_type='lxc',
             node='pve1', template_name='homework1/vm1', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
         vm2 = VMRecord(
             vmid=101, vm_name='student-testuser-vm2', vm_type='lxc',
             node='pve1', template_name='homework1/vm2', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
         
         db.session.add_all([vm1, vm2])
         db.session.commit()
         
         # Mock Proxmox API
-        mock_prox = MagicMock()
-        mock_proxmox.return_value = mock_prox
+        mock_proxmox.return_value = self._empty_cluster()
         
-        response = self.client.post('/destroy',
-            data={'deployment_group': 'homework1'}
-        )
+        response = destroy(self.client, 'homework1')
         
         data = json.loads(response.data)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(data['success'])
-        self.assertEqual(data.get('destroyed_count'), 2)
 
         # /destroy hard-deletes VMRecord rows after Proxmox deletion succeeds.
         self.assertIsNone(VMRecord.query.filter_by(vmid=100).first())
@@ -940,70 +654,45 @@ class TestAPIRoutes(unittest.TestCase):
         vm1 = VMRecord(
             vmid=100, vm_name='student-testuser-vm1', vm_type='lxc',
             node='pve1', template_name='homework1/vm1', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
         vm2 = VMRecord(
             vmid=101, vm_name='student-testuser-vm2', vm_type='lxc',
             node='pve1', template_name='homework1/vm2', student_name='testuser',
-            expires_at=expires_at, created_by_user_id=self.test_user.id
+            expires_at=expires_at, created_by_user_id=self.test_user.id,
+            deployment_id='d' * 32,
         )
         
         db.session.add_all([vm1, vm2])
         db.session.commit()
         
         # Mock Proxmox API
-        mock_prox = MagicMock()
-        mock_proxmox.return_value = mock_prox
+        mock_proxmox.return_value = self._empty_cluster()
         
         # Admin must specify student_name
-        response = self.client.post('/destroy',
-            data={
-                'deployment_group': 'homework1',
-                'student_name': 'testuser'
-            }
-        )
+        response = destroy(self.client, 'homework1', 'testuser')
         
         data = json.loads(response.data)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(data['success'])
-        self.assertEqual(data.get('destroyed_count'), 2)
 
         # /destroy hard-deletes VMRecord rows after Proxmox deletion succeeds.
         self.assertIsNone(VMRecord.query.filter_by(vmid=100).first())
         self.assertIsNone(VMRecord.query.filter_by(vmid=101).first())
 
-    @patch('app.proxmox_service.ProxmoxAPI')
-    def test_destroy_admin_without_student_name_fails(self, mock_proxmox):
-        """Test that admin must provide student_name parameter"""
-        # Create admin user and login
-        admin_user = User(
-            login_id='adminuser',
-            full_name='Admin User',
-            is_admin=True
-        )
-        admin_user.set_password('adminpass')
-        db.session.add(admin_user)
-        db.session.commit()
-        
-        # Login as admin
-        self.client.post('/auth/login',
-            data=json.dumps({
-                'login_id': 'adminuser',
-                'password': 'adminpass'
-            }),
-            content_type='application/json'
-        )
-        
-        # Try to destroy without student_name
-        response = self.client.post('/destroy',
-            data={'deployment_group': 'homework1'}
-        )
-        
-        data = json.loads(response.data)
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(data['success'])
-        self.assertIn('student_name', data['error'].lower())
-    
+    def test_a_request_without_a_launch_changes_nothing(self):
+        """A page from before launches had keys names the lab instead."""
+        individual_id, group_id, expires_at = self._same_named_deployments()
+        for url in ('/extend', '/destroy'):
+            with patch('app.proxmox_service.ProxmoxAPI') as proxmox:
+                response = self.client.post(url, data={'deployment_group': 'homework1'})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('Reload', response.get_json()['error'])
+            proxmox.assert_not_called()
+        for record_id in (individual_id, group_id):
+            self.assertEqual(db.session.get(VMRecord, record_id).expires_at, expires_at)
+
     @patch('app.proxmox_service.ProxmoxAPI')
     def test_destroy_student_cannot_destroy_others_vms(self, mock_proxmox):
         """Test that students cannot destroy other students' VMs"""
@@ -1025,14 +714,11 @@ class TestAPIRoutes(unittest.TestCase):
         db.session.commit()
         
         # Try to destroy as testuser (should fail - no VMs found for testuser)
-        response = self.client.post('/destroy',
-            data={'deployment_group': 'homework1'}
-        )
+        response = destroy(self.client, 'homework1')
         
         data = json.loads(response.data)
-        self.assertEqual(response.status_code, 200)
-        self.assertFalse(data['success'])
-        self.assertIn('No VMs found', data['error'])
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(data['error'], 'This lab is already gone.')
         
         # Verify VM was not destroyed
         vm1_check = VMRecord.query.filter_by(vmid=100).first()
@@ -1217,8 +903,7 @@ def test_create_flat_legacy_catalog_deploys_on_proxmox(app, student_client):
             'app.routes.vm_creation._preflight_deployment_group',
             return_value=('fresh', [])) as preflight, patch(
             'app.routes.vm_creation.deploy_bundle', return_value=[]) as deploy:
-        body = student_client.post('/create', data={'deployment_group': 'Proxmox Lab'}).get_json()
-    assert body['success'] is True
+        student_client.post('/create', data={'deployment_group': 'Proxmox Lab'})
     assert deploy.call_args.kwargs['backend_name'] == 'proxmox'
     assert preflight.call_args.kwargs['backend_name'] == 'proxmox'
 
@@ -1232,8 +917,8 @@ def test_create_checks_an_unreachable_proxmox_once(app, student_client):
             'app.proxmox_service.get_proxmox_connection',
             side_effect=ProxmoxUnreachable(timed_out=True)) as connect:
         response = student_client.post('/create', data={'deployment_group': 'Proxmox Lab'})
-    assert response.status_code == 503
-    assert 'nothing was changed' in response.get_json()['error']
+    assert reason_of(app, response.get_json()) == 'unreachable'
+    assert 'Nothing was changed.' in response.get_json()['error']
     assert connect.call_count == 1
 
 

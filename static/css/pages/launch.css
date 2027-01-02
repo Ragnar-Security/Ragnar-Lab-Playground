@@ -1,0 +1,8 @@
+/* ==========================================================================
+   Page /launch: the few distances that only this page needs. The list with
+   its details is a component, see .launch in components.css.
+   ========================================================================== */
+
+/* On a small screen the list is not in sight, so the details say again what
+   the lab is about. */
+.launch__about { margin-bottom: var(--space-5); }

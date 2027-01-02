@@ -20,15 +20,18 @@ import pytest
 import yaml
 from sqlalchemy import event
 
+from app import launch_claims
 from app.models import (
     KothGame, KothTeam, StudentGroup, StudentGroupMember, User, VMRecord, db,
 )
-from app.proxmox_service import get_next_available_vmid, release_vmid_reservation
+from app.proxmox_service import get_next_available_vmid
 from app.routes import vm_lifecycle
-from app.routes.vm_lifecycle import LAB_REPLACED
+from app.routes.vm_lifecycle import LAUNCH_GONE, LAUNCH_MISSING
 from app.untracked_survivors import recover_untracked_survivors
+from tests.backends.proxmox_case import forget_proxmox_caches
+from tests.launches import key_of_lab
 from tests.test_admin_only_groups import (
-    _listed_cards, _listed_vmids, _post, _preflight, _sweep, _write_survivor, catalog, machine, ordinary_lab,
+    KNOWN_LAUNCH, MADE_HERE, _listed_labs, _post, _preflight, _write_survivor, catalog, machine, ordinary_lab,
     portal, solo_lab,  # noqa: F401 - portal is a fixture
 )
 
@@ -87,37 +90,11 @@ def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
         'student-loner-web-box') == 1
 
     # The name is free again once the first lab is gone.
-    status, body = _post(portal.client('loner'), '/destroy', deployment_group='Web Lab')
+    status, body = _post(portal.client('loner'), '/destroy',
+                         launch=key_of_lab(portal.app, 'Web Lab'))
     assert body['success'] is True, body
     status, body = _post(portal.client('loner-web'), '/create', deployment_group='Box Lab')
     assert body['success'] is True, body
-
-
-# Catches the pre-flight or a failed deploy's sweep taking a guest whose VMID
-# another create still reserves.
-def test_a_reserved_guest_is_nobody_elses_straggler(portal):
-    with portal.app.app_context():
-        vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
-    member = portal.client('member')
-    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
-    assert status == 409 and body['success'] is False, body
-    assert _sweep(portal, [machine('entry', entry_point=True)]) == (set(), [])
-    assert vmid in portal.fake.guests and portal.clones() == []
-
-    with portal.app.app_context():
-        release_vmid_reservation('c' * 32)
-    status, body = _post(member, '/create', deployment_group='Ordinary Lab')
-    assert body['success'] is True, body
-    assert vmid not in portal.fake.guests
-
-
-# Catches a failed deploy leaving its own reserved clone behind.
-def test_a_failed_deploy_still_sweeps_the_guest_it_reserved_itself(portal):
-    with portal.app.app_context():
-        vmid = get_next_available_vmid(portal.fake, reservation_id='a' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1')
-    assert _sweep(portal, [machine('entry', entry_point=True)]) == ({vmid}, [vmid])
 
 
 # --- a nested proxmox name -----------------------------------------------------
@@ -129,12 +106,14 @@ RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
 # gets: its straggler survives, and an unrelated guest blocks the lab.
 def test_preflight_uses_the_name_the_clone_gets(portal):
     portal.set_catalog(catalog(ordinary_lab(machines=[RENAMED])))
-    portal.fake.add_guest(820, 'group-team-a-web', node='node1')
+    portal.survivor(820, 'group-team-a-web')
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Ordinary Lab')
     assert body['success'] is True, body
     assert 820 not in portal.fake.guests
-    assert [vm['vm_name'] for vm in body['vms']] == ['group-team-a-web']
+    with portal.app.app_context():
+        assert [record.vm_name for record in VMRecord.query.filter_by(destroyed=False)] == [
+            'group-team-a-web']
 
 
 def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
@@ -142,11 +121,6 @@ def test_preflight_ignores_a_guest_under_the_overridden_name(portal):
                       template_name='Other Lab/entry', created_by='member',
                       student_name='team-a', owner_group='team-a')
     assert _preflight(portal, [RENAMED], lab='Ordinary Lab') == ('fresh', [])
-
-
-def test_a_failed_deploys_sweep_uses_the_name_the_clone_gets(portal):
-    portal.fake.add_guest(822, 'group-team-a-web', node='node1')
-    assert _sweep(portal, [RENAMED]) == ({822}, [822])
 
 
 # --- a group changing while its machines are created ---------------------------
@@ -340,10 +314,12 @@ def test_unreadable_survivor_files_refuse_the_deletion(neighbours):
 def test_a_group_waits_for_its_own_pending_survivor(portal, listed, backend):
     vmid = portal.ordinary_record()
     if listed:
-        portal.fake.add_guest(840, 'group-team-a-web', node='node1')
+        portal.fake.add_guest(840, 'group-team-a-web', node='node1',
+                              description=f"{MADE_HERE}\nDeployment: {'a' * 32} g1")
+        portal.fake.guests[840]['config']['vmgenid'] = 'g1'
     _write_survivor(os.environ['UNTRACKED_SURVIVORS_FILE'], vm_name='group-team-a-web',
                     template_name='failed-deploy-leftover/Ordinary Lab/web',
-                    owner_group_id=portal.ids['team-a'], backend=backend,
+                    owner_group_id=portal.ids['team-a'], backend=backend, deployment_id='a' * 32,
                     vm_type='qemu' if backend == 'proxmox' else backend)
     response = _delete_group(portal)
     assert response.status_code == 409, response.data
@@ -381,6 +357,55 @@ def test_a_group_with_a_pending_survivor_keeps_its_vlans(portal, change):
         assert (group.entry_vlan_tag, group.internal_vlan_tag) == (300, 400)
     # The rest of the group stays editable.
     assert admin.put(url, json={'display_name': 'Renamed'}).status_code == 200
+
+
+# Catches a guest being destroyed with a group because of its name: one that
+# another portal on the cluster, or an earlier group of that name, launched.
+@pytest.mark.parametrize('notes', [
+    '', MADE_HERE, f"{MADE_HERE}\nDeployment: {'e' * 32}"],
+    ids=['none', 'no launch', 'unknown launch'])
+def test_deleting_a_group_leaves_a_guest_whose_launch_nobody_knows(portal, notes):
+    portal.fake.add_guest(840, 'group-team-a-entry', node='node1', description=notes)
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert 'group-team-a-entry (VMID 840 on node1)' in response.get_json()['error']
+    assert 840 in portal.fake.guests and _group_exists(portal)
+
+
+def test_deleting_a_group_takes_the_cleanup_record_of_a_failed_launch(portal):
+    portal.leftover(840, 'group-team-a-old', lab='Dropped Lab')
+    assert _delete_group(portal).status_code == 200
+    assert 840 not in portal.fake.guests and not _group_exists(portal)
+
+
+# Catches a group's networks being given away while a launch of it may still
+# bring a machine up on them.
+@pytest.mark.parametrize('backend', ['proxmox', 'aws'])
+def test_a_group_keeps_its_networks_while_a_launch_is_open(portal, backend):
+    with portal.app.app_context():
+        launch_claims.record({
+            'vmid': 840, 'node': 'node1', 'backend': backend, 'deployment_id': 'd' * 32,
+            'student_name': 'team-a', 'owner_group_id': portal.ids['team-a'],
+            'template_name': 'failed-deploy-leftover/Ordinary Lab/entry',
+            'vm_name': 'group-team-a-entry', 'vm_type': 'qemu'}, 'request')
+    vmid = portal.ordinary_record()
+    admin = portal.client('admin')
+    url = f"/admin/groups/{portal.ids['team-a']}"
+    pair = {'entry_vlan_tag': 355, 'internal_vlan_tag': 455}
+    for response in (
+            admin.put(url, json=pair),
+            _apply_groups(admin, {'name': 'team-a', 'display_name': 'Team A',
+                                  'members': ['member'], **pair}),
+            _delete_group(portal)):
+        assert response.status_code == 409, response.data
+        error = response.get_json()['error']
+        assert 'group-team-a-entry (VMID 840 on node1)' in error
+        assert 'A launch nobody confirmed' in error
+    assert vmid in portal.fake.guests and portal.deletes() == []
+    with portal.app.app_context():
+        assert db.session.get(StudentGroup, portal.ids['team-a']).entry_vlan_tag == 300
+        launch_claims.release(840, 'd' * 32)
+    assert _delete_group(portal).status_code == 200
 
 
 # Catches the group row being deleted on the check made before the teardown.
@@ -548,10 +573,16 @@ def _on_delete_of(portal, monkeypatch, vmid, change):
 
 
 def _three_machine_lab(portal):
-    return [portal.add_record(
-        vmid=801 + index, vm_name=f'group-team-a-m{index}',
-        template_name=f'Ordinary Lab/m{index}', created_by='member',
-        student_name='team-a', owner_group='team-a') for index in range(3)]
+    for index in range(3):
+        vmid, name = 801 + index, f'group-team-a-m{index}'
+        portal.add_record(
+            vmid=vmid, vm_name=name, template_name=f'Ordinary Lab/m{index}',
+            created_by='member', student_name='team-a', owner_group='team-a',
+            deployment_id=KNOWN_LAUNCH, guest=False)
+        portal.fake.add_guest(vmid, name, node='node1', status='running',
+                              description=f'{MADE_HERE}\nDeployment: {KNOWN_LAUNCH} g1')
+        portal.fake.guests[vmid]['config']['vmgenid'] = 'g1'
+    return [801, 802, 803]
 
 
 def _retire(portal, vmid):
@@ -574,7 +605,7 @@ def test_a_record_retired_meanwhile_does_not_abandon_the_rest(
         assert not _group_exists(portal)
     else:
         _status, body = _post(portal.client('member'), '/destroy',
-                              deployment_group='Ordinary Lab')
+                              launch=key_of_lab(portal.app, 'Ordinary Lab'))
         assert body['success'] is True, body
     assert not {first, second, third} & set(portal.fake.guests)
     with portal.app.app_context():
@@ -591,7 +622,8 @@ def expiring_lab(portal):
 
 
 def _extend(portal):
-    return _post(portal.client('member'), '/extend', deployment_group='Ordinary Lab')
+    return _post(portal.client('member'), '/extend',
+                 launch=key_of_lab(portal.app, 'Ordinary Lab', 'team-a'))
 
 
 # Catches a second request that starts while the first is still writing using
@@ -621,16 +653,16 @@ def test_an_extension_during_an_extension_is_refused(portal, monkeypatch, expiri
 def test_an_extension_decides_on_the_expiry_the_last_one_left(
         portal, monkeypatch, expiring_lab):
     vmid, expires_at = expiring_lab
-    real = vm_lifecycle._select_deployment
+    real = vm_lifecycle._select_launch
     first, pending = [], [True]
 
-    def select_and_overlap(user, action):
-        selected = real(user, action)
+    def select_and_overlap(user, launch):
+        selected = real(user, launch)
         if pending:
             pending.pop()
             first.append(_in_thread(lambda: _extend(portal)))
         return selected
-    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_and_overlap)
+    monkeypatch.setattr(vm_lifecycle, '_select_launch', select_and_overlap)
 
     _status, body = _extend(portal)
     assert body['success'] is False, body
@@ -651,11 +683,11 @@ def test_an_extension_never_moves_to_another_deployment(
     with portal.app.app_context():
         VMRecord.query.filter_by(vmid=vmid).one().created_by_user_id = portal.ids['admin']
         db.session.commit()
-    real = vm_lifecycle._select_deployment
+    real = vm_lifecycle._select_launch
     pending = [True]
 
-    def select_then_move(user, action):
-        selected = real(user, action)
+    def select_then_move(user, launch):
+        selected = real(user, launch)
         if pending:
             pending.pop()
             members = StudentGroupMember.__table__
@@ -664,22 +696,21 @@ def test_an_extension_never_moves_to_another_deployment(
                              .where(members.c.user_id == portal.ids['member'])
                              .values(group_id=portal.ids['team-b']))
         return selected
-    monkeypatch.setattr(vm_lifecycle, '_select_deployment', select_then_move)
+    monkeypatch.setattr(vm_lifecycle, '_select_launch', select_then_move)
 
     status, body = _extend(portal)
-    assert status == 409 and body['success'] is False, body
+    assert status == 404 and body['success'] is False, body
     assert portal.record(vmid)['expires_at'] == expires_at
     assert portal.record(theirs)['expires_at'] == their_expiry
 
 
 # --- a question asked about one launch and answered after the next -----------------------
 
-def _group_card(portal, login='member'):
-    """What Extend and Destroy send for the lab that My Labs shows now."""
-    [card] = _listed_cards(portal.client(login))
-    return {'deployment_group': card['group_name'], 'student_name': 'team-a',
-            'deployment_scope': card['deployment_scope'], 'group_id': str(card['group_id']),
-            'vmids': ','.join(map(str, card['vmids']))}
+def _shown_launch(portal, login='member'):
+    """What Extend and Destroy send for the lab that the page shows now."""
+    scope = 'all' if login == 'admin' else 'mine'
+    [lab] = _listed_labs(portal.client(login), scope).values()
+    return {'launch': lab['launch']}
 
 
 # Catches an answer acting on the lab that another member launched under the
@@ -689,39 +720,42 @@ def _group_card(portal, login='member'):
 def test_an_answer_for_an_earlier_launch_changes_nothing(portal, url, login):
     member = portal.client('member')
     assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
-    asked = _group_card(portal, login)
+    asked = _shown_launch(portal, login)
     assert _post(member, '/destroy', **asked)[1]['success'] is True
     assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
-    now = _group_card(portal, login)
-    vmid = int(now['vmids'])
+    now = _shown_launch(portal, login)
+    with portal.app.app_context():
+        vmid = VMRecord.query.filter_by(destroyed=False).one().vmid
     before = portal.record(vmid)
 
     assert _post(portal.client(login), url, **asked) == (
-        409, {'success': False, 'error': LAB_REPLACED})
+        404, {'success': False, 'error': LAUNCH_GONE})
     assert portal.record(vmid) == before and vmid in portal.fake.guests
 
     assert _post(portal.client(login), url, **now)[1]['success'] is True
 
 
-# Catches the check refusing a lab that only lost a machine, or that has one
-# the list leaves out, and a page from before the field.
-def test_a_lab_with_a_missing_machine_and_an_old_page_still_destroy(portal):
+# Catches a Destroy that leaves out a machine which the list does not show, and
+# one of a page from before the key, which names the lab by its name.
+def test_a_lab_with_a_missing_machine_is_destroyed_whole_and_an_old_page_is_refused(portal):
     portal.set_catalog(catalog(ordinary_lab(machines=[
         machine('entry', entry_point=True), machine('inner')])))
     member = portal.client('member')
     assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
-    first, second = map(int, _group_card(portal)['vmids'].split(','))
+    with portal.app.app_context():
+        first, second = [record.vmid for record in VMRecord.query.order_by(VMRecord.vmid)]
     del portal.fake.guests[second]
-    card = _group_card(portal)
-    assert _listed_vmids(member) == {first}
-    assert card['vmids'] == f'{first},{second}'
+    forget_proxmox_caches()
+    [lab] = _listed_labs(member).values()
+    assert [host['name'] for host in lab['hosts']] == ['entry']
 
-    assert _post(member, '/destroy', **dict(card, vmids='x'))[1]['success'] is False
+    old_page = {'deployment_group': 'Ordinary Lab', 'deployment_scope': 'group',
+                'group_id': str(portal.ids['team-a']), 'vmids': f'{first},{second}'}
+    assert _post(member, '/destroy', **old_page) == (
+        400, {'success': False, 'error': LAUNCH_MISSING})
     assert first in portal.fake.guests
-    assert _post(member, '/destroy', **dict(card, vmids=f'{first},{second},9'))[1]['success'] is True
-    assert first not in portal.fake.guests
 
-    assert _post(member, '/create', deployment_group='Ordinary Lab')[1]['success'] is True
-    old_page = _group_card(portal)
-    del old_page['vmids']
-    assert _post(member, '/destroy', **old_page)[1]['success'] is True
+    assert _post(member, '/destroy', launch=lab['launch'])[1]['success'] is True
+    assert first not in portal.fake.guests
+    with portal.app.app_context():
+        assert VMRecord.query.filter_by(destroyed=False).count() == 0

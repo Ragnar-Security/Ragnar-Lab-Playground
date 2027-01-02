@@ -27,6 +27,8 @@ TEMPLATES_FILE = str(_templates_path)
 SITE_NAME = os.getenv('SITE_NAME') or 'Lab Playground'
 SITE_BRAND_TAG = os.getenv('SITE_BRAND_TAG') or ''
 SITE_ORG = os.getenv('SITE_ORG') or ''
+# Whom to ask for help: an e-mail address or a short text. Empty: not shown.
+SUPPORT_CONTACT = (os.getenv('SUPPORT_CONTACT') or '').strip()
 VPN_LOGIN_SERVER = os.getenv('VPN_LOGIN_SERVER') or ''
 
 # How students reach their labs: headscale (the default), external or none.
@@ -117,6 +119,10 @@ MEMORY_THRESHOLD = _env_number('MEMORY_THRESHOLD', '85.0', float)
 # enabled backends' settings below are required (validate_config()).
 KNOWN_BACKENDS = ('proxmox', 'aws', 'gcp')
 CLOUD_BACKENDS = ('aws', 'gcp')
+# One line shown on every lab card of that backend, for sites where the way in
+# differs (another VPN route, another jump host). Unset shows nothing.
+ACCESS_NOTES = {name: (os.getenv(f'ACCESS_NOTE_{name.upper()}') or '').strip()
+                for name in KNOWN_BACKENDS}
 
 
 def _parse_enabled_backends(raw):
@@ -434,6 +440,7 @@ class Config:
     SITE_NAME = SITE_NAME
     SITE_BRAND_TAG = SITE_BRAND_TAG
     SITE_ORG = SITE_ORG
+    SUPPORT_CONTACT = SUPPORT_CONTACT
     VPN_LOGIN_SERVER = VPN_LOGIN_SERVER
     VPN_MODE = VPN_MODE
     VPN_NAME = VPN_NAME
@@ -449,6 +456,12 @@ class Config:
 # A database error must never print its bound parameters: they include the
 # students' pre-auth keys and password hashes.
 HIDE_PARAMETERS = {'hide_parameters': True}
+
+
+# Seconds that one statement may take on MySQL before its connection is given
+# up, so that a server that hangs cannot hold a request or a launch for ever.
+# Longer than InnoDB waits for a lock by default (50).
+MYSQL_LIMITS = {'connect_timeout': 10, 'read_timeout': 75, 'write_timeout': 75}
 
 
 class DevelopmentConfig(Config):
@@ -470,7 +483,7 @@ class ProductionConfig(Config):
     # connection checked out through the Proxmox stop and delete (up to
     # ~180 s), and with DISTRIBUTED_VM_LOCKS a second one for GET_LOCK. A
     # class-wide destroy wave of 45 students plus the expiry thread is then
-    # 2 * 46 = 92 connections, plus about 45 /list renders that also hold
+    # 2 * 46 = 92 connections, plus about 45 lists of labs that also hold
     # one across Proxmox calls: ~137. 50 + 100 = 150 covers it; one worker
     # at a full pool leaves 150 of MySQL's 300 for migrations, mysqldump and
     # a shell, and two workers at a full pool still fit (300). With the flag
@@ -479,10 +492,13 @@ class ProductionConfig(Config):
     # closed (wait_timeout).
     SQLALCHEMY_ENGINE_OPTIONS = {
         'pool_size': 50,
-        'max_overflow': 100,
+        # With the 3 connections that lab_jobs.py keeps for itself, two portals
+        # (an old one that is shutting down) stay below MySQL's 300.
+        'max_overflow': 97,
         'pool_pre_ping': True,
         'pool_recycle': 3600,
         'pool_timeout': 10,
+        'connect_args': MYSQL_LIMITS if DATABASE_URL.startswith('mysql') else {},
         **HIDE_PARAMETERS,
     }
 

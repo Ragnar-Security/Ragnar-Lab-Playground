@@ -1,0 +1,181 @@
+/* ==========================================================================
+   Tokens: every color, font, size and distance of the site.
+
+   Change the look here. The other style sheets only use these names, so a
+   value that is missing here is added here, not written into a rule.
+
+   Order of the style sheets:
+     tokens.css      this file
+     base.css        plain HTML elements, and a few words of text styling
+     layout.css      top bar, page, status bar, navigation on small screens
+     components.css  buttons, fields, panels, tables and the other parts
+     pages/*.css     the few rules that only one page needs
+
+   Rules of the design:
+     - Red is for the one main action of a page, for "you are here", and for
+       what is switched on.
+     - Color never carries meaning alone: a word always stands next to it.
+     - The mono font is for navigation, names, addresses and commands.
+       Sentences use the sans font, which is easier to read.
+
+   Small screens: every style sheet changes at the same width, 960 px. CSS
+   cannot read that number from a custom property, so it is written out as
+   "@media (width <= 960px)" everywhere.
+   ========================================================================== */
+
+
+/* Fonts ===================================================================
+   The files are the unchanged originals of JetBrains Mono 2.304 and IBM Plex
+   Sans 1.3.6; their licenses are next to them. There is no bold (700): use
+   weight 600 for the mono font and 500 for the sans font.                   */
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/jetbrains-mono/JetBrainsMono-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 500;
+  font-display: swap;
+  src: url('../fonts/jetbrains-mono/JetBrainsMono-Medium.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 600;
+  font-display: swap;
+  src: url('../fonts/jetbrains-mono/JetBrainsMono-SemiBold.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 400;
+  font-display: swap;
+  src: url('../fonts/ibm-plex-sans/IBMPlexSans-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 500;
+  font-display: swap;
+  src: url('../fonts/ibm-plex-sans/IBMPlexSans-Medium.woff2') format('woff2');
+}
+
+
+/* Values ================================================================== */
+
+:root {
+  /* Scroll bars, pickers and other parts that the browser draws itself */
+  color-scheme: dark;
+
+  /* Surfaces, from back to front */
+  --bg: #0b0c0e;
+  --bg-raised: #121417;
+  --bg-active: #1a1d21;
+
+  /* Lines. The first two only decorate. --line-control frames everything a
+     person can fill in or choose, and has the contrast that this needs. */
+  --line: #24282d;
+  --line-strong: #3a4047;
+  --line-control: #6a727b;
+
+  /* Text, from strong to weak. All are readable on all three surfaces. */
+  --text: #e3e6e9;
+  --text-soft: #a3a9b0;
+  --text-weak: #7f868e;
+
+  /* Meaning */
+  --accent: #e21833;        /* fill of the main action */
+  --accent-hover: #c8142c;
+  --accent-text: #ff5468;   /* the same red, light enough for text */
+  --on-accent: #ffffff;     /* text on the fill */
+  --ok: #7bc99a;
+  --warn: #e3b25f;
+
+  /* Type. Sizes are in rem, so they follow the text size that a person has
+     set in the browser; 1rem is normally 16px. */
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
+  --sans: 'IBM Plex Sans', system-ui, sans-serif;
+  --size-fine: 0.75rem;     /* 12px: keys, second line of a host */
+  --size-small: 0.8125rem;  /* 13px: labels, small buttons, status bar */
+  --size-body: 0.875rem;    /* 14px: everything in the mono font */
+  --size-prose: 0.9375rem;  /* 15px: sentences, headings of panels */
+  --size-field: 1rem;       /* 16px: fields on phones and tablets */
+  --size-title: 1.375rem;   /* 22px: title of a page */
+  --size-clock: 1.625rem;   /* 26px: the time that a page is about */
+
+  /* Distances: the number counts steps of 4px. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* Shape and measures */
+  --radius: 2px;
+  --page-width: 1200px;
+  /* Name column of facts and of stacked tables: at most a third of a phone,
+     however large the text is. */
+  --label-width: min(6rem, 32vw);
+
+  /* The bars grow with the text. */
+  --topbar-height: max(45px, 2.8rem);      /* 44px to click, and a line */
+  --bottombar-height: max(33px, 2.05rem);  /* status bar, and a line */
+
+  /* Smallest height of something to click. With a mouse, 24px is the limit of
+     WCAG 2.2; fingers need more (see below). */
+  --target: 28px;
+}
+
+/* Fingers, on phones and on tablets of any width */
+@media (pointer: coarse), (width <= 960px) {
+  :root {
+    --target: 44px;
+    --bottombar-height: max(45px, 2.8rem);
+  }
+}
+
+@media (width <= 960px) {
+  :root {
+    --topbar-height: max(52px, 3.25rem);
+    --bottombar-height: max(54px, 3.375rem); /* here it holds the navigation */
+  }
+}
+
+
+/* Team colors =============================================================
+   For the game only, and always next to the name of the team. Write the
+   color name that the portal stores for a team into data-team, on the element
+   or around it, and use var(--team). The names are KOTH_TEAM_COLORS in
+   app/config.py; the tones are lighter than the names say, so that they can be
+   read as text on every surface.                                            */
+
+[data-team='red']             { --team: #ff7b72; }
+[data-team='blue']            { --team: #6fa8dc; }
+[data-team='green']           { --team: #7bc99a; }
+[data-team='orange']          { --team: #e0955b; }
+[data-team='purple']          { --team: #b58be0; }
+[data-team='yellow']          { --team: #e5cf5c; }
+[data-team='cyan']            { --team: #56c7d6; }
+[data-team='magenta']         { --team: #e07bd0; }
+[data-team='deeppink']        { --team: #ff7ab8; }
+[data-team='lime']            { --team: #a8d65c; }
+[data-team='mediumslateblue'] { --team: #9a92f0; }
+[data-team='coral']           { --team: #f0937c; }
+[data-team='teal']            { --team: #4fb3a5; }
+[data-team='tomato']          { --team: #f2836b; }
+[data-team='skyblue']         { --team: #8ec9ea; }
+[data-team='violet']          { --team: #d39be8; }
+[data-team='springgreen']     { --team: #5fd6a0; }
+[data-team='crimson']         { --team: #f0708a; }
+[data-team='turquoise']       { --team: #5fd0c4; }
+[data-team='salmon']          { --team: #f0a090; }
+[data-team='plum']            { --team: #cfa3cf; }
+[data-team='seagreen']        { --team: #6bb58a; }
+[data-team='dodgerblue']      { --team: #5aa9f5; }
+[data-team='orchid']          { --team: #d987d6; }

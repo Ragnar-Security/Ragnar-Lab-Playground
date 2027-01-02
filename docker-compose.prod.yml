@@ -38,6 +38,7 @@ services:
       - SITE_NAME=${SITE_NAME:-}
       - SITE_BRAND_TAG=${SITE_BRAND_TAG:-}
       - SITE_ORG=${SITE_ORG:-}
+      - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
       - VPN_LOGIN_SERVER=${VPN_LOGIN_SERVER:-}
       - VPN_MODE=${VPN_MODE:-}
       - VPN_NAME=${VPN_NAME:-}
@@ -91,6 +92,9 @@ services:
       - VLAN_BANDS=${VLAN_BANDS:-}
       # Fixed lab addresses and lab DNS; the same value as in scripts/site.env.
       - LAB_FIXED_HOSTS=${LAB_FIXED_HOSTS:-}
+      - ACCESS_NOTE_PROXMOX=${ACCESS_NOTE_PROXMOX:-}
+      - ACCESS_NOTE_AWS=${ACCESS_NOTE_AWS:-}
+      - ACCESS_NOTE_GCP=${ACCESS_NOTE_GCP:-}
       - AWS_REGION=${AWS_REGION:-}
       - AWS_AVAILABILITY_ZONE=${AWS_AVAILABILITY_ZONE:-}
       - AWS_LAB_VPC_ID=${AWS_LAB_VPC_ID:-}

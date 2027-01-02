@@ -43,7 +43,7 @@ def import_students_from_csv(csv_path, verbose=False):
         csv_path (str): Path to the CSV file, or '-' for standard input
         verbose (bool): Print each student's login and SIS user ID
     """
-    app = create_app(start_background_tasks=False)
+    app = create_app()
 
     with app.app_context():
         # Ensure the table exists

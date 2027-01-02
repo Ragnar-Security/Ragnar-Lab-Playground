@@ -1,7 +1,7 @@
-"""Regression tests for orphaned-VMRecord cleanup on `/list`.
+"""Regression tests for orphaned-VMRecord cleanup in the list of labs.
 
 The bug: `_verify_vm_exists` reported `exists=False` for ANY non-404
-error — a timeout, a connection reset, a 401, a generic 5xx — and `/list`
+error — a timeout, a connection reset, a 401, a generic 5xx — and the list
 treated that as "orphan" and deleted the `VMRecord`. The expiry daemon
 only ever reads database rows (`app/tasks.py`), so once the row was gone
 the VM ran in Proxmox until a human noticed. One transient API blip
@@ -187,17 +187,14 @@ class ListOrphanCleanupTests(unittest.TestCase):
         state, _error = verify_result
         with patch('app.routes.vm_listing.backend_for',
                    return_value=StaticDisplayBackend(state, ips=['10.0.0.9'])), \
-             patch('app.routes.vm_listing.load_template_config',
+             patch('app.lab_view.load_template_config',
                    return_value={'deployment_groups': []}):
-            return self.client.get('/list')
+            return self.client.get('/api/labs')
 
-    def _vm_entries(self, resp):
+    def _states(self, resp):
         body = resp.get_json()
         self.assertTrue(body['success'], body)
-        return [vm
-                for student in body['students']
-                for group in student['deployment_groups']
-                for vm in group['vms']]
+        return [host['state'] for lab in body['labs'] for host in lab['hosts']]
 
     def test_transient_error_keeps_the_record_and_still_lists_the_vm(self):
         # The whole point: a blip must not cost us the only record that
@@ -206,17 +203,13 @@ class ListOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIsNotNone(db.session.get(VMRecord, self.vm.id),
                              'a transient Proxmox error deleted a live VM record')
-        entries = self._vm_entries(resp)
-        self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]['status'], 'unknown')
+        self.assertEqual(self._states(resp), ['unknown'])
 
     def test_config_error_keeps_the_record_and_flags_the_vm(self):
-        with patch('app.routes.vm_listing._send_config_issue_webhook'):
+        with patch('app.routes.admin._send_config_issue_webhook'):
             resp = self._list((VM_CONFIG_ERROR, 'config file unreadable'))
         self.assertIsNotNone(db.session.get(VMRecord, self.vm.id))
-        entries = self._vm_entries(resp)
-        self.assertTrue(entries[0]['has_config_issues'])
-        self.assertEqual(entries[0]['status'], 'error')
+        self.assertEqual(self._states(resp), ['broken'])
 
     def test_one_missing_sighting_keeps_the_record(self):
         # The inventory is not an independent witness, so a single "gone"
@@ -226,7 +219,7 @@ class ListOrphanCleanupTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIsNotNone(db.session.get(VMRecord, self.vm.id))
         # It is held back from the listing while it is under suspicion.
-        self.assertEqual(self._vm_entries(resp), [])
+        self.assertEqual(self._states(resp), [])
 
     def test_a_confirmed_missing_vm_is_cleaned_up(self):
         # Cleanup still has to happen, or phantom rows pile up forever.
@@ -237,7 +230,7 @@ class ListOrphanCleanupTests(unittest.TestCase):
         resp = self._list((VM_MISSING, 'no such vmid in the cluster'))
         self.assertEqual(resp.status_code, 200)
         self.assertIsNone(db.session.get(VMRecord, self.vm.id))
-        self.assertEqual(self._vm_entries(resp), [])
+        self.assertEqual(self._states(resp), [])
 
     def test_a_blip_between_sightings_cancels_the_cleanup(self):
         import time as _time
@@ -252,9 +245,7 @@ class ListOrphanCleanupTests(unittest.TestCase):
     def test_present_vm_is_listed_normally(self):
         resp = self._list((VM_PRESENT, None))
         self.assertIsNotNone(db.session.get(VMRecord, self.vm.id))
-        entries = self._vm_entries(resp)
-        self.assertEqual(entries[0]['status'], 'running')
-        self.assertFalse(entries[0]['has_config_issues'])
+        self.assertEqual(self._states(resp), ['up'])
 
     def _list_after_confirmed_absence(self, lock):
         """Render twice, ORPHAN_CONFIRM_SECONDS apart, the VM gone both times."""
@@ -265,7 +256,7 @@ class ListOrphanCleanupTests(unittest.TestCase):
             return self._list((VM_MISSING, 'gone'))
 
     def test_confirmed_missing_record_is_retired_under_its_lock_with_alert(self):
-        """/list retires through the reconcile pass, not a second path."""
+        """The list retires through the reconcile pass, not a second path."""
         acquired = []
         record_id = self.vm.id
 
@@ -289,7 +280,7 @@ class ListOrphanCleanupTests(unittest.TestCase):
 
         @contextmanager
         def lock_won_by_a_replacement(vmid):
-            # Another request re-pointed the record while /list waited.
+            # Another request re-pointed the record while the list waited.
             db.session.execute(update(VMRecord)
                                .where(VMRecord.id == record_id)
                                .values(vmid=701))

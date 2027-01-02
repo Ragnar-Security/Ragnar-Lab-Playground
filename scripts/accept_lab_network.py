@@ -159,7 +159,7 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 2
 
-    app = create_app(start_background_tasks=False, check_vlan_layout=False)
+    app = create_app(check_vlan_layout=False)
     with app.app_context():
         expected = lab_network.site_fingerprint()
         if expected is None:

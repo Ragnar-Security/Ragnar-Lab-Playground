@@ -1,0 +1,1102 @@
+{
+  "student": {
+    "shows": "What a student with a group may launch: one lab of each kind. Of the lab that may run in several places only its names and logins are told.",
+    "viewer": "student",
+    "answer": {
+      "deployment_groups": [
+        {
+          "description": "Reach a server that your own machine cannot see.",
+          "display_name": "Pivot Lab",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 3,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "attacker",
+              "storage": 40,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 8080, "protocol": "http"},
+              "cores": 1,
+              "memory": 2048,
+              "name": "web01",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {"connect": null, "cores": 1, "memory": 1024, "name": "files", "storage": 10, "type": "lxc"}
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "attacker", "networks": ["entry", "internal"], "entry": true},
+            {"name": "web01", "networks": ["entry"], "entry": true},
+            {"name": "files", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "files", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student"
+        },
+        {
+          "description": "A Windows desktop with the usual tools.",
+          "display_name": "Windows Desktop",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 3389, "protocol": "rdp", "username": "student"},
+              "cores": 4,
+              "memory": 8192,
+              "name": "desktop",
+              "storage": 80,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [{"name": "desktop", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "desktop", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "rdp as student"
+        },
+        {
+          "description": "Scan one server and find everything it offers.",
+          "display_name": "Active Recon",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"protocol": "none"},
+              "cores": null,
+              "machine_type": "e2-medium",
+              "memory": null,
+              "name": "recon-target",
+              "storage": null,
+              "type": "gcp"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [{"name": "recon-target", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {"kind": "router", "note": "us-east1"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "recon-target", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "gcp", "name": "Google Cloud", "region": "us-east1"},
+          "login": "none"
+        },
+        {
+          "description": "An application server and its database, each on a network of its own.",
+          "display_name": "Cloud Database",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "connect": {"port": 2222, "protocol": "ssh", "username": "student"},
+              "cores": null,
+              "machine_type": "t3.medium",
+              "memory": null,
+              "name": "app01",
+              "storage": null,
+              "type": "aws"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh"},
+              "cores": null,
+              "machine_type": "t3.small",
+              "memory": null,
+              "name": "db01",
+              "storage": null,
+              "type": "aws"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [
+            {"name": "app01", "networks": ["entry"], "entry": true},
+            {"name": "db01", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "app01", "entry": true}]},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": false,
+              "hosts": [{"name": "db01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+          "login": "ssh as student"
+        },
+        {
+          "description": "Map a small Windows domain and find a path to its administrator.",
+          "display_name": "Small Domain",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 3,
+          "templates": [
+            {"connect": null, "cores": 2, "memory": 4096, "name": "dc01", "storage": 60, "type": "qemu"},
+            {
+              "connect": {"port": 3390, "protocol": "rdp", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "srv01",
+              "storage": 60,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "attacker",
+              "storage": 40,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "dc01", "networks": ["internal"], "entry": false},
+            {"name": "srv01", "networks": ["internal"], "entry": false},
+            {"name": "attacker", "networks": ["entry", "internal"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student"
+        },
+        {
+          "description": "One Linux machine to practise on.",
+          "display_name": "Linux Basics",
+          "extend_time_minutes": 1440,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "name": "workstation",
+              "type": null,
+              "memory": null,
+              "cores": null,
+              "storage": null,
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"}
+            }
+          ],
+          "uptime_minutes": 4320,
+          "hosts": [{"name": "workstation", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "workstation", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student"
+        },
+        {
+          "description": "A service and the machine that stores its data.",
+          "display_name": "Linux Service",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "name": "service01",
+              "type": null,
+              "memory": null,
+              "cores": null,
+              "storage": null,
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"}
+            },
+            {"name": "store", "type": null, "memory": null, "cores": null, "storage": null, "connect": null}
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "service01", "networks": null, "entry": true},
+            {"name": "store", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "store", "entry": false}]
+            },
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "service01", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student"
+        },
+        {
+          "description": "Work on one network as a team.",
+          "display_name": "Team Lab",
+          "extend_time_minutes": 240,
+          "group_mode": true,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "gateway",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "srv01",
+              "storage": 20,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "gateway", "networks": ["entry", "internal"], "entry": true},
+            {"name": "srv01", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "gateway", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "srv01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student"
+        },
+        {
+          "description": "A-description-that-has-no-space-either-and-goes-on-for-longer-than-a-phone-is-wide.",
+          "display_name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 8443, "protocol": "https"},
+              "cores": 1,
+              "memory": 1024,
+              "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 45,
+          "hosts": [
+            {
+              "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+              "networks": ["entry", "internal"],
+              "entry": true
+            }
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "https"
+        },
+        {
+          "description": "<script>document.title = 'broken'</script> is text, & so is this.",
+          "display_name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "<i>root"},
+              "cores": 1,
+              "memory": 1024,
+              "name": "<b onclick=\"x\">box",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "<b onclick=\"x\">box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as <i>root"
+        },
+        {
+          "description": "Its database never starts, so this launch always fails.",
+          "display_name": "Faulty Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": 1, "memory": 2048, "name": "db01", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 1, "memory": 2048, "name": "app01", "storage": 20, "type": "qemu"}
+          ],
+          "uptime_minutes": 60,
+          "hosts": [
+            {"name": "db01", "networks": ["entry"], "entry": true},
+            {"name": "app01", "networks": ["entry"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "db01", "entry": true}, {"name": "app01", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null
+        },
+        {
+          "description": "Nobody learns whether it was created, until the portal has looked for it.",
+          "display_name": "Silent Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [{"connect": null, "cores": 1, "memory": 2048, "name": "box", "storage": 20, "type": "qemu"}],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null
+        },
+        {
+          "description": "Its machines name two places.",
+          "display_name": "Broken Lab",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": null, "memory": null, "name": "here", "storage": null, "type": null},
+            {"connect": null, "cores": null, "memory": null, "name": "there", "storage": null, "type": null}
+          ],
+          "uptime_minutes": 240,
+          "hosts": [
+            {"name": "here", "networks": null, "entry": true},
+            {"name": "there", "networks": null, "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "here", "entry": true}, {"name": "there", "entry": false}]
+            }
+          ],
+          "runs_on": null,
+          "login": null
+        }
+      ],
+      "success": true
+    }
+  },
+  "staff": {
+    "shows": "Every enabled lab, which ones only staff see, every place of a lab that has several, and the mistakes in the catalog.",
+    "viewer": "staff",
+    "answer": {
+      "config_errors": [
+        "deployment_group 'Broken Lab': mixed backends (proxmox, aws); every machine in a deployment group must use the same backend"
+      ],
+      "deployment_groups": [
+        {
+          "description": "Reach a server that your own machine cannot see.",
+          "display_name": "Pivot Lab",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 3,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "attacker",
+              "storage": 40,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 8080, "protocol": "http"},
+              "cores": 1,
+              "memory": 2048,
+              "name": "web01",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {"connect": null, "cores": 1, "memory": 1024, "name": "files", "storage": 10, "type": "lxc"}
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "attacker", "networks": ["entry", "internal"], "entry": true},
+            {"name": "web01", "networks": ["entry"], "entry": true},
+            {"name": "files", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "files", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "A Windows desktop with the usual tools.",
+          "display_name": "Windows Desktop",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 3389, "protocol": "rdp", "username": "student"},
+              "cores": 4,
+              "memory": 8192,
+              "name": "desktop",
+              "storage": 80,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [{"name": "desktop", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "desktop", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "rdp as student",
+          "admin_only": false
+        },
+        {
+          "description": "Scan one server and find everything it offers.",
+          "display_name": "Active Recon",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"protocol": "none"},
+              "cores": null,
+              "machine_type": "e2-medium",
+              "memory": null,
+              "name": "recon-target",
+              "storage": null,
+              "type": "gcp"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [{"name": "recon-target", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {"kind": "router", "note": "us-east1"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "recon-target", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "gcp", "name": "Google Cloud", "region": "us-east1"},
+          "login": "none",
+          "admin_only": false
+        },
+        {
+          "description": "An application server and its database, each on a network of its own.",
+          "display_name": "Cloud Database",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "connect": {"port": 2222, "protocol": "ssh", "username": "student"},
+              "cores": null,
+              "machine_type": "t3.medium",
+              "memory": null,
+              "name": "app01",
+              "storage": null,
+              "type": "aws"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh"},
+              "cores": null,
+              "machine_type": "t3.small",
+              "memory": null,
+              "name": "db01",
+              "storage": null,
+              "type": "aws"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [
+            {"name": "app01", "networks": ["entry"], "entry": true},
+            {"name": "db01", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "app01", "entry": true}]},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": false,
+              "hosts": [{"name": "db01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "aws", "name": "AWS", "region": "us-east-1"},
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "Map a small Windows domain and find a path to its administrator.",
+          "display_name": "Small Domain",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 3,
+          "templates": [
+            {"connect": null, "cores": 2, "memory": 4096, "name": "dc01", "storage": 60, "type": "qemu"},
+            {
+              "connect": {"port": 3390, "protocol": "rdp", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "srv01",
+              "storage": 60,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 4096,
+              "name": "attacker",
+              "storage": 40,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "dc01", "networks": ["internal"], "entry": false},
+            {"name": "srv01", "networks": ["internal"], "entry": false},
+            {"name": "attacker", "networks": ["entry", "internal"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "dc01", "entry": false}, {"name": "srv01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "One Linux machine to practise on.",
+          "display_name": "Linux Basics",
+          "extend_time_minutes": 1440,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "alternatives": [
+                {
+                  "cores": null,
+                  "machine_type": "t3.small",
+                  "memory": null,
+                  "name": "workstation",
+                  "storage": null,
+                  "type": "aws"
+                }
+              ],
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "workstation",
+              "storage": 20,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 4320,
+          "hosts": [{"name": "workstation", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "workstation", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "A service and the machine that stores its data.",
+          "display_name": "Linux Service",
+          "extend_time_minutes": 240,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {
+              "alternatives": [
+                {
+                  "cores": null,
+                  "machine_type": "t3.small",
+                  "memory": null,
+                  "name": "service01",
+                  "storage": null,
+                  "type": "aws"
+                }
+              ],
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "service01",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {
+              "alternatives": [
+                {
+                  "cores": null,
+                  "machine_type": "t3.micro",
+                  "memory": null,
+                  "name": "store",
+                  "storage": null,
+                  "type": "aws"
+                }
+              ],
+              "connect": null,
+              "cores": 1,
+              "memory": 1024,
+              "name": "store",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "service01", "networks": null, "entry": true},
+            {"name": "store", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "store", "entry": false}]
+            },
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "service01", "entry": true}]
+            }
+          ],
+          "runs_on": null,
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "Work on one network as a team.",
+          "display_name": "Team Lab",
+          "extend_time_minutes": 240,
+          "group_mode": true,
+          "koth_mode": false,
+          "self_launch": true,
+          "template_count": 2,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "gateway",
+              "storage": 20,
+              "type": "qemu"
+            },
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "srv01",
+              "storage": 20,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 480,
+          "hosts": [
+            {"name": "gateway", "networks": ["entry", "internal"], "entry": true},
+            {"name": "srv01", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "gateway", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "srv01", "entry": false}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student",
+          "admin_only": false
+        },
+        {
+          "description": "A-description-that-has-no-space-either-and-goes-on-for-longer-than-a-phone-is-wide.",
+          "display_name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 8443, "protocol": "https"},
+              "cores": 1,
+              "memory": 1024,
+              "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 45,
+          "hosts": [
+            {
+              "name": "a-machine-name-of-sixty-characters-that-never-ends-012345678",
+              "networks": ["entry", "internal"],
+              "entry": true
+            }
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "a-machine-name-of-sixty-characters-that-never-ends-012345678", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "https",
+          "admin_only": false
+        },
+        {
+          "description": "<script>document.title = 'broken'</script> is text, & so is this.",
+          "display_name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "<i>root"},
+              "cores": 1,
+              "memory": 1024,
+              "name": "<b onclick=\"x\">box",
+              "storage": 10,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "<b onclick=\"x\">box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "<b onclick=\"x\">box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as <i>root",
+          "admin_only": false
+        },
+        {
+          "description": "Its database never starts, so this launch always fails.",
+          "display_name": "Faulty Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": 1, "memory": 2048, "name": "db01", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 1, "memory": 2048, "name": "app01", "storage": 20, "type": "qemu"}
+          ],
+          "uptime_minutes": 60,
+          "hosts": [
+            {"name": "db01", "networks": ["entry"], "entry": true},
+            {"name": "app01", "networks": ["entry"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "db01", "entry": true}, {"name": "app01", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null,
+          "admin_only": false
+        },
+        {
+          "description": "Nobody learns whether it was created, until the portal has looked for it.",
+          "display_name": "Silent Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [{"connect": null, "cores": 1, "memory": 2048, "name": "box", "storage": 20, "type": "qemu"}],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null,
+          "admin_only": false
+        },
+        {
+          "description": "A lab to show in front of a class.",
+          "display_name": "Staff Demo",
+          "extend_time_minutes": 120,
+          "group_mode": true,
+          "koth_mode": false,
+          "self_launch": true,
+          "template_count": 1,
+          "templates": [
+            {
+              "connect": {"port": 22, "protocol": "ssh", "username": "student"},
+              "cores": 2,
+              "memory": 2048,
+              "name": "demo",
+              "storage": 20,
+              "type": "qemu"
+            }
+          ],
+          "uptime_minutes": 240,
+          "hosts": [{"name": "demo", "networks": ["entry", "internal"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": "ssh as student",
+          "admin_only": true
+        },
+        {
+          "description": "The machines of a game.",
+          "display_name": "Arena",
+          "extend_time_minutes": 120,
+          "group_mode": true,
+          "koth_mode": true,
+          "template_count": 5,
+          "templates": [
+            {"connect": null, "cores": 2, "memory": 2048, "name": "web", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "mail", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "vault", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "files", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "database", "storage": 20, "type": "qemu"}
+          ],
+          "uptime_minutes": 240,
+          "hosts": [
+            {"name": "web", "networks": ["entry", "internal"], "entry": true},
+            {"name": "mail", "networks": ["entry"], "entry": true},
+            {"name": "vault", "networks": ["internal"], "entry": false},
+            {"name": "files", "networks": ["internal"], "entry": false},
+            {"name": "database", "networks": ["internal"], "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "web", "entry": true}, {"name": "mail", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [
+                {"name": "vault", "entry": false},
+                {"name": "files", "entry": false},
+                {"name": "database", "entry": false}
+              ]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null,
+          "admin_only": false
+        },
+        {
+          "description": "Its machines name two places.",
+          "display_name": "Broken Lab",
+          "extend_time_minutes": 120,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": null, "memory": null, "name": "here", "storage": null, "type": null},
+            {"connect": null, "cores": null, "memory": null, "name": "there", "storage": null, "type": null}
+          ],
+          "uptime_minutes": 240,
+          "hosts": [
+            {"name": "here", "networks": null, "entry": true},
+            {"name": "there", "networks": null, "entry": false}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": null,
+              "joined": false,
+              "hosts": [{"name": "here", "entry": true}, {"name": "there", "entry": false}]
+            }
+          ],
+          "runs_on": null,
+          "login": null,
+          "admin_only": false
+        }
+      ],
+      "success": true
+    }
+  },
+  "empty": {
+    "shows": "Nothing to launch yet.",
+    "viewer": "everyone",
+    "answer": {"success": true, "deployment_groups": []}
+  }
+}

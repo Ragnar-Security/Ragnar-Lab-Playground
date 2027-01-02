@@ -17,6 +17,7 @@ monkey.patch_all()
 import threading
 import sys
 import os
+import time
 import logging
 
 # Configure logging
@@ -30,69 +31,70 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import create_app
-from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring
+from app.lab_jobs import start_supervisor
+from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring, resume_koth
 
 # Flag to ensure background tasks only start once per worker
 _background_tasks_started = False
 _background_tasks_lock = threading.Lock()
 
 
-def start_background_tasks(app):
-    """Start all background tasks as daemon threads
-    
-    Uses a file lock to ensure only ONE worker across all processes
-    starts the background task thread.
-    
-    Args:
-        app: Flask application instance
+# How long to wait for a worker that is shutting down and still has the lock.
+LOCK_RETRY_SECONDS = 5
+
+
+def _wait_for_lock(app):
+    """Wait until this is the only worker with background tasks.
+
+    Uses a file lock, which the system gives back when a process ends. It is
+    asked for again and again: an old worker that is shutting down may still
+    have it, and until this one has it, nobody may launch or destroy a lab,
+    because the old one may still be doing so.
     """
+    import fcntl
+    lock_file = open('/tmp/vm_automation_primary_worker.lock', 'w')
+    while True:
+        try:
+            # Not blocking: a greenlet that waits in flock() stops all others.
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            logger.info("Another worker is running background tasks; asking again in %d s "
+                        "(PID: %s)", LOCK_RETRY_SECONDS, os.getpid())
+            time.sleep(LOCK_RETRY_SECONDS)
+    # Keep the file open: closing it would give the lock back.
+    app.config['_worker_lock_file'] = lock_file
+    logger.info("Acquired primary worker lock - starting background tasks (PID: %s)", os.getpid())
+
+
+def _run_background_tasks(app):
+    """Run the background tasks for as long as this process does."""
+    try:
+        _wait_for_lock(app)
+        start_supervisor(app)
+    except BaseException:
+        # Without the supervisor nobody could ever launch or destroy a lab here.
+        # Nothing has begun yet, so the process ends, and Gunicorn starts another.
+        logger.critical("The background tasks could not start; this worker ends", exc_info=True)
+        os._exit(1)
+    resume_koth(app)
+    try:
+        check_and_destroy_expired_vms(app)
+    except Exception as e:
+        logger.error(f"Background task error: {e}", exc_info=True)
+
+
+def start_background_tasks(app):
+    """Start all background tasks as daemon threads, once per process."""
     global _background_tasks_started
-    
+
     with _background_tasks_lock:
         if _background_tasks_started:
             logger.info("Background tasks already started in this worker")
             return
-        
-        # Use file lock to ensure only one worker starts background tasks
-        # This prevents duplicate background threads across multiple Gunicorn workers
-        import fcntl
-        lock_file_path = '/tmp/vm_automation_primary_worker.lock'
-        
-        try:
-            lock_file = open(lock_file_path, 'w')
-            # Try to acquire exclusive lock (non-blocking)
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            
-            # Successfully acquired lock - this is the primary worker
-            logger.info("Acquired primary worker lock - starting background tasks (PID: %s)", os.getpid())
-            
-            # Keep the lock file open to maintain the lock
-            # When this process dies, the lock is automatically released
-            app.config['_worker_lock_file'] = lock_file
-            
-        except IOError:
-            # Another worker already has the lock
-            logger.info("Another worker is running background tasks - skipping in this worker (PID: %s)", os.getpid())
-            _background_tasks_started = True
-            return
-        
-        def task_wrapper():
-            """Wrapper to run background task with Flask app instance"""
-            try:
-                check_and_destroy_expired_vms(app)
-            except Exception as e:
-                logger.error(f"Background task error: {e}", exc_info=True)
-        
-        # Start expiration checker thread as a daemon
-        # Daemon threads automatically terminate when the main process exits
-        expiration_thread = threading.Thread(
-            target=task_wrapper,
-            daemon=True,
-            name='VMExpirationChecker'
-        )
-        expiration_thread.start()
-        logger.info("✓ Background cleanup thread started (PID: %s)", os.getpid())
         _background_tasks_started = True
+    threading.Thread(target=_run_background_tasks, args=(app,), daemon=True,
+                     name='VMExpirationChecker').start()
 
 
 # Create Flask app

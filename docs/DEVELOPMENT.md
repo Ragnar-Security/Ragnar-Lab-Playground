@@ -33,6 +33,42 @@ curl http://localhost:5001/auth/health
 relax the production secret rules, anything else is production
 (`app/config.py`, `is_production()`).
 
+## Looking at the pages: the preview
+
+The preview is the portal with pretend providers, for work on the pages and for
+showing them. It needs no settings, database or lab server, reaches nothing
+outside your computer. Its data is new at every start, in a temporary folder
+`portal-preview-*` that it removes when it ends; a preview that is killed leaves
+the folder behind.
+
+```bash
+docker compose -f docker-compose.preview.yml up --build   # from Windows too
+uv run python -m tests.preview.app                        # Linux or WSL
+```
+
+Open http://localhost:5098 and sign in as `staff`, `student` (labs in many
+states), `player` (in the same team as `student`, for a second browser) or
+`newcomer` (no labs yet, may launch); the password is the login.
+Launch and destroy run there with steps that take seconds. The lab "Faulty
+Server" always fails, and "Silent Server" is "not confirmed" at first and is
+settled after some minutes.
+
+A game of King of the Hill starts with the preview and lasts two hours; two rival
+teams take hosts, and the portal checks and scores them as in a real game. Sign in
+as `student` or `player`, open **koth** and then **Pretend hosts** to claim hosts
+with your token, stop services and find flags. `staff` can hide hosts and scores,
+end the game and start another one on `/admin/koth`.
+
+`/components` shows every part of the interface, `/preview/cases` lists states
+that are hard to reach, and `?case=<name>` in a page's address shows one. After
+a change to Python code, restart it.
+
+`tests/preview/check_pages.py` opens each page at every width in a browser and
+reports what a person would trip over (sideways scrolling, small targets, low
+contrast, lost focus, console errors). It needs Playwright's Chromium
+(`uv run playwright install chromium`). How to add a page and what it is built
+from: [FRONTEND.md](FRONTEND.md).
+
 ## Development vs production
 
 | Aspect | Development | Production |
@@ -97,13 +133,23 @@ form data, not JSON, and needs a logged-in session:
 curl -c jar -X POST http://localhost:5001/auth/login \
   -F "login_id=<login>" -F "password=<password>"
 
-# The groups this user may deploy, then deploy one
+# The labs this user may launch, then launch one
 curl -b jar http://localhost:5001/templates
 curl -b jar -X POST http://localhost:5001/create -F "deployment_group=<display_name>"
 
-# The user's VMs
-curl -b jar http://localhost:5001/list
+# The job that does the work, then the running labs
+curl -b jar http://localhost:5001/api/jobs
+curl -b jar http://localhost:5001/api/labs
+
+# Change one launch, by its key from /api/labs
+curl -b jar -X POST http://localhost:5001/extend  -F "launch=<key>"
+curl -b jar -X POST http://localhost:5001/destroy -F "launch=<key>"
 ```
+
+`/create`, `/destroy` and `/admin/bulk-destroy` answer 202 with a job while it
+runs (200 once it has ended); `/api/jobs` shows how it goes. Right after a start
+of the portal, requests that change a lab answer 503 until it knows what the last
+process was working on.
 
 An admin deploying a group-mode lab also says who it is for: `group_slug=<slug>`
 for a student group, or `deploy_for=me` for a copy on their own networks. A
@@ -162,8 +208,8 @@ print(get_proxmox_connection().nodes.get())
 - **A setting**: read it in `app/config.py`, add it to `.env.example`, pass it
   in `docker-compose.prod.yml` (and `docker-compose.yml` when development needs
   it), and to `scripts/preflight_env.py` when production has a rule for it.
-- **Templates and styles**: `templates/` and `static/`; the shared layout is
-  `templates/base.html`.
+- **Pages and styles**: `templates/` and `static/`; see
+  [FRONTEND.md](FRONTEND.md).
 - **A VM backend**: see "VM Backends" in [DEVELOPER_GUIDE.md](DEVELOPER_GUIDE.md).
 
 Never hard-code a deployment's values in a tracked file (repository rule 13).

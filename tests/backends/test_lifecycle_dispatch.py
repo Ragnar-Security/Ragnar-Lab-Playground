@@ -28,6 +28,7 @@ from app.backends.base import (
 )
 from app.backends.proxmox import ProxmoxBackend
 from app.models import AlertOutbox, KothGame, StudentGroup, User, VMRecord, db
+from app.proxmox_service import guest_description
 from app.routes.koth_admin import _destroy_game_vms
 from app.routes.vm_creation import (
     DeployFailed, _cleanup_with_sweep, cleanup_vms, deploy_bundle,
@@ -39,6 +40,7 @@ from tests.backends.fake_backend import (
     StaticInventoryBackend, registered_fake_backend,
 )
 from tests.backends.proxmox_case import forget_proxmox_caches
+from tests.launches import chosen, destroy, extend
 from tests.test_live_contract_guards import FakeProxmox, _missing
 
 config = importlib.import_module('app.config')
@@ -102,11 +104,7 @@ def persist_case_record(case, *, expired=False, expires_in=timedelta(hours=1),
     spec = spec or case.spec
     owner = _owner(spec.owner)
     if backend is None:
-        reservation_id = f'persist-{spec.vmid}'
-        _location, launched = create_vm(
-            spec, reservation_id=reservation_id, load_balancing_config=None,
-            heartbeat=lambda: None)
-        case.backend.release_admission(reservation_id)
+        launched = create_vm(spec, location=f'{spec.backend}-zone', heartbeat=lambda: None)
         identity = dict(backend=spec.backend, vm_type=launched.vm_type,
                         node=launched.location, provider_id=launched.provider_id)
     else:
@@ -263,7 +261,7 @@ def test_student_destroy_dispatches_force_corrupt(app, client, memory_backend_ca
     case = memory_backend_case
     record = persist_case_record(case)
     login_owner(client, record.created_by_user_id)
-    response = client.post('/destroy', data={'deployment_group': 'Cloud Lab'})
+    response = destroy(client, 'Cloud Lab')
     assert response.get_json()['success'] is True
     assert case.backend.destroyed[record.vmid] == DestroyPolicy.FORCE_CORRUPT
     assert db.session.get(VMRecord, record.id) is None
@@ -274,8 +272,8 @@ def test_admin_bulk_dispatches_best_effort(app, admin_client, memory_backend_cas
     case = memory_backend_case
     record = persist_case_record(case)
     body = admin_client.post(
-        '/admin/bulk-destroy', json={'vm_ids': [record.id]}).get_json()
-    assert body['destroyed'] == 1
+        '/admin/bulk-destroy', json=chosen(app, record.id)).get_json()
+    assert body['success'] is True, body
     assert case.backend.destroyed[record.vmid] == DestroyPolicy.BEST_EFFORT
 
 
@@ -317,7 +315,7 @@ def test_no_lifecycle_path_retires_unverified_guest(
     record = persist_case_record(case)
     case.backend.inspect_result = identity
     login_owner(client, record.created_by_user_id)
-    response = client.post('/destroy', data={'deployment_group': 'Cloud Lab'})
+    response = destroy(client, 'Cloud Lab')
     assert response.get_json()['success'] is False
     assert db.session.get(VMRecord, record.id) is not None
     assert record.vmid in case.backend.instances
@@ -356,21 +354,19 @@ def test_list_uses_backend_private_ip_and_status(app, client, memory_backend_cas
     case = memory_backend_case
     record = persist_case_record(case)
     login_owner(client, record.created_by_user_id)
-    response = client.get('/list').get_json()
-    vm = response['students'][0]['deployment_groups'][0]['vms'][0]
-    assert vm['ip_address'] == '192.0.2.10'
-    assert vm['status'] == 'running'
+    [lab] = client.get('/api/labs').get_json()['labs']
+    [host] = lab['hosts']
+    assert (host['state'], host['address']) == ('up', '192.0.2.10')
 
 
-# Catches a record of a disabled backend vanishing from the dashboard or being
-# put up for retirement by /list.
+# Catches a record of a disabled backend vanishing from the lists or being
+# put up for retirement by the list of labs.
 def test_list_shows_disabled_backend_record_as_unknown(
         app, client, memory_backend_case):
     record = persist_case_record(memory_backend_case, backend='gcp')
     login_owner(client, record.created_by_user_id)
-    response = client.get('/list').get_json()
-    vm = response['students'][0]['deployment_groups'][0]['vms'][0]
-    assert vm['status'] == 'unknown'
+    [lab] = client.get('/api/labs').get_json()['labs']
+    assert [host['state'] for host in lab['hosts']] == ['unknown']
     assert db.session.get(VMRecord, record.id) is not None
 
 
@@ -415,7 +411,7 @@ def test_destroy_uses_record_backend_not_current_template(
             return_value=valid_gcp_catalog()), patch(
             'app.backends.template_spec.resolve_group_backend', side_effect=yaml_read), patch(
             'app.backends.template_spec.backend_block', side_effect=yaml_read):
-        response = client.post('/destroy', data={'deployment_group': 'Cloud Lab'})
+        response = destroy(client, 'Cloud Lab')
     assert response.get_json()['success'] is True
     assert case.backend.destroyed[record.vmid] == DestroyPolicy.FORCE_CORRUPT
     assert gcp.destroyed == {}
@@ -431,7 +427,7 @@ def test_extend_counts_only_successful_provider_updates(
     login_owner(client, record.created_by_user_id)
     with patch('app.template_manager.load_template_config',
                return_value=valid_aws_catalog(extend_time_minutes=60)):
-        body = client.post('/extend', data={'deployment_group': 'Cloud Lab'}).get_json()
+        body = extend(client, 'Cloud Lab').get_json()
     assert body['success'] is True and body['extended_count'] == 0
     db.session.expire_all()
     assert db.session.get(VMRecord, record_id).expires_at == original_expiry + timedelta(minutes=60)
@@ -446,7 +442,7 @@ def test_extend_writes_the_committed_expiry_to_the_provider(
     login_owner(client, record.created_by_user_id)
     with patch('app.template_manager.load_template_config',
                return_value=valid_aws_catalog(extend_time_minutes=60)):
-        body = client.post('/extend', data={'deployment_group': 'Cloud Lab'}).get_json()
+        body = extend(client, 'Cloud Lab').get_json()
     assert body['extended_count'] == 1
     db.session.expire_all()
     committed = db.session.get(VMRecord, record.id).expires_at
@@ -536,29 +532,24 @@ def test_group_delete_destroys_cloud_vms_and_their_networks(
     assert case.backend.slot_networks == set()
 
 
-# Catches the KOTH destroy sweep losing a stranded guest (no record) or taking
-# another game's guest, now that it reads the Proxmox backend's inventory.
-def test_koth_destroy_sweeps_stranded_proxmox_guests_of_its_game_only(
-        app, memory_backend_case):
+# Catches the KOTH teardown taking a guest for its name, or not telling staff of
+# one that is on the game's networks.
+def test_koth_destroy_leaves_a_guest_that_only_has_the_games_name(app, memory_backend_case):
     proxmox = FakeProxmox()
     register_backend_factory('proxmox', lambda: ProxmoxBackend(client=proxmox))
     game = KothGame(name='Game', deployment_group_name='koth-lab',
                     entry_vlan_tag=300, internal_vlan_tag=400)
     db.session.add(game)
     db.session.commit()
-    proxmox.add_guest(9501, f'koth-{game.id}-box', node='node-a',
-                      status='running')
-    proxmox.add_guest(9502, f'koth-{game.id + 1}-box', node='node-a',
-                      status='running')
+    proxmox.add_guest(9501, f'koth-{game.id}-box', node='node-a', status='running',
+                      description=guest_description(datetime.now(), 'a' * 32))
+    proxmox.add_guest(9502, f'koth-{game.id + 1}-box', node='node-a', status='running')
     forget_proxmox_caches()
 
-    with patch('app.proxmox_service.wait_for_proxmox_task',
-               return_value={'success': True, 'status': 'stopped'}):
-        destroyed = _destroy_game_vms(game.id)
+    assert _destroy_game_vms(game.id) == 0
 
-    assert destroyed == 1
-    assert 9501 not in proxmox.guests
-    assert 9502 in proxmox.guests
+    assert {9501, 9502} <= set(proxmox.guests)
+    assert [alert.alert_type for alert in AlertOutbox.query] == ['unknown_guest']
     forget_proxmox_caches()
 
 
@@ -604,7 +595,7 @@ def test_proxmox_detail_reports_guest_uptime(app, client, memory_backend_case):
 
 
 # Catches the detail page showing a powered-off Proxmox guest as running:
-# presence is all /list reads, but the detail badge is the power state.
+# presence is not its power, and the detail badge is the power state.
 def test_proxmox_detail_reports_a_stopped_guest_as_stopped(
         app, client, memory_backend_case):
     api = FakeProxmox()
@@ -646,7 +637,7 @@ def test_proxmox_detail_falls_back_when_the_power_read_fails(
     forget_proxmox_caches()
 
 
-# Catches the /list config-error webhook losing Proxmox's own diagnostic.
+# Catches the config-error webhook losing Proxmox's own diagnostic.
 def test_list_config_error_webhook_carries_the_provider_diagnostic(
         app, client, memory_backend_case):
     api = FakeProxmox()
@@ -655,10 +646,9 @@ def test_list_config_error_webhook_carries_the_provider_diagnostic(
     record = _proxmox_record(api=api, status='unknown')
     api.corrupt_config.add(record.vmid)
     login_owner(client, record.created_by_user_id)
-    with patch('app.routes.vm_listing._send_config_issue_webhook') as hook:
-        body = client.get('/list').get_json()
-    vm = body['students'][0]['deployment_groups'][0]['vms'][0]
-    assert vm['ip_address'] == 'CONFIG ERROR'
+    with patch('app.routes.admin._send_config_issue_webhook') as hook:
+        [lab] = client.get('/api/labs').get_json()['labs']
+    assert [host['state'] for host in lab['hosts']] == ['broken']
     [(alerted, diagnostic)] = [c.args for c in hook.call_args_list]
     assert alerted.vmid == record.vmid
     assert diagnostic == str(_missing('node-a', record.vmid))
@@ -705,9 +695,9 @@ def _run_path(path, app, client, admin_client, record):
         run_one_expiry_pass(app)
     elif path == 'student':
         login_owner(client, record.created_by_user_id)
-        client.post('/destroy', data={'deployment_group': 'Cloud Lab'})
+        destroy(client, 'Cloud Lab')
     elif path == 'admin':
-        admin_client.post('/admin/bulk-destroy', json={'vm_ids': [record.id]})
+        admin_client.post('/admin/bulk-destroy', json=chosen(app, record.id))
     elif path == 'group':
         group_id = _group_owning(record)
         with patch('app.routes.student_groups.get_backend',
@@ -830,8 +820,7 @@ def test_failed_deploy_cloud_sweep_matches_deployment_and_vmid_only(
               'network_slot': spec.network_slot}
 
     destroyed = _cleanup_with_sweep(
-        [result], templates=[_machine(case)], owning_identifier=spec.owner,
-        backend_name='aws')
+        [result], backend_name='aws')
 
     assert destroyed == {spec.vmid}
     assert backend.destroyed == {spec.vmid: DestroyPolicy.BEST_EFFORT}

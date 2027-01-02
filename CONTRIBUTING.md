@@ -115,7 +115,8 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
   subscriber set. Concurrency comes from greenlets, not threads.
   Configured in `gunicorn.conf.py`.
 - **db** (`mysql:8.0`) — `--max-connections=300` so the SQLAlchemy pool
-  (50 + 100 overflow) plus migrations + backups don't hit the cap.
+  (50 + 100 overflow), the 3 connections of the job writer, and migrations and
+  backups don't hit the cap.
 - **ulimits**: `nofile: 65536` on `vm-automation` (Docker default of 1024
   was the EMFILE crash root cause).
 
@@ -178,13 +179,15 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     can still remove guests. Re-entering a held VMID raises RuntimeError.
     That does not make a second worker safe. This state still lives in one
     process, so `workers` stays 1 (rule 1): APScheduler (rule 6); the SSE
-    event bus fan-out; the deploy locks and the VM names being deployed
-    (`_acquire_deploy_lock`, `_claim_vm_names`; `/create`, `/extend`, group
+    event bus fan-out; the launch and destroy jobs (`app/lab_jobs.py`: the
+    threads that carry them out, their steps in memory, and the supervisor
+    that takes over after a restart); the deploy locks and the VM names being
+    deployed (`_acquire_deploy_lock`, `_claim_vm_names`; `/create`, `/extend`, group
     changes and KOTH game creation try them and answer 409, never wait, so
     holding one while waiting for a VMID lock or a `coordination_state` row
     cannot deadlock);
     the orphan reaper's sweep schedule; the
-    `note_vm_state` sighting counters that reconcile and `/list` use to
+    `note_vm_state` sighting counters that reconcile and `/api/labs` use to
     confirm a guest missing; and alert outbox delivery, which reads pending
     rows without claiming them, so every worker's expiry loop would send
     each alert. The untracked-survivors file is safe across processes
@@ -233,10 +236,17 @@ supplies the deployment's hostnames, credentials, and infrastructure values:
     Credentials come only from boto3's chain and Application Default
     Credentials, never from a tracked file. `docs/CLOUD_BACKENDS.md` is the
     operator runbook.
-15. **One-shot tools run beside the live server.** `create_app()` runs KOTH
-    boot recovery (a `deploying` game reverts to `draft`, an active game's
-    scorer starts) unless called with `start_background_tasks=False`.
-    One-shot tools must pass `start_background_tasks=False`.
+15. **One-shot tools run beside the live server.** `create_app()` starts no
+    background work: no scorer, no job supervisor, no expiry loop. `run.py` and
+    `run_prod.py` start it. Keep it that way, so that a one-shot tool never
+    becomes a second server.
+
+16. **A job is a display, never proof.** What may exist at a provider is known
+    from `LaunchClaim` and `VMRecord`, and how a job ended is read from them,
+    never from its last step. Nothing of a job thread may wait on a request's
+    database session, and a request that changes a lab is refused with 503
+    (`lab_change`) until the last process's jobs are known. Put that decorator
+    on every new such route.
 
 ### Changing the roster between semesters
 
@@ -292,6 +302,15 @@ app/                        # Flask app (blueprints, models, helpers)
   backends/                 # VMBackend registry + proxmox/aws/gcp adapters,
                             # network slots, cloud admission and names
   vm_provisioning.py        # admit -> router -> slot network -> create; retire cleanup
+  deploy_order.py           # deploy_order in templates.yaml: tiers, thresholds, which labs fit
+  launch_claims.py          # launches whose outcome is not known; they hold their place in the cap
+  backend_health.py         # is a backend up, down or refusing; shared by all workers
+  deploy_order_log.py       # skipped tiers and stopped deployments, for staff
+  deploy_order_view.py      # the data of "Where labs run" on the settings page
+  lab_jobs.py / lab_destroy.py  # launches and destroys that run as jobs
+  lab_view.py / lab_job_view.py # what the pages show of labs and jobs, and who sees it
+  lab_start.py / lab_topology.py / lab_places.py  # login commands, networks and places
+  page_context.py           # the list of pages, navigation and status bar
   orphan_reaper.py          # Proxmox + cloud leftover sweep
   tasks.py                  # expiry loop: destroy, reconcile, reap, stop idle cloud routers
   template_manager.py       # templates.yaml accessors and validate_template_config()
@@ -301,7 +320,7 @@ app/                        # Flask app (blueprints, models, helpers)
   alert_outbox.py           # transactional outbox for operator alerts
   models.py                 # SQLAlchemy models
   config.py                 # env-var-driven config + KOTH defaults
-  __init__.py               # create_app() factory + boot recovery
+  __init__.py               # create_app() factory; starts no background work
 docs/                       # guides and runbooks (docs/README.md is the index)
   KING_OF_THE_HILL.md       # KOTH user/admin guide
   PRODUCTION_DEPLOYMENT.md  # deploy guide (read this before changing prod stack)
@@ -315,17 +334,18 @@ scripts/                    # idempotent migration scripts (migrate_*.py) + ops 
   jumpbox_*.sh/.py          # build and configure the lab jumpbox (docs/JUMPBOX.md)
   term_changeover.sh        # roster changeover (docs/TERM_CHANGEOVER.md)
   accept_vlan_layout.py, audit_vlan_pairs.py  # VLAN_BANDS layout record and pair audit
-  export_network_slots.py   # roster/VLAN/backend export; create_app(start_background_tasks=False)
+  export_network_slots.py   # roster/VLAN/backend export
   headscale_policy.py       # renders the per-student Headscale policy
   apply_headscale_policy.sh # export -> render -> diff -> apply (dry run by default)
-static/                     # JS + CSS
-templates/                  # Jinja templates
+static/                     # css/, js/ (core/, views/, pages/), fonts/; see docs/FRONTEND.md
+templates/                  # Jinja templates: layout/, partials/, macros/, pages/
 templates.example.yaml       # Example VM template + deployment-group catalog
 gunicorn.conf.py            # production worker config — do not bump workers
 run_prod.py                 # gunicorn entry point — monkey.patch_all() first line
 docker-compose.prod.yml     # production stack
 Caddyfile                   # reverse proxy config
 tests/                      # unit tests; tests/integration: Playwright against a fake Proxmox host
+  preview/                  # the portal with pretend data, and check_pages.py
   backends/                 # one contract suite for every backend + AWS/GCP in-memory fakes
   live/                     # opt-in real Proxmox/AWS/GCP runs (LIVE_PROXMOX/LIVE_AWS/LIVE_GCP=1)
 ```
@@ -353,6 +373,9 @@ tests/                      # unit tests; tests/integration: Playwright against 
   picks up changes — no rebuild. `TEMPLATES_FILE` selects an alternate path.
 - **Tests**: prefer `app.test_client()` (no real sockets). When mocking
   Proxmox API calls, mock at `proxmoxer.ProxmoxAPI` boundary.
+- **Pages**: build HTML only with `html` from `static/js/core/dom.js`, keep
+  views free of `document` and `fetch`, and write no inline style or script
+  (`docs/FRONTEND.md`).
 - **Comments**: write WHY, not WHAT. Past-incident references are valuable
   ("we tripped this once; here's what to avoid"). Don't add
   end-of-file change-log style comments.
@@ -371,6 +394,7 @@ tests/                      # unit tests; tests/integration: Playwright against 
 ## Where to find more
 
 - `docs/KING_OF_THE_HILL.md` — KOTH user-facing guide
+- `docs/FRONTEND.md` — styles, components and how to add a page
 - `docs/PRODUCTION_DEPLOYMENT.md` — full prod deploy + rollback playbook
 - `docs/CLOUD_BACKENDS.md` — AWS/GCP setup, IAM, cost, Headscale policy,
   jumpbox VLAN isolation, teardown and rollback

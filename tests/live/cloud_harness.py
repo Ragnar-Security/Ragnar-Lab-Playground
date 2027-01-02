@@ -34,8 +34,8 @@ from datetime import datetime, timedelta
 from typing import AbstractSet, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.backends.base import (
-    BackendError, DestroyPolicy, DestroyRefused, ManagedResource, VMBackend, VMRef,
-    VMSpec,
+    BackendError, DestroyPolicy, DestroyRefused, MachineNeed, ManagedResource,
+    VMBackend, VMRef, VMSpec,
 )
 from app.backends.cloud_common import (
     TAG_SITE, deployment_network_name, instance_name, site_prefix,
@@ -350,8 +350,10 @@ class CloudContractRun:
         reservation_id = f'live-contract-{secrets.token_hex(8)}'
         # Claimed first: release is idempotent, a leaked lease is not.
         self._reservations.append(reservation_id)
-        return self.backend.admit(spec, reservation_id=reservation_id,
-                                  load_balancing_config=None)
+        [location] = self.backend.admit_bundle(
+            [MachineNeed(spec.memory_mb, spec.cores)],
+            reservation_ids=[reservation_id], load_balancing_config=None)
+        return location
 
     def ensure_router(self) -> None:
         # The app's order: a router-less backend has no router step at all.

@@ -21,6 +21,7 @@ from sqlalchemy.exc import OperationalError
 from app import proxmox_service
 from app.auth import PasswordResetLimiter, auth
 from app.models import StudentWhitelist, User, db
+from tests.admission import place_one
 
 GIB = 1024 ** 3
 LB_ON = {'enabled': True, 'cpu_threshold': 80.0, 'memory_threshold': 85.0}
@@ -68,7 +69,7 @@ def _admit_worker(db_path, worker, attempts, barrier, results):
     barrier.wait()
     for attempt in range(attempts):
         with application.app_context():
-            node = proxmox_service.select_best_node(
+            node = place_one(
                 proxmox,
                 required_memory_mb=3072,
                 required_cores=1,
@@ -179,7 +180,7 @@ def test_node_reservation_release_frees_capacity_for_another_worker(shared_db):
     proxmox = _proxmox(available_gib=4)
     first_worker = _worker_app(shared_db)
     with first_worker.app_context():
-        assert proxmox_service.select_best_node(
+        assert place_one(
             proxmox, required_memory_mb=3072, required_cores=1,
             load_balancing_config=LB_ON, available_nodes=['pve'],
             reservation_id='held') == 'pve'
@@ -190,7 +191,7 @@ def test_node_reservation_release_frees_capacity_for_another_worker(shared_db):
 
     second_worker = _worker_app(shared_db)
     with second_worker.app_context():
-        assert proxmox_service.select_best_node(
+        assert place_one(
             proxmox, required_memory_mb=3072, required_cores=1,
             load_balancing_config=LB_ON, available_nodes=['pve'],
             reservation_id='next') == 'pve'
@@ -484,7 +485,7 @@ class _CountingEngine(_FakeMySQLEngine):
 
 
 # A class-wide destroy wave: every student destroys at once while the expiry
-# thread holds one more VMID, and each student's /list render holds its own
+# thread holds one more VMID, and each student's GET /api/labs holds its own
 # session connection across Proxmox calls.
 WAVE_DESTROYS = 45
 WAVE_EXPIRY_HOLDERS = 1
@@ -496,6 +497,7 @@ def test_pool_covers_a_class_wide_destroy_wave(distributed, per_holder):
     """Each holder reads its VMRecord under the lock, so its session
     connection stays checked out through the Proxmox stop and delete."""
     from app.config import ProductionConfig
+    from app.lab_jobs import LAB_JOB_CONNECTIONS
 
     engine = _CountingEngine()
     holders = WAVE_DESTROYS + WAVE_EXPIRY_HOLDERS
@@ -525,8 +527,10 @@ def test_pool_covers_a_class_wide_destroy_wave(distributed, per_holder):
     assert errors == []
     assert engine.peak == holders * per_holder
     options = ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS
-    budget = options['pool_size'] + options['max_overflow']
-    assert engine.peak + WAVE_LIST_RENDERS <= budget
+    pool = options['pool_size'] + options['max_overflow']
+    assert engine.peak + WAVE_LIST_RENDERS <= pool
+    # The steps of jobs have a pool of their own (LabJobs.engine).
+    budget = pool + LAB_JOB_CONNECTIONS
     # Two workers at a full pool must still fit MySQL's max_connections
     # (300 in docker-compose.prod.yml) with room for backups and a shell.
     assert 2 * budget <= 300
@@ -611,6 +615,35 @@ def test_lock_name_for_a_long_database_name_fits_mysql_limit():
     assert all(name.startswith('vm-lifecycle-') for name in names)
     assert all(name.endswith('-999999999') for name in names)
     assert names[0] != names[1]
+
+
+# Catches a wait for a lock that is taken for a server that hangs: the driver
+# gives up a connection that says nothing for longer than MYSQL_LIMITS allow.
+@pytest.mark.parametrize('free_after, waits', [(None, [30, 30, 15]), (2, [30, 30])])
+def test_a_long_wait_for_a_named_lock_is_split(free_after, waits):
+    from app import coordination
+    from app.config import MYSQL_LIMITS
+
+    asked = []
+
+    class Connection(_FakeMySQLConnection):
+        def execute(self, statement, parameters=None):
+            result = super().execute(statement, parameters)
+            if 'GET_LOCK' in str(statement):
+                asked.append(parameters['timeout'])
+                result.scalar = lambda: int(len(asked) == free_after)
+            return result
+
+    def hold():
+        with coordination.mysql_named_lock(_FakeMySQLEngine(Connection()), 'x', 75):
+            return True
+    if free_after is None:
+        with pytest.raises(TimeoutError):
+            hold()
+    else:
+        assert hold()
+    assert asked == waits
+    assert max(waits) < MYSQL_LIMITS['read_timeout']
 
 
 def test_named_lock_refuses_a_name_mysql_would_reject():

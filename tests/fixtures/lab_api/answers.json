@@ -1,0 +1,537 @@
+{
+  "jobs": {
+    "shows": "The jobs of a person. Empty lists are normal.",
+    "viewer": "student",
+    "request": ["GET /api/jobs", "GET /api/jobs?scope=mine"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "jobs": [
+        {
+          "id": "a400537ddde939044951752db4ffbc8d",
+          "kind": "launch",
+          "state": "running",
+          "lab": "Pivot Lab",
+          "group": null,
+          "launch": null,
+          "started_at": "2027-01-01T10:00:00-05:00",
+          "seconds": 72,
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "files", "entry": false}]
+            }
+          ],
+          "hosts": [
+            {"name": "attacker", "state": "started"},
+            {"name": "web01", "state": "starting"},
+            {"name": "files", "state": "starting"}
+          ],
+          "steps": [
+            {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+            {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+            {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+            {"text": "create web01 and start it", "state": "running", "at": 2, "reason": null},
+            {"text": "create files and start it", "state": "running", "at": 2, "reason": null},
+            {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+          ],
+          "message": null,
+          "next_look": null,
+          "retry": null,
+          "can_dismiss": false,
+          "request_key": "096ec003f66ed2c9645adb8a282f89c7"
+        }
+      ]
+    }
+  },
+  "jobs_all": {
+    "shows": "All jobs, and the launches that are not settled. Only this answer has \"unsettled\".",
+    "viewer": "staff",
+    "request": ["GET /api/jobs?scope=all"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "jobs": [
+        {
+          "id": "c522ea9fe165b48efbdb53441dd7941f",
+          "kind": "launch",
+          "state": "unconfirmed",
+          "lab": "Pivot Lab",
+          "group": null,
+          "launch": null,
+          "started_at": "2027-01-01T10:00:00-05:00",
+          "seconds": 84,
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+            },
+            {
+              "kind": "hosts",
+              "network": "internal",
+              "joined": true,
+              "hosts": [{"name": "files", "entry": false}]
+            }
+          ],
+          "hosts": [],
+          "steps": [
+            {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+            {"text": "reserve a place for 3 machines", "state": "done", "at": 1, "reason": null},
+            {"text": "create attacker and start it", "state": "done", "at": 2, "reason": null},
+            {
+              "text": "create web01 and start it",
+              "state": "failed",
+              "at": 2,
+              "reason": "the portal restarted"
+            },
+            {
+              "text": "create files and start it",
+              "state": "failed",
+              "at": 2,
+              "reason": "the portal restarted"
+            },
+            {"text": "find out what was created", "state": "running", "at": 61, "reason": null},
+            {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+          ],
+          "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
+          "next_look": null,
+          "retry": null,
+          "can_dismiss": false,
+          "request_key": null,
+          "staff": {
+            "owner": "student02",
+            "starter": "student02",
+            "detail": "The portal restarted. Two machines are not accounted for."
+          }
+        }
+      ],
+      "unsettled": [
+        {
+          "deployment": "86865359ad485661e03f6411f2fb3272",
+          "machines": [{"vmid": 9102, "node": "node1"}, {"vmid": 9103, "node": "node1"}],
+          "place": "Proxmox",
+          "owner": "student02",
+          "lab": "Pivot Lab",
+          "since": "2027-01-01T09:58:00-05:00",
+          "last_look": null,
+          "next_look": null
+        }
+      ]
+    }
+  },
+  "labs": {
+    "shows": "The labs of a person and of their groups.",
+    "viewer": "student",
+    "request": ["GET /api/labs", "GET /api/labs?scope=mine"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "labs": [
+        {
+          "launch": "0f4137ed1502b5045d6083aa258b5c42",
+          "name": "Windows Desktop",
+          "group": null,
+          "state": "up",
+          "seconds_left": 2530,
+          "until_game_ends": false,
+          "managed_by_staff": false,
+          "can_extend": true,
+          "can_destroy": true,
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "access_note": null,
+          "notices": [],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "desktop", "entry": true}]
+            }
+          ],
+          "hosts": [
+            {
+              "name": "desktop",
+              "networks": ["entry"],
+              "entry": true,
+              "state": "up",
+              "address": "10.101.4.21",
+              "masked": false,
+              "through": null,
+              "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+              "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"}
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "labs_all": {
+    "shows": "All labs.",
+    "viewer": "staff",
+    "request": ["GET /api/labs?scope=all"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "labs": [
+        {
+          "launch": "0f4137ed1502b5045d6083aa258b5c42",
+          "name": "Windows Desktop",
+          "group": null,
+          "state": "up",
+          "seconds_left": 2530,
+          "until_game_ends": false,
+          "managed_by_staff": false,
+          "can_extend": true,
+          "can_destroy": true,
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "access_note": null,
+          "notices": [],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "desktop", "entry": true}]
+            }
+          ],
+          "hosts": [
+            {
+              "name": "desktop",
+              "networks": ["entry"],
+              "entry": true,
+              "state": "up",
+              "address": "10.101.4.21",
+              "masked": false,
+              "through": null,
+              "connect": {"protocol": "rdp", "port": 3389, "username": "student"},
+              "start": {"kind": "custom", "command": "nmap -Pn 10.101.4.21"},
+              "staff": {"record_id": 4, "vmid": 9004, "node": "node1", "tier": null}
+            }
+          ],
+          "staff": {"owner": "student"}
+        }
+      ]
+    }
+  },
+  "launch_accepted": {
+    "shows": "The launch has begun.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "a400537ddde939044951752db4ffbc8d",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Pivot Lab",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 1,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": true,
+            "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+          },
+          {
+            "kind": "hosts",
+            "network": "internal",
+            "joined": true,
+            "hosts": [{"name": "files", "entry": false}]
+          }
+        ],
+        "hosts": [
+          {"name": "attacker", "state": "waiting"},
+          {"name": "web01", "state": "waiting"},
+          {"name": "files", "state": "waiting"}
+        ],
+        "steps": [
+          {"text": "check the lab", "state": "running", "at": 0, "reason": null},
+          {"text": "reserve a place for 3 machines", "state": "waiting", "at": null, "reason": null},
+          {"text": "create attacker and start it", "state": "waiting", "at": null, "reason": null},
+          {"text": "create web01 and start it", "state": "waiting", "at": null, "reason": null},
+          {"text": "create files and start it", "state": "waiting", "at": null, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": "096ec003f66ed2c9645adb8a282f89c7"
+      }
+    }
+  },
+  "launch_accepted_staff": {
+    "shows": "Staff launch a lab for a group.",
+    "viewer": "staff",
+    "request": ["POST /create"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "60391a2c6c55b74eee78e32c5a7e2ba0",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Staff Demo",
+        "group": "Team One",
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 18,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+        ],
+        "hosts": [{"name": "demo", "state": "starting"}],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 1 machine", "state": "done", "at": 1, "reason": null},
+          {"text": "create demo and start it", "state": "running", "at": 2, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": "78be52050ae15975e4b72985f346966b",
+        "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+      }
+    }
+  },
+  "replacement_accepted": {
+    "shows": "The person sent the form again with the confirmation of the offer: the replacement has begun.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "fcb1c1badcf59211cee845096a6d2029",
+        "kind": "launch",
+        "state": "running",
+        "lab": "Linux Basics",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 24,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": true,
+            "hosts": [{"name": "workstation", "entry": true}]
+          }
+        ],
+        "hosts": [{"name": "workstation", "state": "starting"}],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 1 machine", "state": "done", "at": 6, "reason": null},
+          {"text": "create workstation and start it", "state": "running", "at": 7, "reason": null},
+          {"text": "save the lab and start its clock", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
+      }
+    }
+  },
+  "launch_done_at_once": {
+    "shows": "The job had ended when the answer was sent.",
+    "viewer": "student",
+    "request": ["POST /create"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "6e9295200b9156924dc069d40643cc90",
+        "kind": "launch",
+        "state": "done",
+        "lab": "Windows Desktop",
+        "group": null,
+        "launch": "0f4137ed1502b5045d6083aa258b5c42",
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 2,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "desktop", "entry": true}]}
+        ],
+        "hosts": [],
+        "steps": [
+          {"text": "check the lab", "state": "done", "at": 0, "reason": null},
+          {"text": "reserve a place for 1 machine", "state": "skipped", "at": null, "reason": null},
+          {"text": "create desktop and start it", "state": "skipped", "at": null, "reason": null},
+          {"text": "save the lab and start its clock", "state": "skipped", "at": null, "reason": null}
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": "b9a0dc6f20206b1b9868716980424345"
+      }
+    }
+  },
+  "destroy_accepted": {
+    "shows": "The destroy has begun, or ran already: a second request gets the same job.",
+    "viewer": "student",
+    "request": ["POST /destroy"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "6a2b9e147fa1d2392aa22e2fd3adc28e",
+        "kind": "destroy",
+        "state": "running",
+        "lab": "Pivot Lab",
+        "group": null,
+        "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 31,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {
+            "kind": "hosts",
+            "network": "entry",
+            "joined": true,
+            "hosts": [{"name": "attacker", "entry": true}, {"name": "web01", "entry": true}]
+          },
+          {
+            "kind": "hosts",
+            "network": "internal",
+            "joined": true,
+            "hosts": [{"name": "files", "entry": false}]
+          }
+        ],
+        "hosts": [],
+        "steps": [
+          {"text": "delete attacker", "state": "done", "at": 0, "reason": null},
+          {"text": "delete web01", "state": "running", "at": 14, "reason": null},
+          {"text": "delete files", "state": "waiting", "at": null, "reason": null}
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": null
+      }
+    }
+  },
+  "destroy_accepted_staff": {
+    "shows": "Staff destroy a whole lab.",
+    "viewer": "staff",
+    "request": ["POST /destroy"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "ca06d79c09a8f8cf3e2758ac6f2cc643",
+        "kind": "destroy",
+        "state": "running",
+        "lab": "Staff Demo",
+        "group": "Team One",
+        "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 5,
+        "path": [
+          {"kind": "you", "note": "vpn"},
+          {"kind": "hosts", "network": "entry", "joined": true, "hosts": [{"name": "demo", "entry": true}]}
+        ],
+        "hosts": [],
+        "steps": [{"text": "delete demo", "state": "running", "at": 0, "reason": null}],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": null,
+        "staff": {"owner": "team-1", "starter": "staff", "detail": null}
+      }
+    }
+  },
+  "bulk_destroy_accepted": {
+    "shows": "Staff destroy chosen machines.",
+    "viewer": "staff",
+    "request": ["POST /admin/bulk-destroy"],
+    "status": 202,
+    "answer": {
+      "success": true,
+      "job": {
+        "id": "f6d76785615fb1186e46a32f128e769d",
+        "kind": "destroy",
+        "state": "running",
+        "lab": "3 machines",
+        "group": null,
+        "launch": null,
+        "started_at": "2027-01-01T10:00:00-05:00",
+        "seconds": 20,
+        "path": [],
+        "hosts": [],
+        "steps": [
+          {"text": "delete srv01 of Small Domain, student02", "state": "done", "at": 0, "reason": null},
+          {
+            "text": "delete workstation of Linux Basics, student02",
+            "state": "running",
+            "at": 9,
+            "reason": null
+          },
+          {
+            "text": "delete desktop of Windows Desktop, first.middle.last-name-that-goes-on@students.example.edu",
+            "state": "waiting",
+            "at": null,
+            "reason": null
+          }
+        ],
+        "message": null,
+        "next_look": null,
+        "retry": null,
+        "can_dismiss": false,
+        "request_key": null,
+        "staff": {"owner": "", "starter": "staff", "detail": null}
+      }
+    }
+  },
+  "extended": {
+    "shows": "The lab has more time. As today.",
+    "viewer": "everyone",
+    "request": ["POST /extend"],
+    "status": 200,
+    "answer": {
+      "success": true,
+      "output": "Deployment group \"Windows Desktop\" extended by 120 minutes. New expiration: 2027-01-01T12:42:10-05:00",
+      "extended_count": 1,
+      "new_expiration": "2027-01-01T12:42:10-05:00"
+    }
+  },
+  "dismissed": {
+    "shows": "The job is hidden.",
+    "viewer": "everyone",
+    "request": ["POST /api/jobs/<id>/dismiss"],
+    "status": 200,
+    "answer": {"success": true}
+  },
+  "cleared": {
+    "shows": "Staff closed an unsettled launch.",
+    "viewer": "staff",
+    "request": ["POST /admin/unsettled/<deployment_id>/clear"],
+    "status": 200,
+    "answer": {"success": true}
+  }
+}

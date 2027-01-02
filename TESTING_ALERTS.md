@@ -1,6 +1,6 @@
 # Testing Alert Notifications
 
-This guide explains how to test your Discord webhook and email notification configurations using the admin interface.
+This guide explains how to test your Discord webhook and email notification configurations on the portal's Settings page.
 
 ## Overview
 
@@ -44,64 +44,36 @@ ALERT_WEBHOOK_TYPE=slack
 
 ## How to Test Alerts
 
-### Step 1: Login as Admin
-1. Navigate to your VM automation dashboard (for example, `https://lab.example.edu`)
-2. Login with an admin account
+### Step 1: Open the Settings page
+1. Open the portal (for example `https://lab.example.edu`) and sign in with an administrator account.
+2. Open **settings** (key `9`). Only administrators have this page.
 
-### Step 2: Access Test Alerts Tab
-1. In the left sidebar, you should see a **"Test Alerts"** tab (🔔 icon)
-2. This tab is only visible to admin users
-3. Click on the tab to open the test alerts interface
+### Step 2: Choose what to test
+The **Alerts** panel has two check boxes, both ticked:
 
-### Step 3: Select Alert Types to Test
-The interface shows 4 alert types:
+1. **Email** - needs the SMTP settings in `.env`, and sends a test message to every address in `ADMIN_ALERT_EMAILS`.
+2. **Webhook** - needs `ALERT_WEBHOOK_URL` in `.env`, and posts a test message to your Discord or Slack channel.
 
-1. **Email Alerts (SMTP)** - Checkbox (checked by default)
-   - Requires SMTP configuration in `.env`
-   - Sends test email to all addresses in `ADMIN_ALERT_EMAILS`
+The log file and the database are always tested. The log file is `/app/data/failed_vms.log`, and the database row is an `admin_alerts` record.
 
-2. **Webhook Alerts (Discord/Slack)** - Checkbox (checked by default)
-   - Requires `ALERT_WEBHOOK_URL` in `.env`
-   - Posts test message to your Discord/Slack channel
+### Step 3: Send the test
+1. Tick the channels you want, or leave both ticked.
+2. Press **Send test**.
+3. Read the table of results below the button.
 
-3. **File Logging** - Always enabled (grayed out)
-   - Writes to `/app/data/failed_vms.log`
-   - No configuration needed
+### Step 4: Read the results
+The table has one row per channel: **channel**, **result** and **reason**. The results are:
 
-4. **Database Alerts** - Always enabled (grayed out)
-   - Creates `AdminAlert` record in database
-   - No configuration needed
-
-### Step 4: Send Test Alerts
-1. Check/uncheck the alert types you want to test (email and/or webhook)
-2. Click the **"Send Test Alerts"** button
-3. Wait for the results to appear below the form
-
-### Step 5: Review Results
-The results will show the status of each alert type:
-
-- ✅ **Sent** - The alert was handed to the channel
-- ⚠️ **Partly sent** - The mail server refused some recipients, who are named
-- ➖ **Skipped** - The channel is not configured, so nothing was sent
-- ❌ **Failed** - The channel is configured but the send failed
+- **sent** - the alert was handed to the channel
+- **partly sent** - the mail server refused some recipients, who are named in the reason
+- **skipped** - the channel is not configured, so nothing was sent
+- **failed** - the channel is configured but the send failed
 
 A failure shows the kind of error and the server's status code. The portal log
 has the rest, except for the webhook: its URL is a credential, so neither the
 page nor the log quotes the URL or the server's reply. Logging at `DEBUG` is the
 exception: the HTTP library then logs every request path, webhook URL included.
 The shipped configuration logs at `INFO`.
-
-Example:
-```
-Test Alert Results:
-
-File Logging: ✅ Sent
-Database Alert: ✅ Sent
-Email Alert: ❌ Failed
-    SMTPAuthenticationError, SMTP 535
-Webhook Alert: ➖ Skipped
-    ALERT_WEBHOOK_URL is not set
-```
 
 ## Verifying Test Alerts
 
@@ -135,7 +107,7 @@ Webhook Alert: ➖ Skipped
 - Look for the most recent entry with timestamp and mock VM details
 
 ### Database
-- Query the `admin_alert` table:
+- Query the `admin_alerts` table:
   ```sql
   SELECT * FROM admin_alerts ORDER BY created_at DESC LIMIT 1;
   ```
@@ -223,7 +195,7 @@ any channel is `partial` or `failed`.
 
 ## How real alerts are delivered
 
-The test button calls each channel directly. Real alerts take two paths. Deletion-failure and orphan-reaped alerts are written to the `alert_outbox` table and delivered by the expiry loop within about a minute; a failed channel is retried with backoff, and one delivery pass is bounded by `ALERT_DISPATCH_MAX_PASS_SECONDS` and `ALERT_DISPATCH_MAX_PASS_ALERTS`. A VM-configuration-error report from `/list` is sent straight to the webhook (`_send_config_issue_webhook` in `app/routes/admin.py`) with no outbox and no retry. A passing test therefore proves the channel's settings, not the outbox.
+The test button calls each channel directly. Real alerts take two paths. Deletion-failure and orphan-reaped alerts are written to the `alert_outbox` table and delivered by the expiry loop within about a minute; a failed channel is retried with backoff, and one delivery pass is bounded by `ALERT_DISPATCH_MAX_PASS_SECONDS` and `ALERT_DISPATCH_MAX_PASS_ALERTS`. A VM-configuration-error report, raised when `GET /api/labs` finds a guest whose configuration cannot be read, is sent straight to the webhook (`_send_config_issue_webhook` in `app/routes/admin.py`) with no outbox and no retry. A passing test therefore proves the channel's settings, not the outbox.
 
 ## Security Notes
 

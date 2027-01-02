@@ -2,7 +2,8 @@
 
 The portal can place labs on Proxmox, on Amazon EC2, and on Google Compute
 Engine. `ENABLED_BACKENDS` (default `proxmox`) selects which; a deployment
-group's `backend:` selects where each lab goes. This runbook is for the
+group's `backend:` selects where each lab goes, or a
+[`deploy_order`](#deploy-order) picks the first backend with room. This runbook is for the
 operator who adds a cloud: what the portal creates and deletes, the base
 infrastructure you create once by hand, the settings, the Headscale policy and
 jumpbox isolation that go with it, and how to take it all down again.
@@ -53,6 +54,11 @@ Rules the code keeps, and you must keep too:
   The configured id or name alone never proves which machine it is: an
   untagged or foreign router makes every router start and stop fail, so every
   cloud deploy fails before anything is launched.
+- **Lab machines answer metadata requests only with a session token (IMDSv2) on
+  AWS.** The portal asks for it at every launch, whatever the image or the
+  account defaults to. On Google Cloud the legacy metadata endpoints are off and
+  no service account is attached. Software in an AWS image that reads the
+  metadata without a token has to be updated.
 - **No public lab address, no NAT: no direct TCP/UDP route to public
   addresses; the provider's DNS stays reachable until blocked separately.**
   Lab instances launch with `AssociatePublicIpAddress: false` (AWS; slot
@@ -671,8 +677,8 @@ AWS_ROUTER_INSTANCE_ID=
   IAM statement. Steps 1, 6 and 7 (VPC, IAM, closing lab DNS) still apply.
   A router may still be configured with another VPN (say, a VPN appliance
   the portal should start on demand); it must be tagged as above.
-- **The dashboard** shows "Connect to `VPN_NAME`" with your instructions
-  instead of the Tailscale setup, and never shows a Headscale key: `/auth/me`
+- **The vpn page** names `VPN_NAME` and shows your instructions and link
+  instead of the Tailscale steps, and never shows a Headscale key: `/auth/me`
   stops returning it. Messages such as "you must be on the course VPN" stay.
 - **Headscale becomes optional.** `scripts/apply_headscale_policy.sh`,
   `scripts/rotate_headscale_keys.sh` and the Headscale steps of the term
@@ -715,15 +721,13 @@ would converge groups back to it. Change it atomically:
    the deployment's own production Compose files:
 
    ```bash
-   # .env names COMPOSE_FILE (as "Running a released image" sets it up):
    docker compose up -d --force-recreate vm-automation
-   # no COMPOSE_FILE in .env (e.g. instance-role or metadata credentials):
-   docker compose -f docker-compose.prod.yml up -d --force-recreate vm-automation
    ```
 
-   A bare `docker compose` without `COMPOSE_FILE` reads `docker-compose.yml`,
-   the development stack, and leaves the production container running with
-   the old ranges. Never a rolling restart either: one old process left
+   `.env` names the production files in `COMPOSE_FILE` ("Which Compose files"
+   in `docs/PRODUCTION_DEPLOYMENT.md`). Without that line a bare `docker compose`
+   reads `docker-compose.yml`, the development stack, and leaves the production
+   container running with the old ranges. Never a rolling restart either: one old process left
    running can launch a VM and put the old ranges back on its group.
 4. Only then let students launch again.
 
@@ -743,8 +747,8 @@ exposed publicly in this mode either:** they keep private addresses and no
 internet route, and access relies entirely on the internal network's
 routing.
 
-- **Dashboard:** no VPN instructions and no Headscale key; each lab shows its
-  private address, reachable from the course network.
+- **Pages:** there is no vpn page and no Headscale key; My labs shows each
+  lab's private address, reachable from the course network.
 - **AWS:** `AWS_CLIENT_CIDRS` is required and lists the internal ranges
   allowed in (same limits: no `0.0.0.0/0`, nothing broader than a `/8`);
   leave `AWS_ROUTER_INSTANCE_ID` empty. Everything in
@@ -876,8 +880,8 @@ dials out, so a new address on the next start needs no change.
 
 - **The caps are mandatory.** Set `AWS_MAX_VMS` / `GCP_MAX_VMS` to the number
   of lab machines the class may run at once on that cloud; a missing or
-  non-positive cap refuses to start. A machine past the cap is refused at
-  admission, before its router start, slot network or launch.
+  non-positive cap refuses to start. A lab that would pass the cap is refused
+  as a whole at admission, before its router start, slot network or launch.
 - **Subnets per VPC.** Each owner with labs running uses up to two slots
   (entry and internal), and each slot is one subnet while it is in use. AWS's
   default limit of 200 subnets per VPC is therefore roughly 100 students and
@@ -1003,18 +1007,17 @@ closes lab DNS on GCP.
    If one cloud uses its role or metadata server and the other needs keys,
    use only the other cloud's snippet.
 
-   Name the override in `.env`, the way "Running a released image"
-   (`docs/PRODUCTION_DEPLOYMENT.md`) names its own, so a plain
-   `docker compose` (no `-f`) uses it for every command:
+   Name the override in `.env` ("Which Compose files" in
+   `docs/PRODUCTION_DEPLOYMENT.md`), so a plain `docker compose` (no `-f`) uses
+   it for every command, the upgrade and the rollback included:
 
    ```bash
    COMPOSE_FILE=docker-compose.prod.yml:docker-compose.cloud.yml
    # with a release image: docker-compose.prod.yml:docker-compose.release.yml:docker-compose.cloud.yml
    ```
 
-   **Then never pass `-f docker-compose.prod.yml` alone to `up`**: an explicit
-   `-f` replaces `COMPOSE_FILE`, and the app is recreated without
-   credentials. Every cloud call then fails with `BackendError`; records are
+   **Then never add `-f`**: `-f docker-compose.prod.yml` replaces
+   `COMPOSE_FILE`, and the app is recreated without credentials. Every cloud call then fails with `BackendError`; records are
    kept and cloud machines keep running (and billing) until the next `up`
    with the override. `exec` and `logs` never recreate a container and are
    safe.
@@ -1031,8 +1034,7 @@ closes lab DNS on GCP.
 
    ```bash
    python3 scripts/preflight_env.py --summary .env
-   docker compose up -d --build                              # COMPOSE_FILE set (override)
-   docker compose -f docker-compose.prod.yml up -d --build   # no override: instance role / metadata server
+   docker compose up -d --build
    ```
 
    Startup refuses missing settings of an enabled backend, a missing or
@@ -1052,7 +1054,7 @@ closes lab DNS on GCP.
 6. **Verify with one VM.** Turn on `ORPHAN_REAPER_DRY_RUN=true` for the first
    session. As a test student, deploy one cloud group: with a router, the
    first deployment of a session starts it first (allow roughly a minute).
-   Check that `/list` shows a private address inside the slot's `/26`, that
+   Check that **my labs** shows a private address inside the slot's `/26`, that
    you reach it over the VPN, and that the router (if any) is running.
    Destroy it, then check the inventory below is empty apart from the
    router, and that the router stops after the idle minutes. Read the
@@ -1073,10 +1075,12 @@ Two accepted limits:
   the admin template validation reports such a
   `load_balancing.fixed_node` or `template_locations`/`storage_locations`
   key, and admission never selects a cluster node of that name.
-- **With Proxmox enabled, a Proxmox outage also blocks cloud deploys.** VMID
-  allocation still reads the Proxmox inventory so that it never hands out a
-  VMID someone occupied by hand (an accepted trade-off). A
-  cloud-only portal does not read Proxmox at all.
+- **With Proxmox enabled, a Proxmox outage also blocks labs pinned to a cloud
+  with `backend:`.** VMID allocation still reads the Proxmox inventory so that
+  it never hands out a VMID someone occupied by hand (an accepted trade-off).
+  A lab with a [`deploy_order`](#deploy-order) is not blocked: while Proxmox is
+  down its VMIDs are allocated without that inventory. A cloud-only portal
+  does not read Proxmox at all.
 
 **Do not change a placement setting while the backend holds anything.** The
 portal identifies its networks by placement as well as by tag, so changing
@@ -1130,6 +1134,351 @@ uv run python -m pytest tests/live/test_aws_contract.py -v -rs
   reported SKIPPED with the reason; it is unproven, not passed.
 - Teardown always runs and must leave the live site's inventory empty;
   otherwise it fails with the cleanup commands filled in.
+
+## Deploy order
+
+`deploy_order` in `templates.yaml` lists the backends a lab may land on, most
+preferred first. Each new deployment goes to the first one that answers and is
+below its threshold. The portal needs `VPN_MODE=headscale` for a cloud in the
+list, because only the Headscale policy keeps students out of each other's
+cloud labs.
+
+Proxmox first, then AWS, then Google Cloud:
+
+```yaml
+deploy_order:
+  - backend: proxmox
+    max_memory_percent: 80
+  - backend: aws
+    max_vms: 30
+  - backend: gcp
+    max_vms: 30
+on_unavailable: next     # the default; or: stop
+
+deployment_groups:
+  - display_name: "Linux Lab"
+    # ... no backend: here, and every machine has a Proxmox, aws: and gcp: spec
+```
+
+AWS first, then Google Cloud, then Proxmox:
+
+```yaml
+deploy_order:
+  - backend: aws
+    max_vms: 30
+  - backend: gcp
+    max_vms: 30
+  - backend: proxmox
+    max_memory_percent: 80
+```
+
+A catalog without `deploy_order` behaves as before: each group runs on its
+`backend:`, or on Proxmox.
+
+### Which labs follow it
+
+| Group | Where it runs |
+|---|---|
+| no `backend:` and no `deploy_order` of its own | the order at the top of the file |
+| its own `deploy_order` | only that order; the one at the top, with its `on_unavailable`, does not apply |
+| `backend:` on the group or on a machine | exactly that backend, no other |
+| `koth_mode: true` | Proxmox |
+
+A tier is used for a lab only if every machine has a spec for that backend and
+the lab needs nothing the backend lacks. On a cloud that excludes `group_mode`
+labs and the lab network keys (`address`, `dns`, `start_after`, `ready`). A
+tier of the top-level order that does not fit is left out for that lab, and
+administrators see why on the **settings** page, under "Where labs run" and "Lab
+catalog", and as `config_notes` in `/templates`. In a group's own order it is an error, and the lab is not
+deployed until the catalog is corrected.
+
+### Thresholds
+
+| Key | Backends | The tier is full when |
+|---|---|---|
+| `max_memory_percent` | `proxmox` | no node can take the machines without passing this share of its memory. Memory that is promised counts, not only memory in use: machines still starting, and deployments in progress |
+| `max_vms` | all | the portal's live machines there, with those being deployed and launches nobody confirmed, would exceed it |
+
+- **Thresholds count the whole backend**, not one lab: machines of pinned
+  groups and KoTH games count too.
+- **Without a threshold the other limits decide.** They always apply:
+  `MEMORY_THRESHOLD`, `CPU_THRESHOLD` and a group's `load_balancing` on
+  Proxmox, `AWS_MAX_VMS` and `GCP_MAX_VMS` on the clouds. A threshold above
+  them has no effect, and staff see a warning.
+- **The caps in `.env` remain the spending limit.** Every cloud in an order
+  needs one, and the portal never creates more machines than it allows.
+- **A lab lands as a whole on one backend.** Its machines are never split
+  between backends. On Proxmox they may be spread over nodes that hold the
+  template.
+- **Nothing moves later.** A lab stays where it landed until it is destroyed.
+  New labs use the first tier again as soon as it has room.
+
+### When a tier cannot take a lab
+
+| State | Examples | What happens |
+|---|---|---|
+| full | over a threshold or a cap | the next tier is tried |
+| down | connection refused, timeout, no node online, an inventory that cannot be read, the jumpbox unreachable | `next`: the next tier is tried. `stop`: the student is asked to try again later |
+| needs staff | rejected credentials, an untrusted certificate, a refused quota, a missing image or cap | nothing else is tried, and staff get an alert |
+| failed while creating | any error after a create was sent | nothing else is tried; the usual cleanup removes or records what was created |
+| undecided | a lab of many machines on nearly full nodes, for which the search for a fit ran out of time | nothing else is tried; the student is asked to try again, and staff get an alert |
+
+If no tier is left, the student reads that all lab capacity is in use, or, when
+no tier answered at all, that no lab can be started right now. "Where labs
+run" on the **settings** page shows which tier refused and why.
+
+**How down is decided.** The portal asks a backend for an answer with a
+5-second timeout, twice. An answer that refuses the portal, or an untrusted
+certificate, is not an outage. All workers share the result. A backend that is down
+is asked again every 30 seconds while students deploy, and every minute
+otherwise, so it is used again shortly after it returns. Staff get one alert
+when it goes down and one when it is back. Proxmox also counts as down while
+the Headscale peer watchdog reports that it cannot reach the jumpbox, because
+students could not reach a lab there. That needs the watchdog's timer
+(`docs/JUMPBOX.md`); without it only the API is checked.
+
+**Costs.** With `next`, an outage of a site you own sends new labs to a cloud
+you pay for, up to its `max_vms` and cap. Use `on_unavailable: stop` if they
+should wait instead.
+
+### A student's lab on a backend that is down
+
+My labs shows that the lab cannot be reached. If the student launches it again,
+the portal asks in a dialog whether to start a replacement on another backend,
+and starts it only after that second click. The offer needs `on_unavailable: next` and another tier.
+
+- The old lab stays on record and is marked as replaced. It is destroyed when
+  its backend answers again, **with any work on it**. The student is told so
+  before confirming. When only the jumpbox is down, that is within minutes.
+- The confirmation is good for exactly the labs it named. If the student's labs
+  change meanwhile, the portal asks again. If the backend returns before the
+  replacement starts, the old lab is kept and no new one starts.
+- **Only the machine that was replaced is deleted.** The portal writes the
+  deployment into the notes of each Proxmox guest, with the guest's
+  `vmgenid`, which Proxmox changes on every restore. If the notes are missing
+  or differ, for example because the machine was created before this release or
+  was restored from a backup, nothing is deleted and staff get an alert. A
+  container has no `vmgenid`, so for it the deployment alone decides.
+- A student has at most one replaced lab and one usable lab. Another
+  replacement is possible once the first replaced lab has been removed.
+- Backends that are down cannot destroy anything. Their machines may keep
+  running, and billing on a cloud, until they answer.
+
+### A launch nobody confirmed
+
+The answer to a launch can get lost: a timeout, or a portal that stops at that
+moment. The machine may then run without a record. The portal therefore notes
+each launch before it sends it, on every backend and with or without a
+`deploy_order`. Until the outcome is known, the machine **keeps everything it may
+use**: its VMID, its memory, its place under `max_vms` and the cap, and its
+networks. Its owner cannot start another lab, and its group or King of the Hill
+game cannot give its networks away.
+
+The owner's launch shows as **not confirmed** on My labs, and ends by itself as
+done or failed once the portal knows. A restart of the portal ends the jobs it
+had running in the same way, and the portal settles their launches from the next
+minute on, without waiting for the 15 minutes a dead launch holds its numbers.
+
+The portal looks at open launches every minute, at most 20 on each backend and for
+about 30 seconds in all. The next minute goes on with the others. It settles a
+launch only on evidence:
+
+- **The machine is found.** It gets a cleanup record and is removed a minute
+  later. Staff get an alert.
+- **The launch was refused before it started.** On Proxmox that is an answer 400
+  or 403, or "VMID already exists". An internal error (500) is not enough,
+  because Proxmox can report one after the clone has begun.
+- **The launch has ended and left nothing.** On Proxmox: its own task says that it
+  failed, or no clone or create runs on the node any more, and the cluster does not
+  list the VMID. Unless its own task says that it failed, this must hold twice, 15
+  minutes apart. On a cloud: the inventory does not list the machine, twice, 15
+  minutes apart. In a rare case Proxmox runs a clone that its task list does not
+  show. If that machine appears after the launch was given up, the portal leaves it
+  alone and staff get the alert "Nobody knows the Proxmox machine ...".
+
+So a launch that Proxmox answered with an internal error usually keeps its owner
+waiting for 15 to 30 minutes.
+
+**Whose machine it is.** On Proxmox a name or a VMID alone proves nothing. A machine
+that no finished launch recorded is removed only if it has the VMID and the type of
+the noted launch, is no template, and names that launch's deployment in its notes. The
+notes of a finished clone also hold its `vmgenid`, which Proxmox changes on every clone
+and restore. If it differs, the machine is a later copy and stays. All of this is
+checked again right before the stop and the delete.
+
+Containers, and clones that were cut off early, have no `vmgenid` in their notes. So if
+you restore a backup of such an abandoned lab machine by hand under the same VMID, the
+portal takes it for that machine and removes it. Restore it under another VMID.
+
+If the check shows that another machine has the VMID of a cleanup record now, the
+abandoned one is gone: the portal ends the cleanup, leaves the other machine alone, and
+staff get the alert "VM ... is another machine now".
+
+**What the portal's Proxmox user needs.** Without these privileges nothing is deleted or
+given up by mistake, but more is left to you:
+
+- `VM.Audit` on the VMIDs of the labs, also after a machine is gone. Without it Proxmox
+  leaves a machine out of its list instead of refusing, so the portal takes no machine
+  for gone and keeps its record.
+- `Sys.Audit` on every node that runs labs. Without it Proxmox shows a token only its own
+  tasks. A clone that the portal sent before its token was changed would be missing, so
+  the portal does not take "no clone runs" from such a list. Placing labs by memory needs
+  this privilege anyway.
+
+The **all labs** page lists the open launches under **Not settled**, also on a
+site without a `deploy_order`, with the owner, the lab, the place, the machine
+numbers, the time since, and what the last look found. Staff get an alert about
+one that is still open after an hour, and again after a restart of the portal. The
+list and the alert give the reason:
+
+- **Proxmox is still creating a machine.** The clone or create task has not ended.
+  If it hangs, stop the task in Proxmox. The portal sees that it has ended. Without
+  a task number in the message, the portal does not know which task it was, and
+  waits for every clone that runs on that node.
+- **Its creation is not finished or ended half-way.** If no task works on the
+  machine any more, delete it in Proxmox.
+- **It is not the machine of this launch**: other notes, another type, a template or a
+  later copy. Look at the machine. If nobody needs it, delete it. Otherwise leave it.
+  Then clear the launch as shown below.
+- **The portal needs a privilege to tell.** Grant it. The portal settles the rest.
+- **The backend is not enabled or never answers.** Look for the machine at the
+  provider (on a cloud, `lab-playground-vmid` holds the VMID), remove it there, and
+  clear the launch.
+
+#### Clear a launch
+
+Clearing makes the portal forget the launch. A machine that appears later is then
+nobody's, and its VMID and networks may be used again. So first make sure of all three:
+
+1. The portal no longer works on it. The launch is older than 30 minutes.
+2. Nothing creates it any more. On the node, `pvenode task list --source active`
+   shows no `qmclone` or `vzcreate` that could be it. After an internal error of
+   Proxmox also look for the process: `ps ax | grep 'task UPID'`.
+3. Nothing of it is there. `pvesh get /cluster/resources --type vm` does not list the
+   VMID, or what it lists is certainly somebody else's. On a cloud, search the
+   instances for `lab-playground-vmid`.
+
+Then press **Clear** next to the launch on the **all labs** page, and confirm. The
+portal refuses (409) while the deployment is still in progress. Clearing ends the
+launch's job as failed, lets the owner launch again, and writes an alert with your
+login. An administrator can also send `POST /admin/unsettled/<deployment_id>/clear`.
+
+A release without the button, and a purge while the portal is stopped, need the
+database instead. Read the launch, and delete exactly that one:
+
+```sql
+SELECT vmid, deployment_id, backend, student_name, template_name, FROM_UNIXTIME(sent_at)
+  FROM launch_claims WHERE vmid = <vmid>;
+DELETE FROM launch_claims WHERE vmid = <vmid> AND deployment_id = '<deployment_id>';
+```
+
+### Access notes
+
+`ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` in `.env` each
+show one line of plain text on each running lab of that backend on My labs. They are for
+sites where students reach one backend differently. Nothing else tells students
+which backend a lab with a `deploy_order` is on: names, networks and logins that
+a nested `proxmox:` block changes are left out until the lab runs. Then its
+owner sees the login of their own machines, even if it tells the backend. The
+backend is not announced, but it is no secret worth a lab nobody can sign in to.
+
+### Turn it on
+
+1. Set up each cloud, its cap and its router as this document describes, and
+   add it to `ENABLED_BACKENDS`.
+2. [Apply the Headscale policy](#apply-the-headscale-policy) after every change
+   of `ENABLED_BACKENDS`. Run the script again without `--apply`: it must
+   report no difference. Until then students cannot reach the new backend.
+3. Give every machine of the labs a spec for each backend, and deploy one lab
+   pinned with `backend:` on each cloud first.
+4. Add `deploy_order`, remove `backend:` from the groups that should follow it,
+   and restart the portal.
+5. Open **settings** as an administrator. "Where labs run" lists each order with
+   live use against its thresholds, the state of each backend, catalog problems,
+   and the labs that went past the first tier. It is there only when the catalog
+   has a `deploy_order`, or something is left of one.
+
+### Turn it off or roll back
+
+Remove `deploy_order` and restart; labs already running are not affected. Keep
+a cloud in `ENABLED_BACKENDS`, with its credentials, until it has no machines
+left, as [Teardown](#teardown-and-incident-response) describes.
+
+A release without `deploy_order` ignores the key, so its groups run on Proxmox
+again. It also ignores that a lab was replaced: a student who extends the
+replacement would extend the old lab with it, so both would keep running.
+**Drain first, on the newer release:**
+
+1. Give each group that should stay on a cloud its `backend:`, remove
+   `deploy_order` and restart. No further replacement can start.
+2. Block new deployments at your proxy and wait for the running ones to finish:
+   `docker compose exec -T vm-automation python scripts/list_unsettled.py` shows
+   what is still open, and exits with status 0 when nothing is.
+3. Run this query until it returns **no row**:
+
+   ```sql
+   SELECT 'replaced lab' AS blocks_rollback, vmid, vm_name, student_name, backend
+   FROM vm_records WHERE destroyed = 0 AND replaced_at IS NOT NULL
+   UNION ALL
+   SELECT 'unsettled launch', vmid, template_name, student_name, backend
+   FROM launch_claims;
+   ```
+
+   A replaced lab goes when its backend answers. Destroy one the portal could
+   not prove to be the right machine on the **all labs** page, after checking it. An
+   unsettled launch goes once the portal has found out what became of it, usually
+   after 15 to 30 minutes, or see [above](#a-launch-nobody-confirmed).
+4. Stop the portal, check once more on the same image, and run the query once
+   more:
+
+   ```bash
+   docker compose stop vm-automation
+   docker compose run --rm -T vm-automation python scripts/list_unsettled.py
+   ```
+
+   Then switch to the older release ("Roll back" in
+   `docs/PRODUCTION_DEPLOYMENT.md`).
+
+If a row cannot be removed because its backend stays down, do not open the
+older release to students. Keep the database in any case: the older release
+ignores the added columns and tables.
+
+## Working while Proxmox is down
+
+A second backend helps only if nothing on the way to it depends on the Proxmox
+site. The portal and the cloud router do not:
+
+- **The portal** starts, signs students in, lists labs and deploys to a cloud
+  without any answer from Proxmox. While Proxmox is down, new cloud machines
+  get their VMIDs without its inventory. The exception is a group pinned with
+  `backend: aws` or `backend: gcp`, which still needs that inventory (see
+  [the accepted limits](#configure-and-validate-the-portal)); give it a
+  `deploy_order` with one entry to avoid this.
+- **The cloud router** is started through the cloud's API and joins the tailnet
+  on its own. Students reach cloud labs through it. The jumpbox is not on that
+  path.
+
+Your installation must provide the rest. Check each of these before you rely
+on it:
+
+| Must not run on, or route through, the Proxmox site | Why |
+|---|---|
+| the portal host, its database and its reverse proxy | nothing can be deployed without them |
+| the Headscale server and its relay (DERP), if you run your own | the router cannot join and students cannot connect without them |
+| the DNS server for the portal and Headscale names, and any DNS server Headscale gives to clients | names stop resolving |
+| the portal's route to the cloud APIs | the portal cannot create machines or start the router |
+
+Two things cannot be done during the outage, so do them before:
+
+- **Apply the Headscale policy.** With Proxmox enabled, the script needs the
+  jumpbox and refuses to apply without it. Students and backends covered by the
+  last applied policy keep working; a student added during the outage cannot
+  reach a lab until it is applied.
+- **Approve the router's route**, and make sure its Tailscale state survives a
+  stop and start.
+
+To test it, block the portal's connection to the Proxmox API on a staging site
+and follow "Deploy order" in `docs/STAGING.md`.
 
 ## Apply the Headscale policy
 
@@ -1232,8 +1581,8 @@ What the policy grants:
   the roster the portal holds before the reseed; its `--apply` renders again
   after it.
 
-The export runs `create_app(start_background_tasks=False)`: no KOTH boot
-recovery and no scorer start beside the live server.
+The export starts no background work: no KOTH boot recovery and no scorer
+beside the live server.
 
 **Roll back** on the Headscale host, from the backup the apply printed. The
 backup is mode 0600, so only its contents are restored: they go into a copy

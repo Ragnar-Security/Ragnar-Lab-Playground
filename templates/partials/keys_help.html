@@ -1,0 +1,20 @@
+{# Help for the keyboard. Opens with "?" or the "keys" button. #}
+<dialog class="dialog" id="keys-help" aria-labelledby="keys-help-title">
+  {# method="dialog" closes the dialog without any script. #}
+  <form method="dialog">
+    <div class="panel__head"><h2 id="keys-help-title">Keys</h2></div>
+    <div class="panel__body">
+      <dl class="facts">
+        {% for page in nav %}
+        <dt>{{ page.key }}</dt><dd>{{ page.label }}</dd>
+        {% endfor %}
+        <dt>/</dt><dd>filter</dd>
+        <dt>Enter</dt><dd>main action of the page</dd>
+        <dt>?</dt><dd>this help</dd>
+      </dl>
+      <label class="check"><input type="checkbox" id="keys-switch" checked><span>Use these keys</span></label>
+      {% if site_org %}<p class="hint weak">{{ site_org }}</p>{% endif %}
+    </div>
+    <div class="dialog__actions"><button class="button">Close</button></div>
+  </form>
+</dialog>

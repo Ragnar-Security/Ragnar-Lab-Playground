@@ -314,7 +314,7 @@ def test_production_without_a_trusted_proxy_warns_at_startup(
         monkeypatch.setenv('TRUSTED_PROXY_HOPS', hops)
 
     with caplog.at_level('WARNING'):
-        app_package.create_app(start_background_tasks=False, check_vlan_layout=False)
+        app_package.create_app(check_vlan_layout=False)
 
     assert any('TRUSTED_PROXY_HOPS' in record.getMessage()
                for record in caplog.records) is warned

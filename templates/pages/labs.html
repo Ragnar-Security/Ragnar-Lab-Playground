@@ -1,0 +1,23 @@
+{# Page /labs: what the portal is doing for this person, and their running labs.
+   js/pages/labs.js fills it and keeps it up to date. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button %}
+
+{% block title %}My labs{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/labs.css') }}">{% endblock %}
+
+{% block actions %}
+<div class="actions">
+  {{ button('Reload', id='reload') }}
+  <a class="button" href="/launch">Launch a lab</a>
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="labs"{% if support_contact %} data-contact="{{ support_contact }}"{% endif %}></div>
+
+{% include 'partials/rdp_help.html' %}
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/labs.js') }}"></script>{% endblock %}

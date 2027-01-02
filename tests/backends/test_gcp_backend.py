@@ -29,6 +29,7 @@ from app.backends.gcp import GCPBackend, OperationFailed, _request_id
 from app.models import NodeMemoryReservation, VMRecord, db
 from app.proxmox_service import vm_lifecycle_lock
 from app.routes.vm_creation import named_instances
+from tests.admission import admit_one
 from tests.backends.fake_gce import (
     CREATION_TIMESTAMP, GCP_TEST_CONFIG, FakeGCESession, FakeResponse, gcp_test_spec,
 )
@@ -812,11 +813,11 @@ def test_admit_counts_live_records_and_pending_reservations_at_the_cap(app, back
                               memory_bytes=1, expires_at=now + 600),
     ])
     db.session.commit()
-    assert backend.admit(spec, reservation_id='r1', load_balancing_config=None) == ZONE
+    assert admit_one(backend, spec, reservation_id='r1') == ZONE
     assert NodeMemoryReservation.query.filter_by(
         reservation_id='r1', node='gcp', memory_bytes=1).one()
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='r2', load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='r2')
     assert db.session.get(NodeMemoryReservation, 'expired-gcp') is None
     assert db.session.get(NodeMemoryReservation, 'live-aws') is not None
 
@@ -824,14 +825,14 @@ def test_admit_counts_live_records_and_pending_reservations_at_the_cap(app, back
 def test_release_and_renew_admission_use_the_shared_lease(app, backend, spec):
     # Catches a GCP lease that cannot be renewed during a slow create or is
     # never released, holding the cap after the VM is gone.
-    backend.admit(spec, reservation_id='r1', load_balancing_config=None)
-    backend.admit(spec, reservation_id='r2', load_balancing_config=None)
+    admit_one(backend, spec, reservation_id='r1')
+    admit_one(backend, spec, reservation_id='r2')
     with pytest.raises(AdmissionRefused):
-        backend.admit(spec, reservation_id='r3', load_balancing_config=None)
+        admit_one(backend, spec, reservation_id='r3')
     assert backend.renew_admission('r1') is True
     assert backend.release_admission('r1') is True
     assert backend.release_admission('r1') is False
-    assert backend.admit(spec, reservation_id='r3', load_balancing_config=None) == ZONE
+    assert admit_one(backend, spec, reservation_id='r3') == ZONE
     assert backend.release_admission('r2') is True
     assert backend.release_admission('r3') is True
 
@@ -1319,7 +1320,7 @@ def test_delete_resource_network_unverifiable_raises(backend, gce, kind, path):
 # Display reads use the discovered resource
 
 def test_status_and_ips_come_from_discovery_without_a_zonal_read(backend, gce, spec):
-    # Catches a /list render paying a second zonal GET per VM, or showing a
+    # Catches a list of labs paying a second zonal GET per VM, or showing a
     # VM whose listed labels do not match.
     ref = _launch(backend, spec)
     gce.fail('GET', INSTANCE_PATH, status=500, times=10)
@@ -1588,3 +1589,99 @@ def test_mutations_accept_full_url_links_to_the_lab_placement(backend, gce, spec
     assert backend.inspect(ref) == backend.inspect(survivor) == GUEST_MATCH
     backend.destroy(ref, DestroyPolicy.STRICT)
     assert gce.instances == {}
+
+
+# --- what a failed launch proves -----------------------------------------------
+
+@pytest.mark.parametrize('status, nothing_launched', [
+    (400, True), (403, True), (404, True), (429, True), (409, False), (500, False), (503, False)])
+def test_only_a_refusal_proves_that_nothing_was_launched(
+        backend, gce, spec, status, nothing_launched):
+    from app.backends.base import LaunchRefused
+    announced = []
+    gce.fail('POST', r'zones/[^/]+/instances', status=status)
+    with pytest.raises(BackendError) as failure:
+        backend.create(spec, ZONE, heartbeat=lambda: None, before_send=announced.append)
+    assert isinstance(failure.value, LaunchRefused) is nothing_launched
+    assert len(announced) == 1
+
+
+def test_a_failed_wait_does_not_prove_that_nothing_was_launched(backend, gce, spec):
+    from app.backends.base import LaunchRefused
+    gce.stall_operations = True
+    gce.fail('POST', r'zones/[^/]+/operations/[^/]+/wait', status=403)
+    with pytest.raises(BackendError) as failure:
+        backend.create(spec, ZONE, heartbeat=lambda: None, before_send=lambda request_id: None)
+    assert not isinstance(failure.value, LaunchRefused)
+
+
+def test_a_launch_is_traced_by_name_and_labels(backend, gce, spec):
+    ref = VMRef(vmid=spec.vmid, vm_name=spec.vm_name, vm_type='gcp', location='gcp',
+                backend='gcp', deployment_id=spec.deployment_id)
+    assert backend.trace_launch(ref, 'request') == ('unseen', None)
+    backend.create(spec, ZONE, heartbeat=lambda: None)
+    outcome, resource = backend.trace_launch(ref, 'request')
+    assert (outcome, resource.provider_id, resource.location) == ('found', NAME, ZONE)
+    with pytest.raises(BackendError):
+        backend.trace_launch(replace(ref, deployment_id='e' * 32), 'request')
+
+
+def test_a_lab_machine_gets_no_account_and_no_legacy_metadata(backend, gce, spec):
+    backend.create(spec, ZONE, heartbeat=lambda: None)
+    [instance] = gce.instances.values()
+    assert instance['serviceAccounts'] == []
+    assert {'key': 'disable-legacy-endpoints', 'value': 'TRUE'} in instance['metadata']['items']
+
+
+# --- an outage of the credential endpoint is an outage, a refusal is not --------
+
+def _transport(cause):
+    from google.auth import exceptions
+    try:
+        try:
+            raise cause
+        except Exception as error:
+            raise exceptions.TransportError(error) from error
+    except exceptions.TransportError as error:
+        return error
+
+
+def _refresh_error(cause):
+    from google.auth import exceptions
+    try:
+        try:
+            raise cause
+        except Exception as error:
+            raise exceptions.RefreshError('could not refresh') from error
+    except exceptions.RefreshError as error:
+        return error
+
+
+def _auth_failures():
+    import ssl
+    from google.auth import exceptions
+    certificate = ssl.SSLCertVerificationError('unable to get local issuer certificate')
+    return [
+        (exceptions.RefreshError('503 backendError', retryable=True), True),
+        (_transport(requests.ConnectionError('no route to host')), True),
+        (_refresh_error(_transport(requests.ConnectTimeout('timed out'))), True),
+        (exceptions.RefreshError('invalid_grant: account disabled'), False),
+        (_transport(requests.exceptions.SSLError(certificate)), False),
+        (_transport(certificate), False),
+        (_refresh_error(_transport(certificate)), False),
+    ]
+
+
+@pytest.mark.parametrize('case', range(7))
+@pytest.mark.parametrize('read', ['probe', 'list_managed'])
+def test_only_an_unanswered_credential_refresh_is_an_outage(
+        backend, monkeypatch, case, read):
+    from app.backends.base import BackendUnreachable
+    error, unreachable = _auth_failures()[case]
+
+    def request(*_args, **_kwargs):
+        raise error
+    monkeypatch.setattr(backend._session, 'request', request)
+    with pytest.raises(BackendError) as failure:
+        getattr(backend, read)()
+    assert isinstance(failure.value, BackendUnreachable) is unreachable

@@ -4,6 +4,8 @@ Handles loading and managing VM templates from YAML configuration
 Supports both deployment groups (multiple VMs per assignment) and legacy single templates
 """
 
+import copy
+import unicodedata
 import yaml
 import logging
 from collections.abc import Mapping
@@ -32,19 +34,52 @@ def _catalog_unusable(detail):
         'the portal log.')
 
 
+class _CatalogLoader(yaml.SafeLoader):
+    """safe_load that refuses a key written twice in one mapping. YAML keeps
+    the last one, so an operator's earlier max_vms, on_unavailable or backend
+    would be dropped without a word."""
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        seen = {}
+        for key, _value in node.value:
+            # Written here, not merged in with `<<`, which may be overridden.
+            if not isinstance(key, yaml.ScalarNode) or key.tag == 'tag:yaml.org,2002:merge':
+                continue
+            name = (key.tag, key.value)
+            if name in seen:
+                raise yaml.constructor.ConstructorError(
+                    f'the key {key.value!r} is written twice in one mapping, first here',
+                    seen[name], 'and again here', key.start_mark)
+            seen[name] = key.start_mark
+        return node
+
+
+# The text of the catalog that was read last, and what it says. Pages ask for it
+# every few seconds, and reading YAML takes far longer than comparing the text.
+_last_read = (None, None)
+
+
 def load_template_config():
-    """Load the operator-supplied VM template catalog.
+    """Load the operator-supplied VM template catalog. The caller may change
+    what it gets.
 
     A missing or unreadable catalog is a deployment error, not an empty site:
     silently returning no groups made a bad bind mount look like a valid app.
     """
+    global _last_read
     try:
         with open(TEMPLATES_FILE, 'r', encoding='utf-8') as catalog:
-            config = yaml.safe_load(catalog)
+            text = catalog.read()
+        known_text, known = _last_read
+        if text == known_text:
+            return copy.deepcopy(known)
+        config = yaml.load(text, Loader=_CatalogLoader)
         if config is None:
             raise _catalog_unusable("is empty")
         if not isinstance(config, dict):
             raise _catalog_unusable("must contain a YAML mapping")
+        _last_read = (text, copy.deepcopy(config))
         return config
     except (OSError, ValueError, yaml.YAMLError) as exc:
         # ValueError: bytes that are not UTF-8, or an impossible date.
@@ -137,7 +172,8 @@ def get_enabled_templates(templates):
 KNOWN_DEPLOYMENT_GROUP_KEYS = {
     'display_name', 'description', 'enabled', 'uptime_minutes',
     'extend_time_minutes', 'load_balancing', 'templates',
-    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns', 'requires_group',
+    'group_mode', 'backend', 'koth_mode', 'admin_only', 'dns',
+    'deploy_order', 'on_unavailable', 'requires_group',
 }
 
 # Cloud admission reserves capacity under these node names, so a Proxmox node
@@ -263,6 +299,30 @@ def display_name_errors(config) -> List[str]:
     return errors
 
 
+def _has_control_character(value) -> bool:
+    return isinstance(value, str) and any(
+        unicodedata.category(character) in ('Cc', 'Zl', 'Zp') for character in value)
+
+
+def name_errors(config) -> List[str]:
+    """One error for each name of a lab or of a machine that holds a control
+    character or a line break. Names go into commands, files and reports that
+    people copy, where one could look like something else."""
+    errors = []
+    for index, group in enumerate(config.get('deployment_groups', []) or [], start=1):
+        name = group.get('display_name', '<unnamed>')
+        if _has_control_character(name):
+            errors.append(f'deployment_group {index} ({name!r}): display_name contains a '
+                          'control character')
+        for number, machine in enumerate(group.get('templates') or [], start=1):
+            nested = machine.get(BACKEND_PROXMOX)
+            names = [machine.get('name'),
+                     nested.get('name') if isinstance(nested, Mapping) else None]
+            errors += [f'deployment_group {name!r}: machine {number} ({bad!r}): name contains a '
+                       'control character' for bad in names if _has_control_character(bad)]
+    return errors
+
+
 def ambiguous_display_names(config) -> FrozenSet[str]:
     """Casefolded display names that more than one group uses.
 
@@ -356,21 +416,28 @@ def validate_template_config(config):
         - group_mode: true with no template having entry_point: true
         - backend problems (mixed, unknown, not enabled, koth_mode on cloud,
           incomplete aws/gcp blocks), against ENABLED_BACKENDS read now
+        - deploy_order problems (app/deploy_order.py), the site's own once
         - Proxmox node names that are reserved cloud backend names
         - admin_only and requires_group rules, which /create checks too
         - multi-machine lab keys (address, dns, start_after, ready), checked
           with the group's resolved backend and KOTH context
+        - connect and start_here of a machine (app/lab_start.py)
         - display names that repeat, ignoring case (display_name_errors)
+        - names with control characters (name_errors)
 
     Warnings currently include:
         - unknown top-level keys on a deployment_group (typo detection)
+        - deploy_order thresholds a stricter setting makes meaningless
     """
-    # Lazy: template_spec imports TemplateConfigError from this module.
+    # Lazy: these import TemplateConfigError from this module.
+    from . import deploy_order
     from .backends.template_spec import resolve_group_backend, validate_group_backends
     from .lab_network import lab_catalog_errors
+    from .lab_start import login_errors
     enabled = enabled_backends()
-    errors = []
-    warnings = []
+    site_order_errors = deploy_order.site_order_errors(config, enabled)
+    errors = list(site_order_errors)
+    warnings = deploy_order.warnings(config, enabled)
     for group in config.get('deployment_groups', []) or []:
         name = group.get('display_name', '<unnamed>')
 
@@ -386,15 +453,25 @@ def validate_template_config(config):
                     "template with entry_point: true"
                 )
 
-        backend_errors = validate_group_backends(group, enabled)
+        ordered = deploy_order.follows_order(config, group)
+        # The site order's own problems are listed once, above.
+        backend_errors = ([] if ordered and site_order_errors
+                          and deploy_order.ORDER_KEY not in group
+                          else deploy_order.evaluate(config, group, enabled)[1])
+        if not ordered:
+            backend_errors = backend_errors + validate_group_backends(group, enabled)
         errors.extend(backend_errors)
         errors.extend(_reserved_node_name_errors(group, name))
         errors.extend(admin_only_errors(config, group))
         errors.extend(requires_group_errors(group))
+        errors.extend(login_errors(group))
+        if ordered:
+            continue  # evaluate() checked the lab keys for each tier.
         backend = None if backend_errors else resolve_group_backend(group)
         errors.extend(lab_catalog_errors(group, backend=backend,
                                          koth=group.get('koth_mode') is True))
     errors.extend(display_name_errors(config))
+    errors.extend(name_errors(config))
     return errors, warnings
 
 

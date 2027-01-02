@@ -7,7 +7,9 @@ import secrets
 from flask import current_app
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
-from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, false
+from typing import NamedTuple, Optional
+from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, and_, false
+from sqlalchemy.dialects.mysql import MEDIUMTEXT, VARCHAR
 from sqlalchemy.orm import validates
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -114,6 +116,30 @@ class VMRecord(db.Model):
     start_wave = db.Column(db.SmallInteger, nullable=True)
     ready_check = db.Column(db.String(64), nullable=True)
 
+    # The deploy_order tier this machine landed on, numbered from 1; NULL for
+    # a lab that follows no order.
+    deploy_tier = db.Column(db.SmallInteger, nullable=True)
+    # When the owner started a replacement because this machine's backend was
+    # down. Never cleared: the machine is destroyed once its backend answers,
+    # whatever its expiry says, and nobody can extend it.
+    replaced_at = db.Column(db.DateTime, nullable=True)
+
+    # The networks this machine has a card on, from the outside to the inside
+    # and with commas between them (app/lab_topology.py). NULL means not known:
+    # it was launched before this column existed.
+    networks = db.Column(db.String(255), nullable=True)
+
+    # Whether only staff see this machine's whole address, from `mask_ip` in the
+    # catalog at launch, so that renaming or removing the lab there cannot show
+    # it. Today's catalog can hide it as well. NULL means not known. The machines
+    # of a game follow koth_addresses.py instead.
+    address_hidden = db.Column(db.Boolean, nullable=True)
+
+    # What the catalog called this machine at launch, wherever it runs;
+    # template_name has the name it was given in its place. The name that
+    # students read if the lab may run in several places. NULL means not known.
+    catalog_name = db.Column(db.String(255), nullable=True)
+
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     expires_at = db.Column(db.DateTime, nullable=False, index=True)
@@ -132,8 +158,15 @@ class VMRecord(db.Model):
         super().__init__(**kwargs)
 
     def to_dict(self):
-        """Convert model to dictionary for JSON serialization"""
+        """Convert model to dictionary for JSON serialization. The
+        deploy_order fields appear only on machines that have them."""
+        ordered = {}
+        if self.deploy_tier is not None:
+            ordered['deploy_tier'] = self.deploy_tier
+        if self.replaced_at is not None:
+            ordered['replaced_at'] = self.replaced_at.isoformat()
         return {
+            **ordered,
             'id': self.id,
             'vmid': self.vmid,
             'vm_name': self.vm_name,
@@ -166,6 +199,42 @@ class VMRecord(db.Model):
     def __repr__(self):
         """String representation of the VM record"""
         return f"<VMRecord {self.vmid}: {self.vm_name} ({self.vm_type})>"
+
+
+def launch_key(record) -> str:
+    """Names one launch, in every request that changes it. Machines from before
+    launches had a number are a lab of their own each."""
+    return record.deployment_id or f'record-{record.id}'
+
+
+class MachineIdentity(NamedTuple):
+    """Which machine somebody has chosen. Rows and VMIDs are used again, for
+    example by the next launch, so whatever is decided now and done later
+    compares all three."""
+    record_id: int
+    vmid: int
+    launch: str
+
+    @classmethod
+    def of(cls, record) -> 'MachineIdentity':
+        return cls(record.id, record.vmid, launch_key(record))
+
+    @classmethod
+    def in_job(cls, machine) -> 'MachineIdentity':
+        """Of a machine as LabJob.machines of a destroy has it."""
+        return cls(machine['record_id'], machine['vmid'], machine['launch'])
+
+    def live_record(self) -> Optional[VMRecord]:
+        """The record of exactly this machine, None once it is gone."""
+        record = db.session.get(VMRecord, self.record_id)
+        is_it = record is not None and not record.destroyed and self == self.of(record)
+        return record if is_it else None
+
+    def is_live(self):
+        """The same as a condition, for a change in one statement."""
+        deployment = None if self.launch == f'record-{self.record_id}' else self.launch
+        return and_(VMRecord.id == self.record_id, VMRecord.vmid == self.vmid,
+                    VMRecord.deployment_id == deployment, VMRecord.destroyed.is_(False))
 
 
 class User(db.Model):
@@ -316,9 +385,8 @@ class StudentLabAssignment(db.Model):
       - Admins always bypass this filter entirely.
 
     This means adding the first assignment for a group is a breaking change for
-    all other students -- they will lose visibility of that group. Use
-    bulk_assign to assign all intended students at once, or clear_assignments
-    to remove restrictions.
+    all other students -- they will lose visibility of that group. The whole
+    list of one lab is written at once, by PUT /admin/assignments/lab.
 
     The unique constraint (user_id, deployment_group_name) prevents duplicate
     assignments. deployment_group_name matches the display_name field in
@@ -519,7 +587,7 @@ class KothGame(db.Model):
     entry_vlan_tag = db.Column(db.Integer, nullable=False, index=True)
     internal_vlan_tag = db.Column(db.Integer, nullable=False, index=True)
     # draft -> deploying -> active -> ended (deploying is transient while
-    # Proxmox clones VMs; reverts to draft on failure or stuck-on-boot recovery)
+    # Proxmox clones VMs; reverts to draft on failure or through force-reset)
     status = db.Column(db.String(20), nullable=False, default='draft')
     is_active = db.Column(db.Boolean, nullable=False, default=False, index=True)
     # Sentinel column kept in sync with is_active by @validates below.
@@ -939,6 +1007,168 @@ class NodeMemoryReservation(db.Model):
 
     __table_args__ = (
         Index('ix_node_memory_reservations_expires_at', 'expires_at'),
+    )
+
+
+class BackendHealth(db.Model):
+    """What the last probe of a backend said (app/backend_health.py), shared
+    by every worker, so one of them waits for an outage and the others read
+    its answer. Only backends some deploy_order names have a row."""
+
+    __tablename__ = 'backend_health'
+
+    backend = db.Column(db.String(32), primary_key=True)
+    state = db.Column(db.String(16), nullable=False)
+    # False when the API itself gives no answer; a backend can also be down
+    # because its lab network is.
+    reachable = db.Column(db.Boolean, nullable=False)
+    reason = db.Column(db.String(500), nullable=False)
+    since = db.Column(db.DateTime, nullable=False)
+    checked_at = db.Column(db.Double, nullable=False)
+    # A worker is probing until then; the others do not start a second probe.
+    probing_until = db.Column(db.Double, nullable=False)
+
+
+class LaunchClaim(db.Model):
+    """A launch that may have started a machine no VMRecord knows
+    (app/launch_claims.py). It counts against the backend's cap and max_vms."""
+
+    __tablename__ = 'launch_claims'
+
+    vmid = db.Column(db.Integer, primary_key=True, autoincrement=False)
+    backend = db.Column(db.String(32), nullable=False)
+    deployment_id = db.Column(db.String(64), nullable=False, index=True)
+    # What identifies the launch to the provider; on Proxmox the task id once it
+    # is accepted.
+    request_id = db.Column(db.String(128), nullable=False)
+    student_name = db.Column(db.String(255), nullable=False)
+    owner_group_id = db.Column(db.Integer, nullable=True)
+    template_name = db.Column(db.String(255), nullable=False)
+    entry = db.Column(db.Text, nullable=False)  # JSON: the cleanup record's fields
+    sent_at = db.Column(db.Double, nullable=False)
+    # When a complete inventory read first did not list the machine.
+    unseen_since = db.Column(db.Double, nullable=True)
+
+
+class LabJob(db.Model):
+    """A launch or a destroy that the server carries out, for people to follow.
+
+    It only says what happened. What may exist at a provider is known from
+    LaunchClaim and VMRecord, never from a job or its steps.
+
+    Jobs are deleted with the account or the group they belong to. That is the
+    database's doing, so that an older release and its purge script, which do
+    not know this table, can still delete accounts and groups.
+    """
+
+    __tablename__ = 'lab_jobs'
+
+    id = db.Column(db.String(32), primary_key=True)  # uuid4().hex
+    kind = db.Column(db.String(16), nullable=False)  # launch | destroy
+    state = db.Column(db.String(16), nullable=False)  # running | done | failed | unconfirmed
+    # 'N machines' when staff destroy machines of several labs at once.
+    lab_name = db.Column(db.String(255), nullable=False)
+    # The launch this job made or destroys: the deployment_id of its records,
+    # or 'record-<id>' for a record without one. NULL when the machines belong
+    # to several launches.
+    launch_key = db.Column(db.String(64), nullable=True, index=True)
+    backend = db.Column(db.String(32), nullable=True)
+    created_by_user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'),
+                                   nullable=False, index=True)
+    owner_group_id = db.Column(db.Integer,
+                               db.ForeignKey('student_groups.id', ondelete='CASCADE'),
+                               nullable=True, index=True)
+    # Login or group slug; empty when the machines have several owners.
+    owner_name = db.Column(db.String(255), nullable=False)
+    # Labs that staff manage, and machines destroyed from the staff page.
+    staff_only = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
+    policy = db.Column(db.String(16), nullable=True)  # DestroyPolicy of a destroy
+    # JSON. Of a launch: [{name, networks, entry, state}]. Of a destroy, written
+    # before the first machine is touched: record_id, vmid and launch instead of
+    # state, and lab and owner when there are several. Only one thing is added
+    # later: sent, before the delete of a machine goes out, because from then on
+    # only its record or the provider can tell whether it is still there. For a
+    # lab with a deploy_order also told: what students read instead, which does
+    # not tell the place.
+    machines = db.Column(db.Text().with_variant(MEDIUMTEXT(), 'mysql'), nullable=False)
+    # Whom staff launched a group lab for: me | group
+    choice = db.Column(db.String(8), nullable=True)
+    # The process that works on the job. After a restart it is another one.
+    runner = db.Column(db.String(32), nullable=False)
+    # When the work began, in seconds by the database's clock, committed before
+    # it changes anything. NULL: it has not begun, so nothing was changed, and
+    # no process may go on with it.
+    begun_at = db.Column(db.Double, nullable=True)
+    # Set in the transaction that commits the lab's records: the launch worked,
+    # whatever became of the process afterwards.
+    recorded_at = db.Column(db.DateTime, nullable=True)
+    reason = db.Column(db.String(40), nullable=True)
+    detail = db.Column(db.Text, nullable=True)  # raw error, for staff only
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    # How many seconds it ran. Not the time between the two above, because a
+    # clock can be set.
+    ran_for = db.Column(db.Float, nullable=True)
+    dismissed_at = db.Column(db.DateTime, nullable=True)
+    # Made by the page for each launch somebody asks for, so that the same
+    # request sent twice finds the first one's job. Compared exactly.
+    request_key = db.Column(db.String(32).with_variant(
+        VARCHAR(32, charset='ascii', collation='ascii_bin'), 'mysql'), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('created_by_user_id', 'request_key', name='uq_lab_jobs_request'),
+    )
+
+    steps = db.relationship('LabJobStep', order_by='LabJobStep.position',
+                            cascade='all, delete-orphan', passive_deletes=True)
+
+    def __repr__(self):
+        return f'<LabJob {self.id} {self.kind} {self.lab_name!r} [{self.state}]>'
+
+
+class LabJobStep(db.Model):
+    """One step of a LabJob. Times are seconds since the job began, so that a
+    change of the clock cannot bend them."""
+
+    __tablename__ = 'lab_job_steps'
+
+    id = db.Column(db.Integer, primary_key=True)
+    job_id = db.Column(db.String(32), db.ForeignKey('lab_jobs.id', ondelete='CASCADE'),
+                       nullable=False)
+    position = db.Column(db.Integer, nullable=False)
+    code = db.Column(db.String(32), nullable=False)
+    host = db.Column(db.String(255), nullable=True)
+    # waiting | running | done | failed | skipped | unknown
+    state = db.Column(db.String(16), nullable=False)
+    reason = db.Column(db.String(40), nullable=True)
+    began_after = db.Column(db.Float, nullable=True)
+    ended_after = db.Column(db.Float, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('job_id', 'position', name='uq_lab_job_steps_position'),
+    )
+
+
+class DeployOrderEvent(db.Model):
+    """A deployment that did not simply land on the first tier of its order:
+    one that went further, or that no tier took."""
+
+    __tablename__ = 'deploy_order_events'
+
+    id = db.Column(db.Integer, primary_key=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+    deployment_group_name = db.Column(db.String(255), nullable=False)
+    owner = db.Column(db.String(255), nullable=False)
+    outcome = db.Column(db.String(16), nullable=False)
+    # Where it landed, or the tier that ended the search.
+    backend = db.Column(db.String(32), nullable=True)
+    tier = db.Column(db.SmallInteger, nullable=True)
+    skipped = db.Column(db.Text, nullable=False)  # JSON: [{tier, backend, state, reason}]
+    detail = db.Column(db.Text, nullable=True)
+    deployment_id = db.Column(db.String(64), nullable=True)
+
+    __table_args__ = (
+        Index('ix_deploy_order_events_created_at', 'created_at'),
     )
 
 

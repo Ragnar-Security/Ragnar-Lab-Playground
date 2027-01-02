@@ -335,6 +335,6 @@ def test_a_site_whose_roster_is_there_at_first_start_can_start(tmp_path, monkeyp
 
     init_db.init_database()
 
-    with open_portal(start_background_tasks=False).app_context():
+    with open_portal().app_context():
         assert StudentWhitelist.query.count() == 3
         check_stored_vlan_tags()  # The server's startup check, which testing=True skips.

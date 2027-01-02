@@ -1,0 +1,98 @@
+/* ==========================================================================
+   Staff pages: the few rules that /all-labs, /people, /groups, /access and
+   /settings need beyond components.css.
+   ========================================================================== */
+
+
+/* Check box in a cell or a list ==========================================
+   .check--cell: a check box that is part of a table cell or a short list, so
+   it has no padding of its own. */
+
+.check--cell {
+  display: inline-flex;
+  padding: 0;
+  font: inherit;
+}
+
+.check--cell:hover { background: none; }
+
+
+/* All active labs =========================================================
+   One sentence close to the heading. What is under way stands above the list;
+   without it, it takes no room.                                             */
+
+.intro { margin: calc(-1 * var(--space-4)) 0 var(--space-5); }
+
+.under-way:not(:empty) { margin-bottom: var(--space-5); }
+
+.show {
+  max-width: 20rem;
+  margin-bottom: var(--space-4);
+}
+
+.show > .label { margin-top: 0; }
+
+/* "select all", the count and what can be done with the ticked machines */
+.selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-3);
+  padding-inline: var(--space-4);
+}
+
+
+/* Access ==================================================================
+   The list of people in the "change" dialog scrolls by itself.              */
+
+.people {
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+
+/* Where labs run ==========================================================
+   The panel is written into a place of its own, so the distance to the next
+   panel is set here.                                                        */
+
+.order > .panel { margin-bottom: var(--space-5); }
+
+
+/* Messages ================================================================
+   A list of errors, warnings or notes, each with its word in front, for
+   example the problems of a YAML file or of the lab catalog.                */
+
+.messages {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.messages li {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.messages .prose {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+
+/* Plan ====================================================================
+   What an uploaded YAML file would change, above the list of groups.        */
+
+.plan { margin-bottom: var(--space-5); }
+
+
+/* Group ===================================================================
+   The form "add a person" at the foot of a group, with its error below.     */
+
+.panel__foot > .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Without a message it takes no room. It must not be display: none, or screen
+   readers would miss what appears in it. */
+.panel__foot > .hint:empty { position: absolute; }

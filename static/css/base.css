@@ -1,0 +1,146 @@
+/* ==========================================================================
+   Base: how plain HTML elements look, and small classes for text.
+
+   Loaded after tokens.css and before everything else. Anything with a frame,
+   a surface or parts of its own is a component and lives in components.css.
+   ========================================================================== */
+
+
+/* Reset =================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+h1, h2, h3, p, ul, ol, dl, dd {
+  margin: 0;
+  padding: 0;
+}
+
+ul, ol { list-style: none; }
+
+/* "hidden" always wins, also over the display rule of a component. This is
+   the only !important of the site. */
+[hidden] { display: none !important; }
+
+
+/* Elements ================================================================ */
+
+html {
+  /* Keeps what gets the focus clear of the two fixed bars. */
+  scroll-padding-block: calc(var(--topbar-height) + var(--space-4)) calc(var(--bottombar-height) + var(--space-4));
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--size-body)/1.55 var(--mono);
+  /* Commands must look exactly as they are typed: "--" stays two dashes. */
+  font-variant-ligatures: none;
+  /* A long name without spaces breaks instead of leaving its box. */
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1 {
+  font-size: var(--size-title);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+h2 {
+  font-size: var(--size-prose);
+  font-weight: 600;
+}
+
+h3 {
+  font-size: var(--size-body);
+  font-weight: 600;
+}
+
+strong { font-weight: 500; }
+
+code { font-family: var(--mono); }
+
+/* Key on the keyboard. Always an extra hint: the same thing can be clicked. */
+kbd {
+  padding-inline: var(--space-1);
+  border: 1px solid;
+  border-radius: var(--radius);
+  font: 500 var(--size-fine)/1.5 var(--mono);
+}
+
+/* One focus style for everything that the keyboard can reach. */
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+/* A heading that a script gives the focus to: the line below it is close. */
+[tabindex="-1"]:focus-visible { outline-offset: 0; }
+
+::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+
+/* Text ==================================================================== */
+
+/* Sentences. Use on every paragraph that a person reads from start to end. */
+.prose {
+  color: var(--text-soft);
+  font-family: var(--sans);
+  font-size: var(--size-prose);
+}
+
+/* Names of people and other plain words inside a table or a list */
+.text {
+  font-family: var(--sans);
+  font-size: var(--size-prose);
+}
+
+/* Less important than the text around it */
+.soft { color: var(--text-soft); }
+.weak { color: var(--text-weak); }
+
+/* State. The colored text itself must say what is meant: "up", "failed". */
+.ok   { color: var(--ok); }
+.warn { color: var(--warn); }
+.bad  { color: var(--accent-text); }
+
+/* Link inside text or below a form. Navigation uses .tab or .button. */
+.link {
+  color: var(--text-soft);
+  text-underline-offset: 3px;
+}
+
+.link:hover { color: var(--text); }
+
+
+/* Visibility ============================================================== */
+
+/* Text for screen readers only, for example the name of a column of buttons */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Shown on one kind of screen only: details that a phone has no room for, and
+   buttons that a wide screen does not need. Never hide the only way to
+   something. The long selector outranks the display rule of any component. */
+@media (width <= 960px) {
+  :root body .only-wide { display: none; }
+}
+
+@media (width > 960px) {
+  :root body .only-small { display: none; }
+}

@@ -1,0 +1,38 @@
+{# Page /all-labs: every lab machine, for staff. static/js/pages/all_labs.js fills
+   it. Above the list stands what is under way and what is not settled. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button, choice, filter %}
+
+{% block title %}All active labs{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
+
+{% block actions %}<p class="soft" id="machines-counts"></p>{% endblock %}
+
+{% block content %}
+<p class="prose intro">Every lab machine of everybody, on every server.</p>
+
+{# Launches and destroys that run, failed or are not confirmed, and the
+   launches that only staff can close #}
+<div class="under-way" id="machine-jobs"></div>
+
+<div class="show">{{ choice('show', 'show', [('current', 'current'), ('deleted', 'deleted')], chosen='current') }}</div>
+{{ filter('machines-filter', 'filter: owner: lab: host: node: on:') }}
+<div id="machines-problem" role="status"></div>
+
+{# Tick machines to extend or destroy several at once. #}
+<div class="selection" id="selection" hidden>
+  <label class="check check--cell"><input type="checkbox" id="select-all"><span>select all shown</span></label>
+  <span class="soft" id="selected-count"></span>
+  <div class="actions" id="selected-actions" hidden>
+    {{ button('Extend 24 h', data_action='extend-selected', aria_haspopup='dialog') }}
+    {{ button('Destroy', 'danger', data_action='destroy-selected', aria_haspopup='dialog') }}
+  </div>
+</div>
+
+<section class="panel" id="machines" aria-label="Machines">
+  <p class="panel__body weak" data-key="loading">Loading.</p>
+</section>
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/all_labs.js') }}"></script>{% endblock %}

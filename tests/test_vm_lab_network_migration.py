@@ -131,7 +131,7 @@ def _loops(text):
 def test_upgrade_loops_run_the_lab_network_migration():
     production = (ROOT / 'docs' / 'PRODUCTION_DEPLOYMENT.md').read_text(encoding='utf-8')
     [loop] = _loops(production)
-    assert loop.split()[-1] == 'migrate_add_vm_lab_network.py'
+    assert 'migrate_add_vm_lab_network.py' in loop.split()
     assert '`migrate_add_vm_lab_network.py`' in production
     changelog = (ROOT / 'CHANGELOG.md').read_text(encoding='utf-8')
     # The release that introduced the migration.

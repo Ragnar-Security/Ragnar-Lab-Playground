@@ -1,0 +1,8 @@
+{# Whom to ask for help, if the operator has set SUPPORT_CONTACT: an e-mail
+   address becomes a link, anything else stays text. #}
+{% if support_contact %}
+<p class="prose">Help:
+  {% if '@' in support_contact and ' ' not in support_contact -%}
+  <a class="link" href="mailto:{{ support_contact }}">{{ support_contact }}</a>
+  {%- else %}{{ support_contact }}{% endif %}</p>
+{% endif %}

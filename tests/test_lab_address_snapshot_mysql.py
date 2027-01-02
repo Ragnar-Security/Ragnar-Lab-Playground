@@ -71,7 +71,7 @@ def test_address_check_sees_a_survivor_recovered_after_the_snapshot(mysql_url, m
             # The request's transaction takes its snapshot here.
             assert VMRecord.query.count() == 0
             assert vm_creation._lab_address_refusal({'10.101.1.10'}) == (
-                vm_creation.LAB_ADDRESS_CLEANUP)
+                vm_creation.LAB_ADDRESS_CLEANUP, 'in_the_way')
             db.session.rollback()
             assert VMRecord.query.filter_by(lab_address='10.101.1.10').count() == 1
         finally:

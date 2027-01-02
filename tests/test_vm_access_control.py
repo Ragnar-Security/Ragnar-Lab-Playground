@@ -225,7 +225,7 @@ class RouteAccessTestCase(unittest.TestCase):
         with patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
             response = self.client.get('/api/vms/902')
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         proxmox_api.return_value.nodes.get.assert_not_called()
 
     def test_anonymous_time_remaining_is_rejected_without_proxmox_call(self):
@@ -249,7 +249,7 @@ class RouteAccessTestCase(unittest.TestCase):
         with patch('app.proxmox_service.ProxmoxAPI') as proxmox_api:
             response = self.client.get('/time-remaining?vm_id=903')
 
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 404)
         proxmox_api.assert_not_called()
 
 

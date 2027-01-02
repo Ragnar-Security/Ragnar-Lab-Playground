@@ -1,0 +1,338 @@
+{#
+  Every component in every state, in the order of static/css/components.css.
+
+  To use one, copy its markup from here. Parts that are built in the browser
+  (tables, dialogs, notices, running times) are in ../static/components.js.
+  `long_name` and `hostile_name` stand where a page shows a name from the
+  portal: the long one must not widen the page, the hostile one must stay text.
+#}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import button, check, choice, command, field, filter %}
+
+{% block title %}Components{% endblock %}
+
+{% block actions %}
+<div class="actions">
+  <a class="button" href="#dialogs">Dialogs</a>
+  {{ button('Main action', 'main', shortcut='Enter', id='show-notice') }}
+</div>
+{% endblock %}
+
+{% block content %}
+{# The same two names, for the script #}
+<template id="names" data-long="{{ long_name }}" data-hostile="{{ hostile_name }}"></template>
+
+{# ---- Text -------------------------------------------------------------- #}
+<section class="panel" aria-labelledby="text">
+  <div class="panel__head"><h2 id="text">Text</h2></div>
+  <div class="panel__body">
+    <p class="prose">A sentence uses the sans font. It can hold <strong>one important word</strong>, a <a class="link" href="#text">link</a> and a command like <code>ip addr --brief</code>.</p>
+    <p>Names and addresses use the mono font: 10.0.0.12 <span class="soft">soft</span> <span class="weak">weak</span></p>
+    <p>States are words: <span class="ok">up</span>, <span class="warn">ends soon</span>, <span class="bad">failed</span></p>
+    <p class="text">Sam Sample, a name in the sans font</p>
+    <p>Key: press <kbd>?</kbd></p>
+    <p class="clock" id="clock"></p>
+    <p id="times"></p>
+  </div>
+</section>
+
+
+{# ---- Button ------------------------------------------------------------ #}
+<section class="panel" aria-labelledby="buttons">
+  <div class="panel__head"><h2 id="buttons">Button</h2></div>
+  <div class="panel__body">
+    <div class="actions">
+      {{ button('Destroy') }}
+      {{ button('Launch', 'main') }}
+      {{ button('End game', 'danger') }}
+      {{ button('Extend', disabled=true, title='Possible in the last hour') }}
+      <a class="button" href="#buttons">Link</a>
+      {{ button('show', 'inline') }}
+      {{ button('remove', 'inline', disabled=true) }}
+      {{ button(long_name) }}
+    </div>
+    <div class="panel__section">{{ button('Launch', 'main wide') }}</div>
+  </div>
+</section>
+
+
+{# ---- Label and field --------------------------------------------------- #}
+<section class="panel" aria-labelledby="fields">
+  <div class="panel__head"><h2 id="fields">Field</h2></div>
+  <div class="panel__body">
+    {{ filter('filter', 'filter labs') }}
+    {{ field('login', 'login id', hint='The one you use for your mail.', autocomplete='username', placeholder='student01') }}
+    {{ field('password', 'password', type='password', value='example-only', autocomplete='current-password') }}
+    {{ field('long', 'a long value', value=hostile_name ~ long_name) }}
+    {{ field('locked', 'locked', value='121', disabled=true) }}
+
+    <label class="label" for="minutes">with an error</label>
+    <div class="field"><input id="minutes" type="number" value="0" aria-invalid="true" aria-describedby="minutes-error"></div>
+    <p class="hint bad" id="minutes-error">Enter at least 1 minute.</p>
+
+    <label class="label" for="flag">with a button</label>
+    <div class="field"><input id="flag" placeholder="flag value">{{ button('submit', 'inline') }}</div>
+
+    <label class="label" for="group">select</label>
+    <div class="field">
+      <select id="group"><option>choose a group</option><option>{{ hostile_name }}</option><option>{{ long_name }}</option></select>
+    </div>
+
+    <label class="label" for="plan">several lines</label>
+    <div class="field"><textarea id="plan">groups:
+  - name: team-1</textarea></div>
+  </div>
+</section>
+
+
+{# ---- Check and choice -------------------------------------------------- #}
+<section class="panel" aria-labelledby="checks">
+  <div class="panel__head"><h2 id="checks">Check and choice</h2></div>
+  <ul class="options">
+    <li>{{ check('scores', 'Show the scoreboard to players', checked=true) }}</li>
+    <li>{{ check('pause', 'Pause all other launches until the game ends') }}</li>
+    <li>{{ check('locked-on', 'Cannot be changed now', checked=true, disabled=true) }}</li>
+    <li>{{ check('hostile', hostile_name ~ long_name) }}</li>
+  </ul>
+  <div class="panel__body">
+    {{ choice('deploy_for', 'launch for', [('self', 'just me'), ('group', 'a group')]) }}
+    {{ choice('open_to', 'open to', [('everyone', 'everyone'), ('chosen', 'chosen people'), ('staff', 'staff only')], chosen='chosen') }}
+  </div>
+</section>
+
+
+{# ---- Panel, actions, facts --------------------------------------------- #}
+<section class="panel" aria-labelledby="panels">
+  <div class="panel__head">
+    <div>
+      <h2 id="panels">Panel {{ hostile_name }}{{ long_name }}</h2>
+      <p class="soft"><span class="ok">up</span> &nbsp;<span class="warn">00:42:10 left, ends soon</span></p>
+    </div>
+    <div class="actions">{{ button('Extend', 'main') }}{{ button('Destroy') }}</div>
+  </div>
+  <div class="panel__body">
+    <dl class="facts">
+      <dt>runs on</dt><dd>Google Cloud, e2-medium</dd>
+      <dt>time</dt><dd>4 hours</dd>
+      <dt>labs</dt><dd>{{ long_name }}</dd>
+      <dt>machines</dt><dd><meter class="meter" min="0" max="10" value="3">3 of 10</meter> 3 of 10 machines</dd>
+    </dl>
+  </div>
+  <div class="panel__foot">
+    <p class="prose">One closing sentence, and at most one small button.</p>
+    {{ button('copy report', 'inline') }}
+  </div>
+</section>
+
+<section class="panel" aria-labelledby="panel-foot">
+  <div class="panel__head"><h2 id="panel-foot">Panel with a field at its foot</h2>{{ button('Edit') }}</div>
+  <div class="panel__foot">
+    <div class="field field--grow"><input placeholder="login id" aria-label="Add a person">{{ button('add', 'inline') }}</div>
+  </div>
+</section>
+
+
+{# ---- Table: written by table() in the script --------------------------- #}
+<section class="panel" aria-labelledby="table-hosts"><div class="panel__head"><h2 id="table-hosts">Table with a command</h2></div></section>
+<section class="panel" aria-labelledby="table-machines"><div class="panel__head"><h2 id="table-machines">Table with two buttons</h2></div></section>
+<section class="panel" aria-labelledby="table-people"><div class="panel__head"><h2 id="table-people">Table with one button</h2></div></section>
+<section class="panel" aria-labelledby="table-score"><div class="panel__head"><h2 id="table-score">Short table without headings</h2></div></section>
+<section class="panel" aria-labelledby="table-empty"><div class="panel__head"><h2 id="table-empty">Table without rows</h2></div></section>
+
+
+{# ---- Steps and command ------------------------------------------------- #}
+<section class="panel" aria-labelledby="steps">
+  <div class="panel__head"><h2 id="steps">Steps and commands</h2></div>
+  <ol class="steps">
+    <li class="steps__item">
+      <h3>Install the client</h3>
+      <p class="prose">The labs have private addresses, so you need this before you connect to one.</p>
+      {{ command('curl -fsSL https://vpn.example.edu/install.sh | sh') }}
+    </li>
+    <li class="steps__item">
+      <h3>Join the network</h3>
+      <p class="prose">This key is yours alone.</p>
+      <div class="command command--block">
+        <code>client up --login-server=https://vpn.example.edu --auth-key=<span class="weak">hidden</span> --accept-routes</code>
+        <div class="actions">{{ button('show', 'inline', aria_label='show the key') }}{{ button('copy', 'inline', aria_label='copy the command with the key') }}</div>
+      </div>
+    </li>
+    <li class="steps__item">
+      <h3>A long command</h3>
+      {{ command('echo ' ~ long_name ~ long_name ~ ' > /koth/claim') }}
+    </li>
+  </ol>
+</section>
+
+
+{# ---- Log --------------------------------------------------------------- #}
+<section class="panel" aria-labelledby="log-running">
+  <div class="panel__head"><h2 id="log-running">Log while something runs</h2></div>
+  <ol class="log" role="log" aria-labelledby="log-running">
+    <li class="log__line"><time>00:00</time><span class="ok">done</span><span>check the lab</span></li>
+    <li class="log__line"><time>00:02</time><span class="ok">done</span><span>create {{ hostile_name }}{{ long_name }}</span></li>
+    <li class="log__line log__line--now"><time>01:12</time><span class="warn">now</span><span>start srv01<span class="log__cursor" aria-hidden="true"></span></span></li>
+    <li class="log__line log__line--next"><time></time><span>next</span><span>wait until the lab answers</span></li>
+  </ol>
+  <div class="panel__foot"><p class="prose">You can leave this page. The lab keeps starting.</p></div>
+</section>
+
+<section class="panel" aria-labelledby="log-failed">
+  <div class="panel__head"><h2 id="log-failed">Log of something that failed</h2>{{ button('Try again') }}</div>
+  <ol class="log" aria-labelledby="log-failed">
+    <li class="log__line"><time>00:00</time><span class="ok">done</span><span>check the lab</span></li>
+    <li class="log__line"><time>02:20</time><span class="bad">failed</span><span>start srv01: no answer from the server it runs on</span></li>
+    <li class="log__line"><time>02:31</time><span class="ok">done</span><span>remove what was created</span></li>
+  </ol>
+</section>
+
+<section class="panel" aria-labelledby="log-events">
+  <div class="panel__head"><h2 id="log-events">Log of a game</h2></div>
+  <ol class="log" role="log" aria-labelledby="log-events">
+    <li class="log__line"><time>20:35:53</time><span class="team" data-team="blue">Night Shift</span><span>took mail from Team 3</span></li>
+    <li class="log__line"><time>20:34:10</time><span class="team" data-team="green">{{ long_name }}</span><span>submitted a flag, +5</span></li>
+  </ol>
+</section>
+
+
+{# ---- Path -------------------------------------------------------------- #}
+<section class="panel" aria-labelledby="paths">
+  <div class="panel__head"><h2 id="paths">Path</h2></div>
+  <div class="panel__body">
+    <h3 class="label">a cloud lab with one host</h3>
+    <ol class="path">
+      <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
+      <li class="path__stop"><span class="path__host">router<small>us-east1</small></span></li>
+      <li class="path__stop"><span class="path__host path__host--target">target<small>10.0.0.12</small></span></li>
+    </ol>
+
+    <h3 class="label">two hosts on one network, and one behind them</h3>
+    <ol class="path">
+      <li class="path__stop"><span class="path__host">you</span></li>
+      <li class="path__stop">
+        <span class="path__host path__host--target">attacker<small>10.0.0.12</small></span>
+        <span class="path__host">web01<small>10.0.0.13</small></span>
+      </li>
+      <li class="path__stop"><span class="path__host">files<small>10.0.1.xxx</small></span></li>
+    </ol>
+
+    <h3 class="label">a host whose connection is not known</h3>
+    <ol class="path">
+      <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
+      <li class="path__stop">
+        <span class="path__host path__host--target">attacker<small>10.0.0.12</small></span>
+        <span class="path__host">web01<small>10.0.0.13</small></span>
+      </li>
+      <li class="path__stop path__stop--apart"><span class="path__host">files<small>10.0.1.12</small></span></li>
+    </ol>
+
+    <h3 class="label">while the lab starts</h3>
+    <ol class="path">
+      <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
+      <li class="path__stop"><span class="path__host path__host--target">attacker<small class="ok">started</small></span></li>
+      <li class="path__stop"><span class="path__host path__host--pending">web01<small class="warn">start requested</small></span></li>
+      <li class="path__stop"><span class="path__host path__host--pending">srv01<small class="warn">starting</small></span></li>
+      <li class="path__stop"><span class="path__host path__host--pending">srv02<small>waiting</small></span></li>
+    </ol>
+
+    <h3 class="label">long names</h3>
+    <ol class="path">
+      <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
+      <li class="path__stop"><span class="path__host">router<small>us-east1</small></span></li>
+      <li class="path__stop"><span class="path__host">{{ long_name }}<small>10.0.0.12</small></span></li>
+      <li class="path__stop">
+        <span class="path__host">{{ hostile_name }}<small>10.0.1.12</small></span>
+        <span class="path__host">{{ long_name }}{{ long_name }}<small>10.0.1.13</small></span>
+      </li>
+    </ol>
+  </div>
+</section>
+
+
+{# ---- Team -------------------------------------------------------------- #}
+<section class="panel" aria-labelledby="teams">
+  <div class="panel__head"><h2 id="teams">Team</h2></div>
+  <div class="panel__body">
+    <ul class="actions">
+      {% for color in team_colors %}<li class="team" data-team="{{ color }}">{{ color }}</li>{% endfor %}
+    </ul>
+  </div>
+</section>
+
+
+{# ---- Dialog and notice: opened by the script --------------------------- #}
+<section class="panel" aria-labelledby="dialogs">
+  <div class="panel__head"><h2 id="dialogs">Dialog and notice</h2></div>
+  <div class="panel__body">
+    <div class="actions">
+      {{ button('Question', id='open-confirm', aria_haspopup='dialog') }}
+      {{ button('Dangerous question', id='open-danger', aria_haspopup='dialog') }}
+      {{ button('Form', id='open-form', aria_haspopup='dialog') }}
+      {{ button('Result that stays', id='open-result', aria_haspopup='dialog') }}
+      {{ button('Lost answer', id='open-lost', aria_haspopup='dialog') }}
+      {{ button('Notice: done', id='notice-ok') }}
+      {{ button('Notice: note', id='notice-warn') }}
+      {{ button('Notice: error', id='notice-bad') }}
+    </div>
+    <p class="prose" id="answer"></p>
+  </div>
+</section>
+
+
+{# ---- List with details: as on the launch page -------------------------- #}
+<h2 class="label">List with details</h2>
+<div class="launch" id="list">
+  <section class="launch__list" aria-label="Labs">
+    <ul class="lab-list">
+      <li>
+        <button class="lab" type="button" aria-current="true">
+          <span class="lab__mark" aria-hidden="true">&gt;</span>
+          <span class="lab__about">Scan one server<span class="prose">Find everything it offers.</span></span>
+          <span class="lab__fact soft">1 host</span>
+          <span class="lab__fact soft only-wide">gcp</span>
+          <span class="lab__fact soft only-wide">4h</span>
+        </button>
+      </li>
+      <li>
+        <button class="lab" type="button">
+          <span class="lab__mark" aria-hidden="true">&gt;</span>
+          <span class="lab__about">{{ hostile_name }}{{ long_name }}<span class="prose">{{ long_name }}{{ long_name }}</span></span>
+          <span class="lab__fact soft">12 hosts</span>
+          <span class="lab__fact soft only-wide">proxmox</span>
+          <span class="lab__fact soft only-wide">3d</span>
+        </button>
+      </li>
+      <li>
+        <button class="lab" type="button">
+          <span class="lab__mark" aria-hidden="true">&gt;</span>
+          <span class="lab__about">One fact only</span>
+          <span class="lab__fact warn">empty</span>
+        </button>
+      </li>
+    </ul>
+  </section>
+
+  <section class="panel launch__detail" aria-label="Chosen lab">
+    <div class="panel__head">
+      <h2>{{ long_name }}</h2>
+      {{ button('All labs', id='close-details', extra='only-small') }}
+    </div>
+    <div class="panel__body">
+      <dl class="facts"><dt>runs on</dt><dd>Google Cloud, e2-medium</dd><dt>time</dt><dd>4 hours</dd></dl>
+      <div class="panel__section">
+        <h3 class="label">network</h3>
+        <ol class="path">
+          <li class="path__stop"><span class="path__host">you<small>vpn</small></span></li>
+          <li class="path__stop"><span class="path__host">router<small>us-east1</small></span></li>
+          <li class="path__stop"><span class="path__host path__host--target">recon-target<small>target</small></span></li>
+        </ol>
+      </div>
+      <div class="panel__section">{{ button('Launch', 'main wide') }}</div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block script %}
+<script type="module" src="{{ url_for('preview.static', filename='components.js') }}"></script>
+{% endblock %}

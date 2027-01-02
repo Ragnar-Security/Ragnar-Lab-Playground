@@ -80,7 +80,9 @@ the portal needs and revoked on its own. Set `PROXMOX_USER` to the token's owner
 (`user@realm`), `PROXMOX_TOKEN_ID` to the token name only (the part after `!`),
 `PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed when it created the token, and
 leave `PROXMOX_PASSWORD` empty. Set both token settings or neither; a copied
-line break or space in the secret is refused at startup. Leave
+line break or space in the secret is refused at startup. The user needs
+`Sys.Audit` on every node that runs labs and `VM.Audit` on the VMIDs of the
+labs, among others (`docs/PRODUCTION_DEPLOYMENT.md`). Leave
 `SEED_TEST_STUDENT` unset: production refuses it, because the account it seeds
 has a published password.
 
@@ -135,23 +137,26 @@ checkout of the same release tag as this portal, as
    your version and the new one.
 2. Back up: `scripts/backup-database.sh`. Your current version is the
    rollback target.
-3. Unpack the new bundle over the directory. It replaces only the files it
+3. Drain and stop the portal, steps 1 to 3 of "Before every change of the image"
+   below, while `.env` still names your current version.
+4. Unpack the new bundle over the directory. It replaces only the files it
    ships; `.env`, `templates.yaml`, `data/` and `backups/` are untouched:
    `tar -xzf lab-playground-<new>-deploy.tar.gz --strip-components=1 -C /opt/lab-playground`.
-4. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
-   `docker compose pull vm-automation`.
-5. Stop the portal (`docker compose stop vm-automation`), then run the
-   migrations and commands the upgrade notes list, in their order, from the
-   new image, before it starts serving. Stop at the first one that fails:
+5. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
+   `docker compose pull vm-automation`. Run the migrations and commands the
+   upgrade notes list, in their order, from the new image, before it starts
+   serving. Stop at the first one that fails:
 
    ```bash
    docker compose run --rm -T vm-automation python scripts/<migration>.py
    ```
 
    For example, the release that adds multi-machine labs lists
-   `migrate_add_vm_lab_network.py`: the new code reads the columns it adds
-   on every deploy, and `scripts/init_db.py` names it at startup while they
-   are missing.
+   `migrate_add_vm_lab_network.py`, the release that adds `deploy_order` lists
+   `migrate_add_deploy_order.py`, and the release with launch and destroy jobs
+   lists `migrate_add_lab_jobs.py`: the new code reads the columns they add,
+   and `scripts/init_db.py` names each one at startup while its columns are
+   missing.
 
 6. When crossing the release that adds multi-machine labs, use the jumpbox
    and policy tools from the release tag in the repository. The deploy
@@ -188,7 +193,59 @@ checkout of the same release tag as this portal, as
    TCP ports. See `docs/MULTI_MACHINE_LABS.md` in the repository at the
    release tag for the complete procedure.
 
+## Before every change of the image
+
+Also when going back to an older one. Do it in this order:
+
+1. While the portal serves:
+   `docker compose exec vm-automation python scripts/list_unsettled.py`.
+   Status 0: go on. Status 1: something is listed; leave the portal running until
+   it has settled that. Status 2: the database could not be read, so nothing is
+   known. Neither 1 nor 2 allows the change.
+2. `docker compose stop vm-automation`
+3. The same check on the **same** image, so before `LAB_PLAYGROUND_VERSION`
+   changes: `docker compose run --rm -T vm-automation python scripts/list_unsettled.py`.
+   Not 0: `docker compose start vm-automation`, wait, and begin again at 1.
+4. Change the version, then `docker compose up -d`.
+
+It lists launches and destroys that run or are not confirmed, machines that may
+have been started without a record, and King of the Hill games that are being
+deployed. A game left so by a restart needs "Force reset" on its page.
+
+**From a release without `scripts/list_unsettled.py`** (2.3.x and before):
+
+1. `docker compose stop caddy`: the portal takes no new requests, and those under
+   way go on. With a proxy of your own, block every request that changes
+   something there instead.
+2. Run this until every count is 0, and then wait two more minutes for destroys
+   that are under way:
+
+   ```bash
+   docker compose exec -T db sh -c \
+     'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+   SELECT 'vmid reservations' AS still_open, COUNT(*) AS n
+     FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'node memory reservations', COUNT(*)
+     FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'games being deployed', COUNT(*)
+     FROM koth_games WHERE status = 'deploying';
+   SQL
+   ```
+
+3. `docker compose stop vm-automation`, and run the query once more. A count
+   above 0: `docker compose start vm-automation`, wait, and go back to 2.
+4. Change the version, then `docker compose up -d`, which starts the proxy again.
+
 ### Rollback
+
+Before rolling back to a version without jobs (any release before the one that
+adds `lab_jobs`), follow "Before every change of the image" above. The older
+version does not continue a destroy that was cut short, and it cannot settle a
+launch whose outcome is unknown. Keep the database: it ignores the added tables
+and columns. An emergency rollback without the drain leaves a destroy that the
+newer release finishes when it returns, and machines of a running launch that the
+older release neither shows nor removes before their end time. "Rollback" under
+the release's upgrade notes in `CHANGELOG.md` has the details.
 
 Before rolling back to a version without multi-machine labs:
 
@@ -224,6 +281,21 @@ Before rolling back to a version without multi-machine labs:
    WHERE destroyed = 0 AND (lab_address IS NOT NULL OR start_wave IS NOT NULL);
    ```
 
+Before rolling back to a version without `deploy_order`, whether or not you
+used it, run this query on the newer version. It must return **no row**:
+
+```sql
+SELECT 'replaced lab' AS blocks_rollback, vmid, vm_name, student_name, backend
+FROM vm_records WHERE destroyed = 0 AND replaced_at IS NOT NULL
+UNION ALL
+SELECT 'unsettled launch', vmid, template_name, student_name, backend
+FROM launch_claims;
+```
+
+Otherwise the older version can keep a replaced lab running, or lose sight of a
+machine. "Turn it off or roll back" in `docs/CLOUD_BACKENDS.md` in the
+repository says how to drain them.
+
 For other rollbacks, set `LAB_PLAYGROUND_VERSION` to the previous version
 and run `docker compose up -d`. Restore the database backup only when the
 upgrade notes say the migrations cannot be undone by a code rollback alone.
@@ -243,7 +315,7 @@ by a failed deploy during a database
 outage can exist only in those files, with no record. Roll back to such a
 version only when **both** hold: no live cloud record, and no cloud line in
 `data/untracked-survivors.jsonl` or `.importing`. Run the two checks in step
-6, "Roll back", of "Redeploy an Existing Production Host" in
+7, "Roll back", of "Redeploy an Existing Production Host" in
 `docs/PRODUCTION_DEPLOYMENT.md` in the repository. Until both are clean, tear
 the clouds down (`docs/CLOUD_BACKENDS.md`, "Teardown and incident response")
 and let the current release import and destroy the survivors.

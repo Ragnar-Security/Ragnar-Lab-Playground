@@ -12,6 +12,7 @@ from typing import Optional
 
 from sqlalchemy import and_, or_
 
+from ..backends.base import FAILED_DEPLOY_MARKER
 from ..models import db, KothBox, KothGame, KothTeam, User, StudentGroupMember, VMRecord
 from ..proxmox_service import is_proxmox_not_found
 
@@ -130,7 +131,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     Why the inventory lookup: `config.get()` on a VM that was deleted and
     on a VM whose config file is corrupt both raise HTTP 500 with
     "... does not exist". An earlier version answered `exists=False` for
-    *every* non-404 error, including transient ones, and `/list` deleted
+    *every* non-404 error, including transient ones, and the list deleted
     the VMRecord on that basis. Because the expiry daemon only ever reads
     database rows, the VM then ran in Proxmox until somebody noticed by
     hand — a single API blip during a class refresh was enough. Absence
@@ -171,7 +172,7 @@ def _verify_vm_exists(proxmox, node, vmid, vm_type, *, index=None):
     # The config is unreadable. Ask the cluster whether the VM is actually
     # gone. This answer may delete a database row, so it has to be a fresh
     # one: no stale-snapshot fallback, and a tight max_age. The 1s window
-    # still collapses a whole `/list` with several broken VMs into a
+    # still collapses a whole list with several broken VMs into a
     # single cluster call.
     try:
         index = get_cluster_vm_index(
@@ -241,7 +242,7 @@ def _read_guest_file(proxmox, node, vmid, path) -> Optional[str]:
 
 
 # (node, vmid) -> (monotonic timestamp, ips). A guest-agent call is one
-# HTTPS round trip per VM; an admin `/list` over 175 VMs made 175 of them
+# HTTPS round trip per VM; an admin list over 175 VMs made 175 of them
 # on every page refresh. IPs change about as often as a VM reboots, so a
 # short TTL costs nothing and removes almost all of that.
 _IP_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
@@ -397,12 +398,18 @@ def _format_time_remaining(time_delta):
     return " ".join(parts)
 
 
+_LEFTOVER = f'{FAILED_DEPLOY_MARKER}/'
+
+
 def user_can_view_vm(user, vm):
     """
     Return True if `user` may see `vm`.
 
     Rules:
         - Admins: always True.
+        - What a failed launch has left: nobody else. It is the portal's
+          business, and the launch may have been of a lab that is hidden from
+          the other members of the group.
         - Group-owned VM (vm.owner_group_id is not None): True iff user is a
           member of that group.
         - Individual VM: True iff user is the creator, and it is not
@@ -414,6 +421,8 @@ def user_can_view_vm(user, vm):
         return False
     if getattr(user, 'is_admin', False):
         return True
+    if vm.template_name.startswith(_LEFTOVER):
+        return False
     if vm.koth_game_id is not None:
         # The generic detail and status routes must honor the arena's map
         # settings as well as team membership.
@@ -423,8 +432,9 @@ def user_can_view_vm(user, vm):
                         StudentGroupMember.user_id == user.id).first())
         if team is None:
             return False
+        # While the arena is being deployed, its pages show no machine either.
         game = db.session.get(KothGame, vm.koth_game_id)
-        return game is not None and (game.show_network_map or
+        return game is not None and game.status == 'active' and (game.show_network_map or
             db.session.query(KothBox.id).filter_by(
                 game_id=game.id, vm_record_id=vm.id, owner_team_id=team.id).first() is not None)
     if vm.owner_group_id is not None:
@@ -443,8 +453,12 @@ def user_can_modify_vm(user, vm):
     machine is shown to its players and changed only by admins, through the
     KoTH admin pages.
     """
-    if not user_can_view_vm(user, vm):
-        return False
+    return user_can_view_vm(user, vm) and may_modify_if_visible(user, vm)
+
+
+def may_modify_if_visible(user, vm):
+    """user_can_modify_vm() for a machine that `user` is known to see, as from
+    a query that says so. Needs no query of its own."""
     if getattr(user, 'is_admin', False):
         return True
     return not vm.staff_managed and vm.koth_game_id is None
@@ -461,8 +475,9 @@ def visible_vm_query(user, *, active):
 
     Built from the same rules as user_can_view_vm: an admin sees every
     record; anyone else sees their own individual records and the records of
-    the groups they belong to now. KOTH machines have their own page and are
-    left out for non-admins. `active` keeps only live records.
+    the groups they belong to now. KOTH machines have their own page, and what
+    a failed launch has left is for staff: both are left out for non-admins.
+    `active` keeps only live records.
     """
     query = VMRecord.query
     if active:
@@ -479,4 +494,5 @@ def visible_vm_query(user, *, active):
             own_individual, VMRecord.owner_group_id.in_(member_group_ids)))
     else:
         query = query.filter(own_individual)
-    return query.filter(VMRecord.koth_game_id.is_(None))
+    return query.filter(VMRecord.koth_game_id.is_(None),
+                        ~VMRecord.template_name.startswith(_LEFTOVER, autoescape=True))

@@ -80,7 +80,7 @@ def main() -> int:
         # Keep stdout for the JSON alone, whatever app start-up prints.
         with contextlib.redirect_stdout(sys.stderr):
             # Runs beside the live server: no KOTH recovery, no scorer.
-            app = create_app(start_background_tasks=False)
+            app = create_app()
             with app.app_context():
                 slots = collect_network_slots()
     except Exception as exc:  # any failure must leave stdout empty

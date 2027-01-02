@@ -1,0 +1,19 @@
+{# Panel "Alerts" of /settings: send a test message and see what each channel
+   did. The log file and the database are always tested. #}
+{% from 'macros/ui.html' import button, check %}
+<section class="panel" aria-labelledby="alerts-title">
+  <div class="panel__head">
+    <div>
+      <h2 id="alerts-title">Alerts</h2>
+      <p class="prose">Send a test to check that messages arrive.</p>
+    </div>
+    {{ button('Send test', id='send-test') }}
+  </div>
+  <form id="alert-channels">
+    <ul class="options">
+      <li>{{ check('email', 'Email', checked=true) }}</li>
+      <li>{{ check('webhook', 'Webhook', checked=true) }}</li>
+    </ul>
+  </form>
+  <div id="alert-results" hidden></div>
+</section>

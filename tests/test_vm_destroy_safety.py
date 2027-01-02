@@ -21,18 +21,25 @@ from app.routes.vm_creation import cleanup_vms
 from app.models import KothBox, KothGame, User, VMRecord, db
 from app import proxmox_service
 from app.proxmox_service import reset_cluster_vm_index
+from tests.launches import chosen, destroy
 
+
+# The deployment that the notes of every guest here name.
+LAUNCH = "d" * 32
 
 
 def _proxmox_with_qemu_endpoints(mock_api, vmids, *, names=None):
     proxmox = MagicMock()
     mock_api.return_value = proxmox
+    # The cluster answers: a delete that fails here is not an outage.
+    proxmox.nodes.get.return_value = [{"node": "pve", "status": "online"}]
     endpoints = {vmid: MagicMock() for vmid in vmids}
     names = names or {}
     for vmid, endpoint in endpoints.items():
         endpoint.status.stop.post.return_value = f"stop-{vmid}"
         endpoint.config.get.return_value = {
-            "name": names.get(vmid, f"vm-{vmid}")}
+            "name": names.get(vmid, f"vm-{vmid}"), "vmgenid": "g1",
+            "description": f"Expires: 2030-01-01T00:00:00\nDeployment: {LAUNCH} g1"}
     proxmox.nodes.return_value.qemu.side_effect = lambda vmid: endpoints[vmid]
     proxmox.cluster.resources.get.return_value = [
         {"vmid": vmid, "name": names.get(vmid, f"vm-{vmid}"),
@@ -55,7 +62,7 @@ def test_cleanup_does_not_treat_vmid_containing_404_as_missing(mock_wait, mock_a
 
     destroyed = cleanup_vms([
         {"vmid": 10404, "node": "pve", "vm_type": "qemu",
-         "vm_name": "vm-10404"},
+         "vm_name": "vm-10404", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set(), "live VM 10404 must remain tracked after destroy refusal"
@@ -79,9 +86,9 @@ def test_cleanup_continues_after_delete_task_timeout(mock_wait, mock_api):
     try:
         destroyed = cleanup_vms([
             {"vmid": 100, "node": "pve", "vm_type": "qemu",
-             "vm_name": "vm-100"},
+             "vm_name": "vm-100", "deployment_id": LAUNCH},
             {"vmid": 101, "node": "pve", "vm_type": "qemu",
-             "vm_name": "vm-101"},
+             "vm_name": "vm-101", "deployment_id": LAUNCH},
         ])
     except TimeoutError as exc:
         raise AssertionError("cleanup must continue after a per-VM timeout") from exc
@@ -136,7 +143,7 @@ def test_destroy_keeps_record_when_async_delete_task_fails(
 
     mock_wait.side_effect = wait_result
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -159,7 +166,7 @@ def test_destroy_keeps_live_vmid_10404_after_submit_failure(
     )
     mock_wait.return_value = {"success": True, "status": "stopped"}
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -187,7 +194,7 @@ def test_destroy_keeps_config_error_record_when_force_delete_fails(
     ]
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -215,7 +222,7 @@ def test_destroy_keeps_listed_config_error_on_not_found_force_response(
     ]
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -292,10 +299,7 @@ def test_destroy_marks_koth_record_destroyed_instead_of_deleting(
         "delete-100": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post(
-        "/destroy",
-        data={"deployment_group": "homework", "student_name": "student"},
-    )
+    response = destroy(client, "homework", "student")
 
     assert response.get_json()["success"] is True
     with app.app_context():
@@ -316,13 +320,13 @@ def test_bulk_destroy_keeps_record_when_delete_task_fails(
     _set_task_results(proxmox, {
         "stop-100": {"status": "stopped", "exitstatus": "OK"},
         "delete-100": {
-            "status": "stopped", "exitstatus": "ERROR", "errors": "locked",
+            "status": "stopped", "exitstatus": "locked",
         },
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None, (
             "failed asynchronous bulk destroy must leave the VM tracked"
@@ -342,9 +346,9 @@ def test_bulk_destroy_keeps_live_vmid_10404(mock_api, app, client):
         "stop-10404": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None
 
@@ -362,9 +366,9 @@ def test_bulk_destroy_marks_koth_record_destroyed_instead_of_deleting(
         "delete-100": {"status": "stopped", "exitstatus": "OK"},
     })
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
-    assert response.get_json()["destroyed"] == 1
+    assert response.get_json()["success"] is True
     with app.app_context():
         vm = db.session.get(VMRecord, vm_id)
         box = db.session.get(KothBox, box_id)
@@ -387,9 +391,9 @@ def test_bulk_destroy_skips_already_destroyed_record(mock_api, app, client):
         vm.destroyed_at = datetime.now()
         db.session.commit()
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     endpoints[100].status.stop.post.assert_not_called()
     endpoints[100].delete.assert_not_called()
 
@@ -454,7 +458,7 @@ def test_expiry_delete_waits_for_task_success(mock_api, app):
     endpoints[100].delete.return_value = "delete-100"
     _set_task_results(proxmox, {
         "delete-100": {
-            "status": "stopped", "exitstatus": "ERROR", "errors": "locked",
+            "status": "stopped", "exitstatus": "locked",
         },
     })
 
@@ -552,9 +556,7 @@ def test_expiry_preserves_arena_past_its_catalog_uptime(
             assert client.get(path).json["vms"][0]["game_managed_expiry"] is True
         with patch("app.routes.vm_listing.backend_for", side_effect=RuntimeError("offline")):
             detail = client.get("/api/vms/100").json
-            listing = client.get("/list").json
         assert detail["vm"]["game_managed_expiry"] is True, detail
-        assert listing["students"][0]["deployment_groups"][0]["game_managed_expiry"] is True
     finally:
         if lock is not None:
             lock.release()
@@ -685,6 +687,7 @@ def test_expiry_removes_failed_deploy_leftover_during_active_game(mock_api, app)
     with app.app_context():
         vm = db.session.get(VMRecord, vm_id)
         vm.template_name = "failed-deploy-leftover/arena/box"
+        vm.deployment_id = LAUNCH
         game = db.session.get(KothGame, vm.koth_game_id)
         game.status = "active"
         game.is_active = True
@@ -753,6 +756,7 @@ def test_failed_redeploy_vm_remains_eligible_for_expiry(mock_api, app, client):
         proxmox.cluster.resources.get.return_value = new_inventory
         vm = VMRecord(vmid=101, vm_name=new_name, vm_type="qemu", node="pve",
                       template_name="arena/new", student_name=str(game_id),
+                      deployment_id=LAUNCH,
                       koth_game_id=game_id,
                       expires_at=datetime.now() + timedelta(hours=4))
         db.session.add(vm)
@@ -867,7 +871,7 @@ def test_cleanup_keeps_cluster_listed_vm_after_ambiguous_missing_errors(
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set()
@@ -880,11 +884,12 @@ def test_cleanup_retires_only_when_fresh_inventory_confirms_absence(mock_api):
     endpoints[100].status.stop.post.side_effect = ResourceException(
         404, "Not Found", "VM 100 does not exist")
     proxmox.cluster.resources.get.return_value = []
+    proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
     reset_cluster_vm_index()
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == {100}
@@ -902,7 +907,7 @@ def test_cleanup_keeps_vm_when_absence_inventory_read_fails(mock_api):
 
     destroyed = cleanup_vms([
         {"vmid": 100, "node": "pve", "vm_type": "qemu",
-         "vm_name": "student-vm"},
+         "vm_name": "student-vm", "deployment_id": LAUNCH},
     ])
 
     assert destroyed == set()
@@ -947,9 +952,9 @@ def test_bulk_destroy_keeps_cluster_listed_vm_after_ambiguous_missing_error(
     })
     reset_cluster_vm_index()
 
-    response = client.post("/admin/bulk-destroy", json={"vm_ids": [vm_id]})
+    response = client.post("/admin/bulk-destroy", json=chosen(app, vm_id))
 
-    assert response.get_json()["destroyed"] == 0
+    assert response.get_json()["success"] is False
     with app.app_context():
         assert db.session.get(VMRecord, vm_id) is not None
 
@@ -967,7 +972,7 @@ def test_destroy_keeps_record_when_absence_inventory_read_fails(
     proxmox.cluster.resources.get.side_effect = RuntimeError("inventory down")
     reset_cluster_vm_index()
 
-    response = client.post("/destroy", data={"deployment_group": "homework"})
+    response = destroy(client, "homework")
 
     assert response.get_json()["success"] is False
     with app.app_context():
@@ -997,10 +1002,9 @@ def test_destroy_waiting_on_lifecycle_lock_never_touches_replacement(
     def request_destroy():
         with app.test_client() as thread_client:
             _login_student(thread_client)
-            with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
+            with patch("app.lab_destroy.vm_lifecycle_lock",
                        side_effect=observed_lock):
-                response = thread_client.post(
-                    "/destroy", data={"deployment_group": "homework"})
+                response = destroy(thread_client, "homework")
                 response_data.update(response.get_json())
         finished.set()
 
@@ -1080,14 +1084,13 @@ def test_destroy_refreshes_transaction_and_commits_while_lock_is_held(
         commit_states.append(lock_held)
         return real_commit()
 
-    with patch("app.routes.vm_lifecycle.vm_lifecycle_lock",
+    with patch("app.lab_destroy.vm_lifecycle_lock",
                side_effect=observed_lock), patch.object(
                    db.session, "commit", side_effect=observed_commit
                ), patch.object(
                    db.session, "rollback", wraps=db.session.rollback
                ) as rollback:
-        response = client.post(
-            "/destroy", data={"deployment_group": "homework"})
+        response = destroy(client, "homework")
 
     assert response.get_json()["success"] is True
     assert rollback.call_count >= 1

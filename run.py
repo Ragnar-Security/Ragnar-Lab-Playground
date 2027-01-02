@@ -14,7 +14,8 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import create_app
-from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring
+from app.lab_jobs import start_supervisor
+from app.tasks import check_and_destroy_expired_vms, initialize_vm_monitoring, resume_koth
 
 
 def start_background_tasks(app):
@@ -35,6 +36,8 @@ def start_background_tasks(app):
         name='ExpirationChecker'
     )
     expiration_thread.start()
+    start_supervisor(app)
+    resume_koth(app)
     print("✓ Background tasks started")
 
 

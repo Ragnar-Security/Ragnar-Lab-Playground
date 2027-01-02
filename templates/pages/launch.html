@@ -1,0 +1,25 @@
+{# Page /launch: choose a lab and launch it. js/pages/launch.js fills both parts;
+   on a small screen only one of them is visible. #}
+{% extends 'layout/page.html' %}
+{% from 'macros/ui.html' import filter %}
+
+{% block title %}Launch a lab{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/launch.css') }}">{% endblock %}
+
+{% block content %}
+<div class="launch" id="launch"{{ ' data-staff' if viewer.is_staff }}>
+  {# All labs this person may launch #}
+  <section class="launch__list" aria-label="Labs">
+    {{ filter('lab-filter', 'filter labs') }}
+    <div id="lab-list"><p class="soft">Loading the labs.</p></div>
+  </section>
+
+  {# The chosen lab, and the button that launches it #}
+  <section class="panel launch__detail" id="lab-detail" aria-label="Chosen lab" hidden></section>
+</div>
+
+{% include 'partials/rdp_help.html' %}
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/launch.js') }}"></script>{% endblock %}

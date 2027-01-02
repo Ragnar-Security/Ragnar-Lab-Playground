@@ -1,0 +1,46 @@
+{#
+  Layout of every page for signed-in people: top bar, page, status bar.
+
+  Render it with render_page() in app/page_context.py, which provides `nav`,
+  `viewer` and `summary`.
+
+  Blocks:
+    title    name of the page, for the browser tab and as the heading
+    actions  at the right of the heading: buttons, or a few numbers
+    content  the page itself
+    head     style sheets that only this page needs (css/pages/...)
+    script   the script of this page (js/pages/...), as a module
+#}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  {% include 'partials/head.html' %}
+  <title>{{ self.title() }} - {{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}</title>
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <a class="skip" href="#page">Skip to the page</a>
+
+  {% include 'partials/topbar.html' %}
+
+  <main class="page" id="page" tabindex="-1">
+    <div class="page__head">
+      <h1>{% block title %}{% endblock %}</h1>
+      {% block actions %}{% endblock %}
+    </div>
+
+    {# Filled by notice() and announce() in static/js/core/ui.js. Both have to be
+       here from the start, or screen readers miss the first message. #}
+    <div id="notice" role="status"></div>
+    <p class="visually-hidden" id="announce" role="status"></p>
+
+    {% block content %}{% endblock %}
+  </main>
+
+  {% include 'partials/statusbar.html' %}
+  {% include 'partials/keys_help.html' %}
+
+  <script type="module" src="{{ url_for('static', filename='js/core/shell.js') }}"></script>
+  {% block script %}{% endblock %}
+</body>
+</html>

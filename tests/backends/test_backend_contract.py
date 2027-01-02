@@ -11,10 +11,11 @@ import pytest
 
 from app.backends.base import (
     GUEST_ABSENT, GUEST_MATCH, GUEST_MISMATCH, BackendError, DestroyPolicy,
-    DestroyRefused, SlotNetworkMissing,
+    DestroyRefused, LaunchRefused, SlotNetworkMissing,
 )
 from app.backends.cloud_common import deployment_key
 from app.proxmox_service import vm_lifecycle_lock
+from tests.admission import admit_one
 from tests.backends.fake_backend import (
     FakeBackend, make_aws_backend_case, make_memory_backend_case,
 )
@@ -40,8 +41,7 @@ def test_backend_lifecycle_contract(backend_case):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-a',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-a')
     heartbeats = []
     launched = case.backend.create(case.spec, location,
                                    heartbeat=lambda: heartbeats.append(True))
@@ -64,6 +64,11 @@ def test_backend_lifecycle_contract(backend_case):
     assert case.backend.confirm_absent(ref)
 
 
+# Catches a health probe that needs more than a healthy provider answers.
+def test_a_healthy_backend_passes_its_probe(backend_case):
+    backend_case.backend.probe()
+
+
 # Acceptance smoke: catches an adapter that rejects a policy value or leaves
 # a healthy matching guest behind under it. It does not prove a policy is
 # enforced — clouds terminate in one call, so every policy behaves the same
@@ -74,9 +79,7 @@ def test_every_policy_destroys_a_healthy_matching_guest(backend_case, policy):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(
-        case.spec, reservation_id=f'reservation-{policy.value}',
-        load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id=f'reservation-{policy.value}')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     ref = case.ref(launched, location)
     assert case.backend.release_admission(f'reservation-{policy.value}') is True
@@ -90,8 +93,7 @@ def test_backend_cleanup_invariant(backend_case):
     case = backend_case
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-cleanup',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-cleanup')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     ref = case.ref(launched, location)
     assert case.backend.release_admission('reservation-cleanup') is True
@@ -115,8 +117,7 @@ def _launched_fake():
     case = make_memory_backend_case(None)
     case.backend.ensure_router_running()
     case.backend.ensure_slot(case.spec.network_slot)
-    location = case.backend.admit(case.spec, reservation_id='reservation-f',
-                                  load_balancing_config=None)
+    location = admit_one(case.backend, case.spec, reservation_id='reservation-f')
     launched = case.backend.create(case.spec, location, heartbeat=lambda: None)
     return case, case.ref(launched, location)
 
@@ -169,7 +170,7 @@ def test_fake_fail_next_create_is_one_shot():
     case = make_memory_backend_case(None)
     case.backend.ensure_slot(case.spec.network_slot)
     case.backend.fail_next_create = True
-    with pytest.raises(RuntimeError):
+    with pytest.raises(LaunchRefused):
         case.backend.create(case.spec, 'memory-zone', heartbeat=lambda: None)
     assert case.spec.vmid not in case.backend.instances
     case.backend.create(case.spec, 'memory-zone', heartbeat=lambda: None)

@@ -19,7 +19,9 @@ import enum
 import ssl
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Iterator, List, Mapping, Optional, Protocol
+from typing import (
+    Any, Callable, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple,
+)
 
 BACKEND_PROXMOX = 'proxmox'
 BACKEND_AWS = 'aws'
@@ -31,6 +33,17 @@ GUEST_MATCH = 'match'
 GUEST_ABSENT = 'absent'
 GUEST_MISMATCH = 'mismatch'
 GUEST_UNKNOWN = 'unknown'
+
+
+# trace_launch() verdicts. LAUNCH_UNSEEN is no proof that nothing was launched:
+# an inventory may list a new instance late.
+LAUNCH_FOUND = 'found'
+LAUNCH_GONE = 'gone'
+LAUNCH_UNSEEN = 'unseen'
+
+# How the lab name of a cleanup record starts: the expiry pass destroys its
+# machine, which no finished launch recorded.
+FAILED_DEPLOY_MARKER = 'failed-deploy-leftover'
 
 
 class DestroyPolicy(enum.Enum):
@@ -45,6 +58,13 @@ class BackendError(Exception):
 
 class BackendNotEnabled(BackendError):
     """The backend is unknown, disabled, or has no implementation."""
+
+
+class BackendUnreachable(BackendError):
+    """The provider's API gave no answer: a refused connection, a timeout, no
+    route, or a server-side failure. Never raised for an answer that rejects
+    the request (credentials, permissions, quota, an invalid argument)."""
+    unreachable = True
 
 
 def is_unreachable(error: BaseException) -> bool:
@@ -84,11 +104,41 @@ def connection_failed(error: BaseException) -> bool:
 
 
 class AdmissionRefused(BackendError):
-    """Capacity cap reached or no node can take the guest."""
+    """No capacity was reserved, and nothing was created. `detail` is for
+    staff; the message may reach a student."""
+
+    def __init__(self, message: str, detail: str = ''):
+        super().__init__(message)
+        self.detail = detail or message
+
+
+class CapacityExhausted(AdmissionRefused):
+    """Every place the deployment could run was read successfully and is full."""
+
+
+class PlacementUndecided(AdmissionRefused):
+    """The inventory was read, but whether the deployment fits was not worked
+    out in the time allowed. Neither full nor a mistake: try again."""
+
+
+class InventoryUnavailable(AdmissionRefused):
+    """The backend gave no inventory to place the deployment by: whether it
+    is full is unknown."""
 
 
 class DestroyRefused(BackendError):
     """The policy or an identity check forbade the delete."""
+
+
+class LaunchRefused(BackendError):
+    """A cloud create that certainly left no machine: the request was answered
+    with a refusal. Any other failure after it was sent leaves that open."""
+
+
+class LaunchUnproven(BackendError):
+    """trace_launch() saw that something is at the VMID, or still on its way
+    there, but not that it is the launch. Nothing may be removed, and the
+    launch must not be given up."""
 
 
 class SlotNetworkMissing(BackendError):
@@ -108,6 +158,11 @@ class VMRef:
     provider_id: Optional[str] = None
     deployment_id: Optional[str] = None
     network_slot: Optional[int] = None
+    # True where a guest that only looks like this one must not do: inspect()
+    # then answers GUEST_MATCH only for the very guest its deployment created,
+    # and GUEST_MISMATCH when that cannot be proven. Every destroy of a guest
+    # that no finished launch recorded asks for that.
+    exact: bool = False
 
     @classmethod
     def from_record(cls, record) -> 'VMRef':
@@ -116,6 +171,8 @@ class VMRef:
         getattr defaults keep pre-migration rows and legacy test objects
         working: they lack the backend columns and are Proxmox guests.
         """
+        on_proxmox = (getattr(record, 'backend', None) or BACKEND_PROXMOX) == BACKEND_PROXMOX
+        lab = getattr(record, 'template_name', None) or ''
         return cls(
             vmid=record.vmid,
             vm_name=record.vm_name,
@@ -125,7 +182,35 @@ class VMRef:
             provider_id=getattr(record, 'provider_id', None),
             deployment_id=getattr(record, 'deployment_id', None),
             network_slot=getattr(record, 'network_slot', None),
+            exact=on_proxmox and lab.startswith(f'{FAILED_DEPLOY_MARKER}/'),
         )
+
+
+@dataclass(frozen=True)
+class MachineNeed:
+    """What one machine of a deployment asks of admission."""
+    memory_mb: int
+    cores: int
+    # Proxmox: the nodes that hold the machine's image. Empty means any node.
+    locations: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class TierLimits:
+    """A deploy_order entry's thresholds. They only tighten the backend's own
+    limits; None leaves those as they are."""
+    # Proxmox: no node ends above this share of its memory, counting the
+    # memory promised to machines that have not touched it yet.
+    max_memory_percent: Optional[float] = None
+    # Every machine and reservation of the portal on the backend.
+    max_vms: Optional[int] = None
+
+
+NO_LIMITS = TierLimits()
+
+# Seconds a health probe waits for a connection and for its answer, instead of
+# the minutes a clone or a launch may take.
+PROBE_TIMEOUT_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -167,6 +252,8 @@ class LaunchedVM:
     location: str
     network_slot: int
     provider_id: Optional[str] = None
+    # False when the start was requested but nobody saw it succeed.
+    started: bool = True
 
 
 @dataclass(frozen=True)
@@ -192,9 +279,23 @@ class ManagedResource:
 class VMBackend(Protocol):
     name: str
 
-    def admit(self, spec: VMSpec, *, reservation_id: str,
-              load_balancing_config: Optional[Mapping]) -> str:
-        """Reserve capacity; return the location. Raises AdmissionRefused."""
+    def probe(self) -> None:
+        """One cheap read under a short timeout. Raises BackendUnreachable
+        when the backend cannot place or manage a machine now because it does
+        not answer, and another BackendError when it answers but refuses the
+        portal (credentials, permissions)."""
+        ...
+
+    def admit_bundle(self, needs: Sequence[MachineNeed], *,
+                     reservation_ids: Sequence[str],
+                     load_balancing_config: Optional[Mapping],
+                     limits: TierLimits = NO_LIMITS) -> List[str]:
+        """Reserve capacity for every machine of one deployment, or for none.
+
+        One transaction; returns one location per need, in order. Raises
+        CapacityExhausted when the backend is verifiably full,
+        InventoryUnavailable when that cannot be told, and a plain
+        AdmissionRefused for anything an operator has to fix."""
         ...
 
     def renew_admission(self, reservation_id: str) -> bool:
@@ -205,6 +306,22 @@ class VMBackend(Protocol):
 
     def create(self, spec: VMSpec, location: str, *,
                heartbeat: Callable[[], None]) -> LaunchedVM:
+        """A cloud also takes `before_send(request_id)`, called right before
+        the one request that can start a machine; when it raises, nothing is
+        sent. A cloud raises LaunchRefused when the provider's answer proves
+        that nothing was launched. Proxmox, which may try a second VMID,
+        takes `on_claim` and `on_task` instead."""
+        ...
+
+    def trace_launch(self, ref: VMRef, request_id: str
+                     ) -> Tuple[str, Optional[ManagedResource]]:
+        """What became of a launch, from one complete fresh read:
+        (LAUNCH_FOUND, the live instance), (LAUNCH_GONE, None) when it is
+        known to have ended and to have left nothing, or (LAUNCH_UNSEEN, None).
+        Raises LaunchUnproven when the launch may still be under way, or the
+        VMID is taken but not provably by it, and another BackendError when
+        something that would tell cannot be read. Proxmox has trace_launches()
+        instead, which answers for many launches from one inventory."""
         ...
 
     def inspect(self, ref: VMRef) -> str:

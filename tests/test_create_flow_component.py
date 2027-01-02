@@ -12,6 +12,7 @@ import pytest
 
 from app import create_app
 from app.models import User, VMRecord, db
+from tests.launches import reason_of
 from app.proxmox_service import (
     _clear_node_reservations,
     _clear_vmid_reservations,
@@ -158,18 +159,25 @@ def test_create_uses_available_memory_and_node_specific_clone_settings(
     assert response.get_json()["success"] is True
 
     endpoint = boundary.qemu_endpoint(chosen_node, source_vmid)
-    endpoint.clone.post.assert_called_once_with(
-        newid=7202,
-        name="student-componentstudent-windows-workstation",
-        full=1,
-        storage=storage,
-    )
+    endpoint.clone.post.assert_called_once()
+    clone = dict(endpoint.clone.post.call_args.kwargs)
+    # The notes name the deployment from the start: nothing else tells whose
+    # a clone is when the portal never hears that it finished.
+    expires, deployment = clone.pop("description").split("\n")
+    assert clone == {
+        "newid": 7202,
+        "name": "student-componentstudent-windows-workstation",
+        "full": 1,
+        "storage": storage,
+    }
+    assert expires.startswith("Expires: ")
 
     with app.app_context():
         records = VMRecord.query.all()
         assert len(records) == 1
         record = records[0]
         assert record.vmid == 7202
+        assert deployment == f"Deployment: {record.deployment_id}"
         assert record.node == chosen_node
         assert record.template_name == f"{GROUP_NAME}/windows-workstation"
         assert record.student_name == "componentstudent"
@@ -192,8 +200,7 @@ def test_create_rejects_nodes_without_reclaimable_memory(create_client):
 
     assert response.status_code == 200
     payload = response.get_json()
-    assert payload["success"] is False
-    assert "No suitable nodes available" in payload["error"]
+    assert reason_of(app, payload) == "no_place"
     assert all(
         endpoint.clone.post.call_count == 0
         for endpoint in boundary.qemu_endpoints.values()

@@ -1,0 +1,15 @@
+{# Page /settings, for staff. One panel per subject, each a file of its own in
+   pages/settings/; static/js/pages/settings.js fills them. #}
+{% extends 'layout/page.html' %}
+
+{% block title %}Settings{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
+
+{% block content %}
+{% include 'pages/settings/_deploy_order.html' %}
+{% include 'pages/settings/_alerts.html' %}
+{% include 'pages/settings/_catalog.html' %}
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/settings.js') }}"></script>{% endblock %}

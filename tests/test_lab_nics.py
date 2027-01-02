@@ -14,15 +14,17 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from proxmoxer.core import ResourceException
 
-from app import lab_network
+from app import lab_network, launch_claims
 from app.backends.base import LabNic
 from app.config import untracked_survivors_file
-from app.models import LabNetworkActivation, VMIDReservation, VMRecord, db
+from app.models import LabNetworkActivation, LaunchClaim, VMIDReservation, VMRecord, db
 from app.routes import vm_creation
 from app.routes.vm_creation import DeployFailed, deploy_bundle
 from app.untracked_survivors import record_untracked_survivors, recover_untracked_survivors
 from tests.backends.test_vm_provisioning import _qemu, proxmox_portal  # noqa: F401
+from tests.launches import job_of, reason_of
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
     _post, catalog, machine, portal, solo_lab, staff_lab,
 )
@@ -294,10 +296,9 @@ def test_address_held_by_another_live_lab_refused(portal, monkeypatch):
     _activate(portal.app)
     portal.set_catalog(catalog(_directory_lab()))
     _live_record_with_address(portal, GROUP_INTERNAL_ADDRESS)
-    status, body = _create(portal)
-    assert status == 409
-    assert body['error'] == ('Another lab on this network already uses 10.100.4.10; '
-                             'destroy it first')
+    body = _create(portal)[1]
+    assert reason_of(portal.app, body) == 'address_taken'
+    assert '10.100.4.10' in job_of(portal.app, body).detail
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
@@ -310,10 +311,7 @@ def test_pending_survivor_address_refused(portal, monkeypatch):
             'vmid': 870, 'node': 'node1', 'vm_name': 'group-team-a-old', 'vm_type': 'qemu',
             'template_name': 'failed-deploy-leftover/Old Lab/old', 'student_name': 'team-a',
             'lab_address': GROUP_INTERNAL_ADDRESS}], reason='test')
-    status, body = _create(portal)
-    assert status == 409
-    assert body['error'] == ('A machine from an earlier failed deploy is still being '
-                             'cleaned up; try again in a few minutes')
+    assert reason_of(portal.app, _create(portal)[1]) == 'in_the_way'
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
 
@@ -335,9 +333,9 @@ def test_an_unparsable_survivor_line_keeps_its_address(portal, monkeypatch, line
         with portal.app.app_context():
             assert recover_untracked_survivors()['corrupt'] == [1]
         assert not path.exists()
-    status, body = _create(portal)
-    assert status == 409
-    assert body['error'] == vm_creation.LAB_ADDRESS_UNRESOLVED.format(
+    body = _create(portal)[1]
+    assert reason_of(portal.app, body) == 'tell_staff'
+    assert job_of(portal.app, body).detail == vm_creation.LAB_ADDRESS_UNRESOLVED.format(
         address=GROUP_INTERNAL_ADDRESS)
     assert portal.clones() == [] and _reservations(portal.app) == 0
 
@@ -372,11 +370,12 @@ def test_a_line_without_a_readable_address_stops_only_labs_with_fixed_ones(
 
     assert _post(portal.client('loner'), '/create',
                  deployment_group='Solo Lab')[1]['success'] is True
-    status, body = _create(portal)
+    body = _create(portal)[1]
     if not blocks:
         assert body['success'] is True, body
         return
-    assert (status, body['error']) == (409, vm_creation.LAB_ADDRESS_UNREADABLE)
+    assert reason_of(portal.app, body) == 'tell_staff'
+    assert job_of(portal.app, body).detail == vm_creation.LAB_ADDRESS_UNREADABLE
     Path(f'{path}.corrupt').unlink()
     assert _create(portal)[1]['success'] is True
 
@@ -393,10 +392,16 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
     monkeypatch.setattr(config, 'LAB_FIXED_HOSTS', '10-29')
     _activate(portal.app)
     lab = _directory_lab()
-    lab['templates'][0]['template_locations'] = {'node1': 9999}  # jump's clone fails
     srv = dict(machine('srv', entry_point=True), address=10)
     portal.set_catalog(catalog(lab, staff_lab(machines=[srv])))
     portal.fake.fail_delete = _Everything()
+    clone = portal.fake.handle
+
+    def refuse_jump(method, parts, kwargs):
+        if parts[4:] == ('clone',) and kwargs['name'].endswith('jump'):
+            raise ResourceException(400, 'Bad Request', 'no')
+        return clone(method, parts, kwargs)
+    monkeypatch.setattr(portal.fake, 'handle', refuse_jump)
     status, body = _create(portal)
     assert body['success'] is False
     with portal.app.app_context():
@@ -404,8 +409,7 @@ def test_cleanup_row_keeps_lab_address_and_blocks_redeploy_with_cleanup_message(
         assert leftover.template_name.startswith(vm_creation.FAILED_DEPLOY_MARKER)
         assert leftover.lab_address == GROUP_INTERNAL_ADDRESS
     clones = len(portal.clones())
-    status, body = _create(portal, 'Staff Lab')
-    assert status == 409 and 'still being cleaned up' in body['error']
+    assert reason_of(portal.app, _create(portal, 'Staff Lab')[1]) == 'in_the_way'
     assert len(portal.clones()) == clones
     # The same lab again: the leftover is cleanup, not the group's active
     # deployment, so the owner is told to wait rather than to destroy it.
@@ -447,6 +451,44 @@ def test_survivor_recovered_during_the_address_check_still_refuses(
     with pytest.raises(vm_creation.LabAddressInUse, match='still being cleaned up'):
         _deploy(app, [_qemu('dc', entry_point=True, address=10)])
     assert _clones(proxmox_portal) == [] and _reservations(app) == 0
+
+
+# Catches the address of a launch being given to another lab because the portal
+# stopped after the clone was accepted: no record and no survivor entry has it.
+def test_a_launch_nobody_confirmed_keeps_its_fixed_address(
+        app, proxmox_portal, enabled, monkeypatch):
+    class Stopped(BaseException):
+        pass
+
+    real_handle = proxmox_portal.handle
+
+    def stops_after_the_clone(method, parts, kwargs):
+        answer = real_handle(method, parts, kwargs)
+        if parts[-1:] == ('clone',):
+            raise Stopped()
+        return answer
+
+    def second_lab():
+        with app.app_context():
+            return len(deploy_bundle(
+                deployment_group_name='Lab', templates=[_qemu('dc', entry_point=True, address=10)],
+                owning_identifier='student-b', entry_vlan=102, internal_vlan=INTERNAL,
+                uptime_minutes=60, user_id=None))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(proxmox_portal, 'handle', stops_after_the_clone)
+        with pytest.raises(Stopped):
+            _deploy(app, [_qemu('dc', entry_point=True, address=10)])
+    with app.app_context():
+        assert LaunchClaim.query.count() == 1 and VMRecord.query.count() == 0
+    with pytest.raises(vm_creation.LabAddressInUse) as refused:
+        second_lab()
+    assert str(refused.value) == vm_creation.LAB_ADDRESS_CLEANUP
+    assert len(_clones(proxmox_portal)) == 1
+    with app.app_context():
+        LaunchClaim.query.delete()
+        db.session.commit()
+    assert second_lab() == 1
 
 
 # Catches two owners claiming one address on one network while neither has
@@ -513,7 +555,8 @@ def test_failed_tracking_commit_reports_fixed_text_and_releases_the_bundle_lease
     real_commit = db.session.commit
 
     def commit():
-        if any(isinstance(row, VMRecord) for row in db.session.new):
+        if any(isinstance(row, VMRecord)
+               for row in [*db.session.new, *db.session.identity_map.values()]):
             raise OperationalError(
                 f"INSERT INTO vm_records (lab_address) VALUES ('{GROUP_INTERNAL_ADDRESS}')",
                 {'lab_address': GROUP_INTERNAL_ADDRESS}, Exception('server has gone away'))
@@ -527,8 +570,9 @@ def test_failed_tracking_commit_reports_fixed_text_and_releases_the_bundle_lease
     assert 'INSERT' not in body['error'] and 'vm_records' not in body['error']
     assert _reservations(portal.app) == 0
     with portal.app.app_context():
-        assert sorted(entry.get('lab_address') or '' for entry in pending_survivors()) == [
-            '', GROUP_INTERNAL_ADDRESS]
+        # No cleanup record could be written, so the claims still stand.
+        assert sorted(entry.get('lab_address') or '' for entry in
+                      pending_survivors() + launch_claims.entries()) == ['', GROUP_INTERNAL_ADDRESS]
 
 
 # Catches a retry reporting a failed lab as deployed: every deletion of the

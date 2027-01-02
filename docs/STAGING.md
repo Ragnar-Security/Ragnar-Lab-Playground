@@ -344,9 +344,14 @@ pveum user token add staging-portal@pve portal --privsep 0 --expire <end of term
 - Proxmox VE 9 has no `VM.Monitor`; `VM.GuestAgent.Audit` is what lets the portal read guest
   addresses. `SDN.Use` on a local bridge exists from Proxmox VE 8. Confirm each name with
   `pveum role list` before creating the roles.
+- `Sys.Audit` on the node and `VM.Audit` on each VMID also let the portal settle a launch whose
+  answer was lost. Without one of them it deletes nothing, and the launch stays under **Not settled**
+  on the **all labs** page, with the missing privilege as its reason ("A launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`).
+  Without `VM.Audit` on a VMID the portal also keeps the record of a machine that is gone.
 - **The per-VMID grants erode.** `qm destroy` removes the `/vms/<id>` ACL entries of the guest it
   destroys, so the loop above holds only until each VMID's first deploy and destroy; a VMID whose
-  guest was destroyed answers the portal's next deploy onto it with `403`. Section 7's Reset
+  guest was destroyed answers the portal's next deploy onto it with `403`, and a record whose guest
+  was destroyed by hand stays until the grant is back. Section 7's Reset
   checks that the range is empty, restores every grant and counts them. The loop is idempotent, but
   it hands the token guest privileges on every VMID it names: run it only on a range that is
   reserved for staging and proved empty, never on a VMID that holds a guest.
@@ -536,7 +541,7 @@ Preparation, once per staging rebuild:
   - `staging-koth`: a separate, enabled `koth_mode: true` group (the KOTH form lists only
     `koth_mode` groups) with an entry box (`entry_point: true`, two NICs) and an internal box
     (plain), each with a `koth_services` entry for port 22.
-- In the admin Groups tab, create the group `zz-team` with members `zz-a` and `zz-b`. With the
+- On the **groups** page, create the group `zz-team` with members `zz-a` and `zz-b`. With the
   default bands, as the only group, it takes VLANs 300/400: entry `10.100.2.0/24`
   (`10.<300-200>.2.0/24`), internal `10.100.4.0/24` (`10.<400-300>.4.0/24`). Every address below
   assumes that; if it takes other tags, derive its networks the same way.
@@ -755,6 +760,75 @@ launches until activation and TCP path verification.
 
 Record the commit, the fingerprint, guest IDs, and the results in the
 operator's staging log. Destroy the staging guests when finished.
+
+### Deploy order
+
+Needs a cloud test site with its own `LAB_SITE_ID` and router, and
+`VPN_MODE=headscale`. The steps use AWS; repeat them with Google Cloud if you
+use it. Set `ENABLED_BACKENDS=proxmox,aws` and a small `AWS_MAX_VMS`, run
+section 6's `--apply`, and check that a second dry run reports no difference.
+Run the Headscale peer watchdog on its schedule. The catalog has one
+individual lab with a Proxmox and an `aws:` spec, no `backend:`, and this
+order:
+
+```yaml
+deploy_order:
+  - backend: proxmox
+    max_vms: 1
+  - backend: aws
+    max_vms: 2
+```
+
+Before each step, no test student has a lab. Compare the guests in Proxmox and
+the instances in the cloud account (the inventory query in "Teardown" of
+`docs/CLOUD_BACKENDS.md`) before and after it.
+
+1. **In order.** `zz-a` deploys: the lab is on Proxmox. `zz-b` deploys the same
+   lab: it is on AWS, and Proxmox has no new guest. **Where labs run** on the
+   settings page shows `1 of 1 machines` and `1 of 2 machines`, and one event that names the
+   skipped tier.
+2. **Isolation.** `zz-b` reaches the AWS lab over the VPN. `zz-a` cannot open
+   any port on it. `zz-b` cannot reach `zz-a`'s lab.
+3. **Lifecycle.** With the lab's `uptime_minutes` below 60, extend the AWS lab,
+   then destroy it.
+   The instance, its security group and its slot subnet are gone, and the
+   router stops after its idle minutes.
+4. **Memory.** Replace `max_vms: 1` with a `max_memory_percent` just below the
+   node's present use, as "Where labs run" shows it: a lab goes to AWS.
+   Set it well above: the next one goes to Proxmox.
+5. **Down.** On the portal host, block the portal's connection to the Proxmox
+   API:
+
+   ```bash
+   sudo iptables -I DOCKER-USER -p tcp -d <proxmox-api-address> --dport 8006 -j DROP
+   ```
+
+   `zz-b` deploys and gets a lab on AWS; the first deploy takes about ten
+   seconds longer, the next ones do not. One "Proxmox is
+   down" alert arrives, however many labs are deployed. Restart the portal
+   container: it starts, students can sign in, and their labs are listed.
+6. **Replacement.** With `zz-a` holding a Proxmox lab, block the connection
+   again. The card says that Proxmox is down. Deploying the lab again offers a
+   replacement; without the second click nothing is created. After the click
+   the replacement is on AWS and the old lab is marked as replaced. Remove the
+   rule (`iptables -D` with the same arguments). Within a few minutes one
+   "Proxmox is back" alert arrives and the old guest is destroyed; the AWS lab
+   keeps running.
+7. **The site offline.** Stop the staging jumpbox VM. After the watchdog's next
+   run, a new lab goes to AWS and `zz-b` reaches it, so neither the tailnet nor
+   the cloud router needs the jumpbox. Start the jumpbox again.
+8. **Refused.** Put a wrong Proxmox token secret in the staging `.env` and
+   recreate the portal. A deploy fails, no AWS instance appears, and one alert
+   names the refusal. Restore the secret.
+9. **Restored guest.** Repeat step 6, but while the connection is blocked, back
+   up the old guest, delete it and restore it at the same VMID in Proxmox.
+   After the rule is removed the restored guest keeps running, and one "Check VM
+   ... by hand" alert arrives. Destroy it on the **all labs** page.
+10. **Rollback gate.** During step 6, run the query in "Turn it off or roll back"
+   of `docs/CLOUD_BACKENDS.md`: it lists the replaced lab, and returns no row
+   once that has been removed.
+11. **Stop.** Add `on_unavailable: stop` and repeat step 5: the deploy is refused
+   and no AWS instance appears.
 
 ### Stop, start, reset, remove
 
