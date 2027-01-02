@@ -134,12 +134,15 @@ Tables created:
 A browser uses three forms: `/` (sign in), `/register` and `/reset-password`.
 Somebody who is signed in is sent on from `/` and `/register` to `/launch`.
 `/reset-password` shows its form to everybody, because a redirect would carry a
-reset link's token along. A page that needs a sign-in sends the person to
+reset link's token along. A new password ends the sessions of its own account
+only: if the browser is signed in as somebody else, the page says as whom and
+offers "Sign out". A page that needs a sign-in sends the person to
 `/?next=<page>`; only pages of this portal are accepted there. The staff pages
 answer 403 to anyone else.
 
-The HTML of a signed-in person's page is not stored (`Cache-Control: private,
-no-store`), and neither are the answers of `/auth/*`. The VPN key is never in a
+Pages and JSON answers for a signed-in person are not stored by browsers or
+proxies (`Cache-Control: private, no-store`), and neither are the answers of
+`/auth/*`. The VPN key is never in a
 page: the vpn page fetches it from `/auth/me` when somebody presses "show" or
 "copy".
 

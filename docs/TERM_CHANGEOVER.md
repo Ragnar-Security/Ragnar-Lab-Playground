@@ -414,7 +414,7 @@ A container's groups are fixed when it is created, so after changing
 old groups:
 
 ```bash
-docker compose -f docker-compose.prod.yml -f <override>.yml up -d vm-automation
+docker compose up -d vm-automation    # the override is named in COMPOSE_FILE
 ```
 
 The changeover checks the result before it changes the database (stage 3).
@@ -839,15 +839,16 @@ Restore the dump only when the purge or seed was wrong. `<dump>` is the stage 3 
 without its `<portal-host>:` prefix. The password reaches `mysql` through `MYSQL_PWD` inside the
 container, never on a command line, where other accounts on the host could read it. The chain checks
 the dump's completion trailer first and restarts the portal only after the restore succeeded.
+`.env` on that host names its `COMPOSE_FILE`.
 
 ```bash
 ssh <portal-host>
 cd /opt/lab-playground
 tail -n 1 <dump> | grep -q '^-- Dump completed' \
-  && docker compose -f docker-compose.prod.yml exec -T db sh -c \
+  && docker compose exec -T db sh -c \
     'export MYSQL_PWD="$MYSQL_PASSWORD"; exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' \
     < <dump> \
-  && docker compose -f docker-compose.prod.yml restart vm-automation \
+  && docker compose restart vm-automation \
   && echo restored
 ```
 

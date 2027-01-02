@@ -208,8 +208,33 @@ Also when going back to an older one. Do it in this order:
    Not 0: `docker compose start vm-automation`, wait, and begin again at 1.
 4. Change the version, then `docker compose up -d`.
 
-A release without `scripts/list_unsettled.py`: block new launches at your proxy,
-admin launches included, and wait for the running ones.
+It lists launches and destroys that run or are not confirmed, machines that may
+have been started without a record, and King of the Hill games that are being
+deployed. A game left so by a restart needs "Force reset" on its page.
+
+**From a release without `scripts/list_unsettled.py`** (2.3.x and before):
+
+1. `docker compose stop caddy`: the portal takes no new requests, and those under
+   way go on. With a proxy of your own, block every request that changes
+   something there instead.
+2. Run this until every count is 0, and then wait two more minutes for destroys
+   that are under way:
+
+   ```bash
+   docker compose exec -T db sh -c \
+     'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" "$MYSQL_DATABASE"' <<'SQL'
+   SELECT 'vmid reservations' AS still_open, COUNT(*) AS n
+     FROM vmid_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'node memory reservations', COUNT(*)
+     FROM node_memory_reservations WHERE expires_at > UNIX_TIMESTAMP()
+   UNION ALL SELECT 'games being deployed', COUNT(*)
+     FROM koth_games WHERE status = 'deploying';
+   SQL
+   ```
+
+3. `docker compose stop vm-automation`, and run the query once more. A count
+   above 0: `docker compose start vm-automation`, wait, and go back to 2.
+4. Change the version, then `docker compose up -d`, which starts the proxy again.
 
 ### Rollback
 
@@ -290,7 +315,7 @@ by a failed deploy during a database
 outage can exist only in those files, with no record. Roll back to such a
 version only when **both** hold: no live cloud record, and no cloud line in
 `data/untracked-survivors.jsonl` or `.importing`. Run the two checks in step
-6, "Roll back", of "Redeploy an Existing Production Host" in
+7, "Roll back", of "Redeploy an Existing Production Host" in
 `docs/PRODUCTION_DEPLOYMENT.md` in the repository. Until both are clean, tear
 the clouds down (`docs/CLOUD_BACKENDS.md`, "Teardown and incident response")
 and let the current release import and destroy the survivors.
