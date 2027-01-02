@@ -986,7 +986,7 @@
   },
   "empty": {
     "shows": "Nothing to launch yet.",
-    "viewer": "student",
+    "viewer": "everyone",
     "answer": {"success": true, "deployment_groups": []}
   }
 }

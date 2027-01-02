@@ -9,15 +9,15 @@ examples or from the portal itself.
 import json
 from datetime import datetime, timedelta
 
-from app import deploy_order_view
 from app.backend_health import DOWN, UP
-from app.backends import get_backend, register_backend_factory
+from app.backends import register_backend_factory
 from app.backends.base import BackendError, LaunchedVM
 from app.backends.template_spec import displayed_spec
 from app.deploy_order_log import FULL, NO_ROOM, PLACED
 from app.models import (
     BackendHealth, DeployOrderEvent, KothBox, KothFlag, KothGame, KothTeam, LaunchClaim,
     StudentGroup, StudentGroupMember, User, VMRecord, db)
+from app.proxmox_service import guest_description
 from app.routes.vm_creation import (
     FAILED_DEPLOY_MARKER, build_group_vm_name, build_koth_vm_name, build_vm_name)
 from app.template_manager import get_template_for_vm, load_template_config
@@ -34,7 +34,7 @@ GAME_COLORS = {'team-1': 'red', 'team-2': 'blue', 'team-3': 'green'}
 
 
 class PreviewBackend(FakeBackend):
-    """A pretend server whose machines are as the example says."""
+    """A pretend cloud whose machines are as the example says."""
 
     def __init__(self, name):
         super().__init__(name)
@@ -64,8 +64,9 @@ class PreviewBackend(FakeBackend):
 
 
 def register(app):
-    backends = {name: PreviewBackend(name) for name in ('proxmox', 'aws', 'gcp')}
-    for name, backend in backends.items():
+    proxmox = app.extensions['preview_proxmox']
+    clouds = {name: PreviewBackend(name) for name in ('aws', 'gcp')}
+    for name, backend in clouds.items():
         register_backend_factory(name, lambda backend=backend: backend)
 
     people, groups = _add_people()
@@ -80,9 +81,13 @@ def register(app):
     catalog = load_template_config()
     for example in cases('labs').values():
         if example['scope'] == 'all':
-            _add_lab(example['lab'], catalog, people, groups, game, backends)
+            _add_lab(example['lab'], catalog, people, groups, game, proxmox, clouds)
+    for group in catalog['deployment_groups']:
+        for machine in group['templates']:
+            for node, vmid in machine.get('template_locations', {}).items():
+                proxmox.add_guest(vmid, f"template-{machine['name']}", node=node, template=1)
     db.session.flush()
-    _add_game(game, groups, people)
+    _add_game(game, groups, proxmox)
     _add_deploy_order()
     _add_unsettled(groups)
     db.session.commit()
@@ -110,8 +115,8 @@ def _add_people():
     return people, groups
 
 
-def _add_lab(lab, catalog, people, groups, game, backends):
-    """The records of one example, and its machines on the pretend server."""
+def _add_lab(lab, catalog, people, groups, game, proxmox, clouds):
+    """The records of one example, and its machines on the pretend servers."""
     owner = lab['staff']['owner']
     group = groups.get(owner)
     in_game = lab['until_game_ends']
@@ -149,10 +154,17 @@ def _add_lab(lab, catalog, people, groups, game, backends):
             expires_at=game.ends_at if in_game else (
                 datetime.now() + timedelta(seconds=lab['seconds_left'])))
         db.session.add(record)
-        backends[backend].add(record, host)
+        if backend == 'proxmox':
+            proxmox.add_guest(
+                record.vmid, vm_name, node=record.node, vm_type=record.vm_type,
+                status='stopped' if host['state'] == 'off' else 'running',
+                description=guest_description(record.expires_at, record.deployment_id),
+                ips=[host['address']] if host['address'] else [])
+        else:
+            clouds[backend].add(record, host)
 
 
-def _add_game(game, groups, people):
+def _add_game(game, groups, proxmox):
     teams = {}
     for (name, color), score in zip(GAME_COLORS.items(), (148.5, 92, 31)):
         teams[name] = KothTeam(game_id=game.id, student_group_id=groups[name].id, color=color,
@@ -166,7 +178,9 @@ def _add_game(game, groups, people):
         name = record.template_name.partition('/')[2]
         box = KothBox(
             game_id=game.id, vm_record_id=record.id, name=name, display_name=name,
-            ips=[_address_of(record)], services=[{'name': 'http', 'port': 80, 'status': 'open'}],
+            # Nobody has asked for the last one; "refresh addresses" finds it.
+            ips=proxmox.guests[record.vmid]['ips'] if holder else [],
+            services=[{'name': 'http', 'port': 80, 'status': 'open'}],
             owner_team_id=teams[holder].id if holder else None,
             claimed_at=datetime.now() - timedelta(minutes=9) if holder else None,
             claim_file_path='/srv/vault/claim' if name == 'vault' else '/koth/claim')
@@ -174,14 +188,8 @@ def _add_game(game, groups, people):
     db.session.add(KothFlag(game_id=game.id, name='first steps', value='flag{example}', points=25))
 
 
-def _address_of(record):
-    return get_backend(record.backend).examples[record.vmid]['address']
-
-
 def _add_deploy_order():
     """What the settings page tells about the order of the places."""
-    # The portal would ask the real server how full its nodes are.
-    deploy_order_view._node_memory = lambda state: {'node1': 84, 'node2': 91}
     now = datetime.now()
     for backend, state, reachable, reason, minutes in (
             ('proxmox', UP, True, 'it answers', 300),
