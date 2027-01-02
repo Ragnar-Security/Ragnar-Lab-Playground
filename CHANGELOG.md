@@ -38,11 +38,6 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   administrator's own copy when the lab has gained a machine or one is gone.
   `/create` answers with status 409, names the machines that are still there
   and says to destroy the copy first.
-- `/create` refuses a lab whose machine name is in use on another backend. It
-  answered so already for a name on the same backend.
-- A former administrator cannot start a lab beside a staff machine from a failed
-  launch that only the failed-deploy survivor file knows of. While that file
-  cannot be read, students cannot launch an individual lab (status 503).
 - The catalog check refuses `requires_group: true` with a `group_mode` that is
   not literally `true`, such as `"false"` or `1`. A launch is refused when a
   setting that decides who the lab is for changes from `false` to `0` while the
