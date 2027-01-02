@@ -64,6 +64,54 @@ def test_without_self_service_the_sign_in_form_says_whom_to_ask(page: Page, port
     expect(page.locator('input[type="password"]:visible')).to_have_count(0)
 
 
+# Catches a password in the address bar, the history and the log of the server
+# when the script of the page is blocked or has not arrived.
+@pytest.mark.parametrize('path, form', [
+    ('/', '#signin-form'), ('/register', '#register-form'),
+    ('/reset-password', '#reset-form'), ('/reset-password', '#link-form'),
+])
+def test_without_the_script_no_password_reaches_an_address(browser, portal: Portal, path, form):
+    context = browser.new_context(java_script_enabled=False)
+    try:
+        page = context.new_page()
+        addresses = []
+        page.on('request', lambda request: addresses.append(request.url))
+        page.goto(portal.url + path)
+        expect(page.locator(f'{form} button[type="submit"]')).to_be_disabled()
+        # Even a form that is sent all the same keeps its fields out of the address.
+        page.locator(form).evaluate("""form => {
+            for (const field of form.querySelectorAll('input')) field.value = '123456789';
+        }""")
+        with page.expect_navigation():
+            page.locator(form).evaluate('form => form.submit()')
+        assert not [address for address in addresses if '123456789' in address or 'password=' in address]
+    finally:
+        context.close()
+
+
+# Read from the HTML itself: a browser that a test has switched scripts off in
+# still treats <noscript> as it does with them.
+def test_without_the_script_the_pages_say_why(page: Page, portal: Portal):
+    for path in ('/', '/register', '/reset-password'):
+        html = page.request.get(portal.url + path).text()
+        assert re.search(r'<noscript><p[^>]*>This page needs JavaScript\.', html), path
+
+
+# A second submit does not need a button: a script or an extension can send it.
+def test_a_form_that_is_on_its_way_is_not_sent_again(page: Page, portal: Portal):
+    held = []
+    page.route('**/auth/login', lambda route: held.append(route))
+    page.goto(portal.url)
+    page.get_by_label('login id').fill(STUDENT[0])
+    page.get_by_label('password').fill(STUDENT[1])
+    expect(page.get_by_role('button', name='Sign in')).to_be_enabled()
+    page.locator('#signin-form').evaluate('form => { form.requestSubmit(); form.requestSubmit(); }')
+    page.wait_for_timeout(300)
+    assert len(held) == 1
+    held[0].continue_()
+    expect(page).to_have_url(f'{portal.url}/launch')
+
+
 # ---- Register ----------------------------------------------------------------
 
 def _fill_registration(page: Page, login, sis, password, again=None):
@@ -134,9 +182,9 @@ def _create_link(page: Page, portal: Portal, login: str) -> str:
     page.get_by_role('button', name=f'manage {login}').click()
     page.get_by_role('button', name='Create reset link').click()
     page.get_by_role('button', name='Create link').click()
-    link = page.get_by_role('dialog').locator('code')
-    expect(link).to_contain_text('#token=')
-    return link.inner_text()
+    link = page.get_by_role('dialog').get_by_label('reset link', exact=True)
+    expect(link).to_have_value(re.compile('#token='))
+    return link.input_value()
 
 
 def _fill_new_password(page: Page, password: str):
@@ -163,7 +211,9 @@ def test_a_reset_link_is_shown_once_and_works_once(page: Page, browser, portal: 
     token = link.split('#token=')[1]
 
     page.get_by_role('button', name='Close').click()
-    expect(page.get_by_role('dialog')).to_have_count(0)
+    # Gone from the page, not only out of sight: the dialog empties and removes
+    # itself just after it has closed.
+    expect(page.locator('dialog[aria-labelledby^="dialog-"]')).to_have_count(0)
     assert token not in page.content()
     expect(page.get_by_role('button', name=f'manage {STUDENT[0]}')).to_be_focused()
     assert not any(token in text for text in logged)
@@ -202,6 +252,21 @@ def test_the_token_of_a_link_stays_out_of_addresses(page: Page, portal: Portal):
         assert 'a-token-nobody-issued' not in request.headers.get('referer', '')
     assert any('a-token-nobody-issued' in (request.post_data or '') for request in requests)
     expect(page.locator('meta[name="referrer"]')).to_have_attribute('content', 'no-referrer')
+
+
+# A second link opened in the same tab changes only the fragment, so nothing
+# is loaded again.
+def test_a_second_link_in_the_same_tab_replaces_the_first(page: Page, portal: Portal):
+    page.goto(f'{portal.url}/reset-password')
+    page.goto(f'{portal.url}/reset-password#token=first-token')
+    expect(page.locator('#link-form')).to_be_visible()
+    page.goto(f'{portal.url}/reset-password#token=second-token')
+    expect(page).to_have_url(f'{portal.url}/reset-password')
+
+    _fill_new_password(page, NEW_PASSWORD)
+    with page.expect_request('**/auth/reset-password/link') as sent:
+        page.get_by_role('button', name='Set password').click()
+    assert sent.value.post_data_json['token'] == 'second-token'
 
 
 # ---- Keyboard ----------------------------------------------------------------

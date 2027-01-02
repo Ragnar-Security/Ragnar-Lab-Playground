@@ -11,11 +11,14 @@
 <h1>{{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}</h1>
 <p class="prose">Sign in to start your labs.</p>
 
-<form id="signin-form" class="account">
+<noscript><p class="prose bad">This page needs JavaScript. Turn it on, then load the page again.</p></noscript>
+{# method="post" and the button that is off until the script runs: a browser
+   must never put a password into the address of a page. #}
+<form id="signin-form" class="account" method="post">
   {{ field('login_id', 'login id', autocomplete='username', autocapitalize='none', spellcheck='false', required=true) }}
   {{ field('password', 'password', type='password', autocomplete='current-password', required=true) }}
   <p class="hint bad" role="alert" data-part="error"></p>
-  {{ button('Sign in', 'main wide', type='submit', shortcut='Enter') }}
+  {{ button('Sign in', 'main wide', type='submit', shortcut='Enter', disabled=true) }}
 </form>
 
 <p class="account__links">

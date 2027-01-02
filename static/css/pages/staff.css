@@ -90,4 +90,6 @@
   margin: 0;
 }
 
-.panel__foot > .hint:empty { display: none; }
+/* Without a message it takes no room. It must not be display: none, or screen
+   readers would miss what appears in it. */
+.panel__foot > .hint:empty { position: absolute; }

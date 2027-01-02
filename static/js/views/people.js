@@ -132,15 +132,16 @@ export function accountChanges(person, values) {
   return changes;
 }
 
-/** A new reset link. It is a credential: shown as text only, once. The copy
- * button reads it from the text, so that it is nowhere else in the page. */
+/** A new reset link. It is a credential: shown once, in this dialog only. It
+ * stands in a field, so that it can be selected with the keyboard where the
+ * browser does not let the page copy. The copy button reads it from there, so
+ * that it is nowhere else in the page. */
 export function resetLinkView(link, login, expiresAt) {
   return html`
-    <div class="command command--block">
-      <code>${link}</code>
-      <div class="actions">
-        <button class="button button--inline" type="button" data-part="copy-link" aria-label="copy the reset link">copy</button>
-      </div>
+    <label class="label" for="reset-link">reset link</label>
+    <div class="field">
+      <input id="reset-link" value="${link}" readonly spellcheck="false">
+      <button class="button button--inline" type="button" data-part="copy-link" aria-label="copy the reset link">copy</button>
     </div>
     <p class="hint"><span class="warn">Shown only now.</span> Give it to ${login} directly. It works once and expires ${
       new Date(expiresAt).toLocaleString()}.</p>`;

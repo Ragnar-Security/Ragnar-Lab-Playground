@@ -80,19 +80,26 @@ export function editFields(group) {
   ];
 }
 
-/** The body of PUT /admin/groups/<id>. The VLANs only go along when one was
- * changed: naming them at all is refused while the group has machines or a
- * deploy runs. */
-export function groupChanges(group, values) {
-  const changes = { display_name: values.display_name, description: values.description };
-  const isChanged = VLAN_FIELDS.some(
-    (name) => values[name] && Number(values[name]) !== group[name]);
-  if (isChanged) {
-    for (const name of VLAN_FIELDS) {
-      if (values[name]) changes[name] = Number(values[name]);
-    }
+/** The body of PUT /admin/groups/<id>: only what was edited. `shown` holds
+ * what the fields of the form showed when it opened, `values` what they hold
+ * now, both by name. Sending the rest would undo what somebody else has changed
+ * meanwhile, and naming a VLAN at all is refused while a deploy runs. A VLAN
+ * field that is empty, or locked and so without a value, stays as it is. An
+ * empty result means that there is nothing to save. */
+export function groupChanges(shown, values) {
+  const changes = {};
+  for (const [name, value] of Object.entries(values)) {
+    if (value === shown[name]) continue;
+    if (!VLAN_FIELDS.includes(name)) changes[name] = value;
+    else if (value) changes[name] = Number(value);
   }
   return changes;
+}
+
+/** Whether two YAML plans would do the same and say the same about it. */
+export function isSamePlan(plan, other) {
+  const content = ({ diff, errors, warnings }) => JSON.stringify([diff, errors, warnings]);
+  return content(plan) === content(other);
 }
 
 /** The second question of a delete: `refusal` is the body of the 409 that
