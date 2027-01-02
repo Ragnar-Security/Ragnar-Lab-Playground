@@ -345,6 +345,49 @@ def test_the_details_of_a_machine_hide_what_the_game_hides(arena, name, is_maske
     assert address in _details(arena, 'staff', vmid, address).get_data(as_text=True)
 
 
+def _write_entries(path, *entries):
+    group = CATALOG['deployment_groups'][0]
+    path.write_text(yaml.safe_dump({'deployment_groups': [{**group, 'templates': entries}]}),
+                    encoding='utf-8')
+
+
+def _is_hidden_everywhere(arena, name):
+    vmid, address = 4401 + list(BOXES).index(name), BOXES[name][2][-1]
+    koth_scorer.run_tick(arena.game_id)
+    streams = arena.streams()
+    try:
+        koth_scorer.run_tick(arena.game_id)
+        for state in (arena.state('red'), _next_scan(streams['red'])):
+            box = next(box for box in state['boxes'] if box['name'] == name)
+            assert box['masked'] and box['addresses'] == {}
+    finally:
+        for stream in streams.values():
+            stream.close()
+    assert address not in _details(arena, 'red', vmid, address).get_data(as_text=True)
+
+
+# Catches a machine that is taken for another one, because the catalog has given
+# the name of its clone to an open entry since.
+def test_a_machine_stays_hidden_when_its_clone_name_is_given_away(arena, catalog):
+    _write_entries(catalog, {'name': 'vault', 'proxmox': {'name': 'vault-new', 'mask_ip': True}},
+                   {'name': 'spare', 'proxmox': {'name': 'vault-clone'}})
+    _is_hidden_everywhere(arena, 'vault')
+
+
+# Catches an entry whose broken proxmox block is passed over, with its mask_ip.
+@pytest.mark.parametrize('block', ['vault-clone', ['vault-clone'], 7, False])
+def test_a_machine_with_a_broken_entry_is_hidden(arena, catalog, block):
+    _write_entries(catalog, {'name': 'vault', 'proxmox': block})
+    _is_hidden_everywhere(arena, 'vault')
+
+
+# Catches an address of a machine that the portal cannot tell the entry of.
+def test_a_machine_without_a_host_is_hidden(arena):
+    KothBox.query.filter_by(name='web01').delete()
+    db.session.commit()
+    assert '10.150.0.11' not in _details(arena, 'red', 4401, '10.150.0.11').get_data(as_text=True)
+
+
 def _mask_web01(path):
     templates = [{**CATALOG['deployment_groups'][0]['templates'][0], 'mask_ip': True}]
     path.write_text(yaml.safe_dump({'deployment_groups': [
@@ -458,6 +501,32 @@ def test_an_open_stream_loses_the_role_and_the_account_at_once(arena):
         assert put(f"/admin/students/{arena.user_ids['staff']}", json={'is_admin': False}).status_code == 200
         assert _next_scan(streams['staff']) == arena.state('staff')
         assert arena.state('staff')['boxes'] == []
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+# Catches a frame that was chosen for the old role while the stream waited for
+# the settings of the game.
+def test_a_change_while_a_frame_is_chosen_counts(arena):
+    arena.switch(False, False)
+    streams = arena.streams()
+    read_policy = koth_player._stream_policy
+    demoted = []
+
+    def read_slowly(app, game_id):
+        policy = read_policy(app, game_id)
+        if not demoted:
+            demoted.append(arena.clients['staff'].put(
+                f"/admin/students/{arena.user_ids['staff']}", json={'is_admin': False}))
+        return policy
+
+    try:
+        koth_scorer.run_tick(arena.game_id)
+        with patch.object(koth_player, '_stream_policy', read_slowly):
+            scan = _next_scan(streams['staff'])
+        assert demoted[0].status_code == 200
+        assert scan == arena.state('staff') and scan['boxes'] == []
     finally:
         for stream in streams.values():
             stream.close()

@@ -5,6 +5,7 @@ from __future__ import annotations  # lazy annotations — threading.Lock is a
                                     # `threading.Lock | None` blows up at
                                     # module load without this.
 
+import json
 import logging
 import threading
 from datetime import datetime, timedelta
@@ -15,7 +16,7 @@ from sqlalchemy import or_
 from ..auth import login_required, admin_required, get_authenticated_user
 from ..models import (
     db, StudentGroup, KothGame, KothTeam, KothBox, KothFlag,
-    KothFlagSubmission, KothClaimEvent, VMRecord,
+    KothFlagSubmission, KothClaimEvent, LaunchClaim, VMRecord,
 )
 from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
 from .. import network_protection, tasks, untracked_survivors
@@ -1451,6 +1452,16 @@ def refresh_ips(game_id):
     })
 
 
+def _open_launches(game_id) -> List[str]:
+    """Launches of this game that may still leave a machine. A cleanup cannot
+    find it: a clone has no name until it is finished."""
+    # Another thread commits the claims, maybe after this transaction began.
+    db.session.rollback()
+    entries = [json.loads(claim.entry) for claim in LaunchClaim.query.order_by(LaunchClaim.vmid)]
+    return [f"it is not known yet whether the launch of VM {entry['vmid']} left a machine"
+            for entry in entries if entry.get('koth_game_id') == game_id]
+
+
 @koth_bp.route('/koth/api/games/<int:game_id>/force-reset', methods=['POST'])
 @login_required
 @admin_required
@@ -1495,6 +1506,8 @@ def force_reset(game_id):
             logger.exception('force-reset: VM cleanup failed')
             db.session.rollback()
             blockers.append('the cleanup stopped with an error; see the portal log')
+        # After the cleanup, which may have settled some of them.
+        blockers.extend(_open_launches(game_id))
         if blockers:
             return jsonify({
                 'error': f"The reset is not finished: {'; '.join(blockers)}. "

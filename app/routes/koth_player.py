@@ -75,6 +75,31 @@ def _scan_for(frame, audience, open_machines):
     return f'event: scan\ndata: {json.dumps(view)}\n\n'
 
 
+def _frame_for(app, frame, game_id, admin, team_id):
+    """What a viewer gets for a published frame of the game they follow; None
+    for nothing."""
+    if frame is None:
+        return ": ping\n\n"
+    if game_id is None:
+        return None
+    event, payload = _decode_event(frame)
+    if game_id != (payload['game']['id'] if event == 'scan' else payload.get('game_id')):
+        return None
+    if event == 'game_ended':
+        return frame
+    # May wait for the database, so nothing is decided before it.
+    show_scores, show_map = _stream_policy(app, game_id)
+    if event == 'scan':
+        if koth_scorer.is_retired(payload):
+            return None
+        return _scan_for(
+            frame, koth_scorer.Audience.of(admin, team_id, show_scores, show_map),
+            koth_addresses.open_machines(payload['lab']))
+    may_see = (admin or payload['team_id'] == team_id
+               or show_map and (event == 'claim' or event == 'flag' and show_scores))
+    return frame if may_see else None
+
+
 def _active_game():
     return KothGame.query.filter_by(is_active=True).first()
 
@@ -280,7 +305,9 @@ def stream():
         # A change the portal itself makes to somebody's access does not wait
         # for that: the number in access_changes is compared before every
         # frame, also between two frames that were buffered together, because
-        # a slow reader may take the second one much later.
+        # a slow reader may take the second one much later. It is compared
+        # again when the frame is ready, because choosing it may have waited
+        # for the database; nothing waits between that and the sending.
         game_id, admin, own_team, seen = (
             followed_game_id, is_admin, followed_team, seen_changes)
         next_check = time.monotonic() + random.uniform(0, STREAM_REVALIDATE_SEC)
@@ -290,46 +317,27 @@ def stream():
             while True:
                 wait = min(STREAM_KEEPALIVE_SEC, next_check - time.monotonic())
                 for frame in sub.drain(timeout=max(0.0, wait)) or [None]:
-                    while seen != access_changes.count() or time.monotonic() >= next_check:
-                        seen = access_changes.count()
-                        audience = revalidate(game_id)
-                        if audience is None:
-                            return
-                        team_before, followed_before = own_team, game_id
-                        game_id, admin, own_team = audience
-                        next_check = time.monotonic() + STREAM_REVALIDATE_SEC
-                        if followed_before is not None and own_team != team_before:
-                            # Another team or a new token. The page asks for it;
-                            # a token is never sent over the stream.
-                            yield "event: team\ndata: {}\n\n"
-                    if frame is None:
-                        yield ": ping\n\n"
+                    is_ready = False
+                    while not is_ready:
+                        while seen != access_changes.count() or time.monotonic() >= next_check:
+                            seen = access_changes.count()
+                            audience = revalidate(game_id)
+                            if audience is None:
+                                return
+                            team_before, followed_before = own_team, game_id
+                            game_id, admin, own_team = audience
+                            next_check = time.monotonic() + STREAM_REVALIDATE_SEC
+                            if followed_before is not None and own_team != team_before:
+                                # Another team or a new token. The page asks for
+                                # it; a token is never sent over the stream.
+                                yield "event: team\ndata: {}\n\n"
+                        outgoing = _frame_for(app, frame, game_id, admin, own_team[0])
+                        is_ready = seen == access_changes.count()
+                    if outgoing is None:
                         continue
-                    if game_id is None:
-                        continue
-                    team_id = own_team[0]
-                    event, payload = _decode_event(frame)
-                    event_game_id = (payload['game']['id'] if event == 'scan'
-                                     else payload.get('game_id'))
-                    if game_id != event_game_id:
-                        continue
-                    if event == 'game_ended':
-                        yield frame
+                    yield outgoing
+                    if outgoing.startswith('event: game_ended\n'):
                         return
-                    show_scores, show_map = _stream_policy(app, game_id)
-                    if event == 'scan':
-                        if koth_scorer.is_retired(payload):
-                            continue
-                        yield _scan_for(
-                            frame,
-                            koth_scorer.Audience.of(admin, team_id, show_scores, show_map),
-                            koth_addresses.open_machines(payload['lab']))
-                    elif admin or payload['team_id'] == team_id:
-                        yield frame
-                    elif event == 'claim' and show_map:
-                        yield frame
-                    elif event == 'flag' and show_scores and show_map:
-                        yield frame
         finally:
             koth_scorer.event_bus.unsubscribe(sub)
 

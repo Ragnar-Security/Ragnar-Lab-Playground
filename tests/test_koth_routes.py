@@ -740,6 +740,41 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(KothBox.query.filter_by(game_id=game_id).count(), 1)
 
+    # Catches a reset that is done while a clone is still being made: until it
+    # is finished it has no name that the cleanup could find.
+    def test_force_reset_waits_for_a_launch_that_is_not_settled(self):
+        import json
+        from unittest.mock import patch
+        from app.models import LaunchClaim
+        from app.routes import koth_admin
+        self._login(self.admin)
+        games = [KothGame(name=name, deployment_group_name='x', entry_vlan_tag=tag,
+                          internal_vlan_tag=tag + 1, status='deploying', is_active=False)
+                 for name, tag in (('open', 594), ('settled', 596))]
+        db.session.add_all(games)
+        db.session.flush()
+        open_id, settled_id = (game.id for game in games)
+        entry = {'vmid': 9601, 'vm_name': f'koth-{open_id}-box1', 'vm_type': 'qemu', 'node': 'pve',
+                 'koth_game_id': open_id}
+        db.session.add(LaunchClaim(
+            vmid=9601, backend='proxmox', deployment_id='d1', request_id='r1', student_name='koth',
+            template_name='x/box1', entry=json.dumps(entry), sent_at=0))
+        db.session.commit()
+        unnamed = StaticInventoryBackend([{'vmid': 9601, 'node': 'pve', 'vm_type': 'qemu', 'name': None}])
+        reset = '/koth/api/games/{}/force-reset'.format
+        with patch.object(koth_admin, 'get_backend', return_value=unnamed):
+            r = self.client.post(reset(open_id))
+            self.assertEqual(r.status_code, 409, r.data)
+            self.assertIn('9601', r.get_json()['error'])
+            db.session.expire_all()
+            self.assertEqual(db.session.get(KothGame, open_id).status, 'deploying')
+            # Another game does not wait for it.
+            self.assertEqual(self.client.post(reset(settled_id)).status_code, 200)
+
+            LaunchClaim.query.delete()
+            db.session.commit()
+            self.assertEqual(self.client.post(reset(open_id)).status_code, 200)
+
     def test_force_reset_says_so_when_the_cleanup_breaks(self):
         from unittest.mock import patch
         from app.routes import koth_admin

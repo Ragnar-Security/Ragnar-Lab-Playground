@@ -174,7 +174,7 @@ And action buttons:
 - **Redeploy** — clones replacements only after Proxmox confirms the old machines are gone. If any remain, inventory cannot be read, or an earlier failed deploy of the game is still being cleaned up, no replacements are cloned. The portal lists the blockers and returns the game to `active` so you can retry after resolving them. **Scores, claim history, and team assignments persist.** Box ownership clears.
 - **Refresh addresses** — re-queries the guest agent for each box's addresses (`refresh-ips`); use it when boxes have no IP yet, since there is nothing to probe or beacon against without one.
 - **End game** — destroys all KOTH VMs in Proxmox (idempotent — calling it again on an already-ended game still cleans up any stragglers), sets `status='ended'`, freezes the scoreboard, and stops the scheduler. It publishes `game_ended` before it destroys the VMs, so open scoreboards close their stream at once.
-- **Force reset** — shown while a game is `deploying`: destroys what the deploy has left and puts the game back to `draft` (`force-reset`). It is for a deploy or redeploy that was cut off, for example by a restart of the portal; the page then says **deploy cut off**. Teams, tokens, flags and scores stay, players see that the game has ended, and it no longer pauses other launches. While a deploy is still working, the portal refuses with HTTP 409 "This game is still being deployed." If it cannot confirm that every machine is gone, the game stays as it is, and the answer names what is left; solve that and reset it again.
+- **Force reset** — shown while a game is `deploying`: destroys what the deploy has left and puts the game back to `draft` (`force-reset`). It is for a deploy or redeploy that was cut off, for example by a restart of the portal; the page then says **deploy cut off**. Teams, tokens, flags and scores stay, players see that the game has ended, and it no longer pauses other launches. While a deploy is still working, the portal refuses with HTTP 409 "This game is still being deployed." If it cannot confirm that every machine is gone, or a launch may still leave one, the game stays as it is, and the answer names what is left; solve that and reset it again.
 
 While a redeploy runs, no page shows a host, who held it or an address: all of that is over as soon as it starts.
 
@@ -440,8 +440,10 @@ numbers of groups and machines are only in the admin API.
 The addresses of a machine with `mask_ip: true` are for staff only, also when a
 team holds it. `app/koth_addresses.py` decides that for the state, the stream
 and `/api/vms/<vmid>`, from the catalog file as it is at that moment: a change
-counts at once, without a redeploy. While the file cannot be read, or does not
-have the machine, its addresses count as hidden.
+counts at once, without a redeploy. A machine is looked up under the `name` of
+its catalog entry, not under the name of its clone. While the file cannot be
+read, does not have the entry, or has a broken `proxmox` block in it, the
+addresses count as hidden.
 
 Which networks a host is on comes from the record of its machine, never from an
 address. Its addresses are matched to those networks by the game's VLANs, so
