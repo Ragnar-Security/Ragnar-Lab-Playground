@@ -35,11 +35,12 @@ for login in ('student', 'staff'):
 clock, later = time.time, 0
 time.time = lambda: clock() + later
 answers = []
-for login, method, path, page, *form in json.load(sys.stdin):
+for login, method, path, page, *data in json.load(sys.stdin):
     if login == 'wait':
         later += method
         continue
-    answer = clients[login].open(path, method=method, data=form[0] if form else None,
+    form, body = (*data, None, None)[:2]
+    answer = clients[login].open(path, method=method, data=form, json=body,
                                  headers={'Referer': f'http://localhost{page}'})
     answers.append([answer.status_code,
                     answer.get_json() if answer.is_json else answer.get_data(as_text=True)])
@@ -49,7 +50,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _visit(*requests, folder=ROOT, **environment):
-    """The (status, answer) of each (login, method, path, page that asks, form).
+    """The (status, answer) of each (login, method, path, page that asks, form, JSON).
     ('wait', seconds, '', '') lets time pass."""
     done = subprocess.run([sys.executable, '-c', VISIT], input=json.dumps(requests), text=True,
                           capture_output=True, encoding='utf-8', timeout=120, cwd=folder,
@@ -165,6 +166,20 @@ def test_a_change_can_be_followed_to_its_end(name):
         assert jobs == [case('jobs', job)['job'] for job in frame['jobs']]
         assert labs == [case('labs', lab)['lab'] for lab in frame['labs']]
         assert [job['id'] for job in jobs] == [answer['job']['id']]
+
+
+# Catches a request that only has examples of refusals, and so no answer at all
+# when nobody asks for one of them.
+def test_every_request_has_an_answer_without_an_example():
+    requests = sorted({
+        (login, *line.replace('<id>', 'x').replace('<deployment_id>', 'x').split(), '/machines')
+        for file in ('refusals', 'answers') for example in cases(file).values()
+        for line in example['request'] for login in ('student', 'staff')})
+    for request, (status, _answer) in zip(requests, _visit(*requests), strict=True):
+        assert status < 500, request
+    machine = {'vm_ids': [1], 'minutes': 60}
+    [(status, answer)] = _visit(('staff', 'POST', '/admin/bulk-extend', '/machines', None, machine))
+    assert status == 200 and answer['extended'] == 1
 
 
 def test_a_replacement_needs_the_confirmation_of_its_offer():

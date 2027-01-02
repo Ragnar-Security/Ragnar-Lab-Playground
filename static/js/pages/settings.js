@@ -1,0 +1,80 @@
+/* Page /settings: send test alerts, and show what is wrong with the lab catalog.
+ * The markup comes from views/settings.js. */
+
+import { get, post } from '../core/api.js';
+import { html, render } from '../core/dom.js';
+import { announce } from '../core/ui.js';
+import { loadError } from '../views/load_error.js';
+import { alertResults, catalogView } from '../views/settings.js';
+
+
+/* Test alerts ============================================================= */
+
+const channels = document.getElementById('alert-channels');
+const send = document.getElementById('send-test');
+const results = document.getElementById('alert-results');
+
+function showResults(markup) {
+  results.hidden = false;
+  render(results, markup);
+}
+
+async function sendTest() {
+  const asked = ['email', 'webhook'].filter((name) => channels.elements[name].checked);
+  if (!asked.length) {
+    showResults(html`<p class="panel__body prose warn">Choose email, webhook or both.</p>`);
+    announce('Choose email, webhook or both.');
+    return;
+  }
+
+  const data = new FormData();
+  data.append('test_email', String(asked.includes('email')));
+  data.append('test_webhook', String(asked.includes('webhook')));
+  send.disabled = true;
+  showResults(html`<p class="panel__body weak">Sending.</p>`);
+  announce('Sending the test');
+
+  let answer;
+  try {
+    answer = await post('/admin/test-alerts', data);
+  } catch (error) {
+    /* A channel that failed makes the answer a refusal that has the results. */
+    answer = error.body;
+    if (!answer?.results) {
+      showResults(html`<p class="panel__body prose bad">${error.message}</p>`);
+      announce(error.message);
+      return;
+    }
+  } finally {
+    send.disabled = false;
+  }
+  showResults(alertResults(answer.results, asked));
+  announce('The results of the test are below');
+}
+
+send.addEventListener('click', sendTest);
+
+
+/* Lab catalog ============================================================= */
+
+const catalog = document.getElementById('catalog');
+
+async function loadCatalog() {
+  try {
+    const { config_errors: errors, config_notes: notes } = await get('/templates');
+    /* /templates also answers who is not signed in, and then says nothing
+     * about errors. That is not the same as having none. */
+    if (!errors) {
+      throw new Error('The portal did not say whether the catalog has errors. Reload the page.');
+    }
+    render(catalog, catalogView(errors, notes));
+  } catch (error) {
+    render(catalog, loadError(error.message));
+  }
+}
+
+catalog.addEventListener('click', (event) => {
+  if (event.target.closest('[data-action="retry"]')) loadCatalog();
+});
+
+loadCatalog();

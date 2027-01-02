@@ -64,6 +64,8 @@ PAGES = {
     'labs-all': ('/labs?case=all', 'student', 200),
     'labs-unusual': ('/labs?case=no_address,partly,broken,unreachable,unknown', 'student', 200),
     'labs-all-staff': ('/labs?case=all', LONG_LOGIN, 200),
+    # For people who are not signed in.
+    **{name: (f'/preview/{name}', None, 200) for name in ('signin', 'register', 'reset-password')},
 }
 
 # Runs in the page. `scope` is the open dialog or the whole page; returns
