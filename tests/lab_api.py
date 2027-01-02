@@ -15,9 +15,13 @@ Every example says in `shows` what it is there for, and in `viewer` who gets it:
 
 Rules that a shape cannot say:
 
-- `path`: a line leads from "you", or from the router, to the first stop of
-  hosts. Between two stops of hosts there is a line only if `joined` is true,
-  and there is never one to hosts whose `network` is null.
+- `path`: a line leads to a stop of hosts only if its `joined` is true: it is
+  reached through the stop before it. That holds for the first stop after "you"
+  or the router, and for a later one if a host is on both networks. It is never
+  true for hosts whose `network` is null.
+- `networks` of a lab with a deploy_order are, for students, those a machine has
+  in every place the lab may run in, and null if the places differ: they would
+  tell the place. Staff get the networks of a lab that runs as they are.
 - `hosts` of a job has the state of each machine while a launch runs and when
   it is done. It is empty for a destroy, for a launch that found its lab there
   already, and for one that ended otherwise: its machines are being removed, so
@@ -60,7 +64,7 @@ def case(file, name) -> dict:
 # tuple for one of several shapes, a list for a list of its one shape, a dict for
 # an object with exactly these keys. A key with "?" at its end may be missing.
 
-def _time(value):
+def instant(value):
     """An instant with its offset from UTC, so that no browser has to guess."""
     return isinstance(value, str) and datetime.fromisoformat(value).utcoffset() is not None
 
@@ -82,7 +86,7 @@ JOB = {
     'id': str, 'kind': {'launch', 'destroy'},
     'state': {'running', 'done', 'failed', 'unconfirmed'},
     'lab': str, 'group': TEXT_OR_NULL, 'launch': TEXT_OR_NULL,
-    'started_at': _time, 'seconds': int,
+    'started_at': instant, 'seconds': int,
     'path': [STOP],
     'hosts': [{'name': str, 'state': {
         'waiting', 'starting', 'start_requested', 'started', 'up', 'failed'}}],
@@ -122,7 +126,7 @@ STAFF_LAB = {
 }
 
 UNSETTLED = {'deployment': str, 'machines': [{'vmid': int, 'node': str}], 'place': str,
-             'owner': str, 'lab': str, 'since': _time, 'last_look': TEXT_OR_NULL}
+             'owner': str, 'lab': str, 'since': instant, 'last_look': TEXT_OR_NULL}
 
 _SIZE = {'name': str, 'type': TEXT_OR_NULL, 'memory': NUMBER_OR_NULL, 'cores': NUMBER_OR_NULL,
          'storage': NUMBER_OR_NULL, 'machine_type?': TEXT_OR_NULL}

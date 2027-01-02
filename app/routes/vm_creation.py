@@ -2247,9 +2247,14 @@ def _deploy_in_order(target, order, replaces, *, for_staff):
     # longer names: found from its records, so the search starts no twin.
     for backend_name, finished in sorted(_backends_holding(target, replaces).items()):
         if backend_name not in tiers:
-            return jsonify({'success': False, 'error': LAB_ADDRESS_CLEANUP if not finished else (
-                f'This lab already runs on {backend_health.NAMES[backend_name]}, which is not in '
-                'its deploy_order. Destroy it before deploying it again.')}), 409
+            if not finished:
+                error = LAB_ADDRESS_CLEANUP
+            elif for_staff:
+                error = (f'This lab already runs on {backend_health.NAMES[backend_name]}, which is '
+                         'not in its deploy_order. Destroy it before deploying it again.')
+            else:
+                error = 'This lab already runs. Destroy it before launching it again.'
+            return jsonify({'success': False, 'error': error}), 409
         if backend_health.known_unreachable(backend_name):
             continue
         try:
@@ -2271,9 +2276,9 @@ def _deploy_in_order(target, order, replaces, *, for_staff):
         if tier.backend in sources and health.state != backend_health.DOWN:
             returned.add(tier.backend)
         if returned:
-            where = ' and '.join(backend_health.NAMES[name] for name in sorted(returned))
+            what = _place_name(returned, for_staff=True) if for_staff else 'Your old lab'
             return jsonify({'success': False, 'error': (
-                f'{where} can be reached again, so your old lab was kept and no new one was '
+                f'{what} can be reached again, so your old lab was kept and no new one was '
                 'started. Reload the page.')}), 409
         if health.state == backend_health.REFUSED:
             # The change to this state raised its own alert.
@@ -2388,6 +2393,14 @@ def _replacement_confirmation(user, deployment_group_name, blocking):
     ]).encode('utf-8')).hexdigest()
 
 
+def _place_name(backends, *, for_staff):
+    """What to call the backends a lab runs on. Students are never told where a
+    lab with a deploy_order landed."""
+    if not for_staff:
+        return 'the place it runs on'
+    return ' and '.join(backend_health.NAMES[name] for name in sorted(backends))
+
+
 def _replacement(user, blocking, order, deployment_group_name, confirmation):
     """Whether this deployment may replace machines the owner cannot reach.
 
@@ -2410,7 +2423,7 @@ def _replacement(user, blocking, order, deployment_group_name, confirmation):
     if all(tier.backend in down for tier in order.tiers):
         return [], None
     labs = ', '.join(_lab_names(blocking))
-    where = ' and '.join(backend_health.NAMES[name] for name in sorted(down))
+    where = _place_name(down, for_staff=user.is_admin)
     lost = VMRecord.query.filter(
         VMRecord.created_by_user_id == user.id, VMRecord.owner_group_id.is_(None),
         VMRecord.destroyed == False,  # noqa: E712
@@ -2424,14 +2437,14 @@ def _replacement(user, blocking, order, deployment_group_name, confirmation):
     expected = _replacement_confirmation(user, deployment_group_name, blocking)
     if confirmation != expected:
         changed = 'Your labs changed since you were asked. ' if confirmation else ''
-        when = (f'when {where} is back' if down & backend_health.unreachable_backends()
+        when = ('when that place is back' if down & backend_health.unreachable_backends()
                 else 'within a few minutes')
         return [], (jsonify({
             'success': False,
             'replacement_available': True,
             'replacement_confirmation': expected,
             'error': (f'{changed}Your lab {labs} cannot be reached because {where} is down. You '
-                      'can start a replacement on another backend. The old lab and any work on '
+                      'can start a replacement somewhere else. The old lab and any work on '
                       f'it are deleted {when}.')}), 409)
     return [record.id for record in blocking], None
 

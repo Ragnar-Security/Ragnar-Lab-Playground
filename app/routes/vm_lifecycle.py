@@ -12,7 +12,7 @@ from ..backends import backend_for
 from ..backends.base import (
     GUEST_ABSENT, GUEST_MATCH, BackendUnreachable, DestroyPolicy, VMRef,
 )
-from ..models import db, User, VMRecord, StudentGroupMember
+from ..models import db, User, VMRecord, StudentGroupMember, _iso_local
 from ..proxmox_service import vm_lifecycle_lock
 from ..auth import login_required, get_authenticated_user
 from .utils import record_group_name, user_can_modify_vm, user_can_view_vm
@@ -299,9 +299,9 @@ def _extend_deployment(user, deployment):
 
     return jsonify({
         'success': True,
-        'output': f"Deployment group \"{deployment_group_name}\" extended by {extend_minutes} minutes. New expiration: {new_expiration.isoformat()}",
+        'output': f"Deployment group \"{deployment_group_name}\" extended by {extend_minutes} minutes. New expiration: {_iso_local(new_expiration)}",
         'extended_count': extended_count,
-        'new_expiration': new_expiration.isoformat()
+        'new_expiration': _iso_local(new_expiration)
     })
 
 

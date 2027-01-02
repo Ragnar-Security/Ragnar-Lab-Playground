@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.lab_topology import path_of, networks_of, record_networks
+from app.lab_topology import common_networks, networks_of, path_of, record_networks
 
 BOTH = ('entry', 'internal')
 
@@ -89,6 +89,17 @@ def test_networks_of_a_record(stored, networks):
     assert record_networks(SimpleNamespace(networks=stored)) == networks
 
 
+# Catches promising the networks of the first place for a lab that may land on
+# another one.
+def test_networks_are_common_only_if_every_place_gives_the_same():
+    two_cards_on_proxmox = {'type': 'qemu', 'entry_point': True}
+    assert common_networks(two_cards_on_proxmox, ['proxmox']) == BOTH
+    assert common_networks(two_cards_on_proxmox, ['aws', 'gcp']) == ('entry',)
+    assert common_networks(two_cards_on_proxmox, ['proxmox', 'aws']) is None
+    assert common_networks({'type': 'qemu'}, ['proxmox', 'aws']) == ('internal',)
+    assert common_networks({'type': 'qemu'}, []) is None
+
+
 # ---- The path ----------------------------------------------------------------
 
 def _host(name, networks, entry=None):
@@ -108,7 +119,7 @@ def test_the_exact_shape():
                    router='us-east1', vpn_mode='external') == [
         {'kind': 'you', 'note': 'vpn'},
         {'kind': 'router', 'note': 'us-east1'},
-        {'kind': 'hosts', 'network': 'entry', 'joined': False,
+        {'kind': 'hosts', 'network': 'entry', 'joined': True,
          'hosts': [{'name': 'attacker', 'entry': True}]},
         {'kind': 'hosts', 'network': 'internal', 'joined': True,
          'hosts': [{'name': 'files', 'entry': False}]},
@@ -118,20 +129,20 @@ def test_the_exact_shape():
 def test_without_a_vpn_or_a_router():
     assert path_of([_host('a', BOTH)], router=None, vpn_mode='none')[:2] == [
         {'kind': 'you', 'note': None},
-        {'kind': 'hosts', 'network': 'entry', 'joined': False,
+        {'kind': 'hosts', 'network': 'entry', 'joined': True,
          'hosts': [{'name': 'a', 'entry': True}]}]
 
 
 @pytest.mark.parametrize('hosts, stops', [
-    ([_host('a', BOTH)], [('entry', False, ['a'])]),
-    ([_host('a', ['entry'])], [('entry', False, ['a'])]),
+    ([_host('a', BOTH)], [('entry', True, ['a'])]),
+    ([_host('a', ['entry'])], [('entry', True, ['a'])]),
     # One bridge is enough, and the order of the catalog stays inside a stop.
     ([_host('files', ['internal']), _host('web', ['entry']), _host('a', BOTH)],
-     [('entry', False, ['web', 'a']), ('internal', True, ['files'])]),
+     [('entry', True, ['web', 'a']), ('internal', True, ['files'])]),
     # No host is on both: the two groups are shown, a connection is not.
     ([_host('a', ['entry']), _host('files', ['internal'])],
-     [('entry', False, ['a']), ('internal', False, ['files'])]),
-    ([_host('x', ['internal']), _host('y', ['internal'])], [('internal', False, ['x', 'y'])]),
+     [('entry', True, ['a']), ('internal', False, ['files'])]),
+    ([_host('x', ['internal']), _host('y', ['internal'])], [('internal', True, ['x', 'y'])]),
     ([], []),
 ])
 def test_a_line_needs_a_host_on_both_networks(hosts, stops):
@@ -141,7 +152,7 @@ def test_a_line_needs_a_host_on_both_networks(hosts, stops):
 def test_a_cloud_lab_on_two_networks_shows_no_way_between_them():
     hosts = [_host('a', networks_of({'entry_point': True}, 'aws')),
              _host('b', networks_of({}, 'aws'))]
-    assert _stops(hosts, router='us-east-1') == [('entry', False, ['a']), ('internal', False, ['b'])]
+    assert _stops(hosts, router='us-east-1') == [('entry', True, ['a']), ('internal', False, ['b'])]
 
 
 # Catches an old record being drawn as a bridge: nobody stored whether an
@@ -154,7 +165,7 @@ def test_machines_from_before_the_column_are_not_classified():
     assert _stops([one_card, inner]) == [(None, False, ['had-one-card', 'files'])]
     # Beside known hosts they stand apart, at the end, and lead nowhere.
     assert _stops([two_cards, _host('db', ['internal']), _host('web', ['entry'])]) == [
-        ('entry', False, ['web']), ('internal', False, ['db']), (None, False, ['had-two-cards'])]
+        ('entry', True, ['web']), ('internal', False, ['db']), (None, False, ['had-two-cards'])]
 
 
 # Catches code that only works for two networks.
@@ -163,5 +174,5 @@ def test_more_networks_only_need_a_longer_list(monkeypatch):
     monkeypatch.setattr(lab_topology, 'NETWORKS', ('entry', 'dmz', 'internal', 'core'))
     hosts = [_host('db', ['core']), _host('a', ['entry', 'dmz']), _host('web', ['dmz', 'internal']),
              _host('files', ['internal'])]
-    assert _stops(hosts) == [('entry', False, ['a']), ('dmz', True, ['web']),
+    assert _stops(hosts) == [('entry', True, ['a']), ('dmz', True, ['web']),
                              ('internal', True, ['files']), ('core', False, ['db'])]
