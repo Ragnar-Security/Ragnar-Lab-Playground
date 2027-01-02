@@ -173,6 +173,18 @@ def test_link_response_is_not_cached_and_reports_expiry(app, wall_clock):
     assert expires.replace(tzinfo=None) == wall_clock.now + timedelta(minutes=60)
 
 
+# Catches somebody being sent to another person's labs after setting a password.
+def test_the_answer_says_who_stays_signed_in(app):
+    links = {login: _issue(app, login) for login in ('student-a', 'student-b')}
+    browser = _logged_in(app, 'student-b')
+    page = browser.get('/reset-password').get_data(as_text=True)
+    assert '<b data-part="login">student-b</b>' in page
+
+    assert _redeem(browser, links['student-a']).get_json()['signed_in_as'] == 'student-b'
+    # A new password for the account itself ends its session.
+    assert _redeem(browser, links['student-b']).get_json()['signed_in_as'] is None
+
+
 def test_database_never_holds_the_raw_token(app):
     token = _issue(app)
 

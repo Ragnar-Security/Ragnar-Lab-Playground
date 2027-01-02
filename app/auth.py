@@ -710,6 +710,13 @@ def login():
         return jsonify({'success': False, 'error': 'An unexpected error occurred'})
 
 
+def _signed_in_as():
+    """Who this browser is signed in as after a password was set, or None. A new
+    password ends the sessions of its own account only."""
+    user = get_authenticated_user()
+    return user.login_id if user is not None else None
+
+
 @auth.route('/reset-password', methods=['POST'])
 def reset_password():
     """
@@ -775,7 +782,8 @@ def reset_password():
 
         return jsonify({
             'success': True,
-            'message': 'Password reset successfully. You can now login with your new password.'
+            'message': 'Password reset successfully. You can now login with your new password.',
+            'signed_in_as': _signed_in_as(),
         })
 
     except Exception as e:
@@ -834,7 +842,8 @@ def reset_password_with_link():
     logger.info("Password reset with an admin-issued link for user: %s", user.login_id)
     return jsonify({
         'success': True,
-        'message': 'Password reset successfully. You can now login with your new password.'
+        'message': 'Password reset successfully. You can now login with your new password.',
+        'signed_in_as': _signed_in_as(),
     })
 
 

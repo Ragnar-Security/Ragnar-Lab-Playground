@@ -378,23 +378,40 @@ def test_a_lost_destroy_without_a_sign_gives_the_button_back(page: Page, portal:
     assert len(portal.changes) == 1
 
 
-# The server of a lab can leave its machine out of an answer once.
-def test_one_list_without_the_lab_does_not_mean_that_it_is_gone(page: Page, portal: Portal):
-    lab = _lab('up')
+# The server of a lab can leave its machine out of an answer once. Catches a lab
+# that vanishes, and a page that says there are none, while nobody knows.
+def test_a_lab_stays_until_three_lists_in_a_row_lack_it(page: Page, portal: Portal):
+    lab, panel = _lab('up'), _panel(page, 'Pivot Lab')
     portal.labs = [lab]
     portal.answers['/destroy'] = _lose
     portal.open('/labs')
+    expect(panel).not_to_contain_text('checking')
     _destroy(page)
     _expect_connection(page.locator('#notice'), CHECKING)
-    portal.labs = []
-    portal.wait_with_answers(2)
-    portal.labs = [lab]
-    portal.wait_with_answers(4)
-    _expect_connection(page.locator('#notice'), CHECKING)
-    expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_disabled()
-    portal.labs = []
-    portal.wait_with_answers(10)
+
+    def lists(number, labs):
+        portal.labs, wanted = labs, portal.reads.count('/api/labs') + number
+        while portal.reads.count('/api/labs') < wanted:
+            portal.wait_with_answers(0)
+
+    def expect_it_is_checked():
+        expect(panel).to_contain_text('left, checking')
+        expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_disabled()
+        expect(page.locator('#labs')).not_to_contain_text('You have no labs')
+    lists(2, [])
+    expect_it_is_checked()
+    lists(1, [lab])
+    expect_it_is_checked()
+    lists(2, [])
+    # A question without an answer says nothing about the lab.
+    portal.is_away = True
+    portal.wait_with_answers(20)
+    expect_it_is_checked()
+    portal.is_away = False
+    lists(1, [])
+    expect(panel).to_have_count(0)
     expect(page.locator('#notice')).to_contain_text('Pivot Lab is not in the list any more.')
+    expect(page.locator('#labs')).to_contain_text('You have no labs')
     assert len(portal.changes) == 1
 
 

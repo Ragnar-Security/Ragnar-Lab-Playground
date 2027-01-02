@@ -19,7 +19,7 @@ servers that need some seconds for each step (proxmox.py, scenarios/seed.py).
 
 States that are hard to reach are examples: /preview/cases lists them, and ?case=
 in the address of a page shows one (examples.py).
-The data is in a temporary folder and new at every start.
+The data is in a temporary folder, new at every start and removed at the end.
 
 check_pages.py uses the same app to check the pages in a browser.
 """
@@ -33,7 +33,9 @@ from pathlib import Path
 
 from tests.preview import outside
 
-DATA = Path(tempfile.mkdtemp(prefix='portal-preview-'))
+# Removed when this process ends normally.
+_folder = tempfile.TemporaryDirectory(prefix='portal-preview-', ignore_cleanup_errors=True)
+DATA = Path(_folder.name)
 # Before app is imported, which reads its settings then.
 outside.cut_off()
 os.environ.update({
@@ -100,6 +102,7 @@ def create_preview_app(pace=1):
         'SQLALCHEMY_DATABASE_URI': f'sqlite:///{tempfile.mkdtemp(dir=DATA)}/preview.db',
         'SITE_NAME': 'Lab Playground',
         'SITE_ORG': 'Example University',
+        'SUPPORT_CONTACT': 'help@example.edu',
         'VPN_LOGIN_SERVER': 'https://vpn.example.edu',
     })
     # The preview is served without HTTPS.

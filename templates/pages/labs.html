@@ -15,7 +15,7 @@
 {% endblock %}
 
 {% block content %}
-<div id="labs"></div>
+<div id="labs"{% if support_contact %} data-contact="{{ support_contact }}"{% endif %}></div>
 
 {% include 'partials/rdp_help.html' %}
 {% endblock %}

@@ -61,6 +61,14 @@ def _visit(*requests, folder=ROOT, **environment):
     return json.loads(done.stdout)
 
 
+def test_it_leaves_nothing_behind(tmp_path):
+    done = subprocess.run(
+        [sys.executable, '-c', 'from tests.preview import app; app.create_preview_app(pace=0); print(app.DATA)'],
+        capture_output=True, text=True, timeout=120, cwd=ROOT, env={**os.environ, 'TMPDIR': str(tmp_path)})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith(str(tmp_path)) and list(tmp_path.iterdir()) == []
+
+
 def test_it_shows_the_labs_of_its_people():
     labs, all_jobs, all_labs, offer, machines, game, pages = _visit(
         ('student', 'GET', '/api/labs?scope=mine', '/labs'),

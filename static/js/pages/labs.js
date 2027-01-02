@@ -77,6 +77,8 @@ function draw() {
     labs,
     ending: [...ending.keys()],
     busy: Object.fromEntries(busy),
+    checking: [...checks].filter((check) => check.kind === 'destroy').map((check) => check.key),
+    contact: place.dataset.contact,
     problem: problemLine(),
     jobsSeen: lastSeen('jobs'),
     labsSeen: lastSeen('labs'),
@@ -153,6 +155,7 @@ function takeLabs(newLabs) {
   ending.clear();
   showLabSummary(labs);
   settleChecks('labs');
+  labs = withLabsUnderCheck(newLabs);
 }
 
 /* The options of repeat() for one of the two lists */
@@ -215,8 +218,9 @@ function askForAll() {
 /* Lost answers ============================================================ */
 
 /* A change is `{ kind, key, name }`: 'launch', 'destroy' or 'extend', the key
- * it has in `busy`, and the name of the lab. A launch has its requestKey, and an
- * extension secondsBefore, the time that was left. */
+ * it has in `busy`, and the name of the lab. A launch has its requestKey, an
+ * extension secondsBefore, the time that was left, and a destroy the lab itself
+ * with its position on the page. */
 
 /* Whether a job is what this change has started. Somebody else may have launched
  * the same lab, so a launch is known by its request key only. */
@@ -251,6 +255,16 @@ const jobSign = (change) => {
 /* One list without the lab proves nothing: the server it runs on can leave a
  * machine out of an answer once. */
 const MISSES_UNTIL_GONE = 3;
+
+/* So a lab whose destroy got no answer stays on the page, where it was, until
+ * the check is over. */
+function withLabsUnderCheck(newLabs) {
+  const shown = [...newLabs];
+  for (const { kind, key, lab, position } of checks) {
+    if (kind === 'destroy' && !shown.some((one) => one.launch === key)) shown.splice(position, 0, lab);
+  }
+  return shown;
+}
 
 const labSign = (change) => {
   const { kind, key, name, secondsBefore } = change;
@@ -385,7 +399,8 @@ async function destroy(lab) {
     danger: true,
   });
   if (!isWanted) return;
-  const answer = await send({ kind: 'destroy', key: lab.launch, name: lab.name },
+  const position = labs.findIndex((one) => one.launch === lab.launch);
+  const answer = await send({ kind: 'destroy', key: lab.launch, name: lab.name, lab, position },
     () => sendChange('/destroy', { launch: lab.launch }));
   if (answer) follow(answer.job);
 }

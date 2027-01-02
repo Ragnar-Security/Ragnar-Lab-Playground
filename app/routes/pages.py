@@ -126,6 +126,8 @@ def reset_password_page():
     defense in depth: a fragment is never part of a Referer, but a later change
     to the link format must not leak it.
     """
-    response = make_response(render_template('pages/reset_password.html'))
+    user = get_authenticated_user()
+    response = make_response(render_template(
+        'pages/reset_password.html', signed_in_as=user.login_id if user else None))
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response

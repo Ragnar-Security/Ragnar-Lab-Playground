@@ -249,9 +249,39 @@ def test_a_reset_link_is_shown_once_and_works_once(page: Page, browser, portal: 
 
         student.context.clear_cookies()
         _set_new_password(student, link, 'replayed-pass-7')
-        expect(_alert(student)).to_have_text(re.compile('already used'))
+        expect(student.locator('#link-form').get_by_role('alert')).to_have_text(re.compile('already used'))
     finally:
         context.close()
+
+
+# Catches a page that says "sign in with it" and then opens the labs of somebody
+# else, who is signed in here.
+def test_a_link_for_another_account_says_who_is_signed_in(page: Page, portal: Portal):
+    portal.sign_in(page)
+    _set_new_password(page, _create_link(page, portal, STUDENT[0]), NEW_PASSWORD)
+    expect(page.get_by_role('status')).to_have_text(
+        f'The new password is set. You are still signed in as {STAFF[0]}: sign out to use it.')
+    page.wait_for_timeout(2500)
+    assert page.url == f'{portal.url}/reset-password'
+    page.get_by_role('button', name='Sign out').click()
+    expect(page).to_have_url(f'{portal.url}/')
+    _fill_sign_in(page, STUDENT[0], NEW_PASSWORD)
+    expect(page).to_have_url(f'{portal.url}/launch')
+
+
+# Signing out first must not lose the token, which only the page knows.
+def test_somebody_else_can_be_signed_out_before_the_link_is_used(page: Page, portal: Portal):
+    portal.sign_in(page)
+    link = _create_link(page, portal, STUDENT[0])
+    page.goto('about:blank')
+    page.goto(link)
+    expect(page.locator('#signed-in')).to_contain_text(f'You are signed in as {STAFF[0]}.')
+    page.get_by_role('button', name='Sign out').click()
+    expect(page.locator('#signed-in')).to_be_hidden()
+    _fill_new_password(page, NEW_PASSWORD)
+    page.get_by_role('button', name='Set password').click()
+    expect(page.get_by_role('status')).to_have_text('Your new password is set. Sign in with it.')
+    expect(page).to_have_url(f'{portal.url}/')
 
 
 # The token must not reach another address: no Referer, and it travels only in

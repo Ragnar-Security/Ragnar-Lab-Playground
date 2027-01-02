@@ -215,6 +215,16 @@ def test_details_for_staff_are_shown_only_where_the_portal_sends_them():
     assert 'owner' not in _job_view('staff_bulk_running')
 
 
+def test_a_job_that_did_not_work_says_whom_to_ask():
+    def shown(name, **state):
+        return render_view('jobs', 'jobView', _job(name), state)
+    for name in ('failed', 'unconfirmed_not_recorded'):
+        assert 'href="mailto:help@example.edu"' in shown(name, contact='help@example.edu')
+        assert 'Help: room 3 &lt;b&gt;' in shown(name, contact='room 3 <b>')
+        assert 'Help:' not in shown(name)
+    assert 'Help:' not in shown('running_create', contact='room 3')
+
+
 def test_the_report_has_what_an_instructor_needs():
     job = _job('failed_by_a_mate')
     report = render_view('jobs', 'jobReport', job)

@@ -28,6 +28,7 @@
 {% if not self_service_password_reset %}
 <p class="prose">Forgot your password? Ask an administrator for a password reset link.</p>
 {% endif %}
+{% include 'partials/contact.html' %}
 {% if site_org %}<p class="hint weak">{{ site_org }}</p>{% endif %}
 {% endblock %}
 

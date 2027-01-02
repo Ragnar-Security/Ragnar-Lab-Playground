@@ -95,18 +95,19 @@ const LAB_STATES = {
 };
 
 /* Below the name: state, time left, whose it is, and who manages it */
-function headline(lab) {
+function headline(lab, isChecking) {
   const isReplaced = lab.notices.some((notice) => notice.kind === 'replaced');
+  const checking = isChecking && html`<span class="warn">, checking</span>`;
   const [word, color] = LAB_STATES[lab.state];
   let time = null;
   if (lab.until_game_ends) time = html`until the game ends`;
   else if (lab.state !== 'being_removed' && !isReplaced && lab.seconds_left !== null) {
-    if (lab.seconds_left <= 0) return html`<span class="warn">time is up, being removed</span>`;
+    if (lab.seconds_left <= 0) return html`<span class="warn">time is up, being removed</span>${checking}`;
     const left = html`${countdown(lab.seconds_left)} left`;
     time = endsSoon(lab.seconds_left) ? html`<span class="warn">${left}, ends soon</span>` : left;
   }
   return html`<span class="${color}">${word}</span>${isReplaced && ', replaced'}${time && html` &nbsp;${time}`}${
-    lab.group && html`, for ${lab.group}`}${lab.managed_by_staff && ', managed by staff'}`;
+    lab.group && html`, for ${lab.group}`}${lab.managed_by_staff && ', managed by staff'}${checking}`;
 }
 
 function actions(lab, { isMain, busy }) {
@@ -126,16 +127,17 @@ function actions(lab, { isMain, busy }) {
 
 /** Returns one running lab as a panel. Options:
  *
- * - isMain    true for the one lab of a page whose "Extend" is the main action
- * - busy      'extend' or 'destroy' while the page waits for the answer to that
- * - lastSeen  while the portal does not answer: the time of its last answer */
-export function labView(lab, { isMain = false, busy = null, lastSeen = null } = {}) {
+ * - isMain      true for the one lab of a page whose "Extend" is the main action
+ * - busy        'extend' or 'destroy' while the page waits for the answer to that
+ * - isChecking  true while nobody knows whether a destroy has begun
+ * - lastSeen    while the portal does not answer: the time of its last answer */
+export function labView(lab, { isMain = false, busy = null, isChecking = false, lastSeen = null } = {}) {
   return html`
     <section class="panel" data-key="lab-${lab.launch}" aria-labelledby="lab-${lab.launch}">
       <div class="panel__head">
         <div>
           <h2 id="lab-${lab.launch}" tabindex="-1">${lab.name}</h2>
-          <p class="soft">${headline(lab)}${lastSeen && html`<span class="warn">, last seen ${lastSeen}</span>`}</p>
+          <p class="soft">${headline(lab, isChecking)}${lastSeen && html`<span class="warn">, last seen ${lastSeen}</span>`}</p>
         </div>
         ${actions(lab, { isMain, busy })}
       </div>
@@ -167,11 +169,14 @@ function mainAction(jobs, labs) {
  *             They stay until the list is new, so that a lab never is in
  *             neither of the two.
  * - busy      what the page waits for, by the id of a job or the key of a launch
+ * - checking  the keys of the launches whose destroy got no answer
+ * - contact   whom to ask for help, or null
  * - problem   { text, kind } if the last question got no answer or an error
  * - jobsSeen  the time of the last answer about jobs, while there is no newer
  * - labsSeen  one, and the same for the labs; otherwise null */
 export function labsPage({
-  jobs, labs, ending = [], busy = {}, problem = null, jobsSeen = null, labsSeen = null,
+  jobs, labs, ending = [], busy = {}, checking = [], contact = null, problem = null,
+  jobsSeen = null, labsSeen = null,
 }) {
   const isListed = (job) => (labs ?? []).some((lab) => lab.launch === job.launch);
   /* A launch that is done gives way to its lab as soon as that is listed. */
@@ -191,9 +196,10 @@ export function labsPage({
   return html`
     <div data-key="problem" role="status">${problem && noticeView(problem.text, problem.kind)}</div>
     ${shownJobs.map((job) => jobView(job, {
-      isMain: job === main, isBusy: job.id in busy, lastSeen: jobsSeen }))}
+      isMain: job === main, isBusy: job.id in busy, lastSeen: jobsSeen, contact }))}
     ${shownLabs.map((lab) => labView(lab, {
-      isMain: lab === main, busy: busy[lab.launch], lastSeen: labsSeen }))}
+      isMain: lab === main, busy: busy[lab.launch], isChecking: checking.includes(lab.launch),
+      lastSeen: labsSeen }))}
     ${isLoading && html`<p class="soft labs__line" data-key="loading">Loading your labs.</p>`}
     ${isEmpty && html`<p class="prose" data-key="empty">You have no labs.
       <a class="link" href="/launch">Launch one</a></p>`}`;

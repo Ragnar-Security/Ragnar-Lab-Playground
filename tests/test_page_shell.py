@@ -119,6 +119,15 @@ def test_pages_of_signed_in_people_are_not_stored(staff, student, path):
         assert client.get(path).headers['Cache-Control'] == 'private, no-store'
 
 
+# The answers for the pages: the flags and team tokens of a game are among them.
+@pytest.mark.parametrize('path', [
+    '/koth/api/games/current', '/koth/api/my-team', '/koth/api/state', '/templates', '/api/vms',
+    '/admin/students', '/no/such/address'])
+def test_answers_for_signed_in_people_are_not_stored(staff, student, path):
+    for client in (staff, student):
+        assert client.get(path).headers['Cache-Control'] == 'private, no-store'
+
+
 def test_files_and_the_sign_in_form_may_be_stored(client, staff):
     assert 'no-store' not in client.get('/').headers.get('Cache-Control', '')
     assert 'no-store' not in staff.get('/static/css/tokens.css').headers.get('Cache-Control', '')
@@ -166,6 +175,17 @@ def test_names_of_the_site_and_of_people_are_text(app):
     assert '<title>Launch a lab - &lt;img' in html
     assert 'Example Lab</span></a>' in html
     assert 'Example University' in html
+
+
+@pytest.mark.parametrize('contact, shown', [
+    ('help@example.edu', '<a class="link" href="mailto:help@example.edu">help@example.edu</a>'),
+    ('the help desk, room 3 <b>', 'the help desk, room 3 &lt;b&gt;'), ('', None)])
+def test_people_who_cannot_sign_in_learn_whom_to_ask(app, client, contact, shown):
+    app.config['SUPPORT_CONTACT'] = contact
+    for path in ('/', '/register', '/reset-password'):
+        html = client.get(path).get_data(as_text=True)
+        assert ('Help:' in html) is bool(contact)
+        assert shown is None or shown in html
 
 
 # ---- Status bar --------------------------------------------------------------

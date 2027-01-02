@@ -161,6 +161,16 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_lab_access_mysql.py::test_replacing_a_list_leaves_a_case_variant_alone"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_access_mysql.py::test_a_change_waits_for_the_one_in_progress"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_lab_address_snapshot_mysql.py::test_address_check_sees_a_survivor_recovered_after_the_snapshot"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
@@ -237,6 +247,26 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 [[skip]]
 tier = "unit"
 test = "tests/test_lab_jobs_mysql.py::test_mysql_a_destroy_goes_on_after_a_restart"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_copy_of_a_request_finds_the_job_of_the_first"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_sent_delete_outlives_the_process"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_retry_answers_for_the_first_try[False]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
+test = "tests/test_lab_jobs_mysql.py::test_mysql_a_retry_answers_for_the_first_try[True]"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]

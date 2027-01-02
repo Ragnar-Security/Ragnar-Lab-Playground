@@ -27,6 +27,8 @@ TEMPLATES_FILE = str(_templates_path)
 SITE_NAME = os.getenv('SITE_NAME') or 'Lab Playground'
 SITE_BRAND_TAG = os.getenv('SITE_BRAND_TAG') or ''
 SITE_ORG = os.getenv('SITE_ORG') or ''
+# Whom to ask for help: an e-mail address or a short text. Empty: not shown.
+SUPPORT_CONTACT = (os.getenv('SUPPORT_CONTACT') or '').strip()
 VPN_LOGIN_SERVER = os.getenv('VPN_LOGIN_SERVER') or ''
 
 # How students reach their labs: headscale (the default), external or none.
@@ -438,6 +440,7 @@ class Config:
     SITE_NAME = SITE_NAME
     SITE_BRAND_TAG = SITE_BRAND_TAG
     SITE_ORG = SITE_ORG
+    SUPPORT_CONTACT = SUPPORT_CONTACT
     VPN_LOGIN_SERVER = VPN_LOGIN_SERVER
     VPN_MODE = VPN_MODE
     VPN_NAME = VPN_NAME

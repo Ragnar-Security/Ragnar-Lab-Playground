@@ -128,7 +128,7 @@ function closing(job) {
         return ['This lab will not start. The portal removes what it has created.', 'You can leave this page.'];
       }
       return isLaunch
-        ? ['You can leave this page. The lab keeps starting, and its time begins when it is ready.']
+        ? ['You can leave this page. The lab keeps starting, and its time begins when it is in your list.']
         : ['You can leave this page. The portal finishes on its own.'];
     },
     done: () => [],
@@ -141,6 +141,13 @@ function closing(job) {
       : [job.message ?? 'The portal could not confirm that this is gone.'],
   }[job.state]();
   return sentences.filter(Boolean).join(' ');
+}
+
+/* Whom to ask for help. An e-mail address becomes a link. */
+function contactView(contact) {
+  const isAddress = /^[^\s@]+@[^\s@]+$/.test(contact);
+  return html`<p class="prose" data-key="contact">Help: ${
+    isAddress ? html`<a class="link" href="mailto:${contact}">${contact}</a>` : contact}</p>`;
 }
 
 /* Only administrators get this part of a job. */
@@ -166,8 +173,9 @@ function headButton(text, action, job, { isMain = false, isBusy }) {
  * - isMain    true for the one job of a page whose "Try again" is the main action
  * - isBusy    true while the page sends something for this job
  * - lastSeen  while the portal does not answer: the time of its last answer,
- *             such as "21:14" */
-export function jobView(job, { isMain = false, isBusy = false, lastSeen = null } = {}) {
+ *             such as "21:14"
+ * - contact   whom to ask for help, for a job that did not work, if known */
+export function jobView(job, { isMain = false, isBusy = false, lastSeen = null, contact = null } = {}) {
   const text = closing(job);
   const canReport = ['failed', 'unconfirmed'].includes(job.state);
   return html`
@@ -190,6 +198,7 @@ export function jobView(job, { isMain = false, isBusy = false, lastSeen = null }
       ${(text || canReport) && html`
         <div class="panel__foot" data-key="foot">
           <p class="prose">${text}</p>
+          ${canReport && contact && contactView(contact)}
           ${canReport && html`<button class="button button--inline" type="button" data-action="copy-report"
             data-job="${job.id}" aria-label="copy report of ${job.lab}">copy report</button>`}
         </div>`}

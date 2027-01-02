@@ -31,6 +31,7 @@
 </div>
 
 <p class="account__links"><a class="link" href="/">Sign in</a></p>
+{% include 'partials/contact.html' %}
 {% endblock %}
 
 {% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/account.js') }}"></script>{% endblock %}

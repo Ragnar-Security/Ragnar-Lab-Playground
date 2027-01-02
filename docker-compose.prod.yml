@@ -38,6 +38,7 @@ services:
       - SITE_NAME=${SITE_NAME:-}
       - SITE_BRAND_TAG=${SITE_BRAND_TAG:-}
       - SITE_ORG=${SITE_ORG:-}
+      - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
       - VPN_LOGIN_SERVER=${VPN_LOGIN_SERVER:-}
       - VPN_MODE=${VPN_MODE:-}
       - VPN_NAME=${VPN_NAME:-}

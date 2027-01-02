@@ -24,7 +24,7 @@ function say(place, text, kind) {
 }
 
 /* Sends `form` with `send`, one request at a time. `lost` says what the person
- * can do after a request without an answer, and done() runs after a yes. */
+ * can do after a request without an answer, and done(answer) runs after a yes. */
 function handle(form, { send, lost, done }) {
   if (!form) return;
   const error = form.querySelector('[data-part="error"]');
@@ -46,32 +46,80 @@ function handle(form, { send, lost, done }) {
 
     isSending = true;
     button.disabled = true;
+    let answer;
     try {
-      await send(values);
+      answer = await send(values);
     } catch (problem) {
       say(error, problem.lost ? `${noAnswer()} ${lost}` : problem.message, kindOf(problem));
       isSending = false;
       button.disabled = false;
       return;
     }
-    done();
+    done(answer);
   });
   button.disabled = false;
 }
 
-/* Replaces a form that has done its work by a sentence, and goes on. */
-function finish(form, text) {
+/* Replaces a form that has done its work by a sentence, and goes on, unless the
+ * person has something to decide first. */
+function finish(form, text, { waits = false } = {}) {
   form.hidden = true;
   const place = document.getElementById('account-done');
   place.querySelector('p').textContent = text;
   place.hidden = false;
   place.querySelector('a').focus();
-  window.setTimeout(() => window.location.assign('/'), READ_TIME_MS);
+  if (!waits) window.setTimeout(() => window.location.assign('/'), READ_TIME_MS);
 }
 
 /* The first field that can be seen is where the typing starts. */
 function focusFirstField() {
   [...document.querySelectorAll('form input')].find((input) => input.checkVisibility())?.focus();
+}
+
+
+/* Somebody is signed in here ============================================== */
+
+/* Only on the page for a new password: it can be for another account than the
+ * one that is signed in, which stays signed in. */
+const signedIn = document.getElementById('signed-in');
+const signOut = document.getElementById('sign-out');
+let isPasswordSet = false;
+
+function showSignedIn(login) {
+  signedIn.querySelector('[data-part="login"]').textContent = login ?? '';
+  signedIn.hidden = !login;
+}
+
+/* Nothing is loaded again before the password is set: the token of a link is
+ * only known to this page. */
+signOut?.addEventListener('click', async () => {
+  const error = signedIn.querySelector('[data-part="error"]');
+  error.textContent = '';
+  signOut.disabled = true;
+  try {
+    await post('/auth/logout', undefined, { signIn: false });
+  } catch (problem) {
+    say(error, problem.message, kindOf(problem));
+    signOut.disabled = false;
+    return;
+  }
+  if (isPasswordSet) {
+    window.location.assign('/');
+    return;
+  }
+  showSignedIn(null);
+  focusFirstField();
+});
+if (signOut) signOut.disabled = false;
+
+function finishReset(form, { signed_in_as: login }) {
+  isPasswordSet = true;
+  showSignedIn(login);
+  if (login) {
+    finish(form, `The new password is set. You are still signed in as ${login}: sign out to use it.`, { waits: true });
+  } else {
+    finish(form, 'Your new password is set. Sign in with it.');
+  }
 }
 
 
@@ -121,7 +169,7 @@ const reset = document.getElementById('reset-form');
 handle(reset, {
   send: (values) => post('/auth/reset-password', values, { signIn: false }),
   lost: 'Your new password may be set: try signing in with it.',
-  done: () => finish(reset, 'Your new password is set. Sign in with it.'),
+  done: (answer) => finishReset(reset, answer),
 });
 
 handle(link, {
@@ -129,7 +177,7 @@ handle(link, {
   send: (values) => post('/auth/reset-password/link',
     { token, password: values.get('new_password') }, { signIn: false }),
   lost: 'Your new password may be set: try signing in with it.',
-  done: () => finish(link, 'Your new password is set. Sign in with it.'),
+  done: (answer) => finishReset(link, answer),
 });
 
 focusFirstField();

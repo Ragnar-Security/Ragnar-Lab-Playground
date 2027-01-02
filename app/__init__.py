@@ -138,8 +138,8 @@ def create_app(testing=False, test_config=None, check_vlan_layout=True):
     from .lab_destroy import work_of
     app.extensions['lab_jobs'].destroy_work = work_of
 
-    from .page_context import keep_pages_private, restrict_pages
-    app.after_request(keep_pages_private)
+    from .page_context import keep_answers_private, restrict_pages
+    app.after_request(keep_answers_private)
     app.after_request(restrict_pages)
 
     @app.context_processor
@@ -148,6 +148,7 @@ def create_app(testing=False, test_config=None, check_vlan_layout=True):
             'site_name': app.config['SITE_NAME'],
             'site_brand_tag': app.config['SITE_BRAND_TAG'],
             'site_org': app.config['SITE_ORG'],
+            'support_contact': app.config['SUPPORT_CONTACT'],
             'vpn_login_server': app.config['VPN_LOGIN_SERVER'],
             'vpn_mode': app.config['VPN_MODE'],
             'vpn_name': app.config['VPN_NAME'],

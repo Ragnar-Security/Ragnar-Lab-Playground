@@ -28,6 +28,7 @@ services:
       - ACCESS_NOTE_PROXMOX=${ACCESS_NOTE_PROXMOX:-}
       - ACCESS_NOTE_AWS=${ACCESS_NOTE_AWS:-}
       - ACCESS_NOTE_GCP=${ACCESS_NOTE_GCP:-}
+      - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
     # run.py configures no logging, so the "Orphan reaper disabled" line would never print.
     # This starts the same entry point with INFO logging so the check in the guide works.
     command:
