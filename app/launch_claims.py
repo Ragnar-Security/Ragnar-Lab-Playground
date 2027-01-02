@@ -23,6 +23,7 @@ import logging
 from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from flask import has_app_context
@@ -52,9 +53,11 @@ SETTLE_SECONDS = 15 * 60
 # A dead deployment's lease, two looks SETTLE_SECONDS apart and the expiry
 # pass take about half an hour. A claim older than this needs a person.
 OVERDUE_SECONDS = 60 * 60
-# The claims of one backend that one expiry pass looks at. The next pass goes
-# on with the others.
+# The claims of one backend that one expiry pass looks at, and how long a pass
+# spends on all of them. It finishes at least one of each backend, and the next
+# pass goes on with the others.
 SETTLE_BATCH = 20
+SETTLE_PASS_SECONDS = 30
 
 # What the last look at each open claim found, for staff. In memory: the next
 # expiry pass after a restart looks again.
@@ -289,8 +292,12 @@ def uncounted(conn, backend: str, reservations) -> List[dict]:
 # --- settling ---------------------------------------------------------------
 
 def reconcile(skip_backends=frozenset()) -> None:
-    """Look at the next SETTLE_BATCH open claims of every backend that answers,
-    and tell staff of every claim that has been open for too long."""
+    """Look at the next open claims of every backend that answers, and tell
+    staff of every claim that has been open for too long."""
+    began = monotonic()
+
+    def out_of_time(share):
+        return monotonic() - began >= SETTLE_PASS_SECONDS * share
     db.session.rollback()
     claims = db.session.query(
         LaunchClaim.vmid, LaunchClaim.deployment_id, LaunchClaim.backend).order_by(
@@ -303,7 +310,7 @@ def reconcile(skip_backends=frozenset()) -> None:
         last = _resume_after.get(backend_name, 0)
         batch = sorted(vmids, key=lambda vmid: (vmid <= last, vmid))[:SETTLE_BATCH]
         _resume_after[backend_name] = batch[-1]
-        _look(backend_name, batch)
+        _resume_after[backend_name] = _look(backend_name, batch, out_of_time)
     _tell_of_overdue()
 
 
@@ -319,33 +326,34 @@ def settle_now(**owner) -> None:
                     field == 'deployment_id' or entry['deployment_id'] not in _attempts):
                 by_backend.setdefault(entry['backend'], []).append(entry['vmid'])
         for backend_name, vmids in by_backend.items():
-            _look(backend_name, vmids, creates_are_over=True)
+            _look(backend_name, vmids, lambda _share: False, creates_are_over=True)
     except Exception as error:
         db.session.rollback()
         logger.warning("The launches of %s %s are settled by the expiry pass: %s",
                        field, owner_id, error)
 
 
-def _look(backend_name: str, vmids: Sequence[int], *, creates_are_over: bool = False) -> None:
+def _look(backend_name: str, vmids: Sequence[int], out_of_time: Callable[[float], bool], *,
+          creates_are_over: bool = False) -> int:
     """Ask the backend once about all these claims, settle each one that can be
-    settled, and remember what was seen of the others."""
+    settled, and remember what was seen of the others. Returns the last of
+    `vmids` it got to: once out_of_time(share of the pass) the rest waits."""
     # Lazy: app.vm_provisioning imports this module.
     from .vm_provisioning import provider_session
     if backend_name not in enabled_backends():
         logger.error("The launches of VMs %s on %s cannot be settled: the backend is not "
                      "enabled. They keep counting against the cap.", vmids, backend_name)
         _last_look.update(dict.fromkeys(vmids, f'{backend_name} is not enabled'))
-        return
+        return vmids[-1]
     db.session.rollback()
-    now = coordination.lease_clock()
-    clock = coordination.database_clock(db.session.connection())
     # The leases before the claims: a deployment holds its lease until its
     # records committed, and its claims go in that commit.
     leased = {row for (row,) in db.session.query(VMIDReservation.reservation_id).filter(
-        VMIDReservation.expires_at > now)}
+        VMIDReservation.expires_at > coordination.lease_clock())}
     db.session.rollback()
     asked = []
-    for claim in LaunchClaim.query.filter(LaunchClaim.vmid.in_(vmids)).order_by(LaunchClaim.vmid):
+    for claim in sorted(LaunchClaim.query.filter(LaunchClaim.vmid.in_(vmids)),
+                        key=lambda claim: vmids.index(claim.vmid)):
         if not creates_are_over and (claim.deployment_id in leased
                                      or claim.deployment_id in _attempts):
             _last_look[claim.vmid] = 'its deployment is still in progress'
@@ -355,19 +363,23 @@ def _look(backend_name: str, vmids: Sequence[int], *, creates_are_over: bool = F
             vmid=claim.vmid, vm_name=entry['vm_name'], vm_type=entry['vm_type'],
             location=entry['node'], backend=claim.backend, deployment_id=claim.deployment_id,
             network_slot=entry.get('network_slot'), exact=True),
-            claim.request_id, max(0.0, clock - claim.sent_at)))
+            claim.request_id))
     db.session.rollback()
     if not asked:
-        return
+        return vmids[-1]
     try:
         backend = get_backend(backend_name)
         with provider_session(backend):
-            answers = _trace(backend, asked)
+            answers = _trace(backend, asked, out_of_time)
     except Exception as error:
         logger.warning("The launches on %s are still unsettled: %s", backend_name, error)
-        _last_look.update({ref.vmid: str(error) for ref, _request_id, _age in asked})
-        return
-    for (ref, request_id, _age), answer in zip(asked, answers):
+        _last_look.update({ref.vmid: str(error) for ref, _request_id in asked})
+        return vmids[-1]
+    settled = 0
+    for (ref, request_id), answer in zip(asked, answers):
+        if settled and out_of_time(1):
+            break
+        settled += 1
         try:
             seen = _settle(ref, request_id, answer)
         except Exception as error:
@@ -379,17 +391,21 @@ def _look(backend_name: str, vmids: Sequence[int], *, creates_are_over: bool = F
             _last_look[ref.vmid] = seen
             logger.warning("The launch of VM %s on %s is still unsettled: %s",
                            ref.vmid, backend_name, seen)
+    return vmids[-1] if settled == len(asked) else asked[settled - 1][0].vmid
 
 
-def _trace(backend, launches) -> list:
-    """What trace_launch() says about each launch, or the error it raises.
-    Proxmox answers for all of them from one inventory. A backend that stops
-    answering is asked no further."""
+def _trace(backend, launches, out_of_time: Callable[[float], bool]) -> list:
+    """What trace_launch() says about each launch, or the error it raises: at
+    least one answer, and no further ones late in the pass, which also has to use
+    them. Proxmox answers for all of them from one inventory. A backend that
+    stops answering is asked no further."""
     together = getattr(backend, 'trace_launches', None)
     if together is not None:
-        return together(launches)
+        return together(launches, out_of_time)
     answers = []
-    for ref, request_id, _age in launches:
+    for ref, request_id in launches:
+        if answers and out_of_time(0.6):
+            break
         try:
             answers.append(backend.trace_launch(ref, request_id))
         except Exception as error:

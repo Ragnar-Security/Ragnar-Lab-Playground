@@ -266,6 +266,8 @@ class TestAdminDashboard(unittest.TestCase):
         mock_proxmox = MagicMock()
         mock_get_proxmox.return_value = mock_proxmox
 
+        mock_proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
+
         # Make delete raise a 404-like error
         mock_proxmox.nodes('pve').qemu(100).delete.side_effect = Exception('VM 100 does not exist')
 

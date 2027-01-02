@@ -669,12 +669,6 @@ def described_generation(config: Dict[str, Any]) -> Tuple[Optional[str], Optiona
     return match.groups() if match else (None, None)
 
 
-def with_generation(description: str, generation: str) -> str:
-    """A guest's notes with the generation added to the deployment they name."""
-    return _GENERATION_LINE.sub(
-        lambda line: f'Deployment: {line.group(1)} {generation}', description, count=1)
-
-
 def reservation_backend(node: str) -> str:
     """The backend an admission reservation is for: a cloud reserves under its
     own name, Proxmox under the name of a node."""

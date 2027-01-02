@@ -1121,10 +1121,11 @@ def test_failure_cleanup_never_takes_another_deployments_guest(portal):
     for vmid, notes in ((803, f'{own} g1'), (804, MADE_HERE), (805, f'{own} g0'), (806, own)):
         portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=notes)
         portal.fake.guests[vmid]['config']['vmgenid'] = 'g1'
-    assert _sweep(portal, 802, 803, 804, 805, 806) == {803}
+    # 806 is a clone that was cut off before its generation was noted.
+    assert _sweep(portal, 802, 803, 804, 805, 806) == {803, 806}
     assert portal.record(staff_vmid) == before
-    assert {staff_vmid, 804, 805, 806} <= set(portal.fake.guests)
-    assert 803 not in portal.fake.guests
+    assert {staff_vmid, 804, 805} <= set(portal.fake.guests)
+    assert not {803, 806} & set(portal.fake.guests)
 
 
 # Catches a failed deploy rewriting another deployment's live record into a

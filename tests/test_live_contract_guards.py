@@ -129,12 +129,6 @@ class FakeProxmox(_Path):
         # the credential's privileges by ACL path for GET access/permissions.
         self.cluster_options = {}
         self.permissions = {}
-        # The node's own clock, and whether its task log still holds a task
-        # from before everything a test does.
-        self.node_time = 2_000_000_000
-        self.old_task_listed = True
-        # Finished tasks whose own log is still there but no longer listed.
-        self.unlisted_tasks = set()
         # Start knobs: guests whose start task fails, and a hook told each
         # started vmid. Guest agent knobs: per-vmid answers to agent/ping (an
         # HTTP status to raise, or a body to return) and vmids whose agent
@@ -159,32 +153,21 @@ class FakeProxmox(_Path):
         }
 
     def _task(self, exitstatus='OK', kind='qmtask', about='', node='node1'):
-        upid = (f'UPID:{node}:{next(self._upids):08X}:00000001:{self.node_time:08X}:'
-                f'{kind}:{about}:portal@pve:')
+        upid = f'UPID:{node}:{next(self._upids):08X}:00000001:00000001:{kind}:{about}:portal@pve:'
         self.tasks[upid] = {'status': 'stopped', 'exitstatus': exitstatus}
         return upid
 
     def _task_list(self, node, kwargs):
         """GET nodes/<node>/tasks: an entry has an end and the exit status as
         its `status` once it is over, and only 'RUNNING' before that."""
-        rows = [{'upid': 'UPID:old', 'node': node, 'type': 'aptupdate', 'id': '',
-                 'status': 'OK', 'starttime': 1, 'endtime': 2}] if self.old_task_listed else []
+        rows = []
         for upid, task in self.tasks.items():
-            if upid in self.unlisted_tasks:
-                continue
             _upid, where, _pid, _pstart, _start, kind, about = (upid.split(':') + [''] * 7)[:7]
             rows.append({'upid': upid, 'node': where, 'type': kind, 'id': about,
-                         'starttime': self.node_time,
                          **({'status': 'RUNNING'} if task['status'] == 'running' else
-                            {'status': task['exitstatus'], 'endtime': self.node_time})})
+                            {'status': task['exitstatus'], 'endtime': 1})})
         return [row for row in rows if row['node'] == node
-                and kwargs.get('typefilter') in (None, row['type'])
-                and str(kwargs.get('vmid', row['id'])) == row['id']
-                and row['starttime'] <= kwargs.get('until', self.node_time)]
-
-    @staticmethod
-    def _digest(guest):
-        return str(sorted((key, str(value)) for key, value in guest['config'].items()))
+                and kwargs.get('typefilter') in (None, row['type'])]
 
     def mutations(self, vmid):
         return [call for call in self.calls
@@ -217,6 +200,8 @@ class FakeProxmox(_Path):
                 raise self.cluster_error
             rows = []
             for g in self.guests.values():
+                if 'VM.Audit' not in self.permissions.get(f"/vms/{g['vmid']}", {'VM.Audit': 1}):
+                    continue  # Proxmox leaves it out and says nothing.
                 row = {k: g[k] for k in ('vmid', 'name', 'node', 'type',
                                          'status', 'template')}
                 if g.get('lag_reads', 0) > 0:
@@ -236,8 +221,6 @@ class FakeProxmox(_Path):
             answer = self._node_read(parts)
             if answer is not None:
                 return answer
-        if parts[0] == 'nodes' and parts[2:] == ('time',):
-            return {'time': self.node_time, 'localtime': self.node_time, 'timezone': 'UTC'}
         if parts[0] == 'nodes' and parts[2:] == ('tasks',):
             return self._task_list(parts[1], kwargs)
         if parts[0] == 'nodes' and parts[2] == 'tasks':
@@ -295,14 +278,10 @@ class FakeProxmox(_Path):
                     # The cluster still lists the guest; only its config
                     # read fails, with the same text as a missing guest.
                     raise _missing(node, vmid)
-                return dict(guest['config'], digest=self._digest(guest))
+                return dict(guest['config'])
             if self.fail_config_put:
                 raise ResourceException(400, 'Parameter verification failed',
                                         'net0: invalid bridge')
-            digest = kwargs.pop('digest', None)
-            if digest is not None and digest != self._digest(guest):
-                raise ResourceException(500, 'Internal Server Error',
-                                        'detected modified configuration')
             guest['config'].update(kwargs)
             return None
         if rest == ('status', 'start'):

@@ -199,6 +199,7 @@ class TestVMStopAndDelete:
             
             mock_proxmox = Mock()
             mock_proxmox.nodes().lxc().delete.side_effect = Exception("does not exist")
+            mock_proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
             
             # Listed for the identity check, then gone when the delete's
             # "does not exist" is confirmed against fresh inventory.
@@ -806,6 +807,7 @@ class TestManualDeletionReconciliation:
             ]
 
         proxmox.cluster.resources.get.side_effect = read_inventory
+        proxmox.access.permissions.get.side_effect = lambda path: {path: {'VM.Audit': 1}}
         reset_cluster_vm_index()
         return proxmox
 
