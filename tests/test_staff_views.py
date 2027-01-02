@@ -395,6 +395,14 @@ def test_a_state_other_than_up_is_said_in_words():
         assert f'>{word}<' in _machine_table(records, labs), name
 
 
+# Today's list names each machine as the place it runs on does.
+def test_the_machine_name_of_the_place_is_shown_and_can_be_searched():
+    records = [_record(1), _record(2, vm_name='student-zed-web01')]
+    assert 'student-zed-web01' in _table_row(_machine_table(records), 2)
+    assert _run('machines', 'view.filterRows(view.machineRows(input.records, null), "zed-web")'
+                '.map((row) => row.id)', records=records) == [2]
+
+
 # Catches words that only the label of a column or a color would carry.
 def test_tier_replaced_and_leftovers_are_words():
     replaced = _machine_table(_records('all_replaced'), _labs('all_replaced'))
@@ -622,6 +630,12 @@ def test_the_change_dialog_lists_students_and_whoever_is_chosen():
                   students=STUDENTS)
     assert 'value="everyone" checked' in markup and 'person-3' not in markup
     assert 'Everyone else stops seeing this lab. Running labs stay.' in markup
+
+
+def test_the_change_dialog_says_since_when_somebody_is_chosen():
+    [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
+    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    assert markup.count('chosen Jan 1, 2027') == 1
 
 
 def test_a_lab_for_staff_says_that_choosing_has_no_effect():

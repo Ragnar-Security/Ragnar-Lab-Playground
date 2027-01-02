@@ -52,6 +52,8 @@ export function machineRows(records, labs) {
       place: lab?.runs_on?.name ?? record.backend,
       node: record.node,
       vmid: record.vmid,
+      /* What the place it runs on calls the machine */
+      vmName: record.vm_name,
       /* A cloud machine's record does not hold its size. */
       size: record.backend === 'proxmox' && record.memory
         ? `${record.cores} cores, ${record.memory} MB` : null,
@@ -99,7 +101,7 @@ export function filterRows(rows, text) {
   if (!words.length) return rows;
   return rows.filter((row) => {
     const keys = filterKeys(row);
-    const all = lower([...Object.values(keys).flat(), row.region, row.vmid, row.address,
+    const all = lower([...Object.values(keys).flat(), row.vmName, row.region, row.vmid, row.address,
       STATE_WORDS[row.state], ...marks(row)]);
     return words.every((word) => {
       const colon = word.indexOf(':');
@@ -148,7 +150,8 @@ function addressCell(row) {
 
 function runsOnCell(row) {
   return html`${row.backend} ${row.region ?? row.node}
-    <span class="weak">vmid ${row.vmid}${row.size && `, ${row.size}`}</span>`;
+    <span class="weak">vmid ${row.vmid}${row.size && `, ${row.size}`}</span>
+    <div class="weak">${row.vmName}</div>`;
 }
 
 function leftCell(row) {

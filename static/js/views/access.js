@@ -28,6 +28,7 @@ function chosenPeople(assignments, name) {
     user: one.user_id,
     login_id: one.user_login_id,
     full_name: one.user_full_name,
+    since: one.assigned_at,
   }));
 }
 
@@ -124,12 +125,15 @@ const NOTES = {
   group: 'Only people who are in a group can launch it, chosen or not.',
 };
 
+const day = (iso) => new Date(iso).toLocaleDateString('en-US',
+  { month: 'short', day: 'numeric', year: 'numeric' });
+
 /* Every student, and whoever is chosen, also if they are staff by now; the
- * chosen ones first. */
+ * chosen ones first, with the day they were chosen. */
 function candidates(row, students) {
-  const chosen = new Set(row.chosen.map((one) => one.user));
+  const chosen = new Map(row.chosen.map((one) => [one.user, one.since]));
   return students.filter((one) => !one.is_admin || chosen.has(one.id))
-    .map((one) => ({ ...one, isChosen: chosen.has(one.id) }))
+    .map((one) => ({ ...one, isChosen: chosen.has(one.id), since: chosen.get(one.id) }))
     .sort((one, other) => other.isChosen - one.isChosen
       || personName(one).localeCompare(personName(other)));
 }
@@ -152,7 +156,8 @@ export function accessDialog(row, students) {
         <li data-name="${`${personName(person)} ${person.login_id}`.toLowerCase()}">
           <label class="check check--cell">
             <input type="checkbox" name="person-${person.id}" ${person.isChosen && 'checked'}>
-            <span>${personName(person)} <span class="weak">${person.login_id}</span></span>
+            <span>${personName(person)} <span class="weak">${person.login_id}${
+              person.isChosen && `, chosen ${day(person.since)}`}</span></span>
           </label>
         </li>`)}
       </ul>
