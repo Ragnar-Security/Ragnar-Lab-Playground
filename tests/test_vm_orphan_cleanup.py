@@ -187,7 +187,6 @@ class ListOrphanCleanupTests(unittest.TestCase):
         state, _error = verify_result
         with patch('app.routes.vm_listing.backend_for',
                    return_value=StaticDisplayBackend(state, ips=['10.0.0.9'])), \
-             patch('app.proxmox_service.get_cluster_vm_index', return_value=_index(700)), \
              patch('app.lab_view.load_template_config',
                    return_value={'deployment_groups': []}):
             return self.client.get('/api/labs')

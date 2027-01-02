@@ -445,8 +445,9 @@ class StaticDisplayBackend:
         self.state = state
         self.ips = list(ips)
 
-    def connect(self):
-        """What the patched inventory of a Proxmox test is read from."""
+    def listed_status(self, ref: VMRef) -> Optional[str]:
+        """Every guest that is there runs."""
+        return 'running' if self.state == 'present' else None
 
     def inspect(self, ref: VMRef) -> str:
         return GUEST_ABSENT if self.state == 'missing' else GUEST_MATCH
