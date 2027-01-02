@@ -59,6 +59,14 @@ from . import __version__, coordination, password_reset_links
 auth = Blueprint('auth', __name__)
 
 
+@auth.after_request
+def _keep_answers_private(response):
+    """These answers name the person, and some carry their VPN key: no browser
+    and no proxy may store them."""
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
 class _SlidingWindow:
     """Failures per key within the trailing `window` seconds.
 

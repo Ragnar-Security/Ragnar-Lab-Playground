@@ -444,16 +444,8 @@ def api_vm_detail(vmid):
         # calls. Group ownership is membership-based, not creator-based:
         # another member may legitimately have created the shared VM.
         db_vm = VMRecord.query.filter_by(vmid=vmid).first()
-        if not user.is_admin:
-            if not db_vm:
-                return jsonify({
-                    'error': 'VM not found or you do not have permission to view it',
-                }), 403
-            if not user_can_view_vm(user, db_vm):
-                return jsonify({
-                    'error': 'You can only view VMs assigned to you or your group',
-                }), 403
-        if not db_vm:
+        if not user_can_view_vm(user, db_vm):
+            # The same for an unknown number and for somebody else's machine.
             return jsonify({'success': False, 'error': f'VM {vmid} not found'}), 404
 
         # The record names the VM's backend and its identity, so only that

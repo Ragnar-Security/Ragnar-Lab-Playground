@@ -272,8 +272,8 @@ def test_no_student_sees_or_changes_the_copy(portal, lab):  # noqa: F811
         student = portal.client(login)
         assert _listed_cards(student) == []
         assert student.get('/api/vms').get_json()['vms'] == []
-        assert student.get(f'/api/vms/{vmid}').status_code == 403
-        assert student.get(f'/time-remaining?vm_id={vmid}').status_code == 403
+        assert student.get(f'/api/vms/{vmid}').status_code == 404
+        assert student.get(f'/time-remaining?vm_id={vmid}').status_code == 404
         for url in ('/extend', '/destroy'):
             assert 'No VMs found' in _post(student, url, **_own_card(lab=lab))[1]['error']
     assert _live(portal) == before and vmid in portal.fake.guests
@@ -364,8 +364,8 @@ def _hidden_from_the_former_administrator(portal, own):
     assert _listed_cards(former) == []
     for active in ('true', 'false'):
         assert former.get(f'/api/vms?active={active}').get_json()['vms'] == []
-    assert former.get(f"/api/vms/{own['vmid']}").status_code == 403
-    assert former.get(f"/time-remaining?vm_id={own['vmid']}").status_code == 403
+    assert former.get(f"/api/vms/{own['vmid']}").status_code == 404
+    assert former.get(f"/time-remaining?vm_id={own['vmid']}").status_code == 404
     for url in ('/extend', '/destroy'):
         status, body = _post(former, url, **_own_card())
         assert (status, body['error']) == (

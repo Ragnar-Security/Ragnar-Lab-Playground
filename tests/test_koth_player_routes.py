@@ -164,8 +164,8 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
 
         with patch('app.routes.vm_listing.backend_for', side_effect=RuntimeError('offline')):
             self.assertEqual(red.get('/api/vms/401').status_code, 200)
-            self.assertEqual(red.get('/api/vms/402').status_code, 403)
-            self.assertEqual(visitor.get('/api/vms/402').status_code, 403)
+            self.assertEqual(red.get('/api/vms/402').status_code, 404)
+            self.assertEqual(visitor.get('/api/vms/402').status_code, 404)
             self.assertEqual(staff.get('/api/vms/402').status_code, 200)
             self.assertEqual(red.get('/api/vms').json['vms'], [])
             self.assertEqual(red.get('/list').json['students'], [])
