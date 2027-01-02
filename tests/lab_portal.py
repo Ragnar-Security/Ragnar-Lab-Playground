@@ -118,7 +118,7 @@ class Portal:
             machines, steps = lab_view.plan_destroy(records, is_bulk=is_bulk)
             first = records[0]
             return self.jobs.start(NewJob(
-                kind=DESTROY, lab_name=(f'{len(records)} machines' if is_bulk
+                kind=DESTROY, lab_user_id=first.created_by_user_id, lab_name=(f'{len(records)} machines' if is_bulk
                                         else lab_view.lab_and_host(first)[0]),
                 user_id=self.user_id(starter), owner_name='' if is_bulk else first.student_name,
                 owner_group_id=None if is_bulk else first.owner_group_id, machines=machines,

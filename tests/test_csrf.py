@@ -131,7 +131,7 @@ def test_another_site_cannot_submit_a_multipart_import(accounts, admin, headers)
     ('POST', '/create'),
     ('POST', '/extend'),
     ('POST', '/destroy'),
-    ('POST', f'/api/jobs/{"a" * 32}/dismiss'),
+    ('POST', f'/api/terminals/{"a" * 32}/hide'),
     ('POST', f'/admin/unsettled/{"a" * 32}/clear'),
 ])
 def test_every_changing_route_is_covered(accounts, admin, method, path):

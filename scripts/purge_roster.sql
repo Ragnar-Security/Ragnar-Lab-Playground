@@ -87,9 +87,13 @@ DELETE FROM vm_records
 -- The deploy order log names each lab's owner.
 DELETE FROM deploy_order_events;
 
--- So do the launches and destroys. Steps first, then the jobs they belong to.
+-- So do the launches and destroys, and the text that tells of them. Steps first,
+-- then the jobs they belong to.
 DELETE FROM lab_job_steps;
 DELETE FROM lab_jobs;
+DELETE FROM lab_terminal_hides;
+DELETE FROM lab_terminal_lines;
+DELETE FROM lab_terminals;
 
 -- 4. Student groups. Membership first, then the groups, then anything that
 --    still points at a group.

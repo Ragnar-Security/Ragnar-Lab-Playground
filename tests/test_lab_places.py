@@ -110,18 +110,23 @@ def test_a_launch_reads_the_same_in_every_place(two_places, monkeypatch, tmp_pat
         for job in seen:
             check(job, JOB)
             assert not [word for word in TELLS if word in json.dumps(job)]
-            for key in ('id', 'started_at', 'seconds'):
+            for key in ('id', 'terminal', 'started_at', 'seconds'):
                 del job[key]
             for step in job['steps']:
                 del step['at']
-        told[backend] = seen
+        box = two_places.get('student', '/api/jobs')['terminals'][0]
+        assert not [word for word in TELLS if word in json.dumps(box)]
+        # How far the other machine was when one failed differs.
+        lines = [(line['kind'], line['text']) for line in box['lines']
+                 if until != 'failed' or 'store' not in line['text']]
+        told[backend] = [seen, lines]
         # Staff see how it is.
         [job] = [job for job in two_places.get('staff', '/api/jobs?scope=all')['jobs']
                  if job['id'] == job_id]
         assert ('pve-web' in json.dumps(job)) is (backend == 'proxmox')
     if until == 'failed':
         # What a place had not begun yet is skipped, and how far it was differs.
-        for seen in told.values():
+        for seen, _lines in told.values():
             for job in seen:
                 [store] = [step for step in job['steps'] if 'store' in step['text']]
                 assert store['state'] in ('running', 'failed', 'skipped')

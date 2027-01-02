@@ -825,6 +825,11 @@ def test_the_list_shows_the_lost_lab_and_its_replacement(world, stranded):
     lost, new = stranded.get('/api/labs').get_json()['labs']
     assert 'Proxmox' not in json.dumps([lost, new])
     assert (lost['can_destroy'], new['can_destroy']) == (False, True)
+    # Each of them is told about in a terminal of its own.
+    boxes = {box['id']: box for box in stranded.get('/api/jobs').get_json()['terminals']}
+    assert lost['terminal'] != new['terminal'] and set(boxes) == {lost['terminal'], new['terminal']}
+    assert [boxes[lab['terminal']]['launch'] for lab in (lost, new)] == [
+        lost['launch'], new['launch']]
 
 
 # The other tests here fail a probe at once. This one goes through the real

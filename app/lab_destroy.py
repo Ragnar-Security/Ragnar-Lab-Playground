@@ -70,6 +70,7 @@ def start(records: Sequence[VMRecord], user_id: int, policy: DestroyPolicy, *, i
                 staff_only=True) if is_bulk else
            dict(lab_name=lab_and_host(first)[0], owner_name=owner_of(first),
                 owner_group_id=first.owner_group_id, launch_key=launch_key(first),
+                lab_user_id=first.created_by_user_id,
                 backend=first.backend,
                 # Also of a game, and what a failed launch has left.
                 staff_only=first.staff_managed or first.koth_game_id is not None)))

@@ -20,7 +20,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import joinedload
 
 from . import (
-    backend_health, deploy_order, lab_order, launch_claims, new_machines, tasks,
+    backend_health, deploy_order, lab_order, lab_terminal, launch_claims, new_machines, tasks,
 )
 from .backends import enabled_backends
 from .backends.base import BACKEND_PROXMOX, VMRef
@@ -58,6 +58,13 @@ def lab_and_host(record):
     one at the provider says whose it is and where."""
     lab, _, host = (record.template_name or '').removeprefix(_marker()).partition('/')
     return lab, host or 'machine'
+
+
+def tell_extension(record, user_id, minutes) -> None:
+    """In the transaction that gives the lab of `record` more time. Games and what a
+    failed launch left have no terminal."""
+    if record.koth_game_id is None and not record.template_name.startswith(_marker()):
+        lab_terminal.extend(db.session, record, lab_and_host(record)[0], user_id, minutes)
 
 
 # ---- Which labs --------------------------------------------------------------
@@ -110,10 +117,17 @@ def labs_for(user, *, everyone: bool) -> List[dict]:
     for record in records:
         if record.id in seen:
             launches.setdefault(launch_key(record), []).append(record)
-    catalog = load_template_config() if launches else {}
-    return [_lab(key, members, seen, user, catalog, down, everyone=everyone,
+    if not launches:
+        return []
+    catalog, terminals = load_template_config(), lab_terminal.boxes_of(launches)
+    labs = [_lab(key, members, seen, user, catalog, down, everyone=everyone,
+                 terminal=terminals.get(key, key),
                  in_game=any(record.id in until_game_ends for record in members))
             for key, members in launches.items()]
+    lab_terminal.tell_addresses({
+        terminals[key]: _told_addresses(members, seen, catalog)
+        for key, members in launches.items() if key in terminals})
+    return labs
 
 
 # ---- Asking the backends -----------------------------------------------------
@@ -316,7 +330,30 @@ def facts_for(user, records, catalog) -> List[dict]:
     return [facts(record) for record in records]
 
 
-def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
+def _told_addresses(records, seen, catalog) -> List[tuple]:
+    """(record id, audience, text) of each machine whose address is known now, for
+    the terminal of their lab: the same as staff and students read in the list."""
+    from .routes.utils import mask_ip_address
+    group = get_deployment_group_by_name(catalog, lab_and_host(records[0])[0])
+    told = (_told(records, group, _places_of(catalog, group))
+            if records[0].deploy_tier is not None else None)
+    lines = []
+    for index, record in enumerate(records):
+        state, addresses, _silent = seen[record.id]
+        address = _main_address(record, addresses) if state == 'up' else None
+        if address is None:
+            continue
+        name = lab_and_host(record)[1]
+        shown = mask_ip_address(address) if address_is_hidden(record, catalog) else address
+        for_staff = f'{name} has {address}'
+        for_students = f"{told[index]['name'] if told else name} has {shown}"
+        lines += ([(record.id, None, for_staff)] if for_staff == for_students else
+                  [(record.id, lab_terminal.STAFF, for_staff),
+                   (record.id, lab_terminal.STUDENTS, for_students)])
+    return lines
+
+
+def _lab(key, records, seen, user, catalog, down, *, everyone, in_game, terminal) -> dict:
     from .routes.utils import mask_ip_address, may_modify_if_visible
     first, backend = records[0], records[0].backend
     name, _host = lab_and_host(first)
@@ -364,7 +401,7 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
     may_change = (not in_game and not is_replaced
                   and all(may_modify_if_visible(user, record) for record in records))
     lab = {
-        'launch': key, 'name': name,
+        'launch': key, 'terminal': terminal, 'name': name,
         'group': first.owner_group.display_name if first.owner_group is not None else None,
         'state': 'being_removed' if is_leftover else _state([host['state'] for host in hosts]),
         'seconds_left': None if in_game else max(0, left), 'until_game_ends': in_game,

@@ -7,7 +7,7 @@ rule that is about access to a lab.
 Students read only the sentences below. The raw error, the places that had no
 room and the login of whoever started a job are for administrators. A lab that
 may run in several places reads the same for a student in each of them: see
-_same_in_every_place().
+same_in_every_place().
 """
 
 import json
@@ -27,13 +27,15 @@ from .lab_jobs import (
     DESTROY, DONE, FAILED, LAUNCH, REASONS, RUNNING, SKIPPED, UNCONFIRMED, WAITING, jobs_of_app)
 from .lab_places import router_region
 from .lab_topology import path_of
-from .models import LabJob, StudentGroup, StudentGroupMember, User, _iso_local, db
+from .models import (
+    LabJob, LabTerminal, LabTerminalHide, StudentGroup, StudentGroupMember, User, _iso_local, db)
 from .template_manager import TemplateConfigError, load_template_config
 
 logger = logging.getLogger(__name__)
 
 SHOW_DONE = timedelta(minutes=10)
-SHOW_FAILED = timedelta(hours=24)
+# What failed, and the terminal of a lab that is gone
+SHOW_ENDED = timedelta(hours=24)
 
 STEPS = {
     'check': 'check the lab',
@@ -78,6 +80,36 @@ class SeenJob:
     next_look: Optional[datetime]
 
 
+def is_mine(user, model):
+    """Which jobs (LabJob) or terminals (LabTerminal) are of this person or of one
+    of their groups, as a condition."""
+    groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user.id)
+    started = model.created_by_user_id == user.id
+    if user.is_admin:
+        return or_(started, model.owner_group_id.in_(groups))
+    # After leaving a group, its jobs are no longer theirs.
+    return and_(or_(and_(started, model.owner_group_id.is_(None)),
+                    model.owner_group_id.in_(groups)),
+                model.staff_only.is_(False))
+
+
+def is_shown(user):
+    """Whether the terminal of a lab is on the pages of `user`, as a condition: as
+    long as the lab is there, and then for SHOW_ENDED, or until they hide it or its
+    owner launches again."""
+    newer = aliased(LabTerminal)
+    launched_again = select(newer.id).where(
+        newer.owner_name == LabTerminal.owner_name, LabTerminal.owner_name != '',
+        newer.owner_group_id.is_not_distinct_from(LabTerminal.owner_group_id),
+        newer.staff_only == LabTerminal.staff_only, newer.id != LabTerminal.id,
+        newer.created_at >= LabTerminal.ended_at).exists()
+    is_hidden = select(LabTerminalHide.user_id).where(
+        LabTerminalHide.terminal_id == LabTerminal.id,
+        LabTerminalHide.user_id == user.id).exists()
+    return and_(~is_hidden, or_(LabTerminal.ended_at.is_(None), and_(
+        LabTerminal.ended_at > datetime.now() - SHOW_ENDED, ~launched_again)))
+
+
 def _query(user, *, everyone):
     """The jobs that `user` may see, except for the one rule that needs the
     catalog (_hides_its_lab)."""
@@ -85,15 +117,7 @@ def _query(user, *, everyone):
              .join(User, User.id == LabJob.created_by_user_id)
              .outerjoin(StudentGroup, StudentGroup.id == LabJob.owner_group_id)
              .options(selectinload(LabJob.steps)))
-    if everyone:
-        return query
-    groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user.id)
-    started = LabJob.created_by_user_id == user.id
-    if not user.is_admin:
-        # After leaving a group, its jobs are no longer theirs.
-        started = and_(started, LabJob.owner_group_id.is_(None))
-        query = query.where(LabJob.staff_only.is_(False))
-    return query.where(or_(started, LabJob.owner_group_id.in_(groups)))
+    return query if everyone else query.where(is_mine(user, LabJob))
 
 
 def _hides_its_lab(user, job: LabJob) -> bool:
@@ -122,19 +146,24 @@ def _seen(user, rows) -> List[SeenJob]:
 
 
 def jobs_for(user, *, everyone: bool) -> List[SeenJob]:
-    """What the pages list, the newest first. `everyone` is for administrators."""
+    """What the pages list, the newest first: what goes on, and how the last thing
+    that was done with a lab ended. `everyone` is for administrators."""
     now = datetime.now()
     newer = aliased(LabJob)
-    launched_again = select(newer.id).where(
-        newer.kind == LAUNCH, newer.owner_name == LabJob.owner_name, LabJob.owner_name != '',
-        newer.owner_group_id.is_not_distinct_from(LabJob.owner_group_id),
-        newer.staff_only == LabJob.staff_only, newer.created_at > LabJob.created_at).exists()
+    is_last = ~select(newer.id).where(newer.terminal_id == LabJob.terminal_id,
+                                      newer.created_at > LabJob.created_at).exists()
+    # A destroy is listed as long as the terminal of its lab, so that people can
+    # read how it went. Staff would get those of everybody.
+    shown_long = LabJob.state == FAILED
+    if not everyone:
+        shown_long = or_(shown_long, and_(LabJob.kind == DESTROY, is_mine(user, LabTerminal)))
     return _seen(user, db.session.execute(
-        _query(user, everyone=everyone).where(or_(
+        _query(user, everyone=everyone)
+        .join(LabTerminal, LabTerminal.id == LabJob.terminal_id).where(or_(
             LabJob.state.in_((RUNNING, UNCONFIRMED)),
-            and_(LabJob.state == DONE, LabJob.finished_at > now - SHOW_DONE),
-            and_(LabJob.state == FAILED, LabJob.finished_at > now - SHOW_FAILED,
-                 LabJob.dismissed_at.is_(None), ~launched_again)))
+            and_(is_shown(user), is_last, or_(
+                LabJob.finished_at > now - SHOW_DONE,
+                and_(LabJob.finished_at > now - SHOW_ENDED, shown_long)))))
         .order_by(LabJob.created_at.desc(), LabJob.id)))
 
 
@@ -184,10 +213,6 @@ def answer_to_start(job_id: str):
     return answer or (jsonify({'job_id': job_id, 'message': BEGUN}), 500)
 
 
-def may_dismiss(user, job: LabJob) -> bool:
-    return job.state == FAILED and job.created_by_user_id == user.id and job.dismissed_at is None
-
-
 # ---- A lab that may run in several places ------------------------------------
 
 @dataclass
@@ -198,9 +223,10 @@ class _Told:
     state: str
     reason: Optional[str]
     began_after: Optional[float]
+    ended_after: Optional[float]
 
 
-def _reason_everywhere(reason):
+def reason_everywhere(reason):
     # Only Proxmox waits until a machine answers.
     return 'not_started' if reason == 'not_ready' else reason
 
@@ -218,11 +244,13 @@ def _started_in_order(steps, name) -> _Told:
         state = first.state
     else:
         state = SKIPPED if SKIPPED in states else RUNNING
-    return _Told('create', name, state, failed and _reason_everywhere(failed.reason),
-                 first.began_after if state not in (WAITING, SKIPPED) else None)
+    return _Told('create', name, state, failed and reason_everywhere(failed.reason),
+                 first.began_after if state not in (WAITING, SKIPPED) else None,
+                 failed.ended_after if failed is not None
+                 else max(step.ended_after for step in own) if state == DONE else None)
 
 
-def _same_in_every_place(job, machines):
+def same_in_every_place(job, machines):
     """(steps, machines) of a job as a student reads them, whose lab may run in
     several places: names, networks and steps that are the same wherever it does,
     or else the place could be told from them."""
@@ -242,8 +270,8 @@ def _same_in_every_place(job, machines):
         if step.code not in _OF_AN_ORDER:
             # A step of a destroy has the number of a record here, not a name.
             host = names.get(step.host, step.host) if job.kind == LAUNCH else step.host
-            told_steps.append(_Told(step.code, host, step.state, _reason_everywhere(step.reason),
-                                    step.began_after))
+            told_steps.append(_Told(step.code, host, step.state, reason_everywhere(step.reason),
+                                    step.began_after, step.ended_after))
             continue
         if step.code == 'create_all':
             in_order = [step for step in job.steps if step.code in _OF_AN_ORDER]
@@ -266,7 +294,7 @@ def _machine_of(step, machines):
     return next((machine for machine in machines if str(machine['record_id']) == step.host), None)
 
 
-def _step_text(step, machines):
+def step_text(step, machines, words=STEPS):
     host = step.host
     if step.code == 'delete':
         machine = _machine_of(step, machines)
@@ -274,7 +302,7 @@ def _step_text(step, machines):
             host = machine['name']
             if 'lab' in machine:
                 host += f" of {machine['lab']}, {machine['owner']}"
-    return STEPS[step.code].format(host=host, machines=count_machines(len(machines)))
+    return words[step.code].format(host=host, machines=count_machines(len(machines)))
 
 
 def _why(code, steps):
@@ -288,7 +316,7 @@ def _why(code, steps):
     return reason
 
 
-def _launch_message(job, reason, steps, can_retry):
+def launch_message(job, reason, steps, can_retry):
     lab = job.lab_name
     if job.state == UNCONFIRMED:
         if job.reason == 'restarted':
@@ -314,7 +342,7 @@ def _launch_message(job, reason, steps, can_retry):
     return f'{message} Nothing is left running' + (', so you can try again.' if can_retry else '.')
 
 
-def _destroy_message(job):
+def destroy_message(job):
     if job.reason == 'not_begun':
         return 'The portal could not start this; nothing was changed. You can try again.'
     why = _why(job.reason, job.steps)
@@ -359,8 +387,8 @@ def job_json(seen: SeenJob, user) -> dict:
     steps, machines, reason = job.steps, json.loads(job.machines), job.reason
     hides_place = not staff and any('told' in machine for machine in machines)
     if hides_place:
-        steps, machines = _same_in_every_place(job, machines)
-        reason = _reason_everywhere(reason)
+        steps, machines = same_in_every_place(job, machines)
+        reason = reason_everywhere(reason)
     retry = _retry(job, user)
     path = []
     if not (job.kind == DESTROY and job.launch_key is None):
@@ -370,20 +398,21 @@ def job_json(seen: SeenJob, user) -> dict:
             vpn_mode=current_app.config['VPN_MODE'])
     message = None
     if job.state in (FAILED, UNCONFIRMED):
-        message = (_launch_message(job, reason, steps, retry is not None) if job.kind == LAUNCH
-                   else _destroy_message(job))
+        message = (launch_message(job, reason, steps, retry is not None) if job.kind == LAUNCH
+                   else destroy_message(job))
     answer = {
         'id': job.id, 'kind': job.kind, 'state': job.state, 'lab': job.lab_name,
         'group': seen.group,
         'launch': job.launch_key if job.kind == DESTROY or job.recorded_at is not None else None,
+        'terminal': job.terminal_id,
         'started_at': _iso_local(job.created_at),
         'seconds': int(seen.seconds),
         'path': path, 'hosts': _hosts(job, machines),
-        'steps': [{'text': _step_text(step, machines), 'state': step.state,
+        'steps': [{'text': step_text(step, machines), 'state': step.state,
                    'at': None if step.began_after is None else int(step.began_after),
                    'reason': REASONS.get(step.reason)} for step in steps],
         'message': message, 'next_look': _iso_local(seen.next_look) if seen.next_look else None,
-        'retry': retry, 'can_dismiss': may_dismiss(user, job),
+        'retry': retry,
         'request_key': job.request_key if job.created_by_user_id == user.id else None,
     }
     if staff:

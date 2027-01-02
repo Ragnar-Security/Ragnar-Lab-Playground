@@ -21,12 +21,14 @@ SCOPES = {name: example['scope'] for name, example in cases('labs').items()}
 
 
 def _same(answer, example):
-    """Equal, but for the seconds that have passed meanwhile."""
+    """Equal, but for the seconds that have passed meanwhile. Nothing was done with
+    these labs yet, so the id of their terminal is not that of a job."""
     left, wanted = answer['seconds_left'], example['seconds_left']
     assert (left is None) is (wanted is None)
     if left is not None:
         assert wanted - 60 <= left <= wanted
-    assert {**answer, 'seconds_left': wanted} == example
+    assert answer['terminal'] == answer['launch']
+    assert {**answer, 'seconds_left': wanted, 'terminal': example['terminal']} == example
 
 
 def _down(backend, *, reachable=False):

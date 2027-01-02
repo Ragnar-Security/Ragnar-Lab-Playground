@@ -18,11 +18,12 @@ from ..models import (
     MachineIdentity, StudentLabAssignment, User, VMRecord, _iso_local, db, launch_key,
 )
 from .. import (
-    coordination, deploy_order_view, lab_destroy, lab_job_view, lab_jobs,
+    coordination, deploy_order_view, lab_destroy, lab_job_view, lab_jobs, lab_terminal,
     password_reset_links, tasks,
 )
 from ..template_manager import TemplateConfigError, load_template_config
 from ..backends.base import DestroyPolicy
+from ..lab_view import tell_extension
 from .utils import _config_issue_alerts_sent
 
 # Create admin blueprint
@@ -425,12 +426,21 @@ def bulk_extend():
     if refusal is not None:
         return refusal
 
+    conn, user_id = db.session.connection(), get_authenticated_user().id
+    labs = {launch_key(vm): vm for vm in records}
+    ended_at = {key: lab_terminal.until(conn, key) for key in labs}
     extended = 0
     for vm in records:
         extended += VMRecord.query.filter(
             MachineIdentity.of(vm).is_live(), VMRecord.replaced_at.is_(None)).update(
             {'expires_at': vm.expires_at + timedelta(minutes=minutes)},
             synchronize_session=False)
+    # In one order, so that two requests cannot wait for each other.
+    for key in sorted(labs):
+        # A lab ends with the first of its machines, and not all may be chosen.
+        ends_at = lab_terminal.until(conn, key)
+        if ended_at[key] is not None and ends_at is not None and ends_at > ended_at[key]:
+            tell_extension(labs[key], user_id, round((ends_at - ended_at[key]).total_seconds() / 60))
 
     db.session.commit()
     return jsonify({

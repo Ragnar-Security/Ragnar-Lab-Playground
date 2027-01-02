@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import create_app, db
 from app import production_policy
 from app.config import is_production
-from app.models import LabJob, LabJobStep, User, StudentWhitelist, VMRecord
+from app.models import (
+    LabJob, LabJobStep, LabTerminal, LabTerminalHide, LabTerminalLine, StudentWhitelist, User)
 from app.vlan_allocator import (
     VlanPoolExhausted, accounts_without_pair, check_vlan_layout_record,
     choose_student_pairs, vlan_layout,
@@ -42,6 +43,8 @@ def _indexes_of(model):
     return tuple(sorted(unique + [index.name for index in table.indexes]))
 
 
+_LAB_TABLES = (LabTerminal, LabTerminalLine, LabTerminalHide, LabJob, LabJobStep)
+
 # What a migration adds to tables of an earlier release, newest last. Every
 # request reads these tables, so without one of the columns nothing works.
 # create_all() makes missing tables and never changes an existing one.
@@ -58,12 +61,12 @@ MIGRATIONS = (
         'backend_health': (), 'deploy_order_events': (), 'launch_claims': ()}),
     ('migrate_add_lab_jobs.py', {
         'vm_records': ('networks', 'address_hidden', 'catalog_name'),
-        'lab_jobs': _columns_of(LabJob), 'lab_job_steps': _columns_of(LabJobStep)}),
+        **{model.__tablename__: _columns_of(model) for model in _LAB_TABLES}}),
 )
 # Without one of these, requests work but mean something else: the same launch
 # could be made twice.
 INDEXES = {'migrate_add_lab_jobs.py': {
-    'lab_jobs': _indexes_of(LabJob), 'lab_job_steps': _indexes_of(LabJobStep)}}
+    model.__tablename__: _indexes_of(model) for model in _LAB_TABLES}}
 
 
 def database_error_classes(error):

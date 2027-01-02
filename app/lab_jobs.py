@@ -17,6 +17,8 @@ VMRecord, and how a job ended is read from them too, never from its last step.
 - Steps are kept in memory. One thread writes them, through an engine of its
   own, so a database that hangs holds up neither a launch nor the connections
   that requests use. Whatever could not be written is written later.
+- What people read of a job is written with its steps, as lines of text that never
+  change: see lab_terminal.py.
 - A thread that ends gives back its locks first. If the database is away then,
   the writer stores later how it ended.
 - After a start, the supervisor takes over what the last process was working
@@ -35,6 +37,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import wraps
+from types import SimpleNamespace
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from uuid import uuid4
 
@@ -113,6 +116,8 @@ UNSURE_SECONDS = 60
 # Steps are written at most this often, because pages ask every two seconds,
 # and again after this long if the database did not take them.
 WRITE_SECONDS = 0.5
+# People read that a step began only if it takes at least this long.
+TELL_AFTER_SECONDS = 1.0
 RETRY_SECONDS = 5
 SETTLE_SECONDS = 30
 # Raw errors are for staff to read. MySQL refuses more than 65,535 bytes.
@@ -243,6 +248,10 @@ class NewJob:
     choice: Optional[str] = None
     plan: Optional[LaunchPlan] = None
     request_key: Optional[str] = None
+    # Of a destroy: whose lab it is, which need not be who destroys it
+    lab_user_id: Optional[int] = None
+    # Of a launch: it takes the place of a lab that cannot be reached
+    is_replacement: bool = False
 
     @property
     def key(self) -> Optional[tuple]:
@@ -401,6 +410,8 @@ class Progress(NoProgress):
         self._ended_after = 0.0
         # One at a time, or an older state could be stored after a newer one.
         self._is_writing = self._has_changed = False
+        # When a step that runs is to be told although nothing changes
+        self._tell_at: Optional[float] = None
         self.is_stored = False
 
     def now(self) -> float:
@@ -448,7 +459,7 @@ class Progress(NoProgress):
             sent |= {MachineIdentity.in_job(machine) for machine in json.loads(before.machines)
                      if machine.get('sent')}
             conn.execute(update(_JOBS).where(_JOBS.c.id == job_id).values(
-                state=FAILED, dismissed_at=datetime.now()))
+                state=FAILED))
         return sent
 
     def _mark_sent(self, conn, sent: Set[MachineIdentity]) -> Optional[List[dict]]:
@@ -569,8 +580,11 @@ class Progress(NoProgress):
         self._jobs.wake_writer()
 
     def stage_recorded(self, session):
+        # Lazy: it takes its words from lab_job_view, which imports this module.
+        from . import lab_terminal
         session.execute(update(_JOBS).where(_JOBS.c.id == self.job_id)
                         .values(recorded_at=datetime.now()))
+        lab_terminal.now_about(session, self.job_id, self.launch_key)
 
     # Changing and storing
 
@@ -626,10 +640,12 @@ class Progress(NoProgress):
         database does not take is there for the next call. Raises nothing but
         what ends the thread."""
         with self._lock:
-            if self._is_writing or not self._has_changed:
+            is_due = self._tell_at is not None and self.now() >= self._tell_at
+            if self._is_writing or not (self._has_changed or is_due):
                 return
             self._is_writing, self._has_changed = True, False
             lines, machines = copy.deepcopy((self._lines, self._machines))
+            now = self.now()
             ended, ended_after = self._ended, self._ended_after
             detail = '\n'.join(self._detail)
         is_stored = False
@@ -638,7 +654,7 @@ class Progress(NoProgress):
                 job = _read_job(conn, self.job_id, lock=ended is not None)
                 if job is not None and ended is None:
                     # Those of a destroy are changed by _mark_sent() only.
-                    _store(conn, job, lines, detail=detail or None,
+                    _store(conn, job, lines, now, detail=detail or None,
                            machines=machines if self.kind == LAUNCH else None)
                 elif job is not None:
                     _store_end(conn, job, lines, machines, ended, detail, ended_after)
@@ -648,6 +664,10 @@ class Progress(NoProgress):
         finally:
             with self._lock:
                 self._is_writing = False
+                self._tell_at = min((
+                    line.began_after + TELL_AFTER_SECONDS for line in lines
+                    if line.state == RUNNING and now - line.began_after < TELL_AFTER_SECONDS),
+                    default=None) if ended is None else None
                 self._has_changed = self._has_changed or not is_stored
                 self.is_stored = is_stored and ended is not None
 
@@ -664,9 +684,12 @@ def _read_job(conn, job_id, *, lock=False):
     return conn.execute(query.with_for_update() if lock else query).first()
 
 
-def _store(conn, job, lines: List[_Line], *, machines=None, **values) -> None:
-    """Make the steps in the database those in `lines`. Rows are compared by
-    their position and changed in place, whatever an earlier write left."""
+def _store(conn, job, lines: List[_Line], now: float, *, machines=None, **values) -> None:
+    """Make the steps in the database those in `lines`, and tell what is new.
+    Rows are compared by their position and changed in place, whatever an earlier
+    write left. `now`: how long the job has run."""
+    # Lazy: it takes its words from lab_job_view, which imports this module.
+    from . import lab_terminal
     stored = {row.position: row for row in conn.execute(
         select(_STEPS).where(_STEPS.c.job_id == job.id))}
     for line in lines:
@@ -684,6 +707,8 @@ def _store(conn, job, lines: List[_Line], *, machines=None, **values) -> None:
     values = {name: value for name, value in values.items() if getattr(job, name) != value}
     if values:
         conn.execute(update(_JOBS).where(_JOBS.c.id == job.id).values(**values))
+    lab_terminal.tell_job(
+        conn, SimpleNamespace(**{**job._mapping, **values, 'steps': lines}), now)
 
 
 def _lines_of(conn, job_id) -> List[_Line]:
@@ -823,7 +848,7 @@ def _store_end(conn, job, lines, machines, ended: Ended, detail, now) -> None:
                 line.code == 'cleanup' and line.state == DONE for line in lines)
             if state == FAILED or is_open:
                 _tell_what_is_left(lines, left or is_open, now)
-    _store(conn, job, lines, machines=machines if job.kind == LAUNCH else None,
+    _store(conn, job, lines, now, machines=machines if job.kind == LAUNCH else None,
            state=state, reason=reason, **_end_values(job, now), **values,
            detail='\n'.join(part for part in (detail, _cut(ended.detail, TEXT_BYTES))
                             if part) or None)
@@ -838,7 +863,7 @@ def _store_not_begun(conn, job) -> None:
     """End a job whose work never began, so that it changed nothing."""
     lines = _lines_of(conn, job.id)
     _take_back(lines)
-    _store(conn, job, lines, state=FAILED, reason='not_begun', **_end_values(job, 0.0))
+    _store(conn, job, lines, 0.0, state=FAILED, reason='not_begun', **_end_values(job, 0.0))
 
 
 def _tell_starts(machines):
@@ -1007,18 +1032,22 @@ class LabJobs:
         return job_id
 
     def _insert(self, job_id, job: NewJob) -> Progress:
+        # Lazy: it takes its words from lab_job_view, which imports this module.
+        from . import lab_terminal
         lines = _numbered(job.steps)
         lines[0].begin(0.0)
+        now = datetime.now()
         progress = Progress(self, job_id, kind=job.kind, lines=lines,
                             machines=copy.deepcopy(job.machines), plan=job.plan,
                             launch_key=job.launch_key)
         with db.engine.begin() as conn:
+            terminal_id = lab_terminal.begin_job(conn, job_id, job, now)
             conn.execute(insert(_JOBS).values(
                 id=job_id, kind=job.kind, state=RUNNING, lab_name=job.lab_name,
-                launch_key=job.launch_key, backend=job.backend, created_by_user_id=job.user_id,
+                launch_key=job.launch_key, terminal_id=terminal_id, backend=job.backend, created_by_user_id=job.user_id,
                 owner_group_id=job.owner_group_id, owner_name=job.owner_name,
                 staff_only=job.staff_only, policy=job.policy, machines=json.dumps(job.machines),
-                choice=job.choice, runner=RUNNER, created_at=datetime.now(),
+                choice=job.choice, runner=RUNNER, created_at=now,
                 request_key=job.request_key))
             conn.execute(insert(_STEPS), [{'job_id': job_id, **line.values()} for line in lines])
         return progress
@@ -1069,7 +1098,8 @@ class LabJobs:
     def keep_writing(self) -> None:
         """Runs for as long as the process does, in a thread of its own."""
         while True:
-            self._has_changes.wait(RETRY_SECONDS)
+            # Not only for changes: see Progress._tell_at.
+            self._has_changes.wait(TELL_AFTER_SECONDS)
             self._has_changes.clear()
             try:
                 with self._app.app_context():
@@ -1176,7 +1206,8 @@ class LabJobs:
             if state == DONE:
                 _tell_starts(machines)
                 _succeed(lines, now)
-                _store(conn, job, lines, machines=machines, state=DONE, **_end_values(job, now))
+                _store(conn, job, lines, now, machines=machines, state=DONE,
+                       **_end_values(job, now))
                 return
             _fail_the_rest(lines, 'restarted', now)
             line = _add(lines, 'recheck', now)
@@ -1187,7 +1218,7 @@ class LabJobs:
                 detail.append(f'Machines that are not accounted for: {count}.')
             else:
                 line.end(FAILED if left else DONE, now, 'left' if left else None)
-            _store(conn, job, lines, state=state, reason='restarted',
+            _store(conn, job, lines, now, state=state, reason='restarted',
                    detail=' '.join(filter(None, detail)),
                    **({} if state == UNCONFIRMED else _end_values(job, now)))
         if job.launch_key is not None:
@@ -1204,9 +1235,10 @@ class LabJobs:
                 _store_not_begun(conn, job)
                 return
             lines = _lines_of(conn, job_id)
+            now = _elapsed_now(conn, job, lines)
             progress = Progress(self, job_id, kind=DESTROY, lines=lines,
                                 machines=json.loads(job.machines), launch_key=job.launch_key,
-                                elapsed=_elapsed_now(conn, job, lines), detail=job.detail or '')
+                                elapsed=now, detail=job.detail or '')
             work, key = self.destroy_work(job), _key(DESTROY, None, '', job.launch_key)
             # Before the commit, whose answer can get lost: the row may then
             # already say that this process has the job.
@@ -1215,10 +1247,13 @@ class LabJobs:
                 if key is not None:
                     self._busy[key] = job_id
             self._resumed[job_id] = (progress, work, key, ())
-            _store(conn, job, lines, runner=RUNNER)
+            _store(conn, job, lines, now, runner=RUNNER)
 
     def settle(self) -> None:
-        """Look again at the jobs whose end was not known."""
+        """Look again at the jobs whose end was not known, and say of labs that
+        are gone that they are."""
+        # Lazy: it takes its words from lab_job_view, which imports this module.
+        from . import lab_terminal
         # Nobody reads an older one.
         yesterday = datetime.now() - timedelta(days=1)
         with self.engine().connect() as conn:
@@ -1226,13 +1261,14 @@ class LabJobs:
             rows = conn.execute(select(_JOBS.c.id).where(
                 (_JOBS.c.state == UNCONFIRMED)
                 | ((_JOBS.c.state == FAILED) & (_JOBS.c.finished_at > yesterday)
-                   & _JOBS.c.dismissed_at.is_(None) & _JOBS.c.id.in_(left)))).scalars().all()
+                   & _JOBS.c.id.in_(left)))).scalars().all()
         for job_id in rows:
             try:
                 with self.engine().begin() as conn:
                     _settle(conn, _read_job(conn, job_id, lock=True))
             except Exception:
                 logger.exception('Job %s is not settled yet', job_id)
+        lab_terminal.end_those_of_gone_labs(self.engine())
 
 
 def _settle(conn, job) -> None:
@@ -1245,11 +1281,11 @@ def _settle(conn, job) -> None:
             return
         state, reason = _end_deleted(conn, job, lines, now, job.reason)
         if state == UNCONFIRMED:
-            _store(conn, job, lines)
+            _store(conn, job, lines, now)
             return
         if state == DONE:
             _succeed(lines, now)
-        _store(conn, job, lines, state=state, reason=reason, **_end_values(job, now))
+        _store(conn, job, lines, now, state=state, reason=reason, **_end_values(job, now))
         return
     state, left = _verdict(conn, job)
     if state == UNCONFIRMED:
@@ -1258,7 +1294,7 @@ def _settle(conn, job) -> None:
         machines = json.loads(job.machines)
         _tell_starts(machines)
         _succeed(lines, now)
-        _store(conn, job, lines, machines=machines, state=DONE, reason=None,
+        _store(conn, job, lines, now, machines=machines, state=DONE, reason=None,
                **_end_values(job, now))
         return
     reason = 'error' if job.reason == 'not_recorded' else job.reason
@@ -1266,7 +1302,7 @@ def _settle(conn, job) -> None:
         if line.reason == 'not_recorded':
             line.reason = reason
     _tell_what_is_left(lines, left, now)
-    _store(conn, job, lines, state=FAILED, reason=reason,
+    _store(conn, job, lines, now, state=FAILED, reason=reason,
            **(_end_values(job, now) if job.state == UNCONFIRMED else {}))
 
 
@@ -1279,14 +1315,20 @@ def close_cleared(conn, deployment_id: str) -> None:
         lines = _lines_of(conn, job.id)
         now = _elapsed_now(conn, job, lines)
         _fail_the_rest(lines, 'cleared', now)
-        _store(conn, job, lines, state=FAILED, reason='cleared', **_end_values(job, now))
+        _store(conn, job, lines, now, state=FAILED, reason='cleared',
+               **_end_values(job, now))
 
 
 def forget_old() -> int:
-    """Delete the jobs that ended more than KEEP_DAYS ago. What still runs or is
-    not confirmed stays."""
+    """Delete the jobs that ended more than KEEP_DAYS ago, and what people read
+    about labs that have been gone for so long. What still runs or is not
+    confirmed stays."""
+    # Lazy: it takes its words from lab_job_view, which imports this module.
+    from . import lab_terminal
+    before = datetime.now() - timedelta(days=KEEP_DAYS)
+    lab_terminal.forget_ended(before)
     old = select(_JOBS.c.id).where(_JOBS.c.state.in_((DONE, FAILED)),
-                                   _JOBS.c.finished_at < datetime.now() - timedelta(days=KEEP_DAYS))
+                                   _JOBS.c.finished_at < before)
     with db.engine.begin() as conn:
         numbers = conn.execute(old).scalars().all()
         if numbers:
