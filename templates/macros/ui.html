@@ -62,12 +62,17 @@
 {# A command that is always the same, with its copy button. For a command with
    data from the portal use copyButton() in the browser. #}
 {% macro command(text) %}
-<div class="command command--block"><code>{{ text }}</code>{{ button('copy', 'inline', data_copy=text) }}</div>
+<div class="command command--block"><code>{{ text }}</code>{{ button('copy', 'inline', data_copy=text, aria_label='copy ' ~ text) }}</div>
 {% endmacro %}
 
 
-{# Writes the extra arguments of a macro as attributes. Only used above. #}
+{# Writes the extra arguments of a macro as attributes. Only used above. The
+   names are written in a template and never come from data. Anything but these
+   stops the page with "attribute_not_allowed is undefined". #}
+{% set allowed_attributes = ['id', 'title', 'disabled', 'required', 'autocomplete', 'autocapitalize', 'inputmode',
+                             'max', 'maxlength', 'min', 'minlength', 'pattern', 'placeholder', 'spellcheck', 'step'] %}
 {% macro attributes(extra) %}
-{%- for name, value in extra.items() if value is not false and value is not none %} {{ name | replace('_', '-') }}
+{%- for name, value in extra.items() if value is not false and value is not none %}
+{%- if name not in allowed_attributes and not name.startswith(('data_', 'aria_')) %}{{ attribute_not_allowed(name) }}{% endif %} {{ name | replace('_', '-') }}
 {%- if value is not true %}="{{ value }}"{% endif %}{% endfor %}
 {%- endmacro %}

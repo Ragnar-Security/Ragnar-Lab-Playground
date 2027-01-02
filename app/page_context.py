@@ -7,7 +7,7 @@ page means adding it there and giving it a route.
 from dataclasses import dataclass
 from datetime import datetime
 
-from flask import current_app, render_template
+from flask import current_app, render_template, session
 from sqlalchemy import and_, or_
 
 from .models import StudentGroupMember, VMRecord, db
@@ -98,6 +98,18 @@ def _lab_summary(user):
         return {'labs': 0, 'seconds_left': None}
     next_end = min(expires_at for _, _, expires_at in rows)
     return {'labs': len(labs), 'seconds_left': int((next_end - now).total_seconds())}
+
+
+def keep_pages_private(response):
+    """After every request: what a signed-in person sees is not stored.
+
+    Such a page names the person and shows what their role allows. A stored
+    copy would still show the staff pages to somebody who is not staff any
+    more, and the last person's page to whoever presses Back after they have
+    signed out. Every HTML answer is covered, so no page can forget it."""
+    if response.mimetype == 'text/html' and 'user_id' in session:
+        response.headers['Cache-Control'] = 'private, no-store'
+    return response
 
 
 def render_page(template, user, current, **values):

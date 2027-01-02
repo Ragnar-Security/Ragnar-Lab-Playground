@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from jinja2 import UndefinedError
 
 from app.models import KothGame, StudentGroup, StudentGroupMember, User, VMRecord, db
 from app.routes.vm_creation import FAILED_DEPLOY_MARKER
@@ -105,6 +106,30 @@ def test_the_dashboard_stays_at_the_root(student):
     html = student.get('/').get_data(as_text=True)
     assert 'id="my-labs-content"' in html
     assert 'class="topbar"' not in html
+
+
+# ---- What a browser may keep ---------------------------------------------------
+
+# Catches staff pages that a browser shows again after somebody has lost the
+# role or signed out.
+@pytest.mark.parametrize('path', ['/', '/launch', '/machines', '/koth', '/?next=/labs'])
+def test_pages_of_signed_in_people_are_not_stored(staff, student, path):
+    for client in (staff, student):  # the student gets the error page for /machines
+        assert client.get(path).headers['Cache-Control'] == 'private, no-store'
+
+
+def test_files_and_the_sign_in_form_may_be_stored(client, staff):
+    assert 'no-store' not in client.get('/').headers.get('Cache-Control', '')
+    assert 'no-store' not in staff.get('/static/css/tokens.css').headers.get('Cache-Control', '')
+
+
+def test_losing_the_role_takes_effect_at_once(app, staff):
+    assert staff.get('/machines').status_code == 200
+    with app.app_context():
+        User.query.one().is_admin = False
+        db.session.commit()
+    assert staff.get('/machines').status_code == 403
+    assert '/machines' not in staff.get('/launch').get_data(as_text=True)
 
 
 # ---- Navigation --------------------------------------------------------------
@@ -210,6 +235,17 @@ def test_pages_have_no_inline_code_and_load_nothing_from_elsewhere(staff, studen
         assert not re.search(r'<script(?![^>]*\ssrc=)', html)
         assert re.findall(r'(?:src|href)="(?![/#])([^"]*)"', html) == []
         assert not re.search(r'(?:src|href)="//', html)
+
+
+# Catches the name of an attribute that a template takes from data.
+def test_macros_only_write_known_attributes(app):
+    with app.test_request_context():
+        macros = app.jinja_env.get_template('macros/ui.html').module
+        html = str(macros.button('copy', 'inline', data_copy=HOSTILE, aria_label='copy it', disabled=True))
+        assert ' data-copy="&lt;img' in html and ' aria-label="copy it" disabled>' in html
+        for name in ('onclick', 'style', 'formaction', 'x onclick'):
+            with pytest.raises(UndefinedError, match='attribute_not_allowed'):
+                macros.button('copy', **{name: 'x'})
 
 
 # The preview shows it; the portal itself has nothing to show there.

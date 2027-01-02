@@ -134,6 +134,9 @@ def create_app(testing=False, test_config=None, start_background_tasks=True,
     app.register_blueprint(api)
     app.register_blueprint(auth, url_prefix='/auth')
 
+    from .page_context import keep_pages_private
+    app.after_request(keep_pages_private)
+
     @app.context_processor
     def inject_site_configuration():
         return {
