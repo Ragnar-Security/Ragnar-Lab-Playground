@@ -1430,8 +1430,8 @@ replacement would extend the old lab with it, so both would keep running.
 
    A replaced lab goes when its backend answers. Destroy one the portal could
    not prove to be the right machine on the **machines** page, after checking it. An
-   unsettled launch goes within about 20 minutes, or see
-   [above](#a-launch-nobody-confirmed).
+   unsettled launch goes once the portal has found out what became of it, usually
+   after 15 to 30 minutes, or see [above](#a-launch-nobody-confirmed).
 4. Stop the portal, run the query once more, and switch to the older release.
 
 If a row cannot be removed because its backend stays down, do not open the

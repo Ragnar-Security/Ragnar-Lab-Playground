@@ -166,8 +166,9 @@ The panel says **did not start** and why.
 The portal does not know yet whether machines were made. This happens when an
 answer was lost, or when the portal restarted.
 
-Wait. It can take up to 30 minutes. The portal finds out by itself, and removes
-what it created. Until then you cannot launch another lab.
+Wait. It can take up to 30 minutes, and the page shows the earliest time. The
+portal finds out by itself, and removes what it created. Until then you cannot
+launch another lab.
 
 ---
 
