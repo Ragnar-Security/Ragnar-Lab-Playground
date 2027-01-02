@@ -90,7 +90,7 @@ ADMIN_USERS=jsmith,mjones,taname
 
 **Lab networks.** An account gets its own pair of lab networks from its roster row when it registers. The bootstrap admin has no roster row and therefore no networks: it can launch group labs for a student group, but no lab for itself. To try labs on your own networks, register a roster account and make it an admin.
 
-**Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it in My Labs and under All VMs and can destroy it. While it runs, the account cannot launch an individual lab of its own.
+**Taking the role away.** Destroy a person's staff-only labs before you remove their admin role. A staff-only lab that they launched with "Just me" is hidden from the account at once, but it keeps running until it expires, and until then the person can still reach its machines over the VPN. Admins still see it on the machines page and can destroy it. While it runs, the account cannot launch an individual lab of its own.
 
 ### 3. Database Initialization
 
@@ -103,6 +103,20 @@ docker compose up -d
 Tables created:
 - `users` - User accounts with passwords and admin flags
 - `student_whitelist` - Whitelisted Canvas login IDs
+
+## Pages
+
+A browser uses three forms: `/` (sign in), `/register` and `/reset-password`.
+Somebody who is signed in is sent on from `/` and `/register` to `/launch`.
+`/reset-password` shows its form to everybody, because a redirect would carry a
+reset link's token along. A page that needs a sign-in sends the person to
+`/?next=<page>`; only pages of this portal are accepted there. The staff pages
+answer 403 to anyone else.
+
+The HTML of a signed-in person's page is not stored (`Cache-Control: private,
+no-store`), and neither are the answers of `/auth/*`. The VPN key is never in a
+page: the vpn page fetches it from `/auth/me` when somebody presses "show" or
+"copy".
 
 ## API Endpoints
 
@@ -227,8 +241,12 @@ Response:
     "full_name": "Jane Doe",
     "email": "jdoe1@example.edu",
     "is_admin": false,
+    "entry_vlan_tag": 101,
+    "internal_vlan_tag": 201,
     "created_at": "2026-01-27T10:00:00",
-    "last_login": "2026-01-27T21:30:00"
+    "last_login": "2026-01-27T21:30:00",
+    "disabled": false,
+    "headscale_key": "<only under VPN_MODE=headscale>"
   }
 }
 ```
@@ -242,7 +260,7 @@ Protect routes that require authentication:
 ```python
 from app.auth import login_required
 
-@api.route('/create', methods=['POST'])
+@vm_creation_bp.route('/create', methods=['POST'])
 @login_required
 def create_vm():
     # User must be logged in to access this
@@ -412,7 +430,7 @@ services:
 **Cause**: The login ID is not in the whitelist, the SIS User ID does not match
 its whitelist row (or the row has none), or the student has already registered.
 
-**Solution**: Look for the student in the Students tab. If the account exists,
+**Solution**: Look for the student on the people page. If the account exists,
 the student signs in or gets a reset link. Otherwise:
 1. Export latest Canvas gradebook as CSV
 2. Run import script: `docker compose exec vm-automation python scripts/import_students.py /path/to/csv` (the container name and Compose file are your deployment's; the CSV must be readable inside the container)
@@ -549,7 +567,7 @@ docker exec -it proxmox-vm-automation python
 
 ## Password recovery
 
-An admin issues a one-time reset link from the Students tab (`POST /admin/students/<id>/reset-link`), or, only with `SELF_SERVICE_PASSWORD_RESET=true`, a student resets with the login ID and roster SIS ID. See the README's "Password recovery". Setting a password by hand with `set_password` (above) does not sign out the student's existing sessions; prefer a reset link.
+An admin issues a one-time reset link on the people page (`POST /admin/students/<id>/reset-link`), or, only with `SELF_SERVICE_PASSWORD_RESET=true`, a student resets with the login ID and roster SIS ID. See the README's "Password recovery". Setting a password by hand with `set_password` (above) does not sign out the student's existing sessions; prefer a reset link.
 
 ## Support
 
