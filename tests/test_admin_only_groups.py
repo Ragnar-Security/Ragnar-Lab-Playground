@@ -456,7 +456,7 @@ def test_existing_groups_unchanged(portal):
     listing = member.get('/templates').get_json()
     assert {group['display_name'] for group in listing['deployment_groups']} == {
         'Ordinary Lab', 'Solo Lab'}
-    assert all(set(group) == ORIGIN_TEMPLATE_KEYS
+    assert all(set(group) == ORIGIN_TEMPLATE_KEYS | {'hosts', 'path', 'runs_on', 'login'}
                for group in listing['deployment_groups'])
 
     status, body = _post(member, '/create', deployment_group='Ordinary Lab')
@@ -622,9 +622,7 @@ def _expected(login, kind, route):
     staff = kind == 'staff'
     viewer = login in ('member', 'admin')
     if login == 'anonymous':
-        # Both labs are group-mode, so anonymous visitors, who are in no
-        # group, see neither.
-        return (200, False) if route == '/templates' else (401, None)
+        return 401, None
     if route == '/templates':
         # A group-mode lab is listed to students in a group, and a staff lab
         # to admins only.
@@ -632,7 +630,8 @@ def _expected(login, kind, route):
     if route in ('/list', '/api/vms'):
         return 200, viewer
     if route in ('/api/vms/<id>', '/time-remaining'):
-        return (200 if viewer else 403), None
+        # As for a number that does not exist
+        return (200 if viewer else 404), None
     if route == '/create':
         if (staff and login != 'admin') or login == 'loner':
             return 403, NOT_AVAILABLE
@@ -649,7 +648,8 @@ def _route_result(portal, login, route, lab, vmid):
     client = portal.client(None if login == 'anonymous' else login)
     if route == '/templates':
         response = client.get('/templates')
-        return response.status_code, lab in _template_names(client)
+        return response.status_code, (response.status_code == 200
+                                      and lab in _template_names(client))
     if route == '/list':
         response = client.get('/list')
         return response.status_code, vmid in _listed_vmids(client)
@@ -717,7 +717,7 @@ def test_former_member_no_longer_lists_group_vm(portal):
     for active in ('true', 'false'):
         vms = member.get(f'/api/vms?active={active}').get_json()['vms']
         assert vmid not in {vm['vmid'] for vm in vms}
-    assert member.get(f'/api/vms/{vmid}').status_code == 403
+    assert member.get(f'/api/vms/{vmid}').status_code == 404
 
 
 # --- KoTH never runs a staff lab -----------------------------------------------

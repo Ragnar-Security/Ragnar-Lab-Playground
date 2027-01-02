@@ -29,7 +29,9 @@ from .alert_outbox import dispatch_pending_alerts, enqueue_alert
 from .untracked_survivors import recover_untracked_survivors
 from .models import db, KothGame, NodeMemoryReservation, VMRecord, AdminAlert
 from .template_manager import load_template_config
-from . import backend_health, coordination, deploy_order, launch_claims, vm_provisioning
+from . import (
+    backend_health, coordination, deploy_order, lab_jobs, launch_claims, vm_provisioning,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -463,6 +465,7 @@ def check_and_destroy_expired_vms(app):
                 # so stopping one never delays any phase above.
                 _stop_idle_cloud_routers()
                 _run_durable_step(_resume_koth_scorer)
+                _run_durable_step(lab_jobs.forget_old)
         
         except Exception as e:
             logger.error(f"Error in expiration checker: {str(e)}")

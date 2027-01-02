@@ -444,8 +444,12 @@ def user_can_modify_vm(user, vm):
     machine is shown to its players and changed only by admins, through the
     KoTH admin pages.
     """
-    if not user_can_view_vm(user, vm):
-        return False
+    return user_can_view_vm(user, vm) and may_modify_if_visible(user, vm)
+
+
+def may_modify_if_visible(user, vm):
+    """user_can_modify_vm() for a machine that `user` is known to see, as from
+    a query that says so. Needs no query of its own."""
     if getattr(user, 'is_admin', False):
         return True
     return not vm.staff_managed and vm.koth_game_id is None

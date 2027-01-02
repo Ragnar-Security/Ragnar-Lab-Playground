@@ -52,6 +52,15 @@ def lease_clock() -> float:
     return time.time()
 
 
+def database_clock(conn) -> float:
+    """Seconds by the database server's clock, for a time that is compared
+    later, perhaps by another process on another host. On SQLite, which has no
+    server, lease_clock()."""
+    if conn.dialect.name == 'mysql':
+        return float(conn.execute(text('SELECT UNIX_TIMESTAMP(NOW(6))')).scalar())
+    return lease_clock()
+
+
 # ---- which database --------------------------------------------------------
 
 _process_engine: Optional[Engine] = None

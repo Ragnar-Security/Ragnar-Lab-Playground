@@ -28,13 +28,9 @@ def time_remaining():
         return jsonify({'success': False, 'error': 'User not found'}), 401
 
     vm_record = VMRecord.query.filter_by(vmid=vmid, destroyed=False).first()
-    if not vm_record:
-        return jsonify({'success': False, 'error': f'VM {vm_id} not found'}), 404
     if not user_can_view_vm(user, vm_record):
-        return jsonify({
-            'success': False,
-            'error': 'You do not have permission to view this VM',
-        }), 403
+        # The same for an unknown number and for somebody else's machine.
+        return jsonify({'success': False, 'error': f'VM {vm_id} not found'}), 404
 
     # The database is the lifecycle source of truth. Reading expires_at here
     # avoids exposing the cluster inventory and several Proxmox round trips

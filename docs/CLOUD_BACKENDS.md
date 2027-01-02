@@ -1291,8 +1291,11 @@ DELETE FROM launch_claims WHERE vmid = <vmid>;
 
 `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` in `.env` each
 show one line of plain text on the lab cards of that backend. They are for
-sites where students reach one backend differently. Students see no other sign
-of which backend a lab is on.
+sites where students reach one backend differently. Nothing else tells students
+which backend a lab with a `deploy_order` is on: names, networks and logins that
+a nested `proxmox:` block changes are left out until the lab runs. Then its
+owner sees the login of their own machines, even if it tells the backend. The
+backend is not announced, but it is no secret worth a lab nobody can sign in to.
 
 ### Turn it on
 

@@ -1084,7 +1084,7 @@
           "masked": false,
           "through": null,
           "connect": {"protocol": "ssh", "port": 22, "username": "<i>root"},
-          "start": {"kind": "ssh", "command": "ssh <i>root@10.101.4.51"}
+          "start": {"kind": "ssh", "command": "ssh '<i>root'@10.101.4.51"}
         }
       ]
     }
@@ -1443,7 +1443,7 @@
           "masked": false,
           "through": null,
           "connect": {"protocol": "ssh", "port": 22, "username": "<i>root"},
-          "start": {"kind": "ssh", "command": "ssh <i>root@10.101.4.51"},
+          "start": {"kind": "ssh", "command": "ssh '<i>root'@10.101.4.51"},
           "staff": {"record_id": 10, "vmid": 9010, "node": "node1", "tier": null}
         }
       ],

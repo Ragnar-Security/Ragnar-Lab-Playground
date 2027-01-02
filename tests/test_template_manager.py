@@ -458,3 +458,19 @@ def test_a_merged_key_may_be_overridden(tmp_path, monkeypatch):
                     encoding='utf-8')
     monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(path))
     assert load_template_config()['lab'] == {'memory': 2, 'cores': 1}
+
+
+# Catches a page that sees the catalog another request has changed for itself, and
+# one that keeps an old catalog.
+def test_an_unchanged_catalog_is_read_once_and_is_everybodys_own(tmp_path, monkeypatch):
+    path = tmp_path / 'templates.yaml'
+    path.write_text('deployment_groups: [{display_name: Lab}]', encoding='utf-8')
+    monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(path))
+    parsed, load = [], template_manager.yaml.load
+    monkeypatch.setattr(template_manager.yaml, 'load',
+                        lambda *args, **kwargs: parsed.append(1) or load(*args, **kwargs))
+    load_template_config()['deployment_groups'][0]['display_name'] = 'Changed'
+    assert load_template_config()['deployment_groups'] == [{'display_name': 'Lab'}]
+    assert len(parsed) == 1
+    path.write_text('deployment_groups: [{display_name: Lob}]', encoding='utf-8')
+    assert load_template_config()['deployment_groups'] == [{'display_name': 'Lob'}]

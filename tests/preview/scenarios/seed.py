@@ -134,7 +134,8 @@ def _add_lab(lab, catalog, people, groups, game, proxmox, clouds):
             vm_name = build_group_vm_name(owner, host['name'])
         else:
             vm_name = build_vm_name(owner, host['name'])
-        size = displayed_spec(get_template_for_vm(catalog, template_name), backend)
+        size = displayed_spec(
+            get_template_for_vm(catalog, template_name) or {'type': 'qemu'}, backend)
         record = VMRecord(
             id=numbers['record_id'], vmid=numbers['vmid'], node=numbers['node'],
             deploy_tier=numbers['tier'], backend=backend, vm_name=vm_name, vm_type=size['type'],
@@ -217,5 +218,7 @@ def _add_unsettled(groups):
                 vmid=machine['vmid'], backend='proxmox', deployment_id=launch['deployment'],
                 request_id=f"{launch['deployment']}-{machine['vmid']}", student_name=launch['owner'],
                 owner_group_id=groups[launch['owner']].id if launch['owner'] in groups else None,
-                template_name=f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine", entry='{}',
+                template_name=f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine",
+                entry=json.dumps({**machine, 'backend': 'proxmox', 'student_name': launch['owner'],
+                                  'template_name': f"{launch['lab']}/machine"}),
                 sent_at=(datetime.now() - timedelta(minutes=12)).timestamp()))

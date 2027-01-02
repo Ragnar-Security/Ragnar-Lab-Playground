@@ -113,10 +113,10 @@ def test_admin_keeps_listing_and_create(lab_portal, lab):
         assert _deployed(lab_portal, lab) > 0
 
 
-# Catches an anonymous visitor being shown labs a logged-in student without
-# assignments or a group would not see.
-def test_anonymous_listing_shows_only_open_labs(lab_portal):
-    assert _template_names(lab_portal.client()) == {'Open Lab'}
+# Catches the names and machines of the labs being told to whoever asks.
+def test_nothing_is_listed_without_signing_in(lab_portal):
+    answer = lab_portal.client().get('/templates')
+    assert answer.status_code == 401 and 'Open Lab' not in answer.get_data(as_text=True)
 
 
 # Catches the shared rule drifting from the table both routes are held to.

@@ -8,7 +8,7 @@ from flask import current_app
 from flask_sqlalchemy import SQLAlchemy
 from datetime import datetime
 from sqlalchemy import Computed, Index, UniqueConstraint, CheckConstraint, false
-from sqlalchemy.dialects.mysql import MEDIUMTEXT
+from sqlalchemy.dialects.mysql import MEDIUMTEXT, VARCHAR
 from sqlalchemy.orm import validates
 from werkzeug.security import generate_password_hash, check_password_hash
 
@@ -127,6 +127,17 @@ class VMRecord(db.Model):
     # and with commas between them (app/lab_topology.py). NULL means not known:
     # it was launched before this column existed.
     networks = db.Column(db.String(255), nullable=True)
+
+    # Whether only staff see this machine's whole address, from `mask_ip` in the
+    # catalog at launch, so that renaming or removing the lab there cannot show
+    # it. Today's catalog can hide it as well. NULL means not known. The machines
+    # of a game follow koth_addresses.py instead.
+    address_hidden = db.Column(db.Boolean, nullable=True)
+
+    # What the catalog called this machine at launch, wherever it runs;
+    # template_name has the name it was given in its place. The name that
+    # students read if the lab may run in several places. NULL means not known.
+    catalog_name = db.Column(db.String(255), nullable=True)
 
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
@@ -1034,14 +1045,20 @@ class LabJob(db.Model):
     # Labs that staff manage, and machines destroyed from the staff page.
     staff_only = db.Column(db.Boolean, nullable=False, default=False, server_default=false())
     policy = db.Column(db.String(16), nullable=True)  # DestroyPolicy of a destroy
-    # JSON. Of a launch: [{name, networks, entry}]. Of a destroy, written before
-    # the first machine is touched and never changed: also record_id and vmid,
-    # and lab and owner when there are several.
+    # JSON. Of a launch: [{name, networks, entry, state}]. Of a destroy, written
+    # before the first machine is touched and never changed: record_id and vmid
+    # instead of state, and lab and owner when there are several. For a lab with
+    # a deploy_order also told: what students read instead, which does not tell
+    # the place.
     machines = db.Column(db.Text().with_variant(MEDIUMTEXT(), 'mysql'), nullable=False)
     # Whom staff launched a group lab for: me | group
     choice = db.Column(db.String(8), nullable=True)
     # The process that works on the job. After a restart it is another one.
     runner = db.Column(db.String(32), nullable=False)
+    # When the work began, in seconds by the database's clock, committed before
+    # it changes anything. NULL: it has not begun, so nothing was changed, and
+    # no process may go on with it.
+    begun_at = db.Column(db.Double, nullable=True)
     # Set in the transaction that commits the lab's records: the launch worked,
     # whatever became of the process afterwards.
     recorded_at = db.Column(db.DateTime, nullable=True)
@@ -1049,7 +1066,18 @@ class LabJob(db.Model):
     detail = db.Column(db.Text, nullable=True)  # raw error, for staff only
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.now, index=True)
     finished_at = db.Column(db.DateTime, nullable=True)
+    # How many seconds it ran. Not the time between the two above, because a
+    # clock can be set.
+    ran_for = db.Column(db.Float, nullable=True)
     dismissed_at = db.Column(db.DateTime, nullable=True)
+    # Made by the page for each launch somebody asks for, so that the same
+    # request sent twice finds the first one's job. Compared exactly.
+    request_key = db.Column(db.String(32).with_variant(
+        VARCHAR(32, charset='ascii', collation='ascii_bin'), 'mysql'), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('created_by_user_id', 'request_key', name='uq_lab_jobs_request'),
+    )
 
     steps = db.relationship('LabJobStep', order_by='LabJobStep.position',
                             cascade='all, delete-orphan', passive_deletes=True)
@@ -1070,7 +1098,8 @@ class LabJobStep(db.Model):
     position = db.Column(db.Integer, nullable=False)
     code = db.Column(db.String(32), nullable=False)
     host = db.Column(db.String(255), nullable=True)
-    state = db.Column(db.String(16), nullable=False)  # waiting | running | done | failed | skipped
+    # waiting | running | done | failed | skipped | unknown
+    state = db.Column(db.String(16), nullable=False)
     reason = db.Column(db.String(40), nullable=True)
     began_after = db.Column(db.Float, nullable=True)
     ended_after = db.Column(db.Float, nullable=True)
