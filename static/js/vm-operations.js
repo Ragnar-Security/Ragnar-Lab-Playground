@@ -571,6 +571,11 @@ function labForm(lab) {
     return formData;
 }
 
+// How long an answer may take. Destroying a lab on a cloud takes up to three
+// minutes, so the limit for it is well above that.
+const DESTROY_LIMIT_MS = 5 * 60 * 1000;
+const EXTEND_LIMIT_MS = 60 * 1000;
+
 // The requests that wait for an answer: kind, lab key and label. Kept apart
 // from the cards, like destroyChecks, so that a list drawn again meanwhile does
 // not offer the button a second time.
@@ -610,10 +615,19 @@ function showLabRefusal(kind, lab, label, error) {
     if (buttons.length === 0) showLabsNotice(`<strong>${escapeHtml(lab.group)}</strong>: ${escapeHtml(text)}`);
 }
 
+// Sends the request once and gives the portal's answer. Fails like a dropped
+// connection when there is none within `limit`; the server may still be at it.
+function postForLab(url, lab, limit) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), limit);
+    return fetch(url, { method: 'POST', body: labForm(lab), signal: controller.signal })
+        .then(response => response.json())
+        .finally(() => clearTimeout(timer));
+}
+
 function extendLab(lab) {
     const request = startLabRequest('extend', lab, 'Extending...');
-    fetch('/extend', { method: 'POST', body: labForm(lab) })
-        .then(r => r.json())
+    postForLab('/extend', lab, EXTEND_LIMIT_MS)
         .then(data => {
             if (data.success) {
                 reloadAfter(request, 1000);
@@ -631,8 +645,7 @@ function extendLab(lab) {
 
 function destroyLab(lab) {
     const request = startLabRequest('destroy', lab, 'Destroying...');
-    fetch('/destroy', { method: 'POST', body: labForm(lab) })
-        .then(r => r.json())
+    postForLab('/destroy', lab, DESTROY_LIMIT_MS)
         .then(data => {
             if (data.success) {
                 reloadAfter(request, 1000);

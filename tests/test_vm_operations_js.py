@@ -29,7 +29,16 @@ const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'")
 // A clock that only an "advance" step moves.
 let clock = 0;
 let timers = [];
-const setTimeout = (fn, ms = 0) => timers.push({ at: clock + ms, fn });
+const setTimeout = (fn, ms = 0) => {
+  const timer = { at: clock + ms, fn };
+  timers.push(timer);
+  return timer;
+};
+const clearTimeout = (timer) => { timers = timers.filter((other) => other !== timer); };
+class AbortController {
+  signal = { listeners: [] };
+  abort() { this.signal.listeners.forEach((fn) => fn()); }
+}
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 async function advance(ms) {
   const end = clock + ms;
@@ -137,7 +146,7 @@ let lists = 0;
 let listsInFlight = 0;
 let mostListsInFlight = 0;
 const context = {
-  console, setTimeout, setInterval() { return 0; }, clearInterval() {},
+  console, setTimeout, clearTimeout, AbortController, setInterval() { return 0; }, clearInterval() {},
   // As in a browser view inside another app.
   confirm: () => false, alert: (text) => alerts.push(text), FormData, URLSearchParams, bootstrap,
   navigator: {},
@@ -166,7 +175,7 @@ const context = {
       return respond(answer, options.signal).finally(() => { listsInFlight -= 1; });
     }
     posts.push({ url, form: Object.fromEntries(options.body.entries()) });
-    return respond(scenario.post);
+    return respond(scenario.post, options.signal);
   },
 };
 context.window = context;
@@ -537,6 +546,32 @@ def test_a_waiting_request_survives_a_reload_of_the_list(kind, answer):
     assert held(answered) == [False, answer is not REFUSED]
     assert held(end) == [False, False]
     assert len(end['posts']) == 1
+
+
+# Catches a request that never gets an answer holding the button for ever, and a
+# limit that cuts off a Destroy of normal length.
+@pytest.mark.parametrize('kind, limit, notice', [
+    ('destroy', 300, CHECKING),
+    ('extend', 60, 'Connection lost while extending. Check the remaining time below.')])
+def test_a_request_without_any_answer_ends_as_a_lost_one(kind, limit, notice):
+    waiting, lost, end = _run(
+        [_labs(TEAM)],
+        ('click', kind, 0), ('advance', limit - 1), ('snapshot',),
+        ('advance', 2), ('snapshot',), ('advance', 600), post='pending')
+
+    assert waiting['cards'][0]['notice'] == waiting['labsNotice'] == ''
+    assert waiting['cards'][0]['buttons'][kind]['disabled']
+    assert notice in lost['cards'][0]['notice'] + lost['labsNotice']
+    assert not end['cards'][0]['buttons'][kind]['disabled']
+    assert len(end['posts']) == 1
+
+
+def test_a_slow_destroy_still_gets_its_answer():
+    end, = _run([_labs(TEAM), NO_LABS], ('click', 'destroy', 0), ('advance', 600),
+                post={'after': 180, 'answer': {'success': True}})
+
+    assert 'No active labs' in end['html'] and end['labsNotice'] == ''
+    assert end['lists'] == 2 and len(end['posts']) == 1
 
 
 @pytest.mark.parametrize('kind', ['destroy', 'extend'])
