@@ -224,7 +224,8 @@ def create_admin_account():
     Create default admin account if it doesn't exist
     Also creates accounts for additional admin users listed in ADMIN_USERS
     """
-    admin_login = os.getenv('ADMIN_LOGIN_ID', 'admin')
+    # Compose passes an empty value for a setting that is not in .env.
+    admin_login = (os.getenv('ADMIN_LOGIN_ID') or '').strip() or 'admin'
     configured_password = os.getenv('ADMIN_PASSWORD')
 
     seed = production_policy.seed_admin_account(os.getenv('SEED_ADMIN_ACCOUNT'))

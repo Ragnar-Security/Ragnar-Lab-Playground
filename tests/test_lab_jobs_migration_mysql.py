@@ -392,6 +392,7 @@ def test_mysql_the_scripts_as_an_operator_runs_them(engine, mysql_url):  # noqa:
     with engine.begin() as conn:
         conn.execute(text('DROP TABLE lab_job_steps'))
         conn.execute(text('DROP TABLE lab_jobs'))
-    for script in ('migrate_add_lab_jobs.py', 'init_db.py', 'migrate_add_lab_jobs.py', 'init_db.py'):
+    for script in ('migrate_add_lab_jobs.py', 'init_db.py', 'migrate_add_lab_jobs.py', 'init_db.py',
+                   'list_unsettled.py'):
         done = run(script)
         assert done.returncode == 0, done.stdout + done.stderr

@@ -1,10 +1,16 @@
 """Consumer-visible tests for operator-supplied site configuration."""
 
+import re
+from pathlib import Path
+
 import pytest
+import yaml
 
 from app import create_app
 from app.models import User, db
 from scripts import init_db, preflight_env
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -166,6 +172,26 @@ def test_production_refuses_to_seed_admin_with_missing_or_known_password(app, mo
     with app.app_context():
         assert User.query.filter_by(login_id="admin").first() is None
 
+
+
+# Catches an administrator without a name, whom nobody can sign in as: Compose
+# passes an empty value for what .env does not set.
+@pytest.mark.parametrize("compose_file", ["docker-compose.prod.yml", "docker-compose.yml"])
+def test_the_first_admin_has_a_name_without_a_setting(app, monkeypatch, compose_file):
+    services = yaml.safe_load((ROOT / compose_file).read_text(encoding="utf-8"))["services"]
+    [value] = [entry.partition("=")[2] for entry in services["vm-automation"]["environment"]
+               if entry.startswith("ADMIN_LOGIN_ID=")]
+    monkeypatch.setenv("FLASK_ENV", "production")
+    without_env_file = re.sub(r"\$\{\w+(?::-([^}]*))?\}", lambda found: found[1] or "", value)
+    monkeypatch.setenv("ADMIN_LOGIN_ID", without_env_file)
+    monkeypatch.setenv("ADMIN_PASSWORD", "a-long-enough-password-1")
+    with app.app_context():
+        init_db.create_admin_account()
+        init_db.create_admin_account()
+        assert [user.login_id for user in User.query] == ["admin"]
+    answer = app.test_client().post("/auth/login", data={
+        "login_id": "admin", "password": "a-long-enough-password-1"})
+    assert answer.get_json()["success"] is True
 
 
 @pytest.mark.parametrize("flask_env", ["", "staging"])

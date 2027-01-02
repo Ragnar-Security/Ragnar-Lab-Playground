@@ -13,13 +13,16 @@ three.
 import os
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 
 db_user = os.environ.get("MYSQL_USER", "proxmox_user")
 db_password = os.environ.get("MYSQL_PASSWORD", "proxmox_password")
 db_host = os.environ.get("MYSQL_HOST", "mysql")
 db_name = os.environ.get("MYSQL_DATABASE", "proxmox_automation")
-db_url = f"mysql+pymysql://{db_user}:{db_password}@{db_host}/{db_name}"
+# db_host may have a port. The rest is set as it is: a password may have an @.
+db_url = make_url(f"mysql+pymysql://{db_host}").set(
+    username=db_user, password=db_password, database=db_name)
 
 TABLE = "vm_records"
 COLUMNS = (

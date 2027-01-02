@@ -5,6 +5,9 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+from sqlalchemy import create_engine
+
 from tests.test_vm_lab_network_migration import FakeSchemaEngine
 
 ROOT = Path(__file__).parents[1]
@@ -31,6 +34,21 @@ def test_migration_is_idempotent_and_additive():
         'deploy_tier': 'SMALLINT NULL', 'replaced_at': 'DATETIME NULL'}
     assert set(engine.connection.tables) == {
         'backend_health', 'deploy_order_events', 'launch_claims'}
+
+
+# Catches a password with an @ that makes the script look for another server.
+@pytest.mark.parametrize('script', ['migrate_add_deploy_order', 'migrate_add_lab_jobs'])
+def test_any_password_reaches_the_database_as_it_is(monkeypatch, script):
+    monkeypatch.setenv('MYSQL_HOST', 'db:3307')
+    monkeypatch.setenv('MYSQL_USER', 'vm@user')
+    monkeypatch.setenv('MYSQL_PASSWORD', 'p@ss:w/rd#%40')
+    monkeypatch.setenv('MYSQL_DATABASE', 'portal')
+    spec = importlib.util.spec_from_file_location(script, ROOT / 'scripts' / f'{script}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    url = create_engine(module.db_url).url
+    assert (url.host, url.port, url.username, url.password, url.database) == (
+        'db', 3307, 'vm@user', 'p@ss:w/rd#%40', 'portal')
 
 
 # Catches the script and the models naming different columns.
