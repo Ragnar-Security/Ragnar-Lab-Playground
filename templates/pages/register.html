@@ -11,7 +11,8 @@
 <h1>Create an account</h1>
 <p class="prose">For {{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}. You need to be on the roster.</p>
 
-<form id="register-form" class="account">
+<noscript><p class="prose bad">This page needs JavaScript. Turn it on, then load the page again.</p></noscript>
+<form id="register-form" class="account" method="post">
   {{ field('login_id', 'login id', hint='Exactly as on the roster.', autocomplete='username',
            autocapitalize='none', spellcheck='false', required=true) }}
   {{ field('sis_user_id', 'SIS user ID', hint='Your nine digits on the roster.', inputmode='numeric',
@@ -21,7 +22,7 @@
   {{ field('password_confirm', 'password again', type='password', autocomplete='new-password',
            minlength=8, required=true, data_repeats='password') }}
   <p class="hint bad" role="alert" data-part="error"></p>
-  {{ button('Create account', 'main wide', type='submit', shortcut='Enter') }}
+  {{ button('Create account', 'main wide', type='submit', shortcut='Enter', disabled=true) }}
 </form>
 
 <div id="account-done" hidden>

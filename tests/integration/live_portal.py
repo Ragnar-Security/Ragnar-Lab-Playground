@@ -11,36 +11,13 @@ import threading
 from datetime import datetime, timedelta
 
 import pytest
-from flask import make_response, redirect, render_template, request
 from werkzeug.serving import make_server
 
-from app.auth import get_authenticated_user
 from app.models import StudentGroup, StudentGroupMember, StudentWhitelist, User, VMRecord, db
-from app.page_context import safe_next
+from tests.preview.account_pages import serve_new_account_pages
 
 STAFF = ('staff', 'staff-pass-1')
 STUDENT = ('student01', 'student-pass-1')
-
-
-def _serve_new_account_pages(app):
-    """The real addresses still answer with the old account pages. This gives
-    them the new ones, with the rules of the real routes."""
-    def index():
-        if get_authenticated_user() is None:
-            return render_template('pages/signin.html')
-        return redirect(safe_next(request.args.get('next')) or '/launch')
-
-    def register_page():
-        return render_template('pages/register.html')
-
-    def reset_password_page():
-        response = make_response(render_template('pages/reset_password.html'))
-        response.headers['Referrer-Policy'] = 'no-referrer'
-        return response
-
-    app.view_functions.update({'api.pages.index': index,
-                               'api.pages.register_page': register_page,
-                               'api.pages.reset_password_page': reset_password_page})
 
 
 class Portal:
@@ -98,7 +75,7 @@ def no_test_stack():
 def portal(app):
     app.config.update(SESSION_COOKIE_SECURE=False, SELF_SERVICE_PASSWORD_RESET=True,
                       SITE_NAME='Lab Playground')
-    _serve_new_account_pages(app)
+    serve_new_account_pages(app)
     server = make_server('127.0.0.1', 0, app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
