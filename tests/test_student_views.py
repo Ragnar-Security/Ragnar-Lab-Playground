@@ -374,7 +374,7 @@ def test_no_labs_is_said_only_when_the_portal_has_answered():
         text = _text(_labs_page(jobs=jobs, labs=labs))
         assert text == 'Loading your labs.'
         problem = {'text': 'No answer.', 'kind': 'connection'}
-        assert _text(_labs_page(jobs=jobs, labs=labs, problem=problem)) == 'No answer.'
+        assert _text(_labs_page(jobs=jobs, labs=labs, problem=problem)) == 'connection No answer.'
     assert 'You have no labs.' not in _labs_page(jobs=[_job('failed')])
 
 
@@ -411,8 +411,8 @@ def test_what_is_on_the_page_without_a_connection_says_when_it_was_seen():
                         problem={'text': 'The portal did not answer.', 'kind': 'connection'})
     assert 'starting 00:01:12 so far , last seen 21:14' in _text(markup)
     assert 'up 03:57:41 left , last seen 21:15' in _text(markup)
-    assert '<p class="prose warn labs__line">' in markup and 'class="prose bad' not in markup
-    assert '<p class="prose bad labs__line">' in _labs_page(problem={'text': 'Broken.', 'kind': 'bad'})
+    assert '<span class="warn">connection</span>' in markup and 'class="bad"' not in markup
+    assert '<span class="bad">error</span>' in _labs_page(problem={'text': 'Broken.', 'kind': 'bad'})
     assert 'last seen' not in _labs_page(jobs=[_job('running_create')], labs=[_lab('up')])
 
 # ---- Remote Desktop: the file itself is in tests/integration/test_student_pages.py
@@ -567,9 +567,9 @@ def test_the_launch_button_and_the_message_above_it():
     busy = _detail('Pivot Lab', isSending=True)
     assert re.search(r'data-action="launch"[^>]*disabled', busy) and 'Launching' in _text(busy)
     refused = _detail('Pivot Lab', message={'text': '<b>no', 'kind': 'bad', 'link': '/labs#job=7'})
-    assert '&lt;b&gt;no' in refused and 'href="/labs#job=7"' in refused and 'class="hint bad' in refused
+    assert '&lt;b&gt;no' in refused and 'href="/labs#job=7"' in refused and '<span class="bad">error</span>' in refused
     lost = _detail('Pivot Lab', message={'text': 'No answer.', 'kind': 'connection', 'link': None})
-    assert 'class="hint warn' in lost and 'href=' not in lost
+    assert '<span class="warn">connection</span>' in lost and 'href=' not in lost
 
 
 # ---- Every example, and names from others ------------------------------------

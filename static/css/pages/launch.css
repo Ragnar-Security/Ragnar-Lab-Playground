@@ -6,6 +6,3 @@
 /* On a small screen the list is not in sight, so the details say again what
    the lab is about. */
 .launch__about { margin-bottom: var(--space-5); }
-
-/* Why a launch was refused, right above the button that was pressed */
-.launch__message { margin-block: 0 var(--space-4); }

@@ -224,7 +224,7 @@ def test_offline_before_a_launch_sends_nothing_and_says_so(page: Page, portal: P
     _expect_connection(_message(page), 'This device is offline, so nothing was sent.')
     expect(_launch(page)).to_be_enabled()
     portal.come_back()
-    expect(_message(page)).to_have_text('This device is online again. Nothing was launched, so try again.')
+    expect(_message(page).locator('.prose')).to_have_text('This device is online again. Nothing was launched, so try again.')
     assert portal.changes == []
     _launch(page).click()
     expect(page).to_have_url(f'{portal.url}/labs')
@@ -315,10 +315,16 @@ def test_what_is_on_the_page_stays_while_the_portal_does_not_answer(page: Page, 
     expect(_panel(page, 'Active Recon')).to_be_visible()
     expect(page.locator('#labs')).not_to_contain_text('last seen')
     before = _steps(page).all_inner_texts()
-    portal.is_away = True
-    portal.wait(31)
-    problem = page.locator('#labs [role="status"]')
-    expect(problem).to_contain_text('The portal does not answer.')
+    time_left = page.locator('#labs [data-seconds-left]').last
+    was_left = time_left.inner_text()
+
+    portal.go_offline()
+    line = page.locator('#labs > [role="status"]')
+    _expect_connection(line, 'This device is offline.', CHECKING)
+    expect(line).to_contain_text(re.compile(r'What you see was last seen at \d\d:\d\d\.'))
+    for name in ('Pivot Lab', 'Active Recon'):
+        expect(_panel(page, name).locator('.panel__head')).to_contain_text(re.compile(r', last seen \d\d:\d\d'))
+    portal.wait_with_answers(20)
     assert _steps(page).all_inner_texts() == before
     assert time_left.inner_text() != was_left
     _expect_connection(page.locator('#labs'))
@@ -641,7 +647,7 @@ def test_a_refused_launch_says_why_above_the_button(page: Page, portal: Portal, 
     portal.open('/launch')
     _launch(page).click()
     expect(page.get_by_role('alert')).to_contain_text(refusal['answer']['error'])
-    expect(page.locator('#lab-detail .launch__message')).to_have_class(re.compile('bad'))
+    expect(_message(page).locator('.bad')).to_have_text('error')
     link = page.get_by_role('alert').get_by_role('link')
     expect(link).to_have_count(1 if has_link else 0)
     if has_link:

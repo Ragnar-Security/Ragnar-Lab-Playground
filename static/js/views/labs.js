@@ -9,7 +9,7 @@
  * unknown, and a command is never guessed. */
 
 import { externalUrl, html } from '../core/dom.js';
-import { colorOf, copyButton, countdown, rowButton, table } from '../core/ui.js';
+import { copyButton, countdown, noticeView, rowButton, table } from '../core/ui.js';
 import { jobView } from './jobs.js';
 import { hostState, networkName, pathView } from './path.js';
 import { rdpAccess } from './rdp.js';
@@ -196,8 +196,7 @@ export function labsPage({
   const isEmpty = jobs && labs && !shownJobs.length && !shownLabs.length;
 
   return html`
-    <div data-key="problem" role="status">${problem && html`
-      <p class="prose ${colorOf(problem.kind)} labs__line">${problem.text}</p>`}</div>
+    <div data-key="problem" role="status">${problem && noticeView(problem.text, problem.kind)}</div>
     ${shownJobs.map((job) => jobView(job, {
       isMain: job === main, isBusy: job.id in busy, lastSeen: jobsSeen }))}
     ${shownLabs.map((lab) => labView(lab, {

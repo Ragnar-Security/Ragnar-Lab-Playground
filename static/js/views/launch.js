@@ -8,7 +8,7 @@
  * on the page never says something else than what will be sent. */
 
 import { html, sitePath } from '../core/dom.js';
-import { colorOf } from '../core/ui.js';
+import { colorOf, noticeView } from '../core/ui.js';
 import { pathView } from './path.js';
 
 const PLACES = { proxmox: 'Proxmox', qemu: 'Proxmox', lxc: 'Proxmox', aws: 'AWS', gcp: 'Google Cloud' };
@@ -199,9 +199,8 @@ export function labDetail(state) {
         ${machineList(lab)}
         ${isStaff && lab.group_mode && choiceView(state)}
         <div class="panel__section" data-key="launch">
-          <div role="alert">${message && html`
-            <p class="hint ${colorOf(message.kind)} launch__message">${message.text}${
-              sitePath(message.link) && html` <a class="link" href="${sitePath(message.link)}">Open My labs</a>`}</p>`}</div>
+          <div role="alert">${message && noticeView(html`${message.text}${sitePath(message.link) && html`
+            <a class="link" href="${sitePath(message.link)}">Open My labs</a>`}`, message.kind)}</div>
           <button class="button button--main button--wide" type="button" data-action="launch"
             data-shortcut="Enter" ${isSending && 'disabled'}>${isSending ? 'Launching' : 'Launch'}
             <kbd aria-hidden="true">Enter</kbd></button>

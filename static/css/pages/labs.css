@@ -22,7 +22,7 @@
 /* What is known about a login stands on the line of the address. */
 .host__login { margin-top: 0; }
 
-/* A line between the panels: still loading, or the portal does not answer */
+/* A line between the panels: the labs are still loading */
 .labs__line { margin-block: var(--space-4); }
 
 /* After a lab has left the page, the focus goes to the list as a whole. */
