@@ -25,8 +25,11 @@ logger = logging.getLogger(__name__)
 
 # Module-level so a test can shorten them.
 STREAM_REVALIDATE_SEC = KOTH_STREAM_REVALIDATE_SEC
-# Longest silence on an open stream; the ping keeps proxies from closing it.
+# Longest silence on an open stream. The ping keeps proxies from closing it, and
+# proves to the page that the stream still works: static/js/pages/koth.js gives
+# it up after three times this long without any event.
 STREAM_KEEPALIVE_SEC = 15
+PING = 'event: ping\ndata: {}\n\n'
 
 # The supported single worker shares one visibility lookup across all
 # streams. A settings request drops it before it answers, so every frame
@@ -79,7 +82,7 @@ def _frame_for(app, frame, game_id, admin, team_id):
     """What a viewer gets for a published frame of the game they follow; None
     for nothing."""
     if frame is None:
-        return ": ping\n\n"
+        return PING
     if game_id is None:
         return None
     event, payload = _decode_event(frame)
@@ -312,8 +315,9 @@ def stream():
             followed_game_id, is_admin, followed_team, seen_changes)
         next_check = time.monotonic() + random.uniform(0, STREAM_REVALIDATE_SEC)
         try:
-            # Tell the browser not to hammer us if the stream drops.
-            yield "retry: 5000\n\n"
+            # Tell the browser not to hammer us if the stream drops. The ping
+            # comes with it, so that the page need not wait for its first news.
+            yield f'retry: 5000\n{PING}'
             while True:
                 wait = min(STREAM_KEEPALIVE_SEC, next_check - time.monotonic())
                 for frame in sub.drain(timeout=max(0.0, wait)) or [None]:

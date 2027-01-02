@@ -207,7 +207,7 @@ Open **koth** in the navigation. You'll see:
 - **Your team** — the form to submit a flag, your token, and a command per way of claiming a host. The copy button puts your token into the command.
 - **Events** — claims and flags since you opened the page.
 
-The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails, it says **reconnecting**, with the time it was last seen, and asks every 20 seconds. What is on the page stays meanwhile. A flag that is submitted while the device is offline is not sent and stays in the field.
+The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails or sends nothing for 45 seconds, it says **reconnecting**, with the time it was last seen, and asks every 20 seconds. What is on the page stays meanwhile. A flag that is submitted while the device is offline is not sent and stays in the field.
 
 ### 2. Claim a box (after rooting it)
 
@@ -510,7 +510,7 @@ Players (session):
 | GET | `/koth/api/state` | The state as this viewer may see it (see "What viewers can read"); 204 without a game |
 | GET | `/koth/api/my-team` | Calling user's team + submission token; `{"team": null}` for everyone else |
 | POST | `/koth/api/flags/submit` | `{"value": "<flag string>"}` — submit a flag; the session determines your team |
-| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `team`, `game_ended`; hidden data is filtered per viewer |
+| GET | `/koth/api/stream` | Server-Sent Events: `scan`, `claim`, `flag`, `team`, `game_ended`, and `ping` after 15 seconds without another one; hidden data is filtered per viewer |
 
 There are no token-authed callback endpoints. Box claims are server-pulled, over a TCP beacon read or the Proxmox guest agent (see "Claim a box" above), never pushed by the box.
 

@@ -11,6 +11,7 @@ import threading
 
 import pytest
 import yaml
+from flask import Response
 from playwright.sync_api import Page, expect
 from werkzeug.serving import make_server
 
@@ -245,6 +246,65 @@ def test_a_page_finds_its_way_back_to_a_silent_portal(page: Page, portal: Portal
     page.clock.run_for(20_000)
     expect(page.locator('#koth-connection')).to_have_text('live')
     expect(page.locator('#koth-problem')).to_be_empty()
+
+
+# Catches a page that says "live" because its stream is open, although nothing
+# comes out of it any more.
+def test_an_open_stream_that_is_silent_is_not_live(page: Page, portal: Portal):
+    portal.game()
+    is_over = threading.Event()
+    first = ['retry: 5000\nevent: ping\ndata: {}\n\n']
+
+    def silent_stream():
+        def frames():
+            yield first.pop() if first else ': nothing\n\n'
+            is_over.wait()
+        return Response(frames(), mimetype='text/event-stream')
+
+    views = portal.app.view_functions
+    real_stream, views['api.koth.stream'] = views['api.koth.stream'], silent_stream
+    connection = page.locator('#koth-connection')
+    opened = _sent(page, 'GET', '/koth/api/stream')
+    page.clock.install()
+    try:
+        portal.open(page, 'player', '/koth')
+        expect(connection).to_have_text('live')
+        page.clock.run_for(40_000)
+        expect(connection).to_have_text('live')
+        page.clock.run_for(6_000)
+        expect(connection).to_have_text(re.compile(r'^reconnecting, last seen \d\d:\d\d$'))
+        expect(connection).to_have_class('warn')
+        # The new stream is open and as silent, while the portal answers.
+        asked = _sent(page, 'GET', '/koth/api/state')
+        page.clock.run_for(25_000)
+        page.wait_for_timeout(300)
+        assert len(opened) == 2 and asked
+        expect(connection).to_have_class('warn')
+        expect(_host(page, 'web01')).to_be_visible()
+
+        views['api.koth.stream'] = real_stream
+        page.clock.run_for(25_000)
+        expect(connection).to_have_text('live')
+        assert len(opened) == 3
+    finally:
+        is_over.set()
+
+
+# Catches a page that gives up a good stream of a game without news.
+def test_pings_are_enough_to_be_live(page: Page, portal: Portal, monkeypatch):
+    from app.routes import koth_player
+    monkeypatch.setattr(koth_player, 'STREAM_KEEPALIVE_SEC', 0.05)
+    portal.game()
+    opened = _sent(page, 'GET', '/koth/api/stream')
+    page.clock.install()
+    portal.open(page, 'player', '/koth')
+    connection = page.locator('#koth-connection')
+    expect(connection).to_have_text('live')
+    for _ in range(4):
+        page.clock.run_for(30_000)
+        page.wait_for_timeout(200)
+        expect(connection).to_have_text('live')
+    assert len(opened) == 1
 
 
 # Catches a refusal that is called a lost connection, on both pages.

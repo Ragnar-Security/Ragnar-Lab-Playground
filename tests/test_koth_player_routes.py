@@ -230,7 +230,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
         self._login(self.student)
         with patch.object(koth_scorer, 'event_bus', bus):
             response = self.client.get('/koth/api/stream', buffered=False)
-            self.assertEqual(next(response.response), b'retry: 5000\n\n')
+            self.assertEqual(next(response.response), b'retry: 5000\nevent: ping\ndata: {}\n\n')
             checks = self._count_session_checks()
             game_id = self.game.id
             for i in range(1, 6):
@@ -248,14 +248,14 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
 
     def _open_stream(self, bus, client=None):
         response = (client or self.client).get('/koth/api/stream', buffered=False)
-        self.assertEqual(next(response.response), b'retry: 5000\n\n')
+        self.assertEqual(next(response.response), b'retry: 5000\nevent: ping\ndata: {}\n\n')
         return response
 
     def _seconds_until_stream_ends(self, response, limit=20.0):
         """Read until the generator stops; fail on anything but pings."""
         started = time.monotonic()
         for frame in response.response:
-            self.assertEqual(frame, b': ping\n\n')
+            self.assertEqual(frame, b'event: ping\ndata: {}\n\n')
             self.assertLess(time.monotonic() - started, limit)
         return time.monotonic() - started
 
@@ -383,7 +383,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
                 db.session.get(KothGame, game_id).is_active = True
                 db.session.commit()
                 koth_scorer.run_tick(game_id)
-                self.assertEqual(next(stream.response), b': ping\n\n')
+                self.assertEqual(next(stream.response), b'event: ping\ndata: {}\n\n')
                 clock.monotonic = lambda: 30
                 koth_scorer.run_tick(game_id)
                 self.assertTrue(next(stream.response).startswith(b'event: scan'))
@@ -404,7 +404,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             # every tab reconnect every 5 s until a game starts).
             deadline = time.monotonic() + 3 * self.BOUND
             while time.monotonic() < deadline:
-                self.assertEqual(next(response.response), b': ping\n\n')
+                self.assertEqual(next(response.response), b'event: ping\ndata: {}\n\n')
             game2 = KothGame(name='g2', deployment_group_name='x',
                              entry_vlan_tag=552, internal_vlan_tag=553,
                              status='active', is_active=True)
@@ -412,7 +412,7 @@ class KothPlayerRoutesTestCase(unittest.TestCase):
             db.session.commit()
             deadline = time.monotonic() + 2 * self.BOUND
             while time.monotonic() < deadline:
-                self.assertEqual(next(response.response), b': ping\n\n')
+                self.assertEqual(next(response.response), b'event: ping\ndata: {}\n\n')
             game2.status = 'ended'
             game2.is_active = False
             db.session.commit()

@@ -106,7 +106,7 @@ class Arena:
         streams = {name: client.get('/koth/api/stream', buffered=False)
                    for name, client in self.clients.items()}
         for stream in streams.values():
-            assert next(stream.response) == b'retry: 5000\n\n'
+            assert next(stream.response).startswith(b'retry: 5000\nevent: ping\n')
         return streams
 
 
@@ -483,7 +483,7 @@ def test_each_frame_of_a_batch_is_checked(arena):
         koth_scorer.event_bus.publish('claim', claim)
         assert _next(streams['red'])[0] == 'claim'
         assert _leave(arena).status_code == 200
-        assert [_next(streams['red'])[0] for _ in range(3)] == ['team', ': ping', ': ping']
+        assert [_next(streams['red'])[0] for _ in range(3)] == ['team', 'ping', 'ping']
     finally:
         for stream in streams.values():
             stream.close()
@@ -540,7 +540,7 @@ def test_a_new_token_is_announced_to_its_team_and_not_sent(arena):
         token = answer.get_json()['team']['submission_token']
         frame = next(streams['red'].response)
         assert frame == b'event: team\ndata: {}\n\n' and token.encode() not in frame
-        assert _next(streams['blue'])[0] == ': ping'
+        assert _next(streams['blue'])[0] == 'ping'
         assert arena.clients['red'].get('/koth/api/my-team').get_json()['team']['submission_token'] == token
     finally:
         for stream in streams.values():
@@ -670,7 +670,7 @@ def test_a_state_from_before_a_redeploy_is_not_sent(arena, monkeypatch):
         koth_scorer.run_tick(arena.game_id)
         assert _next(streams['red'])[0] == 'claim'  # The scan is next in this batch.
         koth_scorer.retire_arena()
-        assert _next(streams['red'])[0] == ': ping'
+        assert _next(streams['red'])[0] == 'ping'
     finally:
         for stream in streams.values():
             stream.close()
