@@ -65,9 +65,10 @@ function gameNote({ status, is_active: wasActive }, isCutOff) {
 }
 
 /** The current game: its state, what can be done with it, its facts and, while
- * it runs, its switches. `secondsLeft` is null for a game without an end. */
+ * it runs, its switches. `secondsLeft` is null for a game without an end;
+ * `lastSeen` is the time of the last answer, while the portal does not answer. */
 export function gameView(
-  { game, teams, boxes, deploy_is_alive: isAlive }, { secondsLeft = null, busy = null } = {}) {
+  { game, teams, boxes, deploy_is_alive: isAlive }, { secondsLeft = null, busy = null, lastSeen = null } = {}) {
   const isRunning = game.status === 'active';
   const isCutOff = game.status === 'deploying' && !isAlive;
   let [word, kind] = STATUS[game.status];
@@ -77,10 +78,11 @@ export function gameView(
   return html`
     <div class="panel__head">
       <div>
-        <h2>${game.name}</h2>
+        <h2 tabindex="-1">${game.name}</h2>
         <p class="soft"><span class="${kind}">${word}</span> &nbsp;${
           isRunning && (secondsLeft === null ? 'no time limit, ' : html`${countdown(secondsLeft)} left, `)}${
-          plural(teams.length, 'team')}${isRunning && `, ${plural(boxes.length, 'host')}`}</p>
+          plural(teams.length, 'team')}${isRunning && `, ${plural(boxes.length, 'host')}`}${
+          lastSeen && html`<span class="warn">, last seen ${lastSeen}</span>`}</p>
       </div>
       <div class="actions">${gameActions(game.status, busy)}</div>
     </div>
@@ -140,6 +142,16 @@ export function scoringChanges(values) {
 }
 
 
+/* Secrets ================================================================= */
+
+/* Shows or hides the secret of one row. Its word changes, and rowButton() would
+ * take that for another button, which loses the focus. */
+function secretButton(isShown, name, action, id) {
+  const word = isShown ? 'hide' : 'show';
+  return html`<button class="button button--inline" data-key="secret" type="button" aria-label="${word} ${name}" data-action="${action}" data-id="${id}">${word}</button>`;
+}
+
+
 /* Flags =================================================================== */
 
 /** The flags. Values are hidden, because this page may be on a projector;
@@ -148,6 +160,7 @@ export function flagsView(flags, shown = []) {
   return table({
     label: 'Flags',
     rows: flags,
+    rowKey: (flag) => flag.id,
     empty: 'This game has no flags yet.',
     columns: [
       { head: 'name', cell: (flag) => flag.name },
@@ -161,7 +174,7 @@ export function flagsView(flags, shown = []) {
         head: 'actions',
         class: 'row-actions',
         cell: (flag) => html`
-          ${rowButton(shown.includes(flag.id) ? 'hide' : 'show', `the value of ${flag.name}, flag ${flag.id}`, { action: 'show-flag', id: flag.id })}
+          ${secretButton(shown.includes(flag.id), `the value of ${flag.name}, flag ${flag.id}`, 'show-flag', flag.id)}
           ${rowButton('edit', `${flag.name}, flag ${flag.id}`, { action: 'edit-flag', id: flag.id }, { opensDialog: true })}
           ${rowButton('remove', `${flag.name}, flag ${flag.id}`, { action: 'remove-flag', id: flag.id }, { opensDialog: true })}`,
       },
@@ -224,6 +237,7 @@ export function teamsView(teams, shown = []) {
   return table({
     label: 'Teams',
     rows: teams,
+    rowKey: (team) => team.id,
     empty: 'No teams are in this game.',
     columns: [
       { head: 'team', cell: (team) => teamName(team) },
@@ -235,7 +249,7 @@ export function teamsView(teams, shown = []) {
         head: 'actions',
         class: 'row-actions',
         cell: (team) => html`
-          ${rowButton(shown.includes(team.id) ? 'hide' : 'show', `the token of ${team.display_name}`, { action: 'show-token', id: team.id })}
+          ${secretButton(shown.includes(team.id), `the token of ${team.display_name}`, 'show-token', team.id)}
           ${rowButton('copy', `the token of ${team.display_name}`, { action: 'copy-token', id: team.id })}
           ${rowButton('new token', `for ${team.display_name}`, { action: 'rotate-token', id: team.id }, { opensDialog: true })}`,
       },

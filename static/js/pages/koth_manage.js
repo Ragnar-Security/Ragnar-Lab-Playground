@@ -2,21 +2,24 @@
  * views/koth_manage.js.
  *
  * After every change the page loads the game again, whatever the answer was, so
- * it shows what is true and not what was pressed.
+ * it shows what is true and not what was pressed. What is on the page stays
+ * while the portal does not answer, with the time it is from.
  *
  * Somebody else may end this game and start another one while a question is
  * open here. So every function that asks takes the game it was pressed for, and
  * its request and every look at the result name that game and no other. */
 
 import { del, get, patch as change, post } from '../core/api.js';
+import { clockTime, kindOf, listUnderCheck, noAnswer } from '../core/connection.js';
 import { formDialog, openDialog } from '../core/dialog.js';
 import { html } from '../core/dom.js';
-import { patch } from '../core/patch.js';
-import { copyText, notice } from '../core/ui.js';
+import { focusTitle, patch } from '../core/patch.js';
+import { copyText, notice, noticeView } from '../core/ui.js';
 import {
   flagChanges, flagFields, flagsView, gameView, newGame, newGameView, scoringChanges, scoringView,
   teamsView, uploadView,
 } from '../views/koth_manage.js';
+import { loadError } from '../views/load_error.js';
 
 /* A deploy is watched closely. Otherwise this catches what happens without this
  * page: the time runs out, or somebody else changes something. */
@@ -31,10 +34,13 @@ const scoringForm = document.querySelector('[data-form="scoring"]');
 const newGameForm = document.querySelector('[data-form="new-game"]');
 
 let data = null;          // the last answer: { game, teams, flags, boxes, ... }, or { game: null }
+let seenAt = null;        // when it came, as a Date
+let problem = null;       // the error, if the last question got no answer
 let busy = null;          // { id, word } of the game whose long request is running
 let question = null;      // the dialog that is open about the game on the page
 let loads = 0;            // only the answer to the latest question counts
 let timer = null;
+let isUnsent = false;     // the last change was not sent, because this device was offline
 const shownFlags = new Set();
 const shownTokens = new Set();
 
@@ -54,7 +60,8 @@ function show() {
   const { game, teams, flags, boxes } = data;
   const secondsLeft = game.ends_at && Math.max(0, (Date.parse(game.ends_at) - Date.now()) / 1000);
   const word = busy?.id === game.id ? busy.word : null;
-  patch(part('game-panel'), gameView(data, { secondsLeft, busy: word }));
+  const lastSeen = problem?.lost ? clockTime(seenAt) : null;
+  patch(part('game-panel'), gameView(data, { secondsLeft, busy: word, lastSeen }));
   /* A switch shows what the portal has stored, also after a refusal. */
   for (const field of gamePlace.querySelectorAll('[data-setting]')) {
     field.checked = game[field.dataset.setting];
@@ -79,8 +86,16 @@ function keep(answer) {
   const isSending = question?.element.querySelector('form')?.getAttribute('aria-busy') === 'true';
   if (question && !isSending) {
     question.element.close();
+    /* The button that has opened it is gone. */
+    focusTitle();
     notice(`${before.name} is no longer the current game, so nothing was sent.`, 'warn');
   }
+}
+
+/* Above what is on the page; without that, the error stands in its place. */
+function showProblem() {
+  patch(part('game-problem'), problem && loadingPlace.hidden
+    ? noticeView(problem.lost ? listUnderCheck(seenAt) : problem.message, kindOf(problem)) : html``);
 }
 
 /* The labs and the groups are only needed when there is no game. */
@@ -97,6 +112,8 @@ async function load() {
   try {
     const answer = await currentGame();
     if (ticket !== loads) return;
+    seenAt = new Date();
+    problem = null;
     /* A game that is ending is gone at once, but its hosts take minutes. */
     if (answer.game || !busy) keep(answer);
     if (!data.game && newGamePlace.hidden) {
@@ -106,19 +123,19 @@ async function load() {
     show();
   } catch (error) {
     if (ticket !== loads) return;
+    problem = error;
     if ([401, 403].includes(error.status)) {
       keep(null);
       newGamePlace.hidden = true;
     }
-    if (data?.game || !newGamePlace.hidden) {
-      if (!busy) notice(error.message, 'warn');
-    } else {
+    if (data?.game) {
+      show();
+    } else if (newGamePlace.hidden) {
       loadingPlace.hidden = false;
-      patch(loadingPlace, html`
-        <p class="prose bad">${error.message}</p>
-        <p class="panel__section"><button class="button" type="button" data-action="retry">Try again</button></p>`);
+      patch(loadingPlace, html`<section class="panel">${loadError(error.message, kindOf(error))}</section>`);
     }
   }
+  showProblem();
   const isWatching = busy || (data?.game?.status === 'deploying' && data.deploy_is_alive);
   timer = setTimeout(load, isWatching ? WATCH_MS : REFRESH_MS);
 }
@@ -130,6 +147,7 @@ async function load() {
  * takes minutes: the page shows the word, and goes on watching the game. */
 async function send(request, { done, slow = null }) {
   busy = slow;
+  isUnsent = false;
   if (slow) {
     show();
     clearTimeout(timer);
@@ -142,7 +160,8 @@ async function send(request, { done, slow = null }) {
     text = typeof done === 'function' ? done(answer) : done;
   } catch (error) {
     text = error.status === 404 ? 'This is no longer there. The page shows what is there now.' : error.message;
-    kind = error.lost ? 'warn' : 'bad';
+    kind = kindOf(error);
+    isUnsent = error.unsent === true;
   }
   busy = null;
   await load();
@@ -183,7 +202,7 @@ async function hasFlag(game, wanted, isOther) {
 async function afterDialog(result, text) {
   if (!result) return;
   await load();
-  if (result.lost) notice('The portal did not answer. Look whether it was done before you try again.', 'warn');
+  if (result.lost) notice(`${noAnswer()} Look whether it was done before you try again.`, 'connection');
   else notice(text);
 }
 
@@ -403,6 +422,14 @@ page.addEventListener('change', (event) => {
   const { checked, dataset: { setting } } = event.target;
   const { game } = data ?? {};
   if (setting) send(() => change(urlOf(game), { [setting]: checked }), { done: 'Saved.' });
+});
+
+/* The answer, or that there is none, lets the page say at once how things are. */
+window.addEventListener('offline', load);
+window.addEventListener('online', () => {
+  if (isUnsent) notice('This device is online again. Nothing was sent, so try again.');
+  isUnsent = false;
+  load();
 });
 
 load();

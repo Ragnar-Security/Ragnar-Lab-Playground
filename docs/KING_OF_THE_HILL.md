@@ -207,7 +207,7 @@ Open **koth** in the navigation. You'll see:
 - **Your team** — the form to submit a flag, your token, and a command per way of claiming a host. The copy button puts your token into the command.
 - **Events** — claims and flags since you opened the page.
 
-The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails, it says **reconnecting** and asks every 20 seconds.
+The page updates by itself over a Server-Sent Events stream and says **live** while it is connected. If the stream fails, it says **reconnecting**, with the time it was last seen, and asks every 20 seconds. What is on the page stays meanwhile. A flag that is submitted while the device is offline is not sent and stays in the field.
 
 ### 2. Claim a box (after rooting it)
 

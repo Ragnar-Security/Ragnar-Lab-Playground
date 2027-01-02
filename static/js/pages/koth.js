@@ -2,13 +2,15 @@
  *
  * The portal sends the whole state after every check of the hosts, and claims
  * and flags as they happen, over one stream. Each time the stream opens, and
- * while it is broken, the page asks for everything by itself. What it shows is
+ * while it is broken, the page asks for everything by itself. What is on the
+ * page stays while the portal does not answer, with the time it is from. It is
  * exactly what the portal sends to this viewer; nothing is hidden here. */
 
 import { get, post } from '../core/api.js';
+import { clockTime, kindOf, listUnderCheck, noAnswer } from '../core/connection.js';
 import { html } from '../core/dom.js';
 import { patch } from '../core/patch.js';
-import { copyText, countdown } from '../core/ui.js';
+import { colorOf, copyText, countdown, noticeView } from '../core/ui.js';
 import {
   claimCommands, claimView, eventLine, eventText, flagResult, hostsView, scoreView, teamName,
 } from '../views/koth.js';
@@ -16,6 +18,8 @@ import {
 /* After this many errors in a row, the page asks by itself. */
 const ERRORS_BEFORE_ASKING = 3;
 const ASK_EVERY_MS = 20_000;
+/* Shorter than that, or the next question would come before this one fails. */
+const ANSWER_MS = 10_000;
 /* The last minutes of a game are marked. */
 const SOON_SECONDS = 5 * 60;
 const MAX_EVENTS = 40;
@@ -34,6 +38,12 @@ let state = null;          // the last state of the portal
 let team;                  // the viewer's own team with its token, null without one, undefined until known
 let isOver = false;        // the game on the page has ended
 let isTokenShown = false;
+
+let isFlagUnsent = false;  // the flag in the field was not sent: this device was offline
+
+let isLive = false;        // the stream is open
+let seenAt = null;         // when the portal has last sent something, as a Date
+let problem = null;        // the error, if the last question got no answer
 
 
 /* Showing ================================================================= */
@@ -70,9 +80,19 @@ function show() {
   showTeam();
 }
 
-function showConnection(word, kind) {
-  connectionPlace.textContent = word;
-  connectionPlace.className = kind;
+/* The word beside the name of the game, and the line above it that says what is
+ * wrong while questions get no answer. */
+function showConnection() {
+  const isGood = isLive && !problem?.lost;
+  connectionPlace.textContent = isGood ? 'live' : `reconnecting${seenAt ? `, last seen ${clockTime(seenAt)}` : ''}`;
+  connectionPlace.className = isGood ? 'ok' : 'warn';
+  patch(part('koth-problem'), problem
+    ? noticeView(problem.lost ? listUnderCheck(seenAt) : problem.message, kindOf(problem)) : html``);
+}
+
+function showFlagResult(text, kind) {
+  flagResultPlace.textContent = text;
+  flagResultPlace.className = `hint ${colorOf(kind)}`;
 }
 
 /* The newest event stands at the top. Lines are added one by one, so that a
@@ -93,6 +113,7 @@ function forgetTeam(next) {
   isTokenShown = false;
   flagForm.reset();
   flagResultPlace.textContent = '';
+  isFlagUnsent = false;
 }
 
 function endGame() {
@@ -116,14 +137,25 @@ function applyState(next) {
 let questions = 0;   // only the answer to the latest question counts
 let news = 0;        // what the stream has sent: states, and the end of a game
 
+/* The portal has sent something, so the connection works. */
+function heard() {
+  seenAt = new Date();
+  problem = null;
+  if (stream?.readyState === EventSource.OPEN) isLive = true;
+  showConnection();
+}
+
 /* Asks for the game and for the own team, and shows both. */
 async function sync() {
   questions += 1;
   const question = questions;
   const newsBefore = news;
   try {
-    const [next, own] = await Promise.all([get('/koth/api/state'), get('/koth/api/my-team')]);
+    const limits = { timeout: ANSWER_MS };
+    const [next, own] = await Promise.all([get('/koth/api/state', limits), get('/koth/api/my-team', limits)]);
     if (question !== questions) return;
+    heard();
+    if (isLive) stopAsking();
     /* What the stream has sent meanwhile is newer than this answer. */
     if (newsBefore === news) {
       if (next) applyState(next);
@@ -140,13 +172,16 @@ async function sync() {
     show();
   } catch (error) {
     if (question !== questions) return;
+    problem = error;
+    showConnection();
     if (!state) {
-      patch(nonePlace, html`<p class="prose bad">${error.message}</p>`);
+      patch(nonePlace, html``);
     } else if ([401, 403].includes(error.status)) {
       forgetTeam(undefined);
       showTeam();
     }
     /* Otherwise the page keeps what it has; the next question may work. */
+    keepAsking();
   }
 }
 
@@ -162,11 +197,20 @@ function stopAsking() {
   asking = null;
 }
 
+function keepAsking() {
+  if (!stream) return;   // the page is closed, or put aside
+  asking ??= setInterval(() => {
+    sync();
+    /* The browser does not try again by itself after it has given up. */
+    if (stream.readyState === EventSource.CLOSED) openStream();
+  }, ASK_EVERY_MS);
+}
+
 function startAsking() {
   if (asking !== null) return;
   /* What is on the page is old already, so the first question goes out now. */
   sync();
-  asking = setInterval(sync, ASK_EVERY_MS);
+  keepAsking();
 }
 
 function closeStream() {
@@ -176,7 +220,7 @@ function closeStream() {
 }
 
 function openStream() {
-  closeStream();
+  stream?.close();
   errors = 0;
   stream = new EventSource('/koth/api/stream');
 
@@ -184,12 +228,13 @@ function openStream() {
    * says nothing about a game that has ended meanwhile. */
   stream.addEventListener('open', () => {
     errors = 0;
-    stopAsking();
-    showConnection('live', 'ok');
+    isLive = true;
+    showConnection();
     sync();
   });
   stream.addEventListener('error', () => {
-    showConnection('reconnecting', 'warn');
+    isLive = false;
+    showConnection();
     errors += 1;
     /* The browser gives up at once, without a second try, when the answer is
      * not a stream: the session is over, or a proxy answers while the portal
@@ -199,16 +244,21 @@ function openStream() {
 
   stream.addEventListener('scan', (event) => {
     news += 1;
+    heard();
     const isStart = isOver;
     applyState(JSON.parse(event.data));
     show();
     if (isStart || team === undefined) sync();
   });
   for (const kind of ['claim', 'flag']) {
-    stream.addEventListener(kind, (event) => addEvent(eventText(kind, JSON.parse(event.data), state)));
+    stream.addEventListener(kind, (event) => {
+      heard();
+      addEvent(eventText(kind, JSON.parse(event.data), state));
+    });
   }
   stream.addEventListener('game_ended', () => {
     news += 1;
+    heard();
     endGame();
   });
   /* The viewer is on another team now, on none, or their team has a new token. */
@@ -229,6 +279,21 @@ window.addEventListener('pageshow', (event) => {
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && stream) sync();
+});
+
+/* A stream can look open for minutes after the device has lost its network, so
+ * the page asks at once, and takes a new stream when the network is back. */
+window.addEventListener('offline', () => {
+  if (!stream) return;
+  isLive = false;
+  sync();
+});
+window.addEventListener('online', () => {
+  if (isFlagUnsent) {
+    isFlagUnsent = false;
+    showFlagResult('This device is online again. The flag was not submitted, so submit it now.', 'ok');
+  }
+  if (stream) openStream();
 });
 
 
@@ -259,19 +324,24 @@ flagForm.addEventListener('submit', async (event) => {
 
   button.disabled = true;
   flagResultPlace.textContent = '';
-  let result;
+  isFlagUnsent = false;
+  let text;
+  let kind;
   try {
     const answer = await post('/koth/api/flags/submit', { value });
-    result = flagResult(answer);
+    [text, kind] = flagResult(answer);
     if (answer.accepted) flagForm.reset();
   } catch (error) {
-    result = error.lost
-      ? ['The portal did not answer. Submit the flag again: it counts only once.', 'warn']
-      : [error.message, 'bad'];
+    text = error.message;
+    kind = kindOf(error);
+    if (error.lost) text = `${noAnswer()} Your flag may have arrived. Submit it again: it counts only once.`;
+    if (error.unsent) {
+      isFlagUnsent = true;
+      text = 'This device is offline, so the flag was not submitted. It stays in the field.';
+    }
   }
   button.disabled = false;
-  [flagResultPlace.textContent] = result;
-  flagResultPlace.className = `hint ${result[1]}`;
+  showFlagResult(text, kind);
 });
 
 openStream();

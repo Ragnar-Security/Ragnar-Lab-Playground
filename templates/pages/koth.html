@@ -9,7 +9,8 @@
 
 {% block actions %}
 <div class="actions koth-head">
-  {# Name of the game, and whether this page gets its news: live, reconnecting #}
+  {# Name of the game, and whether this page gets its news: live, or
+     reconnecting and when the portal was last seen #}
   <p class="soft"><span id="koth-name"></span> <span id="koth-connection" class="weak">connecting</span></p>
   <p class="clock" id="koth-clock"></p>
   {% if viewer.is_staff %}<a class="button" href="/admin/koth">Manage game</a>{% endif %}
@@ -17,6 +18,9 @@
 {% endblock %}
 
 {% block content %}
+{# What is wrong, while the portal does not answer #}
+<div id="koth-problem" role="status"></div>
+
 {# Shown instead of a game, while there is none #}
 <div id="koth-none"><p class="weak">Loading.</p></div>
 
