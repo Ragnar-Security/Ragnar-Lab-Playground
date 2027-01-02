@@ -582,7 +582,8 @@ half an hour; staff clear one that cannot be on the machines page
    ```
 
 2. Run this until every count is 0, and then wait two more minutes for destroys
-   that are under way:
+   that are under way. A launch that was cut off earlier keeps its count for up
+   to 15 minutes:
 
    ```bash
    docker compose exec -T db sh -c \
