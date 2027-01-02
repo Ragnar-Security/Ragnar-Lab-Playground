@@ -81,8 +81,8 @@ the portal needs and revoked on its own. Set `PROXMOX_USER` to the token's owner
 `PROXMOX_TOKEN_SECRET` to the UUID Proxmox showed when it created the token, and
 leave `PROXMOX_PASSWORD` empty. Set both token settings or neither; a copied
 line break or space in the secret is refused at startup. The user needs
-`Sys.Audit` on every node that runs labs, among others
-(`docs/PRODUCTION_DEPLOYMENT.md`). Leave
+`Sys.Audit` on every node that runs labs and `VM.Audit` on the VMIDs of the
+labs, among others (`docs/PRODUCTION_DEPLOYMENT.md`). Leave
 `SEED_TEST_STUDENT` unset: production refuses it, because the account it seeds
 has a published password.
 
@@ -142,8 +142,14 @@ checkout of the same release tag as this portal, as
    `tar -xzf lab-playground-<new>-deploy.tar.gz --strip-components=1 -C /opt/lab-playground`.
 4. Set `LAB_PLAYGROUND_VERSION` in `.env` to the new version, then pull it:
    `docker compose pull vm-automation`.
-5. Stop the portal (`docker compose stop vm-automation`), then run the
-   migrations and commands the upgrade notes list, in their order, from the
+5. Let the portal finish what it is doing. While it serves, run
+   `docker compose exec -T vm-automation python scripts/list_unsettled.py` until
+   it prints nothing; then stop the portal (`docker compose stop vm-automation`)
+   and run it once more in a one-off container
+   (`docker compose run --rm -T vm-automation python scripts/list_unsettled.py`).
+   If it prints something, start the portal again and wait. A release without the
+   script: block new launches at your proxy and wait for running ones. Then run
+   the migrations and commands the upgrade notes list, in their order, from the
    new image, before it starts serving. Stop at the first one that fails:
 
    ```bash
@@ -151,10 +157,11 @@ checkout of the same release tag as this portal, as
    ```
 
    For example, the release that adds multi-machine labs lists
-   `migrate_add_vm_lab_network.py`, and the release that adds `deploy_order`
-   lists `migrate_add_deploy_order.py`: the new code reads the columns they
-   add on every deploy, and `scripts/init_db.py` names each one at startup
-   while its columns are missing.
+   `migrate_add_vm_lab_network.py`, the release that adds `deploy_order` lists
+   `migrate_add_deploy_order.py`, and the release with launch and destroy jobs
+   lists `migrate_add_lab_jobs.py`: the new code reads the columns they add,
+   and `scripts/init_db.py` names each one at startup while its columns are
+   missing.
 
 6. When crossing the release that adds multi-machine labs, use the jumpbox
    and policy tools from the release tag in the repository. The deploy
@@ -192,6 +199,12 @@ checkout of the same release tag as this portal, as
    release tag for the complete procedure.
 
 ### Rollback
+
+Before rolling back to a version without jobs (any release before the one that
+adds `lab_jobs`), drain the portal as in step 5 above. The older version does not
+continue a destroy that was cut short, and it cannot settle a launch whose
+outcome is unknown. Keep the database: it ignores the added tables and columns.
+"Rollback" under the release's upgrade notes in `CHANGELOG.md` has the details.
 
 Before rolling back to a version without multi-machine labs:
 
