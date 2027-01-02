@@ -5,6 +5,7 @@ import copy
 import importlib
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -12,15 +13,16 @@ import yaml
 
 from app.lab_topology import common_networks, path_of
 from tests.lab_api import (
-    JOB, LAB, LAB_HOST, OFFER, REFUSAL, STAFF_JOB, STAFF_LAB, STAFF_OFFER, UNSETTLED, case, cases,
-    check, instant)
+    JOB, LAB, LAB_HOST, OFFER, REFUSAL, STAFF_JOB, STAFF_LAB, STAFF_OFFER, TERMINAL, UNSETTLED,
+    case, cases, check, instant)
 
 # Not imported from the preview, which sets up the environment for itself.
 CATALOG = Path(__file__).resolve().parent / 'preview' / 'catalog.yaml'
 
 ANSWERS = {
-    'jobs': {'success': {True}, 'jobs': [JOB]},
-    'jobs_all': {'success': {True}, 'jobs': [STAFF_JOB], 'unsettled': [UNSETTLED]},
+    'jobs': {'success': {True}, 'jobs': [JOB], 'terminals': [TERMINAL]},
+    'jobs_all': {'success': {True}, 'jobs': [STAFF_JOB], 'terminals': [TERMINAL],
+                 'unsettled': [UNSETTLED]},
     'labs': {'success': {True}, 'labs': [LAB]},
     'labs_all': {'success': {True}, 'labs': [STAFF_LAB]},
     'launch_accepted': {'success': {True}, 'job': JOB},
@@ -31,7 +33,7 @@ ANSWERS = {
     'destroy_accepted_staff': {'success': {True}, 'job': STAFF_JOB},
     'bulk_destroy_accepted': {'success': {True}, 'job': STAFF_JOB},
     'extended': {'success': {True}, 'output': str, 'extended_count': int, 'new_expiration': instant},
-    'dismissed': {'success': {True}},
+    'hidden': {'success': {True}},
     'cleared': {'success': {True}},
 }
 
@@ -43,17 +45,21 @@ def _shape(file, name, example):
         return STAFF_LAB if example['scope'] == 'all' else LAB
     if file == 'templates':
         return STAFF_OFFER if example['viewer'] == 'staff' else OFFER
+    if file == 'terminals':
+        return [TERMINAL]
     return {'refusals': REFUSAL, 'unsettled': UNSETTLED}.get(file) or ANSWERS[name]
 
 
 def _example(file, example):
     """The part of an example that the portal would send."""
-    return example[{'jobs': 'job', 'labs': 'lab', 'unsettled': 'unsettled'}.get(file, 'answer')]
+    return example[{'jobs': 'job', 'labs': 'lab', 'unsettled': 'unsettled',
+                    'terminals': 'snapshots'}.get(file, 'answer')]
 
 
-FILES = ('jobs', 'labs', 'templates', 'refusals', 'answers', 'unsettled')
+FILES = ('jobs', 'labs', 'templates', 'refusals', 'answers', 'unsettled', 'terminals')
 EXAMPLES = [pytest.param(file, name, id=f'{file}-{name}') for file in FILES for name in cases(file)]
 JOBS = {name: example['job'] for name, example in cases('jobs').items()}
+TERMINALS = {name: example['snapshots'] for name, example in cases('terminals').items()}
 LABS = {name: example['lab'] for name, example in cases('labs').items()}
 
 
@@ -63,7 +69,7 @@ def test_each_example_has_the_agreed_shape(file, name):
     check(_example(file, example), _shape(file, name, example))
     assert example['shows'].endswith('.')
     assert example['viewer'] in ('student', 'staff', 'everyone')
-    if file in ('jobs', 'labs'):
+    if file in ('jobs', 'labs', 'terminals'):
         assert example['scope'] in ('mine', 'all')
     if file in ('answers', 'refusals'):
         for request in example['request']:
@@ -86,7 +92,8 @@ def _objects(value, at=()):
 
 # The check is what keeps the two sides together, so it has to be able to fail.
 @pytest.mark.parametrize('file, name', [
-    ('jobs', 'staff_failed'), ('labs', 'all_up'), ('unsettled', 'not_listed')])
+    ('jobs', 'staff_failed'), ('labs', 'all_up'), ('unsettled', 'not_listed'),
+    ('terminals', 'failed')])
 def test_the_check_rejects_a_missing_and_an_extra_key_anywhere(file, name):
     example = case(file, name)
     value, shape = _example(file, example), _shape(file, name, example)
@@ -114,7 +121,7 @@ def _at(value, way):
 
 
 @pytest.mark.parametrize('change', [
-    {'seconds': '72'}, {'seconds': True}, {'can_dismiss': 0}, {'state': 'started'}, {'group': 7},
+    {'seconds': '72'}, {'seconds': True}, {'terminal': None}, {'state': 'started'}, {'group': 7},
     {'started_at': '2027-01-01T10:00:00'}, {'hosts': {}}, {'path': [{'kind': 'you', 'note': ''}]}])
 def test_the_check_rejects_a_wrong_value(change):
     check(JOBS['running_create'], JOB)
@@ -211,7 +218,6 @@ def test_a_job_agrees_with_itself(name):
         assert step['state'] not in ('failed', 'unknown') or step['reason']
     # Trying again makes no sense while an earlier try is not settled.
     assert job['retry'] is None or (job['kind'], job['state']) == ('launch', 'failed')
-    assert not job['can_dismiss'] or job['state'] == 'failed'
     if job['hosts']:
         assert job['kind'] == 'launch' and job['state'] in ('running', 'done')
         assert [host['name'] for host in job['hosts']] == _names_on(job['path'], job['hosts'])
@@ -219,6 +225,39 @@ def test_a_job_agrees_with_itself(name):
         # Known from the moment the lab is recorded, just before the end.
         assert job['launch'] is not None if job['state'] == 'done' else (
             job['launch'] is None or (job['state'], states[-1]) == ('running', 'running'))
+
+
+@pytest.mark.parametrize('name', TERMINALS)
+def test_a_terminal_only_grows(name):
+    before = []
+    for box in TERMINALS[name]:
+        lines = box['lines']
+        assert lines[:len(before)] == before and len(lines) > len(before)
+        assert [line['n'] for line in lines] == list(range(1, len(lines) + 1))
+        assert lines[0]['kind'] == 'prompt'
+        began = None
+        for line in lines:
+            at = datetime.fromisoformat(line['at'])
+            if line['kind'] == 'prompt':
+                began = at
+            else:
+                assert line['who'] is None
+            assert line['seconds'] == (at - began).total_seconds()
+            assert line['until'] is None or line['kind'] == 'ok'
+        assert [line['at'] for line in lines] == sorted(line['at'] for line in lines)
+        assert box['ended'] or not box['can_hide']
+        before = lines
+    first = TERMINALS[name][0]
+    assert all((box['id'], box['lab']) == (first['id'], first['lab']) for box in TERMINALS[name])
+
+
+def test_a_job_and_its_lab_have_the_same_terminal():
+    known = {lab['launch']: lab['terminal'] for lab in LABS.values()}
+    for job in JOBS.values():
+        if job['launch'] in known:
+            assert job['terminal'] == known[job['launch']]
+        elif job['kind'] == 'launch':
+            assert job['terminal'] == job['id']
 
 
 def _names_on(path, hosts):

@@ -10,6 +10,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 1,
       "path": [
@@ -38,7 +39,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
@@ -53,6 +53,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 72,
       "path": [
@@ -81,7 +82,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
@@ -96,6 +96,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 95,
       "path": [
@@ -124,7 +125,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
@@ -139,6 +139,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": null,
+      "terminal": "55365d29c9cb3ce1c33a6b92f87cd03e",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 9,
       "path": [
@@ -156,7 +157,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "8ecc4513b42a0575483b627bd0dcf790"
     }
   },
@@ -171,6 +171,7 @@
       "lab": "Small Domain",
       "group": null,
       "launch": null,
+      "terminal": "ba196e0328a63fdfeb605c3e87c2e004",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 151,
       "path": [
@@ -201,7 +202,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "a8fcced0b36ac9a5beef83e2e87c1928"
     }
   },
@@ -216,6 +216,7 @@
       "lab": "Small Domain",
       "group": null,
       "launch": null,
+      "terminal": "c81222ff438f14bee962b3af42f1a48c",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 97,
       "path": [
@@ -246,7 +247,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "e2e9605814aa1bb2e29476bd31bbfd19"
     }
   },
@@ -261,6 +261,7 @@
       "lab": "Active Recon",
       "group": null,
       "launch": null,
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 24,
       "path": [
@@ -284,7 +285,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "7c80ecfc4341d0fe344ab5ea56109814"
     }
   },
@@ -299,6 +299,7 @@
       "lab": "Linux Basics",
       "group": null,
       "launch": null,
+      "terminal": "fcb1c1badcf59211cee845096a6d2029",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 24,
       "path": [
@@ -320,7 +321,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
     }
   },
@@ -335,6 +335,7 @@
       "lab": "Linux Service",
       "group": null,
       "launch": null,
+      "terminal": "b9fd87ad59a85d1a92ae1edc51b02342",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 24,
       "path": [
@@ -353,7 +354,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "a904f3058757bd587721ea1b8fe76147"
     }
   },
@@ -368,6 +368,7 @@
       "lab": "Team Lab",
       "group": "Team One",
       "launch": null,
+      "terminal": "33f4f48c6c87a328117563147ba090ae",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 31,
       "path": [
@@ -386,7 +387,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -401,6 +401,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "3abc815cb3627019a46a1c176c8fe7e8",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 143,
       "path": [
@@ -435,7 +436,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "ad688556df7cca2918ee9bc58930e1e0"
     }
   },
@@ -450,6 +450,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 96,
       "path": [
@@ -478,7 +479,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
@@ -493,6 +493,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 97,
       "path": [
@@ -521,7 +522,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "096ec003f66ed2c9645adb8a282f89c7"
     }
   },
@@ -536,6 +536,7 @@
       "lab": "Linux Basics",
       "group": null,
       "launch": "e206a54e97690cce50cc872dd70ee896",
+      "terminal": "fcb1c1badcf59211cee845096a6d2029",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 41,
       "path": [
@@ -557,7 +558,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
     }
   },
@@ -572,6 +572,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "terminal": "1315aebd7713a64cf1d65833f18c0e36",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 2,
       "path": [
@@ -588,7 +589,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "b9a0dc6f20206b1b9868716980424345"
     }
   },
@@ -603,6 +603,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "45ba04db266364ee474fe7fbc151d784",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 151,
       "path": [
@@ -633,7 +634,6 @@
       "message": "Pivot Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "next_look": null,
       "retry": {"deployment_group": "Pivot Lab"},
-      "can_dismiss": true,
       "request_key": "d8290ae00a4307b4039fed7160e63d78"
     }
   },
@@ -648,6 +648,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "3a76773f1d7a736fbb05206c60b2e574",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 271,
       "path": [
@@ -683,7 +684,6 @@
       "message": "Pivot Lab did not start: no answer from the server it runs on. A machine could not be removed yet; the portal keeps trying.",
       "next_look": null,
       "retry": {"deployment_group": "Pivot Lab"},
-      "can_dismiss": true,
       "request_key": "776332b0e0b788f99f81c467e2045b24"
     }
   },
@@ -698,6 +698,7 @@
       "lab": "Small Domain",
       "group": null,
       "launch": null,
+      "terminal": "d5c0691525367f535c338e8b797050ed",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 645,
       "path": [
@@ -730,7 +731,6 @@
       "message": "Small Domain did not start: dc01 did not become ready in time. Nothing is left running, so you can try again.",
       "next_look": null,
       "retry": {"deployment_group": "Small Domain"},
-      "can_dismiss": true,
       "request_key": "94db5cf2b85719ca7431d5866f75c3b8"
     }
   },
@@ -745,6 +745,7 @@
       "lab": "Linux Basics",
       "group": null,
       "launch": null,
+      "terminal": "e378858f901fb9147cd332e24c6c6285",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 4,
       "path": [
@@ -771,7 +772,6 @@
       "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
       "next_look": null,
       "retry": {"deployment_group": "Linux Basics"},
-      "can_dismiss": true,
       "request_key": "54b31061f6d5d93b52099dfac7ea751a"
     }
   },
@@ -786,6 +786,7 @@
       "lab": "Team Lab",
       "group": "Team One",
       "launch": null,
+      "terminal": "8974f2c9d6d160328d8937a111f2520a",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 1,
       "path": [
@@ -809,7 +810,6 @@
       "message": "Team Lab did not start: another lab already uses the same machine names. Nothing was changed.",
       "next_look": null,
       "retry": {"deployment_group": "Team Lab"},
-      "can_dismiss": true,
       "request_key": "2c56b9e7e73f0592d880a8be8be3021d"
     }
   },
@@ -824,6 +824,7 @@
       "lab": "Team Lab",
       "group": "Team One",
       "launch": null,
+      "terminal": "df88018116789ab77c8e4fa640b06cba",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 130,
       "path": [
@@ -843,7 +844,6 @@
       "message": "Team Lab did not start: srv01 did not start. Nothing is left running.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -858,6 +858,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": null,
+      "terminal": "fc2ec6a4ddbb5ad036fb9346df68b5a6",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 380,
       "path": [
@@ -875,7 +876,6 @@
       "message": "Windows Desktop did not start: the portal restarted. Nothing is left running, so you can try again.",
       "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true,
       "request_key": "c7dde18452cedbb59b2507ad489d0919"
     }
   },
@@ -890,6 +890,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": null,
+      "terminal": "7b451268dff3f8e6e4056226ab34ac86",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 0,
       "path": [
@@ -906,7 +907,6 @@
       "message": "The portal could not start this; nothing was changed. You can try again.",
       "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true,
       "request_key": "3fbb3bc1c5c6e85909e8bf71e7af8481"
     }
   },
@@ -921,6 +921,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": null,
+      "terminal": "ebfe9b0b5f95827e15adc6bd3939fad7",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 5410,
       "path": [
@@ -948,7 +949,6 @@
       "message": "Staff checked this launch and closed it. You can launch again.",
       "next_look": null,
       "retry": {"deployment_group": "Windows Desktop"},
-      "can_dismiss": true,
       "request_key": "f9f91b35814c4775458e52edbf08d77c"
     }
   },
@@ -963,6 +963,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "5213ab9e0844f4ab5859b44c1dd13221",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 84,
       "path": [
@@ -988,7 +989,6 @@
       "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "81e1ba55209a69355f3a2476dfb862bf"
     }
   },
@@ -1003,6 +1003,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "0c9de1b7a3f84d52960e7b1c2a5f4e38",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 84,
       "path": [
@@ -1028,7 +1029,6 @@
       "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
       "next_look": "2027-01-01T10:17:00-05:00",
       "retry": null,
-      "can_dismiss": false,
       "request_key": "81e1ba55209a69355f3a2476dfb862bf"
     }
   },
@@ -1043,6 +1043,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "0d09521692c76d6783ab73f81e4caa1b",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 112,
       "path": [
@@ -1072,7 +1073,6 @@
       "message": "Pivot Lab was created, but the portal does not know yet whether it was saved. It finds out by itself, which can take up to 30 minutes.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "c820668ce75b4bdfecc7c458417c9875"
     }
   },
@@ -1087,6 +1087,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 31,
       "path": [
@@ -1108,7 +1109,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1123,6 +1123,7 @@
       "lab": "Active Recon",
       "group": null,
       "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 46,
       "path": [
@@ -1143,7 +1144,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1158,6 +1158,7 @@
       "lab": "Active Recon",
       "group": null,
       "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 52,
       "path": [
@@ -1183,7 +1184,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1198,6 +1198,7 @@
       "lab": "Active Recon",
       "group": null,
       "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 52,
       "path": [
@@ -1223,7 +1224,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1238,6 +1238,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 44,
       "path": [
@@ -1259,7 +1260,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1274,6 +1274,7 @@
       "lab": "Cloud Database",
       "group": null,
       "launch": "a5c9fcff3db0d2d75b191ea86ff3df43",
+      "terminal": "9b3a833a1cf8b7532babf7db17738da6",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 58,
       "path": [
@@ -1290,7 +1291,6 @@
       "message": "The portal could not confirm that Cloud Database is gone: no answer from the server it runs on. It is still listed.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null
     }
   },
@@ -1305,6 +1305,7 @@
       "lab": "Windows Desktop",
       "group": null,
       "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "terminal": "1315aebd7713a64cf1d65833f18c0e36",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 3,
       "path": [
@@ -1323,7 +1324,6 @@
       "message": "Windows Desktop was not removed: the machine there is not the one that was launched, so it was left alone.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": true,
       "request_key": null
     }
   },
@@ -1338,6 +1338,7 @@
       "lab": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
       "group": null,
       "launch": null,
+      "terminal": "5fd529e4903137a309a675fbc95c454b",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 12,
       "path": [
@@ -1364,7 +1365,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "33ca84c8db35d7c5c72d3a028672cc20"
     }
   },
@@ -1379,6 +1379,7 @@
       "lab": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
       "group": null,
       "launch": null,
+      "terminal": "4b35476d335a63a37cafbcc91b83055b",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 12,
       "path": [
@@ -1406,7 +1407,6 @@
       "message": "<img src=x onerror=\"document.title='broken'\"> & 'Co' did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "next_look": null,
       "retry": {"deployment_group": "<img src=x onerror=\"document.title='broken'\"> & 'Co'"},
-      "can_dismiss": true,
       "request_key": "7106a0c0bd1f0d94b6d370e7fbbbab66"
     }
   },
@@ -1421,6 +1421,7 @@
       "lab": "Linux Basics",
       "group": null,
       "launch": null,
+      "terminal": "687434ab224bba64f818450db7af5fb3",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 24,
       "path": [
@@ -1443,7 +1444,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {
         "owner": "student02",
@@ -1463,6 +1463,7 @@
       "lab": "Staff Demo",
       "group": "Team One",
       "launch": null,
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 18,
       "path": [
@@ -1479,7 +1480,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "78be52050ae15975e4b72985f346966b",
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
@@ -1495,6 +1495,7 @@
       "lab": "Staff Demo",
       "group": "Team One",
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 35,
       "path": [
@@ -1511,7 +1512,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": "78be52050ae15975e4b72985f346966b",
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
@@ -1527,6 +1527,7 @@
       "lab": "Staff Demo",
       "group": "Team One",
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 5,
       "path": [
@@ -1538,7 +1539,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
@@ -1554,6 +1554,7 @@
       "lab": "Staff Demo",
       "group": "Team One",
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 16,
       "path": [
@@ -1565,7 +1566,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {"owner": "team-1", "starter": "staff", "detail": null}
     }
@@ -1581,6 +1581,7 @@
       "lab": "Team Lab",
       "group": "Team One",
       "launch": null,
+      "terminal": "5bc90149adc6fdbb1b6c5ba170add423",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 151,
       "path": [
@@ -1605,7 +1606,6 @@
       "message": "Team Lab did not start: no answer from the server it runs on. Nothing is left running, so you can try again.",
       "next_look": null,
       "retry": {"deployment_group": "Team Lab", "deploy_for": "group", "group_slug": "team-1"},
-      "can_dismiss": true,
       "request_key": "9eddeefc9fc6e5ec141bc0fe6b59c551",
       "staff": {
         "owner": "team-1",
@@ -1625,6 +1625,7 @@
       "lab": "Team Lab",
       "group": null,
       "launch": null,
+      "terminal": "48ab4734dfc0090aa2bbbbd5e469d7df",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 3,
       "path": [
@@ -1648,7 +1649,6 @@
       "message": "Team Lab did not start: staff have to fix a problem first; they have been told. Nothing was changed.",
       "next_look": null,
       "retry": {"deployment_group": "Team Lab", "deploy_for": "me"},
-      "can_dismiss": true,
       "request_key": "0f0b318772899634bc0e94b666e45d88",
       "staff": {"owner": "staff", "starter": "staff", "detail": "no node has a template for machine srv01"}
     }
@@ -1664,6 +1664,7 @@
       "lab": "Pivot Lab",
       "group": null,
       "launch": null,
+      "terminal": "c522ea9fe165b48efbdb53441dd7941f",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 84,
       "path": [
@@ -1689,7 +1690,6 @@
       "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {
         "owner": "student02",
@@ -1709,6 +1709,7 @@
       "lab": "3 machines",
       "group": null,
       "launch": null,
+      "terminal": "f6d76785615fb1186e46a32f128e769d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 20,
       "path": [],
@@ -1726,7 +1727,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {"owner": "", "starter": "staff", "detail": null}
     }
@@ -1742,6 +1742,7 @@
       "lab": "3 machines",
       "group": null,
       "launch": null,
+      "terminal": "f6d76785615fb1186e46a32f128e769d",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 41,
       "path": [],
@@ -1759,7 +1760,6 @@
       "message": null,
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {"owner": "", "starter": "staff", "detail": null}
     }
@@ -1775,6 +1775,7 @@
       "lab": "3 machines",
       "group": null,
       "launch": null,
+      "terminal": "ecbc4f758beee11c44fd41411a060294",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 97,
       "path": [],
@@ -1797,7 +1798,6 @@
       "message": "The portal could not confirm that 1 of 3 machines is gone: an error the portal did not expect. It is still listed.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {
         "owner": "",
@@ -1817,6 +1817,7 @@
       "lab": "3 machines",
       "group": null,
       "launch": null,
+      "terminal": "c35ffdae95be72f36b99dd874b4500dd",
       "started_at": "2027-01-01T10:00:00-05:00",
       "seconds": 12,
       "path": [],
@@ -1839,7 +1840,6 @@
       "message": "2 of 3 machines were not removed.",
       "next_look": null,
       "retry": null,
-      "can_dismiss": false,
       "request_key": null,
       "staff": {"owner": "", "starter": "staff02", "detail": "staff02 is not an administrator any more"}
     }
