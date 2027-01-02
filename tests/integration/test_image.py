@@ -1,6 +1,9 @@
 """The image of the portal, as docker-compose.test.yml starts it: the forms, the
 database that its start script prepares, and the pages of each role. What the
-pages do is in the other files."""
+pages do is in the other files.
+
+Nobody signs out here: that ends every session of an account, and other tests
+use the same ones at the same time."""
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -33,11 +36,6 @@ def test_each_role_signs_in_and_opens_its_pages(page: Page, base_url: str, accou
     # without an error in its console.
     page.goto(f'{base_url}/labs')
     expect(page.get_by_text('You have no labs.')).to_be_visible()
-
-    page.locator('.statusbar').get_by_role('button', name='sign out').click()
-    expect(page.get_by_label('login id')).to_be_visible()
-    page.goto(f'{base_url}/labs')
-    expect(page).to_have_url(f'{base_url}/?next=/labs')
 
 
 def test_staff_find_the_accounts_of_the_start_script(page: Page, base_url: str):

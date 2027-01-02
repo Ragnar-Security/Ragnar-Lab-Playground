@@ -255,6 +255,8 @@ def _add_unsettled(groups, proxmox):
                 request_id=f"{launch['deployment']}-{machine['vmid']}", student_name=launch['owner'],
                 owner_group_id=groups[launch['owner']].id if launch['owner'] in groups else None,
                 template_name=f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine",
-                entry=json.dumps({**machine, 'backend': 'proxmox', 'student_name': launch['owner'],
-                                  'template_name': f"{launch['lab']}/machine"}),
+                entry=json.dumps({
+                    **machine, 'backend': 'proxmox', 'deployment_id': launch['deployment'],
+                    'vm_name': 'machine', 'vm_type': 'qemu', 'student_name': launch['owner'],
+                    'template_name': f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine"}),
                 sent_at=(datetime.now() - timedelta(minutes=12)).timestamp()))

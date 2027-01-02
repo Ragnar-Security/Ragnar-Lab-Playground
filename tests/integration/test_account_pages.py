@@ -122,6 +122,14 @@ def test_a_form_that_is_on_its_way_is_not_sent_again(page: Page, portal: Portal)
     expect(page).to_have_url(f'{portal.url}/launch')
 
 
+def test_signing_out_ends_the_session_and_leads_to_the_form(page: Page, portal: Portal):
+    portal.open(page, '/labs', STUDENT)
+    page.locator('.statusbar').get_by_role('button', name='sign out').click()
+    expect(page.get_by_label('login id')).to_be_visible()
+    page.goto(f'{portal.url}/labs')
+    expect(page).to_have_url(f'{portal.url}/?next=/labs')
+
+
 # ---- Register ----------------------------------------------------------------
 
 def _fill_registration(page: Page, login, sis, password, again=None):
