@@ -47,10 +47,18 @@ uv run python -m tests.preview.app                        # Linux or WSL
 ```
 
 Open http://localhost:5098 and sign in as `staff`, `student` (labs in many
-states) or `newcomer` (no labs yet, may launch); the password is the login.
+states), `player` (in the same team as `student`, for a second browser) or
+`newcomer` (no labs yet, may launch); the password is the login.
 Launch and destroy run there with steps that take seconds. The lab "Faulty
 Server" always fails, and "Silent Server" is "not confirmed" at first and is
 settled after some minutes.
+
+A game of King of the Hill starts with the preview and lasts two hours; two rival
+teams take hosts, and the portal checks and scores them as in a real game. Sign in
+as `student` or `player`, open **koth** and then **Pretend hosts** to claim hosts
+with your token, stop services and find flags. `staff` can hide hosts and scores,
+end the game and start another one on `/admin/koth`.
+
 `/components` shows every part of the interface, `/preview/cases` lists states
 that are hard to reach, and `?case=<name>` in a page's address shows one. After
 a change to Python code, restart it.

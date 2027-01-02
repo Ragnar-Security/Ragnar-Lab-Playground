@@ -1,6 +1,7 @@
 """Games in every state, to look at the pages of King of the Hill.
 
-/koth and /admin/koth show the game that seed.py puts into the database. With
+/koth and /admin/koth show the game that seed.py puts into the database and
+live_game.py plays. With
 ?game=<name> they show an example instead: /koth?game=hidden, or
 /admin/koth?game=draft. Nothing can be changed there.
 """

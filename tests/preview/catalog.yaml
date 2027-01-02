@@ -299,6 +299,7 @@ deployment_groups:
         entry_point: true
         internal_nic: false
         mask_ip: true
+        koth_services: [{name: "smtp", port: 25, points: 3}]
         template_locations: {node1: 7113, node2: 7213}
       - name: "vault"
         type: "qemu"
@@ -306,7 +307,22 @@ deployment_groups:
         cores: 2
         storage: 20
         koth_claim_file: "/srv/vault/claim"
+        koth_services: [{name: "ssh", port: 22, points: 3}]
         template_locations: {node1: 7114, node2: 7214}
+      - name: "files"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        koth_services: [{name: "smb", port: 445, points: 3}]
+        template_locations: {node1: 7122, node2: 7222}
+      - name: "database"
+        type: "qemu"
+        memory: 2048
+        cores: 2
+        storage: 20
+        koth_services: [{name: "postgresql", port: 5432, points: 3}]
+        template_locations: {node1: 7123, node2: 7223}
   # A mistake in the catalog: one lab cannot be split over two places.
   - display_name: "Broken Lab"
     description: "Its machines name two places."

@@ -1826,7 +1826,16 @@
           "joined": true,
           "hosts": [{"name": "web", "entry": true}, {"name": "mail", "entry": true}]
         },
-        {"kind": "hosts", "network": "internal", "joined": true, "hosts": [{"name": "vault", "entry": false}]}
+        {
+          "kind": "hosts",
+          "network": "internal",
+          "joined": true,
+          "hosts": [
+            {"name": "vault", "entry": false},
+            {"name": "files", "entry": false},
+            {"name": "database", "entry": false}
+          ]
+        }
       ],
       "hosts": [
         {
@@ -1864,6 +1873,30 @@
           "connect": null,
           "start": null,
           "staff": {"record_id": 22, "vmid": 9022, "node": "node1", "tier": null}
+        },
+        {
+          "name": "files",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.191.0.14",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 25, "vmid": 9025, "node": "node1", "tier": null}
+        },
+        {
+          "name": "database",
+          "networks": ["internal"],
+          "entry": false,
+          "state": "up",
+          "address": "10.191.0.15",
+          "masked": false,
+          "through": null,
+          "connect": null,
+          "start": null,
+          "staff": {"record_id": 26, "vmid": 9026, "node": "node2", "tier": null}
         }
       ],
       "staff": {"owner": "koth-1"}

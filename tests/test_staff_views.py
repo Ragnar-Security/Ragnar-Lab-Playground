@@ -484,7 +484,7 @@ def _filtered(text):
 
 
 @pytest.mark.parametrize('text, ids', [
-    ('', [1, 2, 3, 11, 12, 13, 20, 21, 22]),
+    ('', [1, 2, 3, 11, 12, 13, 20, 21, 22, 25, 26]),
     ('owner:student0', [11, 12, 13]),
     ('owner:STUDENT host:web', [2]),
     ('lab:pivot', [1, 2, 3]),

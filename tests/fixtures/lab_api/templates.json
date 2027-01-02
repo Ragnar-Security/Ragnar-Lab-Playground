@@ -1022,17 +1022,21 @@
           "extend_time_minutes": 120,
           "group_mode": true,
           "koth_mode": true,
-          "template_count": 3,
+          "template_count": 5,
           "templates": [
             {"connect": null, "cores": 2, "memory": 2048, "name": "web", "storage": 20, "type": "qemu"},
             {"connect": null, "cores": 2, "memory": 2048, "name": "mail", "storage": 20, "type": "qemu"},
-            {"connect": null, "cores": 2, "memory": 2048, "name": "vault", "storage": 20, "type": "qemu"}
+            {"connect": null, "cores": 2, "memory": 2048, "name": "vault", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "files", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 2, "memory": 2048, "name": "database", "storage": 20, "type": "qemu"}
           ],
           "uptime_minutes": 240,
           "hosts": [
             {"name": "web", "networks": ["entry", "internal"], "entry": true},
             {"name": "mail", "networks": ["entry"], "entry": true},
-            {"name": "vault", "networks": ["internal"], "entry": false}
+            {"name": "vault", "networks": ["internal"], "entry": false},
+            {"name": "files", "networks": ["internal"], "entry": false},
+            {"name": "database", "networks": ["internal"], "entry": false}
           ],
           "path": [
             {"kind": "you", "note": "vpn"},
@@ -1046,7 +1050,11 @@
               "kind": "hosts",
               "network": "internal",
               "joined": true,
-              "hosts": [{"name": "vault", "entry": false}]
+              "hosts": [
+                {"name": "vault", "entry": false},
+                {"name": "files", "entry": false},
+                {"name": "database", "entry": false}
+              ]
             }
           ],
           "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},

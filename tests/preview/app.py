@@ -6,9 +6,16 @@ or, in Linux or WSL, without Docker:
 
     uv run python -m tests.preview.app
 
-Then open http://localhost:5098/ and sign in as "staff", as "student", who has
-labs in many states, or as "newcomer", who has none and can launch one; the
-password is the same word. /components shows all parts of the interface.
+Then open http://localhost:5098/ and sign in; the password is the same word:
+
+    staff      runs everything, and only watches the game
+    student    has labs in many states, and plays in Team One
+    player     plays in Team One too, for a second browser
+    newcomer   has no lab and no team, and can launch a lab
+
+A game of King of the Hill runs for two hours from each start: two rival teams
+take hosts and submit flags, and on /preview/game you do the same
+(scenarios/live_game.py). /components shows all parts of the interface.
 
 It is the portal itself, and it reaches nothing outside this computer
 (outside.py): catalog.yaml describes the labs, and the files in scenarios/ bring
@@ -21,12 +28,14 @@ States that are hard to reach are examples: /preview/cases lists them, and ?case
 in the address of a page shows one (examples.py).
 The data is in a temporary folder, new at every start and removed at the end.
 
-check_pages.py uses the same app to check the pages in a browser.
+check_pages.py uses the same app to check the pages in a browser. It wants names
+as bad as they get, which --bad-names also brings here.
 """
 
 import importlib
 import os
 import pkgutil
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -96,8 +105,9 @@ def _in_a_thread(work):
     threading.Thread(target=work, daemon=True).start()
 
 
-def create_preview_app(pace=1):
-    """`pace` 0: the pretend servers need no time."""
+def create_preview_app(pace=1, bad_names=False):
+    """`pace` 0: the pretend servers need no time. `bad_names` gives some people
+    and groups names that are very long or hold markup."""
     app = create_app(testing=True, test_config={
         'SQLALCHEMY_DATABASE_URI': f'sqlite:///{tempfile.mkdtemp(dir=DATA)}/preview.db',
         'SITE_NAME': 'Lab Playground',
@@ -107,6 +117,7 @@ def create_preview_app(pace=1):
     })
     # The preview is served without HTTPS.
     app.config['SESSION_COOKIE_SECURE'] = False
+    app.extensions['preview_bad_names'] = bad_names
     app.extensions['preview_proxmox'] = outside.replace_services(app, DATA / 'alerts.log')
     examples.register(app, preview)
     app.register_blueprint(preview)
@@ -116,7 +127,9 @@ def create_preview_app(pace=1):
         # "staff" has no key, which the VPN page also has to show.
         _add_account('student', 'Sam Sample', False, vpn_key='example-key-0123456789abcdef')
         _add_account('newcomer', 'Nele New', False, vpn_key='example-key-abcdef0123456789')
-        _add_account(LONG_LOGIN, LONG_NAME, True, vpn_key='example-key-fedcba9876543210')
+        _add_account(LONG_LOGIN, LONG_NAME if bad_names else 'Alex Example', True,
+                     vpn_key='example-key-fedcba9876543210')
+        _add_account('player', 'Pat Player', False, vpn_key='example-key-9876543210fedcba')
         db.session.commit()
         _load_scenarios(app)
         # The examples need a place that is down. Here every lab can be launched.
@@ -141,8 +154,9 @@ def remove_what_has_ended(app):
 if __name__ == '__main__':
     # Not app.run(): it looks for the address of this computer by connecting to
     # another one.
-    portal = create_preview_app()
+    portal = create_preview_app(bad_names='--bad-names' in sys.argv)
     remove_what_has_ended(portal)
+    scenarios.live_game.start(portal, _in_a_thread)
     server = make_server(HOST, PORT, portal, threaded=True)
     print(f'The preview is ready: http://localhost:{PORT}', flush=True)
     server.serve_forever()

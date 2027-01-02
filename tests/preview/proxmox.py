@@ -16,11 +16,22 @@ WORK_SECONDS = {'clone': 5, 'lxc': 3, 'start': 2, 'stop': 1, 'DELETE': 2}
 # A machine that was started answers after the first of these, and has an address
 # after the second.
 ANSWERS_AFTER, ADDRESS_AFTER = 4, 8
+# What the claim file of a host in a game says before anybody writes into it. It
+# is there from the start, because the portal looks less and less often at a host
+# whose file it cannot read.
+NOBODY = 'nobody\n'
+
+
+def _is_of_a_game(tag):
+    return tag // 100 % 10 == 9
 
 
 def address_for(tag, number):
     """An address in the network of a VLAN tag, like those in the examples:
-    10.101.4.x for 1101 and 10.201.4.x for 2101."""
+    10.101.4.x for 1101 and 10.201.4.x for 2101, and 10.190.0.x and 10.191.0.x for
+    the game on 1901 and 2901."""
+    if _is_of_a_game(tag):
+        return f'10.{189 + tag // 1000}.0.{10 + number % 200}'
     return f'10.{tag // 1000 * 100 + tag % 100}.{tag // 100 % 10 + 3}.{10 + number % 200}'
 
 
@@ -60,6 +71,8 @@ class PretendProxmox(FakeProxmox):
             guest = self.guests.get(int(parts[3]))
             return [{'name': 'eth0', 'inet': f'{address}/24'}
                     for address in (guest['ips'] if guest else ())]
+        if parts[-1] == 'file-read':
+            return self._read_file(int(parts[3]), kwargs['file'])
         if parts[-1] == 'network-get-interfaces':
             self._give_address(int(parts[3]))
         if parts[-1] == 'ping' and not self._is_up(int(parts[3]), ANSWERS_AFTER):
@@ -80,7 +93,36 @@ class PretendProxmox(FakeProxmox):
 
     def _give_address(self, number):
         guest = self.guests.get(number)
-        if (self.pace and number in self._started and guest and not guest['ips']
-                and self._is_up(number, ADDRESS_AFTER)):
-            tag = re.search(r'tag=(\d+)', str(guest['config'].get('net0', '')))
-            guest['ips'] = [address_for(int(tag.group(1)) if tag else 1100, number)]
+        if number not in self._started or not guest or guest['ips'] or not self._is_up(number, ADDRESS_AFTER):
+            return
+        tags = [int(tag) for name, card in sorted(guest['config'].items()) if name.startswith('net')
+                for tag in re.findall(r'tag=(\d+)', str(card))] or [1100]
+        # The map of a game shows a host on each of its networks.
+        if _is_of_a_game(tags[0]):
+            guest['ips'] = [address_for(tag, number) for tag in tags]
+        elif self.pace:
+            guest['ips'] = [address_for(tags[0], number)]
+
+    # ---- The hosts of a game: what scenarios/live_game.py does to a guest ----------
+    # files: {path: text}; listener: (port, text); stopped_ports: set of ports
+
+    def _read_file(self, number, path):
+        guest = self.guests.get(number)
+        if not guest or guest['status'] != 'running' or not self._is_up(number, ANSWERS_AFTER):
+            raise ResourceException(500, 'Internal Server Error', 'QEMU guest agent is not running')
+        return {'content': guest.get('files', {}).get(path, NOBODY)}
+
+    def _guest_at(self, address):
+        return next((guest for guest in list(self.guests.values())
+                     if address in guest['ips'] and guest['status'] == 'running'), None)
+
+    def port_state(self, address, port):
+        """What a look at a port of a host says: 'open' or 'closed'."""
+        guest = self._guest_at(address)
+        return 'open' if guest and port not in guest.get('stopped_ports', ()) else 'closed'
+
+    def listener_answer(self, address, port):
+        """What a listener says that a team has started: (state, text or None)."""
+        guest = self._guest_at(address)
+        where, text = (guest or {}).get('listener', (None, None))
+        return ('open', text) if guest and where == port else ('closed', None)

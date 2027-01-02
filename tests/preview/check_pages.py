@@ -71,6 +71,7 @@ PAGES = {
     # The game in the database, and the examples of scenarios/game.py
     'koth': ('/koth', LONG_LOGIN, 200),
     'koth-manage': ('/admin/koth', LONG_LOGIN, 200),
+    'pretend-hosts': ('/preview/game', 'student', 200),
     **{f'koth-{name}': (f'/koth?game={name}', LONG_LOGIN, 200) for name in (
         'none', 'one-network', 'two-networks', 'four-networks', 'six-networks', 'two-teams',
         'three-teams', 'twelve-teams', 'hidden', 'hidden-own-host', 'watching', 'redeploying',
@@ -416,7 +417,7 @@ def _running_preview():
     from werkzeug.serving import make_server
     from tests.preview.app import HOST, create_preview_app
 
-    server = make_server(HOST, 0, create_preview_app(), threaded=True)
+    server = make_server(HOST, 0, create_preview_app(bad_names=True), threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield f'http://{HOST}:{server.server_port}'

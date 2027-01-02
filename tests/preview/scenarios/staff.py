@@ -12,9 +12,9 @@ cannot:
     ?case=ask       sign-in and reset pages of a site without self-service
                     password reset
 
-To try registration: login "staff-demo-new", SIS user ID 000000001. To try the
-self-service reset: "staff-demo-sam", SIS user ID 000000002. The password of
-every other demo account is its login.
+To try registration: login "student09", SIS user ID 000000001. To try the
+self-service reset: "student05", SIS user ID 000000002. The password of every
+other account here is its login.
 """
 
 import json
@@ -30,9 +30,9 @@ from app.vlan_allocator import allocate_pair
 
 LONG_NAME = 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789'
 HOSTILE_NAME = '<img src=x onerror="document.title=\'broken\'"> & "Co" </script>'
-LONG_SLUG = 'staff-demo-' + 'a-very-long-slug-without-an-end-' * 2
+LONG_SLUG = 'a-very-long-slug-without-an-end-' * 2 + '0123456789'
 # The group for which the preview pretends that machines run
-WITH_MACHINES, MACHINES = 'staff-demo-blue', 2
+WITH_MACHINES, MACHINES = 'section-a', 2
 
 # The pages whose requests ?case= changes
 PAGES = {'/people', '/groups', '/access', '/settings', '/', '/register'}
@@ -82,32 +82,39 @@ def _choose(lab, people):
     db.session.commit()
 
 
-def _seed():
-    now = datetime.now()
-    sam = _account('staff-demo-sam', 'Sam Sample', vlan=190, last_login=now)
-    robin = _account('staff-demo-robin', 'Robin Test', vlan=191, last_login=now - timedelta(days=1))
-    kim = _account('staff-demo-kim', 'Kim Placeholder', vlan=192)
-    _account('staff-demo-former', 'Lee Former', vlan=193, disabled=True,
-             last_login=now - timedelta(days=40))
-    markup = _account('staff-demo-markup', HOSTILE_NAME, email=HOSTILE_NAME,
-                      last_login=now - timedelta(days=400))
-    long = _account('staff-demo-' + 'long-login-without-a-break-' * 2, LONG_NAME,
+def _seed_bad_names():
+    """People and groups whose names are very long or hold markup."""
+    markup = _account('name-with-markup', HOSTILE_NAME, email=HOSTILE_NAME,
+                      last_login=datetime.now() - timedelta(days=400))
+    long = _account('long-login-without-a-break-' * 2, LONG_NAME,
                     email=f'{LONG_NAME}@students.example.edu')
-    for login, sis in (('staff-demo-new', '000000001'), ('staff-demo-sam', '000000002')):
+    _group('name-with-markup', HOSTILE_NAME, [markup], HOSTILE_NAME)
+    _group(LONG_SLUG, LONG_NAME, [long], LONG_NAME * 3)
+    return [long, markup]
+
+
+def _seed(bad_names):
+    now = datetime.now()
+    amir = _account('student05', 'Amir Haddad', vlan=190, last_login=now)
+    robin = _account('student06', 'Robin Park', vlan=191, last_login=now - timedelta(days=1))
+    kim = _account('student07', 'Kim Fisher', vlan=192)
+    _account('student08', 'Leo Marsh', vlan=193, disabled=True,
+             last_login=now - timedelta(days=40))
+    for login, sis in (('student09', '000000001'), ('student05', '000000002')):
         if not StudentWhitelist.query.filter_by(login_id=login).first():
-            db.session.add(StudentWhitelist(login_id=login, sis_user_id=sis, full_name='Demo Person'))
+            db.session.add(StudentWhitelist(
+                login_id=login, sis_user_id=sis,
+                full_name={'student05': 'Amir Haddad', 'student09': 'Nina Novak'}[login]))
     db.session.commit()
 
-    _group(WITH_MACHINES, 'Blue Team', [sam, robin], 'This group has two pretend machines.')
-    _group('staff-demo-red', 'Red Team', [kim])
-    _group('staff-demo-empty', 'Nobody yet')
-    _group('staff-demo-markup', HOSTILE_NAME, [markup], HOSTILE_NAME)
-    _group(LONG_SLUG, LONG_NAME, [long], LONG_NAME * 3)
+    _group(WITH_MACHINES, 'Section A', [amir, robin], 'This group has two pretend machines.')
+    _group('section-b', 'Section B', [kim])
+    _group('section-c', 'Section C', description='Nobody is in this group yet.')
     # Whoever signs in to look at the preview can launch it too.
-    lookers = User.query.filter(User.login_id.in_(('student', 'newcomer'))).all()
-    _choose('Cloud Database', [sam, robin, kim, *lookers])
+    lookers = User.query.filter(User.login_id.in_(('student', 'player', 'newcomer'))).all()
+    _choose('Cloud Database', [amir, robin, kim, *lookers])
     # A lab that the catalog no longer offers
-    _choose('Last Term: Web Security', [long, markup])
+    _choose('Last Term: Web Security', _seed_bad_names() if bad_names else [robin, kim])
 
 
 def _case():
@@ -186,6 +193,6 @@ def _after_request(response):
 
 def register(app):
     app.config['SELF_SERVICE_PASSWORD_RESET'] = True
-    _seed()
+    _seed(app.extensions['preview_bad_names'])
     app.before_request(_before_request)
     app.after_request(_after_request)
