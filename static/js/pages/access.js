@@ -131,10 +131,13 @@ async function change(row) {
   }
 
   await load();
-  if (!result || result.lost) {
-    notice('The portal did not confirm the whole change. Check the lab below before you change it again.', 'warn');
-  } else {
+  if (result?.lost) {
+    notice('The portal did not confirm the change. Check the lab below before you change it again.', 'warn');
+  } else if (result) {
     notice(`Saved who can launch ${row.name}.`);
+  } else {
+    /* Refused, and then cancelled. A part of it may have been saved before. */
+    notice('Not all of the change was saved. Check the lab below.', 'warn');
   }
   [...place.querySelectorAll('[data-lab]')].find((button) => button.dataset.lab === row.name)?.focus();
 }

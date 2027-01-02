@@ -97,17 +97,20 @@ const asked = { records: 0, labs: 0, jobs: 0 };
 async function ask(name, path, apply, trouble) {
   asked[name] += 1;
   const ticket = asked[name];
+  let answer;
   try {
-    const answer = await get(path);
-    if (ticket !== asked[name]) return;
-    problems[name] = '';
-    apply(answer);
+    answer = await get(path);
   } catch (error) {
     if (ticket !== asked[name]) return;
     problems[name] = `${trouble} ${error.message}`;
     if (name === 'records' && records === null) patch(tablePlace, loadError(error.message));
+    showProblems();
+    return;
   }
+  if (ticket !== asked[name]) return;
+  problems[name] = '';
   showProblems();
+  apply(answer);
 }
 
 function loadRecords() {
@@ -321,8 +324,9 @@ const ACTIONS = {
   extend: (button) => extend([rowOf(button.dataset.id)]),
   'destroy-selected': () => destroy(rows.filter((row) => selected.has(row.id))),
   'extend-selected': () => {
-    const chosen = rows.filter((row) => selected.has(row.id));
-    extend(chosen.filter((row) => !row.isReplaced && !row.isLeftover));
+    const chosen = rows.filter((row) => selected.has(row.id) && !row.isReplaced && !row.isLeftover);
+    if (chosen.length) extend(chosen);
+    else notice('These machines are to be removed and cannot be extended.', 'warn');
   },
   clear: (button) => clear(unsettled.find((one) => one.deployment === button.dataset.deployment)),
   retry: (button) => {
