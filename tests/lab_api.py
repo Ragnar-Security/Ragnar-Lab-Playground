@@ -34,6 +34,9 @@ Rules that a shape cannot say:
   is a moment before the job ends: until then its `state` is "running".
 - `request_key` of a job tells a page whose launch got no answer that this is the
   job of its own request. Sending the request again gives the same job.
+- `state` of a step is "unknown" if it began and nobody knows whether it ended, as
+  when the portal was restarted. A job can be done all the same: its machines are
+  gone, which is what it was for.
 - `at` of a step is when it began, in seconds since the job did. `seconds` of the
   job is how long it runs, or ran.
 - `state` of a lab: "up" if every machine runs, "partly" if some do, "off" if
@@ -100,7 +103,7 @@ JOB = {
     'path': [STOP],
     'hosts': [{'name': str, 'state': {
         'waiting', 'starting', 'start_requested', 'started', 'up', 'failed'}}],
-    'steps': [{'text': str, 'state': {'waiting', 'running', 'done', 'failed', 'skipped'},
+    'steps': [{'text': str, 'state': {'waiting', 'running', 'done', 'failed', 'skipped', 'unknown'},
                'at': NUMBER_OR_NULL, 'reason': TEXT_OR_NULL}],
     'message': TEXT_OR_NULL,
     'retry': ({'deployment_group': str, 'deploy_for?': {'me', 'group'}, 'group_slug?': str}, None),

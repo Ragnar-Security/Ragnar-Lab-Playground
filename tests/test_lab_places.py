@@ -10,6 +10,7 @@ import yaml
 
 from app import template_manager
 from app.lab_jobs import Ended
+from app.models import VMRecord, db
 from tests.lab_api import JOB, LAB, OFFER, check
 from tests.lab_portal import portal, recorded  # noqa: F401
 
@@ -163,6 +164,56 @@ def test_a_lab_reads_the_same_in_every_place_but_for_its_logins(two_places):
             del job[key]
         told[backend] = [lab, job]
         assert not [word for word in TELLS if word in json.dumps(told[backend])]
+        two_places.remove(*numbers)
+        two_places.run(two_places.jobs.settle)
+    assert told['proxmox'] == told['aws']
+
+
+# Catches the name a machine has in one of the places, once the catalog cannot say
+# any more which one it has in all of them.
+@pytest.mark.parametrize('catalog', ['empty', 'without the order', 'with other machines'])
+@pytest.mark.parametrize('is_recorded', [True, False])
+def test_a_lab_that_left_the_catalog_still_reads_the_same(
+        two_places, monkeypatch, tmp_path, catalog, is_recorded):
+    later = copy.deepcopy(CATALOG)
+    [lab] = later['deployment_groups']
+    if catalog == 'empty':
+        lab['display_name'] = 'Another Lab'
+    elif catalog == 'without the order':
+        del lab['deploy_order']
+    else:
+        lab['templates'] = [{**lab['templates'][0], 'name': 'new', 'proxmox': {'name': 'pve-new'}}]
+    path = tmp_path / 'later.yaml'
+    path.write_text(yaml.safe_dump(later), encoding='utf-8')
+    told = {}
+    for backend in ('proxmox', 'aws'):
+        monkeypatch.setattr(template_manager, 'TEMPLATES_FILE', str(tmp_path / 'catalog.yaml'))
+        numbers = two_places.add_lab(_example(backend), backend=backend, deploy_tier=1)
+        if is_recorded:
+            with two_places.app.app_context():
+                for number, name in zip(numbers, ('web', 'store')):
+                    db.session.get(VMRecord, number).catalog_name = name
+                db.session.commit()
+        monkeypatch.setattr(template_manager, 'TEMPLATES_FILE', str(path))
+        [shown] = two_places.get('student', '/api/labs')['labs']
+        job_id = two_places.destroy(numbers, lambda progress: Ended('unconfirmed', 'unreachable'))
+        job = two_places.seen('student', job_id)
+        for answer, keys in ((shown, ['seconds_left']), (job, ['id', 'started_at', 'seconds'])):
+            for key in keys:
+                del answer[key]
+        for host in shown['hosts']:
+            # The login of a lab that runs may tell the place.
+            del host['connect'], host['start']
+        told[backend] = [shown, job]
+        text = json.dumps(told[backend])
+        assert not [word for word in TELLS if word in text]
+        names = ['web', 'store'] if is_recorded else ['machine 1', 'machine 2']
+        if is_recorded or catalog == 'empty':
+            assert [host['name'] for host in shown['hosts']] == names
+            assert [step['text'] for step in job['steps']] == [f'delete {name}' for name in names]
+        # Staff see what it is called where it runs.
+        [for_staff] = two_places.get('staff', '/api/labs?scope=all')['labs']
+        assert [host['name'] for host in for_staff['hosts']] == list(_names(backend))
         two_places.remove(*numbers)
         two_places.run(two_places.jobs.settle)
     assert told['proxmox'] == told['aws']

@@ -153,6 +153,7 @@ def test_every_reason_has_an_example():
             'could not be removed yet; the portal keeps trying',
             'still in use or not answering; the portal removes it later',
             'not the one that was launched, so it was left alone',
+            'the portal does not know whether this was finished',
             'an error the portal did not expect'):
         assert sentence in told, sentence
 
@@ -207,7 +208,7 @@ def test_a_job_agrees_with_itself(name):
     for step in job['steps']:
         assert (step['at'] is None) is (step['state'] in ('waiting', 'skipped'))
         assert step['at'] is None or step['at'] <= job['seconds']
-        assert step['state'] != 'failed' or step['reason']
+        assert step['state'] not in ('failed', 'unknown') or step['reason']
     # Trying again makes no sense while an earlier try is not settled.
     assert job['retry'] is None or (job['kind'], job['state']) == ('launch', 'failed')
     assert not job['can_dismiss'] or job['state'] == 'failed'

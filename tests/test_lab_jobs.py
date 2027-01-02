@@ -157,6 +157,8 @@ DESTROYS = {
     'destroy_running_cloud': ('recon', [(43, 'done', 1), (44, 'begin', 'release')], None, {}),
     'destroy_done': ('recon', [(43, 'done', 1), (44, 'begin', 'release'), (51, 'later', 'release')],
                      Ended('done'), {}),
+    'destroy_done_unclear': ('recon', [(43, 'done', 1), (44, 'begin', 'release')], Ended('done'),
+                             {}),
     'destroy_done_several': ('up', [
         (13, 'done', 1), (14, 'begin', 2), (32, 'done', 2), (33, 'begin', 3), (43, 'done', 3)],
         Ended('done'), {}),
@@ -351,13 +353,17 @@ def test_what_is_said_to_be_left_is_what_is_left(portal, cleaned, there):
 
 # Catches a network that is called removed because the machines are.
 @pytest.mark.parametrize('settled_later', [True, False])
-def test_records_that_are_gone_say_nothing_about_the_network(portal, settled_later):
+@pytest.mark.parametrize('network', ['failed', 'unknown'])
+def test_records_that_are_gone_say_nothing_about_the_network(portal, settled_later, network):
     numbers = portal.add_lab(LABS['cloud_two_networks'])
 
     def work(progress):
         for number in numbers:
             progress.fail('delete', str(number), 'unreachable')
-        progress.fail('release', reason='unreachable')
+        if network == 'failed':
+            progress.fail('release', reason='unreachable')
+        else:
+            progress.begin('release')
         if not settled_later:
             portal.remove(*numbers)
         return Ended('unconfirmed', 'unreachable')
@@ -367,13 +373,13 @@ def test_records_that_are_gone_say_nothing_about_the_network(portal, settled_lat
         portal.remove(numbers[0])
         portal.run(portal.jobs.settle)
         # Each machine for itself.
-        assert [step.state for step in portal.job(job_id).steps] == ['done', 'failed', 'failed']
+        assert [step.state for step in portal.job(job_id).steps] == ['done', 'failed', network]
         portal.remove(numbers[1])
         portal.run(portal.jobs.settle)
     job = portal.job(job_id)
     assert job.state == 'done'
     assert [(step.code, step.state) for step in job.steps] == [
-        ('delete', 'done'), ('delete', 'done'), ('release', 'failed')]
+        ('delete', 'done'), ('delete', 'done'), ('release', network)]
 
 
 @pytest.mark.parametrize('work', [

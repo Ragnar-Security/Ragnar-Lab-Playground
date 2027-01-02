@@ -1,6 +1,7 @@
 """What becomes of a job when the process that worked on it is gone, when nobody
 could say how it ended, or when it never began."""
 
+import json
 import threading
 
 import pytest
@@ -241,6 +242,77 @@ def test_a_recovery_that_cannot_start_its_thread_is_tried_again(portal, monkeypa
     portal.app.extensions['lab_job_spawn'] = spawn
     _take_over(portal)
     assert portal.job(job_id).state == 'done'
+
+
+# Catches destroys that say "running" for ever because the thread that had them
+# all ended with one of the first, and one that is carried out twice.
+@pytest.mark.parametrize('thread_starts_again', [True, False])
+def test_a_recovery_thread_that_ends_early_leaves_the_rest_to_the_next(
+        portal, monkeypatch, thread_starts_again):
+    numbers = [portal.add_lab({**LABS['ends_soon'], 'launch': str(number) * 32},
+                              first_id=number)[0] for number in (1, 2, 3)]
+
+    def die(progress):
+        raise Killed()
+    with monkeypatch.context() as patch:
+        patch.setattr(lab_jobs.Progress, 'close', lambda progress, ended: None)
+        patch.setattr(lab_jobs.LabJobs, '_store_end_of', lambda jobs, progress: None)
+        for number in numbers:
+            with pytest.raises(Killed):
+                portal.destroy([number], die)
+    portal.restart(monkeypatch)
+    ran, spawned, waited = [], [], []
+
+    def destroy(job):
+        number = json.loads(job.machines)[0]['record_id']
+
+        def work(progress):
+            ran.append(number)
+            if number == 1:
+                raise Killed()
+            portal.remove(number)
+            return Ended('done')
+        return work
+
+    def spawn(target):
+        spawned.append(1)
+        if len(spawned) == 2 and not thread_starts_again:
+            raise RuntimeError("can't start new thread")
+        try:
+            target()
+        except Killed:
+            pass  # As when a thread is stopped.
+
+    def sleep(_seconds):
+        waited.append(1)
+        if len(waited) == 4:
+            raise Killed()
+    portal.jobs.destroy_work = destroy
+    portal.app.extensions['lab_job_spawn'] = spawn
+    monkeypatch.setattr(lab_jobs.time, 'sleep', sleep)
+    with pytest.raises(Killed):
+        portal.jobs.supervise()
+    assert ran == [1, 2, 3]
+    portal.write()
+    states = portal.run(lambda: {json.loads(job.machines)[0]['record_id']: job.state
+                                 for job in LabJob.query})
+    assert states == {1: 'failed', 2: 'done', 3: 'done'}
+
+
+# Catches "removed" for a cleanup that nobody saw end, of a lab that is there.
+def test_a_cleanup_that_was_cut_short_is_not_done(portal, monkeypatch, clock):
+    def commit(progress):
+        recorded(progress)
+        progress.cleanup()
+        progress.write()
+    job_id = _die(portal, monkeypatch, 'Windows Desktop', [
+        *begin(1), *creating(2, DESKTOP), (5, 'done', 'create', DESKTOP),
+        (6, 'begin', 'record')], clock, before=commit)
+    _take_over(portal)
+    job = portal.seen('student', job_id)
+    assert job['state'] == 'done'
+    assert {step['text']: step['state'] for step in job['steps']}['remove what was created'] == (
+        'unknown')
 
 
 # Catches a step that ends before it began because the clock was set back while

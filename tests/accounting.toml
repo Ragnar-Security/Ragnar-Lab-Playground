@@ -235,6 +235,11 @@ reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 
 [[skip]]
 tier = "unit"
+test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_an_interrupted_run_is_finished_by_the_next[4]"
+reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
+
+[[skip]]
+tier = "unit"
 test = "tests/test_lab_jobs_migration_mysql.py::test_mysql_the_new_image_started_before_the_migration"
 reason = "KOTH_TEST_MYSQL_URL not set (needs a disposable MySQL 8 server)"
 

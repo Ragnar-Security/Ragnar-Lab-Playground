@@ -1118,6 +1118,45 @@
       "request_key": null
     }
   },
+  "destroy_done_unclear": {
+    "shows": "The machine is gone. Nobody knows what became of the network, which the portal does not hide.",
+    "viewer": "student",
+    "scope": "mine",
+    "job": {
+      "id": "f0a4c1d7be5948a3b1c26d7e8f90a1b2",
+      "kind": "destroy",
+      "state": "done",
+      "lab": "Active Recon",
+      "group": null,
+      "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "started_at": "2027-01-01T10:00:00-05:00",
+      "seconds": 52,
+      "path": [
+        {"kind": "you", "note": "vpn"},
+        {"kind": "router", "note": "us-east1"},
+        {
+          "kind": "hosts",
+          "network": "entry",
+          "joined": true,
+          "hosts": [{"name": "recon-target", "entry": true}]
+        }
+      ],
+      "hosts": [],
+      "steps": [
+        {"text": "delete recon-target", "state": "done", "at": 0, "reason": null},
+        {
+          "text": "remove the network",
+          "state": "unknown",
+          "at": 44,
+          "reason": "the portal does not know whether this was finished"
+        }
+      ],
+      "message": null,
+      "retry": null,
+      "can_dismiss": false,
+      "request_key": null
+    }
+  },
   "destroy_done_several": {
     "shows": "Three machines are gone. There was no network of its own to remove.",
     "viewer": "student",

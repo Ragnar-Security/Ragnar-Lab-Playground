@@ -134,6 +134,11 @@ class VMRecord(db.Model):
     # of a game follow koth_addresses.py instead.
     address_hidden = db.Column(db.Boolean, nullable=True)
 
+    # What the catalog called this machine at launch, wherever it runs;
+    # template_name has the name it was given in its place. The name that
+    # students read if the lab may run in several places. NULL means not known.
+    catalog_name = db.Column(db.String(255), nullable=True)
+
     # Lifecycle tracking
     created_at = db.Column(db.DateTime, default=datetime.now, nullable=False, index=True)
     expires_at = db.Column(db.DateTime, nullable=False, index=True)
@@ -1093,7 +1098,8 @@ class LabJobStep(db.Model):
     position = db.Column(db.Integer, nullable=False)
     code = db.Column(db.String(32), nullable=False)
     host = db.Column(db.String(255), nullable=True)
-    state = db.Column(db.String(16), nullable=False)  # waiting | running | done | failed | skipped
+    # waiting | running | done | failed | skipped | unknown
+    state = db.Column(db.String(16), nullable=False)
     reason = db.Column(db.String(40), nullable=True)
     began_after = db.Column(db.Float, nullable=True)
     ended_after = db.Column(db.Float, nullable=True)

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Add what launching and destroying as jobs needs. Idempotent.
 
-vm_records gains networks, which networks a machine has a card on, and
-address_hidden, whether only staff see its whole address. Both are nullable:
-existing rows and the previous release's inserts mean "not known".
+vm_records gains networks, which networks a machine has a card on,
+address_hidden, whether only staff see its whole address, and catalog_name, what
+the catalog called it at launch. All are nullable: existing rows and the previous
+release's inserts mean "not known".
 lab_jobs holds each launch and destroy and lab_job_steps its steps. The
 previous release ignores both tables, and their rows go with the account or
 the group they belong to, so it can still delete those.
@@ -43,6 +44,7 @@ TABLE = "vm_records"
 COLUMNS = (
     ("networks", "VARCHAR(255) NULL"),
     ("address_hidden", "BOOL NULL"),
+    ("catalog_name", "VARCHAR(255) NULL"),
 )
 # (table, columns, indexes, foreign keys). In this order: the steps refer to the
 # jobs.

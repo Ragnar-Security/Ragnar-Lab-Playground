@@ -232,11 +232,17 @@ def _places_of(catalog, group: Optional[Mapping]) -> List[str]:
     return [tier.backend for tier in order.tiers] if order is not None else []
 
 
-def _told(template: Optional[Mapping], places: Sequence[str], host: str) -> dict:
-    """What a student reads about a machine whose lab can run in several places."""
-    if template is None or not places:
-        return {'name': host, 'networks': None, 'entry': False}
-    return same_everywhere(template, places)
+def _told(records, group: Optional[Mapping], places: Sequence[str]) -> List[dict]:
+    """What a student reads about each machine of a lab that can run in several
+    places. Never the name it has where it runs: if nobody knows what the catalog
+    calls it, it has a number."""
+    told = []
+    for number, record in enumerate(records, start=1):
+        template = _template_of(group, lab_and_host(record)[1], record.backend)
+        facts = (same_everywhere(template, places) if template is not None and places
+                 else {'name': f'machine {number}', 'networks': None, 'entry': False})
+        told.append({**facts, 'name': record.catalog_name or facts['name']})
+    return told
 
 
 def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
@@ -248,13 +254,13 @@ def _lab(key, records, seen, user, catalog, down, *, everyone, in_game) -> dict:
     is_replaced = any(record.replaced_at is not None for record in records)
     # Students of such a lab are not told where it runs.
     hides_place = not user.is_admin and first.deploy_tier is not None
-    places = _places_of(catalog, group) if hides_place else []
+    told = _told(records, group, _places_of(catalog, group)) if hides_place else []
     hosts = []
-    for record in records:
+    for index, record in enumerate(records):
         host = lab_and_host(record)[1]
         template = _template_of(group, host, record.backend)
         if hides_place:
-            facts = _told(template, places, host)
+            facts = told[index]
         else:
             networks = record_networks(record)
             facts = {'name': host, 'networks': list(networks) if networks else None,
@@ -353,17 +359,17 @@ def plan_destroy(records, *, is_bulk: bool):
     machines = []
     for record in records:
         lab, host = lab_and_host(record)
-        group = get_deployment_group_by_name(catalog, lab)
         networks = record_networks(record)
         machine = {'name': host, 'record_id': record.id, 'vmid': record.vmid,
                    'networks': list(networks) if networks else None,
                    'entry': bool(record.is_entry_point)}
         if is_bulk:
             machine.update(lab=lab, owner=_owner(record))
-        elif record.deploy_tier is not None:
-            machine['told'] = {**_told(_template_of(group, host, record.backend),
-                                       _places_of(catalog, group), host), 'names': [host]}
         machines.append(machine)
+    if not is_bulk and records[0].deploy_tier is not None:
+        group = get_deployment_group_by_name(catalog, lab_and_host(records[0])[0])
+        for machine, told in zip(machines, _told(records, group, _places_of(catalog, group))):
+            machine['told'] = {**told, 'names': [machine['name']]}
     steps = [Step('delete', str(record.id)) for record in records]
     if not is_bulk and records[0].backend != BACKEND_PROXMOX:
         steps.append(Step('release'))

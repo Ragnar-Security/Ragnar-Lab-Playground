@@ -60,7 +60,8 @@ MAX_JOBS = 100
 
 LAUNCH, DESTROY = 'launch', 'destroy'
 RUNNING, DONE, FAILED, UNCONFIRMED = 'running', 'done', 'failed', 'unconfirmed'
-WAITING, SKIPPED = 'waiting', 'skipped'  # states of a step only
+# States of a step only. UNKNOWN: it began, and nobody knows whether it ended.
+WAITING, SKIPPED, UNKNOWN = 'waiting', 'skipped', 'unknown'
 
 # Why a job or a step failed: the code that is stored, and the sentence that
 # people read.
@@ -83,6 +84,7 @@ REASONS = {
     'left': 'could not be removed yet; the portal keeps trying',
     'later': 'still in use or not answering; the portal removes it later',
     'not_ours': ('the machine there is not the one that was launched, so it was left alone'),
+    'not_known': 'the portal does not know whether this was finished',
     'error': 'an error the portal did not expect',
 }
 
@@ -307,7 +309,10 @@ def _cut(text: str, size: int) -> str:
 
 def _fail_the_rest(lines: List[_Line], reason: str, now: float) -> None:
     for line in lines:
-        if line.state == RUNNING:
+        if line.state == RUNNING and line.code == 'release':
+            # Nothing that is stored tells what became of a network.
+            line.end(UNKNOWN, now, 'not_known')
+        elif line.state == RUNNING:
             line.end(FAILED, now, reason)
         elif line.state == WAITING:
             line.state = SKIPPED
@@ -663,11 +668,13 @@ _LED_TO_RECORDS = ('check', 'reserve', 'network', 'create', 'create_all', 'start
 
 
 def _succeed(lines: List[_Line], now: float) -> None:
-    """The job is done. A step that failed stays so unless something proves the
-    opposite."""
+    """The job is done, which proves some of its steps. Any other one stays as it
+    ended, and is not known if nobody said that it did."""
     for line in lines:
-        if line.state == RUNNING or (line.state == FAILED and line.code in _LED_TO_RECORDS):
+        if line.state in (RUNNING, FAILED) and line.code in _LED_TO_RECORDS:
             line.end(DONE, now)
+        elif line.state == RUNNING:
+            line.end(UNKNOWN, now, 'not_known')
         elif line.state == WAITING:
             line.state = SKIPPED
 
@@ -799,8 +806,10 @@ class LabJobs:
         self._live = {}
         # Jobs whose insert got no answer -> when that was, by time.monotonic().
         self._unsure = {}
-        # Destroys of the last process that no thread has yet.
+        # Destroys of the last process whose work has not begun again yet, and
+        # whether a thread is there that goes on with them.
         self._resumed = {}
+        self._is_resuming = False
         self._has_changes = threading.Event()
         # False until the supervisor has looked at what the last process left,
         # and a thread goes on with it.
@@ -1001,11 +1010,12 @@ class LabJobs:
                 time.sleep(next(waits, 30))
         while True:
             time.sleep(SETTLE_SECONDS)
-            try:
-                with self._app.app_context():
-                    self.settle()
-            except Exception:
-                logger.exception('The jobs were not checked; trying again')
+            for check in (self.go_on_with_destroys, self.settle):
+                try:
+                    with self._app.app_context():
+                        check()
+                except Exception:
+                    logger.exception('The jobs were not checked; trying again')
 
     def take_over(self) -> None:
         """Say what became of the jobs of the process before this one, and go on
@@ -1020,13 +1030,35 @@ class LabJobs:
                 self._end_dead_launch(job_id)
             else:
                 self._resume_destroy(job_id)
-        if self._resumed:
-            resumed = list(self._resumed.values())
-            # One after the other: nobody is waiting for an answer.
-            self._app.extensions['lab_job_spawn'](
-                lambda: [self._run(*arguments, goes_on=True) for arguments in resumed])
-            self._resumed = {}
+        self.go_on_with_destroys()
         self.recovered = True
+
+    def go_on_with_destroys(self) -> None:
+        """Have a thread do what is left of the last process's destroys, unless
+        one is at it. Raises if no thread can start; they wait for the next call."""
+        with self._guard:
+            if self._is_resuming or not self._resumed:
+                return
+            self._is_resuming = True
+        try:
+            self._app.extensions['lab_job_spawn'](self._run_resumed)
+        except Exception:
+            self._is_resuming = False
+            raise
+
+    def _run_resumed(self):
+        # One after the other: nobody is waiting for an answer. Each is taken
+        # out right before its work, so if this thread is stopped, the next one
+        # finds all that have not begun, and none that may have.
+        try:
+            while True:
+                with self._guard:
+                    if not self._resumed:
+                        return
+                    arguments = self._resumed.pop(next(iter(self._resumed)))
+                self._run(*arguments, goes_on=True)
+        finally:
+            self._is_resuming = False
 
     def _end_dead_launch(self, job_id):
         with self.engine().begin() as conn:

@@ -56,7 +56,7 @@ MIGRATIONS = (
         'vm_records': ('deploy_tier', 'replaced_at'),
         'backend_health': (), 'deploy_order_events': (), 'launch_claims': ()}),
     ('migrate_add_lab_jobs.py', {
-        'vm_records': ('networks', 'address_hidden'),
+        'vm_records': ('networks', 'address_hidden', 'catalog_name'),
         'lab_jobs': _columns_of(LabJob), 'lab_job_steps': _columns_of(LabJobStep)}),
 )
 # Without one of these, requests work but mean something else: the same launch

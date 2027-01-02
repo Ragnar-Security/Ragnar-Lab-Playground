@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 
 NOW = datetime(2027, 1, 1, 10, 0)
 # Of vm_records
-NEW_COLUMNS = ('networks', 'address_hidden')
+NEW_COLUMNS = ('networks', 'address_hidden', 'catalog_name')
 # The tables of jobs as they were first made
 EARLIER_TABLES = (
     ("lab_jobs",
@@ -179,7 +179,7 @@ def test_mysql_upgrade_with_live_labs_and_back_to_the_previous_release(engine):
 
 # Catches a half-done migration that the next run cannot finish, or that stops
 # the release that still serves while it is half done.
-@pytest.mark.parametrize('done', [1, 2, 3])
+@pytest.mark.parametrize('done', [1, 2, 3, 4])
 def test_mysql_an_interrupted_run_is_finished_by_the_next(engine, done):
     fresh = _schema(engine)
     _back_to_the_previous_release(engine)
