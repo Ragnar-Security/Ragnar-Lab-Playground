@@ -82,28 +82,33 @@ function fileCommand(path) {
     : { before: "echo '", after: `' > ${quoted(path)}` };
 }
 
-/* One row per file: hosts with the same path share it. While there are hosts
- * that the viewer cannot see, or none yet, the usual files come first. */
+/* One way per file: hosts with the same path share it. The usual files are there
+ * if a host has them, and always while there are hosts that the viewer cannot see,
+ * or none yet. Any other file is named after its hosts. */
 function fileCommands({ boxes, hidden }) {
-  const labels = new Map();
-  if (hidden.network_map || !boxes.length) {
-    labels.set(USUAL_CLAIM_FILES.linux, 'a file, usually on linux');
-    labels.set(USUAL_CLAIM_FILES.windows, 'a file, usually on windows');
-  }
   const pathOf = (box) => box.claim_path ?? USUAL_CLAIM_FILES.linux;
-  for (const path of new Set(boxes.map(pathOf))) {
-    const hosts = boxes.filter((box) => pathOf(box) === path).map((box) => box.name);
-    const isEverywhere = !hidden.network_map && hosts.length === boxes.length;
-    if (!labels.has(path)) labels.set(path, `a file, on ${isEverywhere ? 'every host' : hosts.join(', ')}`);
-  }
-  return [...labels].map(([path, label]) => ({ label, ...fileCommand(path) }));
+  const paths = new Set(boxes.map(pathOf));
+  const usual = Object.entries(USUAL_CLAIM_FILES)
+    .filter(([, path]) => hidden.network_map || !boxes.length || paths.has(path))
+    .map(([system, path]) => ({ path, label: `file on ${system}` }));
+  const own = [...paths].filter((path) => !usual.some((one) => one.path === path)).map((path) => ({
+    path,
+    label: `file on ${boxes.filter((box) => pathOf(box) === path).map((box) => box.name).join(', ')}`,
+  }));
+  return [...usual, ...own].map(({ path, label }) => ({ way: `file ${path}`, label, ...fileCommand(path) }));
 }
 
 function listenerCommands(port) {
   return [
-    { label: 'a listener, on linux', before: "while :; do echo '", after: `' | nc -lN -p ${port}; done &` },
     {
-      label: 'a listener, on windows',
+      way: 'listener linux',
+      label: 'listener on linux',
+      before: "while :; do echo '",
+      after: `' | nc -lN -p ${port}; done &`,
+    },
+    {
+      way: 'listener windows',
+      label: 'listener on windows',
       before: `powershell -c "$l=[Net.Sockets.TcpListener]${port};$l.Start();`
         + 'while($true){$c=$l.AcceptTcpClient();$w=New-Object IO.StreamWriter($c.GetStream());$w.WriteLine(\'',
       after: '\');$w.Flush();$c.Close()}"',
@@ -111,8 +116,8 @@ function listenerCommands(port) {
   ];
 }
 
-/** Every command that claims a host in this game: what it is for, and its text
- * before and after the token. */
+/** Every way to claim a host in this game: `way` tells it apart from the others,
+ * `label` is for people, and the command is the text before and after the token. */
 export function claimCommands(state) {
   const { claim_mode: mode, claim_port: port } = state.game;
   return [
@@ -129,26 +134,40 @@ function claimHint({ claim_mode: mode, scan_interval_sec: seconds }) {
   return `${every} The latest write wins.`;
 }
 
-/** What a player does: the token, and the commands that claim a host. The token
- * itself is only in the markup after "show"; the page copies it in. */
-export function claimView(state, team, { isTokenShown = false } = {}) {
+/** The token of the own team. It is only in the markup after "show". */
+export function tokenView(team, { isShown = false } = {}) {
+  const word = isShown ? 'hide' : 'show';
   return html`
     <p class="label">your token</p>
     <div class="command command--block">
-      <code>${isTokenShown ? team.submission_token : html`<span class="weak">hidden</span>`}</code>
+      <code>${isShown ? team.submission_token : html`<span class="weak">hidden</span>`}</code>
       <div class="actions">
-        <button class="button button--inline" type="button" data-action="show-token" aria-label="${isTokenShown ? 'hide' : 'show'} your token">${isTokenShown ? 'hide' : 'show'}</button>
+        <button class="button button--inline" type="button" data-action="show-token" aria-label="${word} your token">${word}</button>
         <button class="button button--inline" type="button" data-action="copy-token" aria-label="copy your token">copy</button>
       </div>
+    </div>`;
+}
+
+/** How to claim a host: a choice of the ways, and the command of the chosen one.
+ * `way` is what the player has chosen; if this game does not have it, the first
+ * one counts. The token is not in the markup; the page copies it in. */
+export function claimView(state, way) {
+  const commands = claimCommands(state);
+  const chosen = commands.find((one) => one.way === way) ?? commands[0];
+  return html`
+    <div class="claim-title">
+      <h3 class="label" id="claim-title">claim a host</h3>
+      <p class="hint weak">Run this on the host itself; the copy has your token in it.</p>
     </div>
-    <h3 class="panel__section">Claim a host</h3>
-    <p class="hint weak">Run one of these on the host itself. The copy has your token in it.</p>
-    ${claimCommands(state).map(({ label, before, after }, index) => html`
-      <p class="label">${label}</p>
-      <div class="command command--block claim">
-        <code>${before}<span class="weak">your-token</span>${after}</code>
-        <button class="button button--inline" type="button" data-action="copy-claim" data-index="${index}" aria-label="copy the command: ${label}">copy</button>
+    <div class="choice claim-ways" role="radiogroup" aria-labelledby="claim-title">${commands.map((one) => html`
+      <label class="choice__option" data-key="${one.way}"><input type="radio" name="claim-way" value="${one.way}" ${one === chosen && 'checked'}>${one.label}</label>`)}
+    </div>
+    <div class="claim-commands">${commands.map((one) => html`
+      <div class="command command--block ${one === chosen && 'is-chosen'}" data-key="${one.way}">
+        <code>${one.before}<span class="weak">your-token</span>${one.after}</code>
+        <button class="button button--inline" type="button" data-action="copy-claim" data-way="${one.way}" aria-label="copy the command: ${one.label}">copy</button>
       </div>`)}
+    </div>
     <p class="hint weak">${claimHint(state.game)}</p>`;
 }
 
