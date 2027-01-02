@@ -149,7 +149,7 @@ export function jobView(job, { isMain = false, isBusy = false } = {}) {
     <section class="panel" data-key="job-${job.id}" aria-labelledby="job-${job.id}">
       <div class="panel__head">
         <div>
-          <h2 id="job-${job.id}">${job.lab}</h2>
+          <h2 id="job-${job.id}" tabindex="-1">${job.lab}</h2>
           <p class="soft">${headline(job)}${job.group && html`, for ${job.group}`}</p>
         </div>
         ${(job.retry || job.can_dismiss) && html`
@@ -168,6 +168,18 @@ export function jobView(job, { isMain = false, isBusy = false } = {}) {
             data-job="${job.id}" aria-label="copy report of ${job.lab}">copy report</button>`}
         </div>`}
     </section>`;
+}
+
+/** Returns the sentence for a job that is done, which then leaves the page. */
+export function doneSentence(job) {
+  if (job.kind === 'destroy') {
+    const left = job.steps.filter((step) => step.reason).map((step) => ` Not done yet: ${stepText(step)}.`);
+    return `${job.lab} is gone.${left.join('')}`;
+  }
+  /* Without hosts, the portal has found the lab and created nothing. */
+  return job.hosts.length
+    ? `${job.lab} is in your list, and its time is running.`
+    : `${job.lab} was there already, so nothing was created.`;
 }
 
 

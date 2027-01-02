@@ -54,6 +54,14 @@ PAGES = {
     'error': ('/machines', 'student', 403),
     **{name: (f'/{name}', LONG_LOGIN, 200) for name in (
         'launch', 'labs', 'vpn', 'machines', 'people', 'groups', 'access', 'settings')},
+    # On a small screen, the details of a lab are only there with its name in the address.
+    **{f'launch-{name}': (f'/launch?case=all#lab={lab}', login, 200) for name, lab, login in (
+        ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),
+        ('choice', 'Team+Lab', LONG_LOGIN),
+        ('long-name', 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789', 'student'))},
+    # Every example of a job and of a lab
+    'labs-all': ('/labs?case=all', 'student', 200),
+    'labs-all-staff': ('/labs?case=all', LONG_LOGIN, 200),
 }
 
 # Runs in the page. `scope` is the open dialog or the whole page; returns

@@ -1,0 +1,78 @@
+{#
+  How to reach a Windows desktop, for somebody who has never used Remote
+  Desktop. Include it in `content` of a page whose script calls fillRdpHelp()
+  in static/js/pages/rdp_help.js; a button with data-dialog="rdp-help" opens it.
+
+  The script writes the values of one host into the elements with data-rdp, and
+  hides what needs an address while there is none.
+#}
+{% from 'macros/ui.html' import command %}
+
+<dialog class="dialog" id="rdp-help" aria-labelledby="rdp-help-title">
+  <form method="dialog">
+    <div class="panel__head"><h2 id="rdp-help-title">Connect with Remote Desktop</h2></div>
+
+    {# What to type, and the two things to copy #}
+    <div class="panel__body">
+      <p class="prose">This machine is a Windows desktop. You see it in a window on your own computer and work in it as if it stood in front of you.</p>
+      <dl class="facts panel__section">
+        <dt>address</dt><dd data-rdp="address"></dd>
+        <dt>user</dt><dd data-rdp="user"></dd>
+        <dt>password</dt><dd class="text">the one your instructor gave you for this lab</dd>
+      </dl>
+      <div class="panel__section" data-rdp="copy">
+        <div class="command command--block"><code data-rdp="target"></code><button class="button button--inline" type="button" data-rdp="copy-target" aria-label="copy the address">copy</button></div>
+        <div class="command command--block"><code data-rdp="command"></code><button class="button button--inline" type="button" data-rdp="copy-command" aria-label="copy the command">copy</button></div>
+        <p class="hint weak">The second line is for the Run box of Windows.</p>
+      </div>
+      {% if vpn_mode == 'none' %}
+      <p class="prose panel__section"><strong>The address is private.</strong> It works only from the course network, not from the open internet.</p>
+      {% else %}
+      <p class="prose panel__section"><strong>Connect to the VPN first.</strong> The address is private and does not work from the open internet.</p>
+      {% endif %}
+      <p class="prose panel__section">The quickest way on any system: press <strong>open .rdp</strong> on My labs and open the small file that your computer downloads. The address and the user name are already in it, so you only type the password.</p>
+    </div>
+
+    <div class="panel__body">
+      <h3>Windows</h3>
+      <p class="prose">The client is already there. You do not install anything.</p>
+    </div>
+    <ol class="steps">
+      <li class="steps__item prose">Copy the address.</li>
+      <li class="steps__item prose">Press the Windows key, type <code>Remote Desktop Connection</code>, and open it.</li>
+      <li class="steps__item prose">Paste the address into the <strong>Computer</strong> box. Do not type it: with one wrong digit, Windows only says that it cannot connect, and not that the address is wrong.</li>
+      <li class="steps__item prose">Press <strong>Connect</strong>, then give the user name above and your lab password.</li>
+      <li class="steps__item prose">A warning about the certificate appears. The machine has made its certificate itself, so this is expected. Press <strong>Yes</strong>.</li>
+    </ol>
+
+    <div class="panel__body">
+      <h3>macOS</h3>
+    </div>
+    <ol class="steps">
+      <li class="steps__item prose">Install <strong>Windows App</strong> from the Mac App Store. Older guides call it Microsoft Remote Desktop.</li>
+      <li class="steps__item prose">Open it, press <strong>+</strong>, then <strong>Add PC</strong>.</li>
+      <li class="steps__item prose">Put the address above into <strong>PC name</strong>.</li>
+      <li class="steps__item prose">Leave <strong>User account</strong> at <em>Ask when required</em>, or add the user name above.</li>
+      <li class="steps__item prose">Save, then double-click the entry and accept the warning about the certificate. It is expected.</li>
+    </ol>
+
+    <div class="panel__body">
+      <h3>Linux</h3>
+      <p class="prose">Install FreeRDP, then connect. The first line is for Debian and Ubuntu, the second for Fedora.</p>
+      {{ command('sudo apt install freerdp3-x11') }}
+      {{ command('sudo dnf install freerdp') }}
+      <div class="command command--block"><code data-rdp="linux"></code></div>
+      <p class="hint weak">FreeRDP asks for the password, and the first time about the certificate: answer <code>Y</code>. Older systems have FreeRDP 2, where the package is <code>freerdp2-x11</code> and the command <code>xfreerdp</code>. Remmina is a graphical alternative.</p>
+    </div>
+
+    <div class="panel__body">
+      <h3>Useful to know</h3>
+      <p class="prose"><strong>Save your work outside of the lab.</strong> Everything in it is deleted when its time is up. The .rdp file shares the drives of your computer, so you can copy files to <code>\\tsclient\</code>.</p>
+      <p class="prose panel__section"><strong>Extend</strong> gives the lab more time when less than an hour is left.</p>
+      <p class="prose panel__section">A black screen for a few seconds after you sign in is normal. The desktop is still starting.</p>
+      <p class="prose panel__section">If the connection is refused, check {{ 'that you are on the course network' if vpn_mode == 'none' else 'the VPN' }} first, then that the address is exactly the one on My labs.</p>
+    </div>
+
+    <div class="dialog__actions"><button class="button">Close</button></div>
+  </form>
+</dialog>

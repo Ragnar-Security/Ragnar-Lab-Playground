@@ -1,0 +1,26 @@
+/* ==========================================================================
+   Page /labs: what stands below the path and the command of a lab. Everything
+   else on the page is a component.
+   ========================================================================== */
+
+/* A sentence about the whole lab, for example that its place does not answer */
+.lab__note { margin-top: var(--space-4); }
+
+/* The columns stand at the same place in every lab, and the commands get most
+   of the room. */
+@media (width > 960px) {
+  .host__address { width: 22%; }
+  .host__start { width: 58%; }
+}
+
+/* Buttons of a desktop, below its first command */
+.host__rdp { margin-top: var(--space-2); }
+
+/* What is known about a login stands on the line of the address. */
+.host__login { margin-top: 0; }
+
+/* A line between the panels: still loading, or the portal does not answer */
+.labs__line { margin-block: var(--space-4); }
+
+/* After a lab has left the page, the focus goes to the list as a whole. */
+#labs:focus { outline: 0; }

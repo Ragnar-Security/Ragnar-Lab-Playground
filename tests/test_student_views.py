@@ -1,5 +1,6 @@
 """What the pages for launching and watching labs show, run in Node on the
-examples in tests/fixtures/lab_api: the network path and the jobs."""
+examples in tests/fixtures/lab_api: the network path, the jobs, running labs, and
+the labs to launch."""
 
 import re
 from html import unescape
@@ -236,3 +237,294 @@ def test_hostile_names_stay_text():
     assert HOSTILE_LAB in _text(markup) and HOSTILE_HOST in _text(path)
     # The report is copied as plain text, not put on the page.
     assert HOSTILE_HOST in render_view('jobs', 'jobReport', job)
+
+
+# ---- Running labs ------------------------------------------------------------
+
+def _lab(name):
+    return case('labs', name)['lab']
+
+
+def _lab_view(name, **options):
+    return render_view('labs', 'labView', _lab(name), options)
+
+
+def _labs_page(**state):
+    return render_view('labs', 'labsPage', {'jobs': [], 'labs': [], **state})
+
+
+def _headline(markup):
+    return _text(re.search(r'<p class="soft">(.*?)</p>', markup, re.S).group(1))
+
+
+def _rows(markup):
+    """(host, address, start here) of each row."""
+    return [tuple(_text(cell) for cell in re.findall(r'<td[^>]*>(.*?)</td>', row, re.S))
+            for row in re.findall(r'<tr role="row" class="">(.*?)</tr>', markup, re.S)]
+
+
+@pytest.mark.parametrize('name, headline', [
+    ('up', 'up 03:57:41 left'),
+    ('ends_soon', 'up 00:42:10 left, ends soon'),
+    ('no_address', 'up 07:59:50 left'),
+    ('partly', 'partly up 03:57:41 left'),
+    ('off', 'off 03:57:41 left'),
+    ('unreachable', 'unknown 03:57:41 left'),
+    ('expired', 'time is up, being removed'),
+    ('replaced', 'unknown , replaced'),
+    ('staff_managed', 'up 02:30:00 left, for Team One, managed by staff'),
+    ('all_leftover', 'being removed'),
+    ('all_game', 'up until the game ends')])
+def test_every_state_of_a_lab_has_its_word(name, headline):
+    assert _headline(_lab_view(name)) == headline
+
+
+def test_each_host_has_its_address_and_its_first_command():
+    assert _rows(_lab_view('up')) == [
+        ('attacker', '10.101.4.12', 'ssh student@10.101.4.12 copy'),
+        ('web01', '10.101.4.13', 'http://10.101.4.13:8080/ open copy'),
+        ('files', '10.201.4.11 internal', 'No login known.')]
+
+
+# Catches a guessed command, and "up" for a machine nobody has seen running.
+@pytest.mark.parametrize('name, host, address, start', [
+    ('cloud_two_networks', 'db01', '172.20.112.5 internal', 'Login with ssh.'),
+    ('no_address', 'web01', 'no address yet', 'A website (http).'),
+    ('off', 'desktop', 'off', 'Login with rdp as student.'),
+    ('unreachable', 'app01', '172.20.12.5 unknown', 'ssh student@172.20.12.5 -p 2222 copy'),
+    ('broken', 'srv01', 'problem internal', 'This machine has a problem. Tell your instructor.'),
+    ('masked', 'dc01', '10.201.4.xxx internal', 'The address is hidden in this lab.'),
+    ('group_through', 'srv01', '10.161.1.9 internal', 'ssh student@10.161.1.9 copy from gateway'),
+    ('legacy_networks', 'srv01', '10.161.1.9', 'ssh student@10.161.1.9 copy')])
+def test_what_is_not_known_is_said(name, host, address, start):
+    assert {row[0]: row[1:] for row in _rows(_lab_view(name))}[host] == (address, start)
+
+
+def test_a_desktop_offers_its_file_whatever_the_first_command_is():
+    start = _rows(_lab_view('ends_soon'))[0][2]
+    assert start == 'nmap -Pn 10.101.4.21 copy open .rdp copy address how to connect'
+    assert 'open .rdp' not in _lab_view('off')
+
+
+def test_what_the_portal_says_about_the_place_is_shown():
+    lab = _lab('replaced')
+    text = _text(_lab_view('replaced'))
+    for notice in lab['notices']:
+        assert notice['text'] in text
+    assert _lab('access_note')['access_note'] in _text(_lab_view('access_note'))
+
+
+def _lab_buttons(markup):
+    """{action: is switched off} of the buttons in the head of a lab."""
+    return {action: re.search(r'\sdisabled\b', button) is not None for button, action in re.findall(
+        r'(<button[^>]*data-action="(extend|destroy)"[^>]*>)', markup)}
+
+
+def test_only_possible_changes_are_offered():
+    assert _lab_buttons(_lab_view('up')) == {'extend': True, 'destroy': False}
+    assert _lab_buttons(_lab_view('ends_soon')) == {'extend': False, 'destroy': False}
+    assert _lab_buttons(_lab_view('ends_soon', busy='extend')) == {'extend': True, 'destroy': True}
+    for name in ('staff_managed', 'replaced'):
+        assert _lab_buttons(_lab_view(name)) == {}
+
+
+def _panels(markup):
+    return re.findall(r'<section class="panel" data-key="([^"]*)"', markup)
+
+
+def _main_button(markup):
+    buttons = re.findall(r'<button class="button button--main"[^>]*aria-label="([^"]*)"', markup)
+    assert len(buttons) <= 1 and markup.count('data-shortcut="Enter"') == len(buttons)
+    return buttons[0] if buttons else None
+
+
+def test_jobs_come_before_labs_and_running_ones_first():
+    jobs = [_job(name) for name in ('failed', 'unconfirmed_restarted', 'done', 'running_create')]
+    markup = _labs_page(jobs=jobs, labs=[_lab('up')])
+    assert _panels(markup) == [f'job-{jobs[3]["id"]}', f'job-{jobs[1]["id"]}', f'job-{jobs[0]["id"]}',
+                               f'lab-{_lab("up")["launch"]}']
+
+
+def test_a_page_has_one_main_action():
+    labs = [_lab(name) for name in ('up', 'long_name', 'hostile_name', 'ends_soon')]
+    assert _main_button(_labs_page(labs=labs)) == 'Extend ' + HOSTILE_LAB.replace('&', '&amp;').replace(
+        '<', '&lt;').replace('>', '&gt;').replace('"', '&quot;').replace("'", '&#39;')
+    assert _main_button(_labs_page(labs=labs, jobs=[_job('failed')])) == 'Try again: Pivot Lab'
+    assert _main_button(_labs_page(labs=[_lab('up')])) is None
+
+
+# Catches a lab that is in neither of the two lists for a moment.
+def test_a_lab_that_is_destroyed_is_its_job_until_nothing_is_running():
+    lab, job = _lab('up'), {**_job('destroy_running'), 'launch': _lab('up')['launch']}
+    assert _panels(_labs_page(jobs=[job], labs=[lab])) == [f'job-{job["id"]}']
+    unconfirmed = {**job, 'state': 'unconfirmed'}
+    assert len(_panels(_labs_page(jobs=[unconfirmed], labs=[lab]))) == 2
+    done = {**_job('done')}
+    assert _panels(_labs_page(jobs=[done], labs=[])) == []
+    assert _panels(_labs_page(jobs=[done], labs=[], ending=[done['id']])) == [f'job-{done["id"]}']
+
+
+# Catches "You have no labs" while the portal has not said so.
+def test_no_labs_is_said_only_when_the_portal_has_answered():
+    assert 'You have no labs.' in _text(_labs_page())
+    for jobs, labs in ((None, None), ([], None), (None, [])):
+        text = _text(_labs_page(jobs=jobs, labs=labs))
+        assert text == 'Loading your labs.'
+        assert _text(_labs_page(jobs=jobs, labs=labs, problem='No answer.')) == 'No answer.'
+    assert 'You have no labs.' not in _labs_page(jobs=[_job('failed')])
+
+
+@pytest.mark.parametrize('name, sentence', [
+    ('done', 'Pivot Lab is in your list, and its time is running.'),
+    ('done_already_there', 'Windows Desktop was there already, so nothing was created.'),
+    ('destroy_done', 'Active Recon is gone. Not done yet: remove the network: still in use or not '
+                     'answering; the portal removes it later.')])
+def test_what_is_said_when_a_job_is_done(name, sentence):
+    assert render_view('jobs', 'doneSentence', _job(name)) == sentence
+
+
+# ---- Remote Desktop: the file itself is in tests/integration/test_student_pages.py
+
+def _desktop_row(**changes):
+    lab = _lab('ends_soon')
+    host = lab['hosts'][0]
+    host['connect'].update({key: changes.pop(key) for key in ('port', 'username') if key in changes})
+    host.update(changes)
+    return _rows(render_view('labs', 'labView', lab))[0][2]
+
+
+# Catches a value from the catalog that adds a line to the file.
+@pytest.mark.parametrize('changes', [
+    {'username': 'x\r\nalternate shell:s:evil'}, {'address': '10.0.0.1\nx'}, {'address': 'evil.example'},
+    {'port': 0}, {'port': 65536}, {'port': 33.5}])
+def test_a_value_that_could_change_the_rdp_file_gives_none(changes):
+    start = _desktop_row(**changes)
+    assert 'No .rdp file: ' in start
+    assert 'open .rdp' not in start and 'how to connect' not in start
+
+
+def test_a_hidden_or_missing_address_gives_no_rdp_file():
+    for changes in ({'address': '10.101.4.xxx', 'masked': True}, {'address': None}):
+        assert '.rdp' not in _desktop_row(**changes)
+
+
+# ---- Launch ------------------------------------------------------------------
+
+def _offer(name, viewer='student'):
+    return next(lab for lab in case('templates', viewer)['answer']['deployment_groups']
+                if lab['display_name'] == name)
+
+
+def _detail(name, viewer='student', **state):
+    return render_view('launch', 'labDetail', {
+        'lab': _offer(name, viewer), 'isStaff': viewer == 'staff', 'hasNetworks': True, 'choice': None,
+        'groups': [{'name': 'team-1', 'display_name': '<b>One'}], 'groupSlug': '', 'groupsError': None,
+        'message': None, 'isSending': False, **state})
+
+
+def _facts(markup):
+    return dict(zip(*[[_text(part) for part in re.findall(rf'<{tag}>(.*?)</{tag}>', markup, re.S)]
+                      for tag in ('dt', 'dd')]))
+
+
+def test_the_list_says_what_each_lab_is():
+    labs = case('templates', 'student')['answer']['deployment_groups']
+    entries = [_text(entry) for entry in re.findall(r'<li .*?</li>', render_view(
+        'launch', 'labList', {'labs': labs, 'filter': '', 'chosen': 'Pivot Lab'}), re.S)]
+    assert entries[0] == '> Pivot Lab Reach a server that your own machine cannot see. 3 hosts proxmox 8h'
+    assert '> Active Recon Scan one server and find everything it offers. 1 host gcp 4h' in entries
+    # A lab that may run in several places: a student is not told where.
+    assert '> Linux Basics One Linux machine to practise on. 1 host 3d' in entries
+
+
+def test_the_filter_looks_for_every_word():
+    def found(text):
+        markup = render_view('launch', 'labList', {
+            'labs': case('templates', 'student')['answer']['deployment_groups'], 'filter': text, 'chosen': None})
+        return [unescape(name) for name in re.findall(r'data-lab="([^"]*)"', markup)] or _text(markup)
+
+    assert found(' WINDOWS  desktop') == ['Windows Desktop']
+    assert found('domain administrator') == ['Small Domain']
+    assert found('<b> none') == 'No lab matches "<b> none".'
+
+
+def test_no_labs_to_launch():
+    assert _text(render_view('launch', 'labList', {'labs': [], 'filter': '', 'chosen': None})
+                 ) == 'There is nothing for you to launch yet.'
+    assert _detail('Pivot Lab', lab=None) == ''
+
+
+def test_the_details_of_one_machine_and_of_several():
+    assert _facts(_detail('Active Recon')) == {
+        'runs on': 'Google Cloud, e2-medium', 'time': '4 hours, can be extended by 2 hours', 'login': 'none'}
+    several = _detail('Pivot Lab')
+    assert _facts(several)['runs on'] == 'Proxmox'
+    assert 'machines attacker 4 GB memory, 2 cores web01 2 GB memory, 1 core files' in _text(several)
+    assert 'runs on' not in _facts(_detail('Linux Basics'))
+    assert _facts(_detail('Team Lab'))['for'] == 'your group'
+
+
+def test_staff_see_every_place_a_machine_may_get():
+    assert 'workstation Proxmox, 2 GB memory, 2 cores; or AWS, t3.small' in _text(_detail('Linux Basics', 'staff'))
+    assert _facts(_detail('Staff Demo', 'staff'))['open to'] == 'staff only'
+
+
+def test_a_desktop_explains_how_to_connect():
+    assert 'data-dialog="rdp-help"' in _detail('Windows Desktop')
+    assert 'data-dialog' not in _detail('Active Recon')
+
+
+def _options(markup):
+    """{value: (is off, is chosen)} of the question who a lab is for."""
+    return {value: (' disabled' in rest, ' checked' in rest) for value, rest in re.findall(
+        r'name="deploy_for" value="(\w+)"([^>]*)>', markup)}
+
+
+def test_only_staff_say_who_a_group_lab_is_for():
+    assert _options(_detail('Team Lab')) == {}
+    assert _options(_detail('Pivot Lab', 'staff')) == {}
+    assert _options(_detail('Team Lab', 'staff')) == {'me': (False, False), 'group': (False, False)}
+
+
+def test_an_obstacle_is_named():
+    no_networks = _detail('Team Lab', 'staff', hasNetworks=False)
+    assert _options(no_networks)['me'] == (True, False)
+    assert 'Your account has no lab networks of its own.' in _text(no_networks)
+    assert 'This lab needs a student group.' in _text(_detail('Arena', 'staff'))
+
+
+def test_a_group_is_picked_from_a_list():
+    markup = _detail('Team Lab', 'staff', choice='group')
+    assert _options(markup)['group'] == (False, True)
+    assert 'choose a group <b>One (team-1)' in _text(markup) and '<b>One' not in markup
+    assert 'group-slug' not in _detail('Team Lab', 'staff', choice='me')
+
+
+def test_the_launch_button_and_the_message_above_it():
+    busy = _detail('Pivot Lab', isSending=True)
+    assert re.search(r'data-action="launch"[^>]*disabled', busy) and 'Launching' in _text(busy)
+    refused = _detail('Pivot Lab', message={'text': '<b>no', 'kind': 'bad', 'hasJob': True})
+    assert '&lt;b&gt;no' in refused and 'href="/labs"' in refused
+
+
+# ---- Every example, and names from others ------------------------------------
+
+def test_every_example_is_shown_without_a_gap():
+    for name, example in cases('labs').items():
+        markup = render_view('labs', 'labView', example['lab'])
+        assert not re.search(r'undefined|null|NaN|\[object', markup), name
+    for name, example in cases('jobs').items():
+        markup = render_view('jobs', 'jobView', example['job'])
+        assert not re.search(r'undefined|null|NaN|\[object', markup), name
+    for viewer in ('student', 'staff'):
+        for lab in case('templates', viewer)['answer']['deployment_groups']:
+            markup = _detail(lab['display_name'], viewer)
+            assert not re.search(r'undefined|null|NaN|\[object', markup), lab['display_name']
+
+
+def test_hostile_names_stay_text_in_labs_and_offers():
+    offers = case('templates', 'student')['answer']['deployment_groups']
+    for markup in (_lab_view('hostile_name'), _detail(HOSTILE_LAB),
+                   render_view('launch', 'labList', {'labs': offers, 'filter': '', 'chosen': None})):
+        assert HOSTILE_LAB in _text(markup)
+        assert not re.search(r'<(img|script|i|b)[ >]', markup)
