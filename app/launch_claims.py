@@ -22,7 +22,8 @@ from datetime import datetime, timedelta
 from typing import Mapping, Optional
 
 from flask import has_app_context
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from . import coordination
 from .alert_outbox import enqueue_alert
@@ -50,9 +51,15 @@ def record(entry: Mapping, request_id: str) -> None:
         request_id=request_id, student_name=entry['student_name'],
         owner_group_id=entry.get('owner_group_id'), template_name=entry['template_name'],
         entry=json.dumps(dict(entry)), sent_at=coordination.lease_clock(), unseen_since=None)
-    with db.engine.begin() as conn:
-        conn.execute(delete(_CLAIMS).where(_CLAIMS.c.vmid == row['vmid']))
-        conn.execute(insert(_CLAIMS).values(**row))
+    # The insert alone first. On MySQL a DELETE or UPDATE that finds no row
+    # locks the gap it looked in, and two machines claimed at the same moment
+    # would then deadlock on their inserts.
+    try:
+        with db.engine.begin() as conn:
+            conn.execute(insert(_CLAIMS).values(**row))
+    except IntegrityError:
+        with db.engine.begin() as conn:
+            conn.execute(update(_CLAIMS).where(_CLAIMS.c.vmid == row['vmid']).values(**row))
 
 
 def release(vmid: int) -> None:
