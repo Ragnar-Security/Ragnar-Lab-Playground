@@ -131,6 +131,12 @@ def test_a_row_button_says_which_row_it_is_for():
     assert 'aria-label="copy ssh a@b"' in _run("return String(ui.copyButton('ssh a@b'))")
 
 
+def test_a_row_button_that_opens_a_dialog_says_so():
+    assert 'type="button" aria-label="manage a" aria-haspopup="dialog" data-id="1">' in _run(
+        "return String(ui.rowButton('manage', 'a', { id: 1 }, { opensDialog: true }))")
+    assert 'aria-haspopup' not in _run("return String(ui.rowButton('manage', 'a'))")
+
+
 def test_names_of_attributes_never_come_from_data():
     assert _run("""
       const refused = [];

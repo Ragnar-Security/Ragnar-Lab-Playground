@@ -1,0 +1,35 @@
+{# Registration: only for people on the roster. Registering also signs in.
+   static/js/pages/account.js. #}
+{% extends 'layout/bare.html' %}
+{% from 'macros/ui.html' import button, field %}
+
+{% block title %}Create an account{% endblock %}
+
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/account.css') }}">{% endblock %}
+
+{% block content %}
+<h1>Create an account</h1>
+<p class="prose">For {{ (site_brand_tag ~ ' ') if site_brand_tag }}{{ site_name }}. You need to be on the roster.</p>
+
+<form id="register-form" class="account">
+  {{ field('login_id', 'login id', hint='Exactly as on the roster.', autocomplete='username',
+           autocapitalize='none', spellcheck='false', required=true) }}
+  {{ field('sis_user_id', 'SIS user ID', hint='Your nine digits on the roster.', inputmode='numeric',
+           pattern='[0-9]{9}', maxlength=9, required=true) }}
+  {{ field('password', 'password', type='password', hint='At least 8 characters.',
+           autocomplete='new-password', minlength=8, required=true) }}
+  {{ field('password_confirm', 'password again', type='password', autocomplete='new-password',
+           minlength=8, required=true, data_repeats='password') }}
+  <p class="hint bad" role="alert" data-part="error"></p>
+  {{ button('Create account', 'main wide', type='submit', shortcut='Enter') }}
+</form>
+
+<div id="account-done" hidden>
+  <p class="prose ok" role="status"></p>
+  <p class="panel__section"><a class="button" href="/">Continue</a></p>
+</div>
+
+<p class="account__links"><a class="link" href="/">Sign in</a></p>
+{% endblock %}
+
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/account.js') }}"></script>{% endblock %}

@@ -54,6 +54,8 @@ PAGES = {
     'error': ('/machines', 'student', 403),
     **{name: (f'/{name}', LONG_LOGIN, 200) for name in (
         'launch', 'labs', 'vpn', 'machines', 'people', 'groups', 'access', 'settings')},
+    # For people who are not signed in.
+    **{name: (f'/preview/{name}', None, 200) for name in ('signin', 'register', 'reset-password')},
 }
 
 # Runs in the page. `scope` is the open dialog or the whole page; returns

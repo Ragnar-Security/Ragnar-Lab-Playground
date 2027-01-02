@@ -71,10 +71,13 @@ export function table({
 /** Returns a small button for one row of a table or a list. `name` is the name
  * of the row: who cannot see the table would otherwise hear "manage, manage,
  * manage". `data` becomes data attributes, for the one click listener of the
- * page: rowButton('manage', 'student01', { action: 'manage', id: 7 }). */
-export function rowButton(text, name, data = {}) {
+ * page: rowButton('manage', 'student01', { action: 'manage', id: 7 }).
+ *
+ * With opensDialog, for a button that opens a dialog: screen readers say so,
+ * and tests/preview/check_pages.py opens the dialog to check it too. */
+export function rowButton(text, name, data = {}, { opensDialog = false } = {}) {
   return html`<button class="button button--inline" type="button" aria-label="${text} ${name}"${
-    dataAttributes(data)}>${text}</button>`;
+    opensDialog && html` aria-haspopup="dialog"`}${dataAttributes(data)}>${text}</button>`;
 }
 
 /* The names are written in the scripts of the portal and never come from data;
