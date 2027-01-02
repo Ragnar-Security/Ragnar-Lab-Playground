@@ -14,6 +14,16 @@
 #   - backend: gcp
 #     max_vms: 30
 # on_unavailable: next   # a backend that is down: next | stop
+#
+# Optional keys of a machine that only change what the portal shows:
+#   connect: {protocol: ssh, port: 22, username: student}
+#       protocol is ssh, rdp, http, https or none (none: no login).
+#   start_here: "nmap -Pn {address}"
+#       the first command shown instead of the one that follows from connect.
+#       One line, at most 200 characters; {address} and {username} are filled in.
+#   mask_ip: true
+#       students see only the start of the address, for example 10.101.4.xxx,
+#       and no address at all in a King of the Hill game.
 deployment_groups:
   - display_name: "Windows Lab"
     description: >
@@ -148,7 +158,7 @@ deployment_groups:
   # A staff-only lab (admin_only: true). Students never see it on the launch
   # page and cannot deploy it; an admin deploys it onto one student group, or
   # with "Just me" onto their own networks. The group's members see it on
-  # their dashboard read-only: only admins extend or destroy it, even after
+  # My labs read-only: only admins extend or destroy it, even after
   # this entry is renamed, edited or removed. It needs group_mode: true,
   # cannot be a koth_mode lab, has no '/' in its display name, and its
   # machine names must differ from every other group-mode lab's. It does not

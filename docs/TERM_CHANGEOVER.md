@@ -912,7 +912,7 @@ lacks `scripts/update_headscale_keys.py`.
    `scripts/update_headscale_keys.py` in the `vm-automation` container.
 6. Expire the keys that were active before step 1, chosen by their ID.
 
-Step 5 is not optional. The dashboard shows the key from the database, and
+Step 5 is not optional. The **vpn** page shows the key from the database, and
 `init_db.py` reads the CSV only while the whitelist is empty, so a new CSV
 alone would leave students looking at a key that step 6 is about to expire.
 

@@ -1,401 +1,389 @@
 # Student Guide: Lab Playground
 
-This guide explains how to access and manage virtual machines in a Lab Playground deployment.
+How to use the lab portal: sign in, connect to the labs, launch a lab, work in
+it, and remove it.
 
-## Table of Contents
-1. [Getting Started: the portal and your VPN](#getting-started-the-portal-and-your-vpn)
-2. [Accessing the Jumpbox via SSH](#accessing-the-jumpbox-via-ssh)
-3. [Using the Web Portal](#using-the-web-portal)
-4. [Creating and Managing VMs](#creating-and-managing-vms)
-5. [Troubleshooting](#troubleshooting)
+Your instructor may have turned some things off. If a page in this guide is not
+on your screen, your site does not use it.
 
----
+## Contents
 
-## Getting Started: the portal and your VPN
-
-Open the web portal first (see "Using the Web Portal" below for the account).
-Its dashboard shows how your site connects students to the labs, and that
-decides whether you need anything installed:
-
-- **Tailscale/Headscale** (the common case): the dashboard shows a command
-  with your personal pre-auth key. Install Tailscale from
-  https://tailscale.com/download (Windows and macOS installers, or
-  `curl -fsSL https://tailscale.com/install.sh | sh` on Linux), then run the
-  command exactly as shown. It looks like
-  `sudo tailscale up --login-server=https://vpn.example.edu --auth-key=<your key> --accept-routes`;
-  the login server is your site's, and the flag is omitted when the site uses
-  Tailscale's own sign-in. Verify that Tailscale reports `Connected`.
-- **Your instructor's own VPN** (AWS Client VPN, a campus VPN, a site-to-site
-  link): the dashboard names it and links the instructions. Follow those; do
-  not install Tailscale.
-- **No VPN**: if you are already on a network your instructor says reaches the
-  labs, the dashboard shows no VPN section.
-
-### Verify the connection
-
-Once connected, your computer can reach your lab networks. Labs on the
-course's own servers use `10.x.x.x` addresses, and the lab jumpbox routes that
-traffic. Labs your instructor runs in a cloud (AWS or Google Cloud) use other
-private addresses (by default `172.20.x.x` or `172.21.x.x`). Use the address
-the portal shows for your lab.
+1. [Your account](#your-account)
+2. [Finding your way around](#finding-your-way-around)
+3. [Connect to the labs](#connect-to-the-labs)
+4. [Launch a lab](#launch-a-lab)
+5. [Watch your lab start](#watch-your-lab-start)
+6. [Use your lab](#use-your-lab)
+7. [Keep it, or remove it](#keep-it-or-remove-it)
+8. [Group labs](#group-labs)
+9. [King of the Hill](#king-of-the-hill)
+10. [The jumpbox (only if you have an account on it)](#the-jumpbox-only-if-you-have-an-account-on-it)
+11. [When something is wrong](#when-something-is-wrong)
+12. [Getting help and staying safe](#getting-help-and-staying-safe)
 
 ---
 
-## Accessing the Jumpbox via SSH
+## Your account
 
-Skip this section unless your instructor gave you a jumpbox account. Most
-courses do not use jumpbox accounts: connect straight to your VM's IP from
-your own computer while Tailscale is connected.
+Use the portal address that your instructor gave you. A production portal uses
+`https://`. If your instructor says the portal is only reachable over the VPN,
+connect to the VPN first.
 
-### Your Credentials
+### Create an account (first time only)
 
-- **Username:** The login ID provided by your instructor
-- **Initial password:** `<provided-by-instructor>`
-- **You may be forced to change this password on first login**
+1. Press **Create an account**.
+2. Enter your **login id**, exactly as it is on the course roster.
+3. Enter your **SIS user ID**: your nine digits on the roster.
+4. Choose a **password** of at least 8 characters, and type it twice.
+5. Press **Create account**. You are signed in.
 
-### Step 1: Connect via SSH
+There is no approval step. If the portal refuses, your login id or your number
+does not match the roster. Ask your instructor to check the roster entry.
 
-**Windows (using PowerShell or Windows Terminal):**
-```powershell
-ssh <your-username>@jumpbox-name
-# Or use the Tailscale IP directly:
-ssh <your-username>@100.x.x.x
-```
+### Sign in
 
-**macOS/Linux (using Terminal):**
+Enter your login id and password, then press **Sign in**.
+
+### Forgot your password
+
+- Ask your instructor for a reset link. It works once and expires, usually
+  after 60 minutes. Using it signs you out everywhere.
+- Some sites also show **Forgot password** on the sign-in form. There you reset
+  your password yourself with your login id and SIS user ID.
+
+A reset link changes your portal password only. It does not change a jumpbox
+password.
+
+---
+
+## Finding your way around
+
+The pages are numbered. A computer shows them at the top, and a phone shows
+them at the bottom.
+
+| Page | What it is for |
+|---|---|
+| **1 launch** | choose a lab and start it |
+| **2 my labs** | what is running, and what the portal is doing |
+| **3 vpn** | how to connect to your labs |
+| **4 koth** | King of the Hill, when your instructor runs a game |
+
+A site without a VPN has no page 3. The other numbers stay the same.
+
+- On a computer, the bar at the bottom shows your login, how many labs run, and
+  when the next one ends. It also has **? keys** and **sign out**.
+- On a phone, press **menu** for **keys** and **sign out**.
+
+### Keys
+
+You never need the keys. Everything also works with a click or a tap.
+
+| Key | Does |
+|---|---|
+| `1` to `4` | opens that page |
+| `/` | puts the cursor into the filter |
+| `Enter` | does the main action of the page |
+| `?` | shows the keys |
+
+The keys do nothing while you type in a field. Press `?` and clear **Use these
+keys** to switch them off.
+
+---
+
+## Connect to the labs
+
+Your labs have private addresses. Open the **vpn** page before you use them.
+
+**If the page shows Tailscale steps** (the usual case):
+
+1. Install Tailscale on the machine you work with. The page shows the command
+   for Linux. For Windows and macOS, download the installer from
+   https://tailscale.com/download.
+2. Run the command under **Join the network of the labs**. It holds your own
+   key. Press **show** to read the key, or **copy** to copy the command with
+   the key in it.
+3. Check with `tailscale status`. Your machine is in the list.
+
+Your key works like a password. Do not give it to anyone. If the page says your
+account has no key, ask your instructor.
+
+**If the page names another VPN** (AWS Client VPN, a campus VPN, a site-to-site
+link), follow its instructions. Do not install Tailscale.
+
+**If there is no vpn page**, you are already on a network that reaches the labs.
+
+Labs on the course's own servers use `10.x.x.x` addresses. Labs in a cloud use
+other private addresses, by default `172.20.x.x` or `172.21.x.x`. Always use the
+address that the portal shows.
+
+---
+
+## Launch a lab
+
+1. Open **launch** (`1`).
+2. Pick a lab in the list. Type in **filter labs** to find one.
+3. Read the lab: where it runs, how long it lasts, how to log in, and the
+   **network** path with its machines.
+4. Press **Launch**.
+
+You only see labs that your instructor has made available to you. If a lab has
+a Windows desktop, press **how to connect to a desktop** to learn how.
+
+The portal takes you to **my labs**, where you see it start.
+
+If the portal will not launch, it says why above the button. For example,
+launches can be paused while a King of the Hill game runs.
+
+---
+
+## Watch your lab start
+
+At the top of **my labs**, a panel shows each step the portal takes, with its
+time. Its state is **starting**.
+
+- You may close the page, reload it, or switch to your phone. The lab keeps
+  starting. The portal remembers the steps.
+- The lab's time begins when it is ready.
+- Starting takes a few minutes for a lab with several machines. The first cloud
+  lab of a session can take about a minute longer.
+
+A step ends as **done**. The step that runs now says **now**, and the ones still
+to come say **next**.
+
+When the lab is ready, a panel for the lab appears.
+
+### If it did not start
+
+The panel says **did not start** and why.
+
+- **Try again** launches the same lab again.
+- **copy report** copies the steps and the message. Send it to your instructor
+  if it fails again.
+- **Hide** removes the panel.
+
+### If it says "not confirmed"
+
+The portal does not know yet whether machines were made. This happens when an
+answer was lost, or when the portal restarted.
+
+Wait. It can take up to 30 minutes. The portal finds out by itself, and removes
+what it created. Until then you cannot launch another lab.
+
+---
+
+## Use your lab
+
+Each running lab has its own panel on **my labs**:
+
+- Its state: **up**, **partly up**, **off** or **unknown**.
+- The time left. **ends soon** means less than an hour.
+- The **network** path from you to the machines.
+- A table of machines: **host**, **address** and **start here**.
+
+Some lines tell you more. A lab that says **managed by staff** was started for
+you by your instructor. You can use it, but only staff can extend or destroy it.
+
+### Start here
+
+Under **start here**, the portal shows a first command for the machine, if it
+has one. Press **copy** and paste it into a terminal. Typical examples:
+
 ```bash
-ssh <your-username>@jumpbox-name
-# Or use the Tailscale IP directly:
-ssh <your-username>@100.x.x.x
+ssh <user>@<address>
+xfreerdp3 /v:<address> /u:<user>
 ```
 
+A command can also be a scan that your lab starts with. A web machine has an
+**open** button.
 
-### Step 2: Change Your Password
+`from <host>` under a command means: log in to that host first, because this one
+is on the inner network.
 
-On first login, you may be prompted:
-```
-You are required to change your password immediately (administrator enforced)
-Current password: <provided-by-instructor>
-New password: [enter your new password]
-Retype new password: [enter again]
-```
+When there is no command, the words under **start here** say why:
 
-**Password Requirements:**
-- At least 8 characters
-- Mix of letters, numbers, and symbols recommended
-- **Remember this password!**
+| Words | Meaning |
+|---|---|
+| `The address is hidden in this lab.` | Finding the machine is part of the exercise |
+| `No login known.` | Read the lab description |
+| `No login.` | This machine has no login |
 
-### Step 3: Verify Access
+The passwords are never in the portal. Your instructor gives them to you.
 
-After logging in, you should see a command prompt:
-```
-<your-username>@jumpbox:~$
-```
+### Windows desktops
+
+A desktop machine offers three buttons:
+
+- **open .rdp** downloads a small file. Open it. The address and user name are
+  already in it.
+- **copy address** copies the address for your Remote Desktop program.
+- **how to connect** explains it for Windows, macOS and Linux.
+
+If the connection fails, check the VPN first, then the address.
+
+### Save your work
+
+**Everything in a lab is deleted when its time is up.** Copy your notes and
+files to your own computer while it runs. With the .rdp file, the drives of your
+computer appear in the Windows desktop under `\\tsclient\`.
+
+Labs have no internet access on a correctly configured site. Everything you need
+is already installed. Nothing can be downloaded inside a lab.
 
 ---
 
-## Using the Web Portal
+## Keep it, or remove it
 
-The web portal allows you to create and manage VMs through a browser interface.
+### Extend
 
-### Step 1: Access the Portal
+In the last hour, **Extend** becomes possible. It adds the time set for that lab.
+The lab page said how much before you launched it.
 
-1. Open your web browser
-2. Navigate to the portal address your instructor gave you (a production portal uses `https://`). If your instructor says the portal is only reachable over the VPN, connect to it first
+### Destroy
 
-### Step 2: Create an Account
+1. Save your work.
+2. Press **Destroy** on the lab.
+3. Read the question and confirm.
 
-**First-time users:**
-1. Click "Register" on the login page
-2. Fill in the registration form:
-   - **Login ID:** Your Canvas login ID (the same ID as your jumpbox username, if you have one)
-   - **Nine Digit UID:** Your university ID, as in the course roster
-   - **Password:** Choose a secure password, at least 8 characters (it can differ from any SSH password)
-3. Click "Register"
-4. There is no approval step: if your login ID and UID match the roster, the account exists at once and you can log in. If registration says your login ID is not found or the UID does not match, ask your instructor to check the roster entry.
+The machines and everything on them are deleted. This cannot be undone. The
+panel shows each step while the portal removes them.
 
-### Step 3: Log In
+If a step says the portal could not confirm that the lab is gone, it is still
+listed. Try **Destroy** again later, or tell your instructor.
 
-1. Enter your username
-2. Enter your password
-3. Click "Login"
-
-You should now see the VM management dashboard.
+Destroy labs you no longer need. That frees capacity for others.
 
 ---
 
-## Creating and Managing VMs
+## Group labs
 
-All VM operations happen in the **My Labs** tab, which combines creation, monitoring, extending, and destruction into a single view.
+If your instructor put you in a group, group labs show on **launch**. One lab is
+shared by the whole group:
 
-### Creating a New Lab
+- Any member can launch, extend or destroy it.
+- A group runs one such lab at a time.
+- Everyone in the group can reach it.
+- In a group lab on a Proxmox site with the Headscale policy, the inner network
+  is reachable only from a machine you already hold on the outer network.
 
-1. **Open the My Labs tab** on the dashboard.
-2. **Select a deployment group** from the dropdown (e.g., "Homework 2 - Active Recon"). You will only see labs your instructor has made available to you.
-3. **Click "Create"** to deploy all VMs in that group at once. The portal provisions them in parallel, typically taking 2-5 minutes. A progress indicator will appear.
-4. Once complete, your new deployment group appears in the My Labs list with its entry-point IP address.
-
-### Viewing Your Labs
-
-The **My Labs** tab shows all your active deployment groups:
-- **Group name** and description
-- **Entry-point IP** (the address you use to connect)
-- **Time remaining** before automatic expiration
-- **Extend** and **Destroy** buttons for each group
-
-Use the entry-point address to connect. Internal VMs within a deployment group communicate with each other automatically; the dashboard can also list their addresses.
-
-### Group labs
-
-If your instructor put you in a student group, the group labs your instructor has made available to you appear in the dropdown: one deployment is shared by the whole group, any member can extend or destroy it, and a group runs one at a time. Students who are in no group do not see group labs.
-
-### Extending Lab Lifetime
-
-If your lab has less than 60 minutes remaining:
-
-1. Find the deployment group in **My Labs**.
-2. Click **Extend**.
-3. The expiration is pushed forward by the time configured for that lab (shown in the group details).
-
-### Connecting to Your Lab
-
-**Directly over the VPN** (with Tailscale connected):
-```bash
-ssh <vm-username>@<entry-point-ip>
-```
-
-**Via SSH from the Jumpbox** (only if you have a jumpbox account):
-```bash
-# SSH to jumpbox first
-ssh <your-username>@jumpbox-name
-
-# Then SSH to your entry-point VM using the IP shown in My Labs
-ssh <vm-username>@<entry-point-ip>
-```
-
-**Default VM Credentials:**
-- Check the template/lab description for default usernames and passwords.
-- Common defaults:
-  - Ubuntu: `ubuntu` / password provided in template details
-  - Kali: `kali` / password provided in template details
-  - Windows: credentials provided in template details
-
-**Example:**
-```bash
-# Directly, or from the jumpbox
-ssh ubuntu@<entry-point-ip>
-```
-
-### Connecting with Remote Desktop
-
-When a lab's template is set up for Remote Desktop and the VM has an address, the
-Connect column offers an `.rdp` link; use it with the credentials in that lab's
-description. Otherwise connect with the address in My Labs, as for any other VM. Save work
-outside the VM before it expires; destroying or expiring the lab deletes its
-local data.
-
-### Destroying a Lab
-
-**Warning:** This action is permanent and cannot be undone!
-
-1. Make sure you have saved any important data.
-2. Find the deployment group in **My Labs**.
-3. Click **Destroy**.
-4. Confirm the deletion.
-5. All VMs in the group and their data will be permanently removed.
+If you are in no group, you do not see group labs.
 
 ---
 
-## Important Notes
+## King of the Hill
 
-### Lab Expiration
-- All labs have an expiration countdown shown in the **My Labs** tab
-- Labs are **automatically deleted** after expiration
-- Check time remaining regularly and use **Extend** if needed
-- **Save your work frequently** and back up important data
+A King of the Hill game is a contest: teams take and keep machines. Open **koth**
+(`4`).
 
-### Resource Limits
-- You can only deploy labs your instructor has assigned to you
-- Delete unused labs to free up resources for yourself and others
+- The map shows the networks from the outside to the inside, and which team
+  holds each host.
+- **Your team** has your token, and the command that claims a host with it.
+  Keep the token secret.
+- Enter a flag under **submit a flag**.
+- The page says **live** while it gets news. If it says **reconnecting**, wait
+  a moment.
 
-### Network Access
-- VMs are placed on your personal VLAN (in a cloud lab, your personal private subnet). On a site that uses the per-student Headscale policy, other students' VPN devices are not granted a route to it; sites that use another VPN or no VPN rely on that network's own rules, so ask your instructor what protects your lab
-- Instructors can reach your VMs for support
-- VMs in the same deployment group can communicate with each other
-- On a correctly configured site labs have no internet access: the course's own lab router only forwards lab traffic back to the VPN, and cloud-hosted labs have no route out. Everything the lab needs is already installed, and nothing can be downloaded inside it
-- In a group lab (see below) your teammates share the lab's networks; on a Proxmox site that uses the Headscale policy, a King of the Hill game's or group's internal network is reachable only from a machine you already hold on its entry network (not enforced on every site)
-
-### Best Practices
-1. **Monitor expiration times:** Check the My Labs tab regularly so you don't lose work to automatic deletion
-2. **Extend before it is too late:** You can only extend when less than 60 minutes remain
-3. **Keep SSH keys secure:** Never share your private keys
-4. **Change default passwords:** Always change VM default passwords after first login
-5. **Back up important work:** Use git, scp, or other backup methods before your lab expires
+Your instructor decides what you see. The scoreboard or the hosts may be hidden
+until the end.
 
 ---
 
-## Troubleshooting
+## The jumpbox (only if you have an account on it)
 
-### Can't Connect to Tailscale
+Most courses do not use jumpbox accounts. Connect straight to your lab from your
+own computer. Use this section only if your instructor gave you an account.
 
-**Problem:** Tailscale won't connect or shows "No coordinator"
-
-**Solution:**
-1. Copy the command from the portal's dashboard exactly, including `--login-server` when it is shown.
-2. The pre-auth key in it can be revoked or replaced by your instructor (for example at a term changeover); reload the dashboard for the current one.
-3. If the dashboard shows another VPN or none, Tailscale is not what your site uses; follow the instructions it gives.
-
-### Can't SSH to Jumpbox
-
-**Problem:** "Connection refused" or "Permission denied"
-
-**Solution:**
-1. Verify Tailscale is connected (green checkmark)
-2. Check that you are using the correct username.
-3. Use the initial password provided by the instructor on first login.
-4. Try using the provided VPN address instead of the hostname.
-5. Check for typos in username
-
-### Forgot Your Portal Password
-
-**Problem:** You cannot log in to the web portal
-
-**Solution:**
-1. Make sure Caps Lock is off
-2. Ask your instructor for a one-time reset link; it works once, expires (60 minutes by default) and signs you out everywhere when used. Some sites also allow a self-service reset with your login ID and UID on the login page
-3. A reset link replaces the password only; it does not change a jumpbox password
-
-### Can't Access Web Portal
-
-**Problem:** Browser can't reach the portal
-
-**Solution:**
-1. Verify Tailscale is connected
-2. Use exactly the address your instructor gave you, with its `http://` or `https://`
-3. Try the IP address instead of the hostname, if you were given one
-4. Clear browser cache and cookies
-5. Try a different browser
-
-### Lab Won't Start
-
-**Problem:** Lab creation seems stuck or never completes
-
-**Solution:**
-1. Wait 2-5 minutes (multi-VM labs take time to provision). The first cloud lab of a session can take about a minute longer while the cloud router starts
-2. Refresh the My Labs tab
-3. If the lab appears but entry-point IP shows "N/A", wait another minute for the VM to boot and acquire an IP
-4. Contact instructor if the problem persists
-
-### My Labs Says My Lab Cannot Be Reached
-
-**Problem:** A lab card says that its backend is down
-
-**Solution:**
-1. Wait if you can. The lab is still there and comes back with its backend
-2. If you cannot wait, select the lab under Create New Lab again. If another backend is available, the portal offers a replacement
-3. **A replacement is a new, empty lab.** The old lab and any work on it are deleted as soon as its backend is back
-4. If the portal asks again although you confirmed, your labs changed in the meantime. Read which lab it names before you confirm
-5. You can start one replacement. Another is possible once the replaced lab has been removed
-
-### Can't Connect to Lab VM via SSH
-
-**Problem:** SSH to the entry-point IP address fails
-
-**Solution:**
-1. Verify the lab is listed in the My Labs tab with a valid IP
-2. Make sure Tailscale (or your instructor's VPN) is connected; you only need the jumpbox if you were given an account on it
-3. Use the IP address shown in the My Labs tab
-4. Some VMs take 1-2 minutes after creation to accept SSH connections
-5. Verify you are using the correct default credentials for that lab
-
-### Lab Accidentally Deleted
-
-**Problem:** I deleted my lab by mistake
-
-**Solution:**
-- Unfortunately, deletions are permanent
-- Recreate the lab from the My Labs tab (select the same deployment group)
-- Restore your work from backups (if you have any)
-- **This is why backing up your work is critical!**
-
-### Can't See a Lab
-
-**Problem:** A lab that should be available is not in the dropdown
-
-**Solution:**
-1. Your instructor may not have assigned that lab to you yet
-2. The lab may be disabled
-3. Contact your instructor to check your lab assignments
+1. Connect to the VPN.
+2. Sign in to the jumpbox:
+   ```bash
+   ssh <your-username>@<jumpbox-host>
+   ```
+   Your instructor gives you the host name and the first password. You may be
+   asked to change the password at once. Use at least 8 characters.
+3. From the jumpbox, connect to your lab with the address from **my labs**:
+   ```bash
+   ssh <vm-user>@<vm-address>
+   ```
 
 ---
 
-## Getting Help
+## When something is wrong
 
-### Self-Help Resources
-1. Re-read this guide carefully
-2. Check the troubleshooting section above
-3. Ask a classmate if they've experienced similar issues
+### What the colored words mean
 
-### Contact Instructor
-If you still need help:
-1. Include your username
-2. Describe what you were trying to do
-3. Describe what happened (error messages, screenshots)
-4. List what you've already tried
+The portal is careful to say what it knows:
 
-### Office Hours
-- Check course syllabus for instructor office hours
-- Come prepared with specific questions
-- Bring screenshots of errors if applicable
+| Word | Color | Meaning | What to do |
+|---|---|---|---|
+| `error` | red | The portal refused, or something failed | Read the sentence |
+| `connection` | amber | No answer came. What you asked for may still have happened | Wait. The page keeps checking. It does not send it again |
+| `note` | amber | The portal answers again but cannot show what happened | Read what it suggests |
 
----
+When the portal does not answer, the page keeps the last list and shows when it
+was last seen. Nothing is lost. Nothing is sent twice.
 
-## Quick Reference
+### "The portal has just started"
 
-### Tailscale Login Server
+Right after a restart, launching and destroying are refused for a short moment.
+Try again in a minute. You can sign in and read pages meanwhile.
 
-Use the command in the portal's dashboard. A private deployment may use a URL
-such as `https://vpn.example.edu`; the flag is omitted when no custom server is
-configured.
+### Tailscale will not connect
 
-### SSH to Jumpbox
-```bash
-ssh <your-username>@<jumpbox-host>
-```
+1. Copy the command from the **vpn** page exactly, including `--login-server`.
+2. Your instructor can replace your key, for example between terms. Reload the
+   page for the current one.
+3. If the page names another VPN or no VPN page exists, Tailscale is not what
+   your site uses.
 
-### Initial Jumpbox Password
+### I cannot reach my lab
 
-Use the password supplied by your instructor and change it on first login
-when prompted.
+1. Check on **my labs** that the lab is **up** and shows an address.
+2. Check that the VPN is connected. You only need the jumpbox if you have an
+   account on it.
+3. Use the address the page shows, not one from earlier. A lab you launch again
+   can have a new one.
+4. A machine may need a minute or two after it starts before it accepts logins.
+5. Check the user name and password for that lab.
 
-### Web Portal
-```
-<portal-address>   (provided by your instructor, https:// on a production portal)
-```
+### The lab card says its place cannot be reached
 
-### VM Connection (from jumpbox)
-```bash
-ssh <vm-user>@<vm-ip>
-```
+The lab is still there and comes back with its place. If you cannot wait,
+launch the same lab again. If another place is available, the portal offers a
+replacement.
 
----
+**A replacement is a new, empty lab.** The old one and your work in it are
+deleted when its place is back. You can start one replacement. If the portal
+asks again, your labs changed in between. Read which lab it names.
 
-## Security Reminders
+### I destroyed my lab by mistake
 
-- **Never share your credentials** with other students
-- **Never share your SSH keys**
-- **Change default VM passwords** immediately
-- **Log out** when you're done working
-- **Don't run malicious code** or attempt unauthorized access
-- **Report security issues** to instructor immediately
+It cannot be restored. Launch it again and use your backups.
 
-Violations of security policies may result in:
-- Loss of lab access
-- Academic penalties
-- Reporting to university administration
+### A lab is not in the list
+
+Your instructor may not have assigned it to you yet, or it is turned off.
+
+### I cannot open the portal
+
+1. Check the VPN.
+2. Use the exact address your instructor gave you, with `http://` or `https://`.
+3. Reload, or try another browser. The pages need JavaScript.
 
 ---
 
-**Questions?** Contact your course instructor.
+## Getting help and staying safe
 
-Good luck with your labs! 🚀
+Ask your instructor. Say:
+
+1. your login id,
+2. what you tried to do,
+3. what happened, and the report from **copy report** if there is one.
+
+Security rules:
+
+- Never share your password, your VPN key, your team token or your SSH keys.
+- Change default passwords on your lab machines.
+- Sign out when you are done.
+- Only attack the machines that your exercise gives you.
+- Report security problems to your instructor.
+
+Breaking these rules can cost you your lab access.

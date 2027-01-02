@@ -677,8 +677,8 @@ AWS_ROUTER_INSTANCE_ID=
   IAM statement. Steps 1, 6 and 7 (VPC, IAM, closing lab DNS) still apply.
   A router may still be configured with another VPN (say, a VPN appliance
   the portal should start on demand); it must be tagged as above.
-- **The dashboard** shows "Connect to `VPN_NAME`" with your instructions
-  instead of the Tailscale setup, and never shows a Headscale key: `/auth/me`
+- **The vpn page** names `VPN_NAME` and shows your instructions and link
+  instead of the Tailscale steps, and never shows a Headscale key: `/auth/me`
   stops returning it. Messages such as "you must be on the course VPN" stay.
 - **Headscale becomes optional.** `scripts/apply_headscale_policy.sh`,
   `scripts/rotate_headscale_keys.sh` and the Headscale steps of the term
@@ -749,8 +749,8 @@ exposed publicly in this mode either:** they keep private addresses and no
 internet route, and access relies entirely on the internal network's
 routing.
 
-- **Dashboard:** no VPN instructions and no Headscale key; each lab shows its
-  private address, reachable from the course network.
+- **Pages:** there is no vpn page and no Headscale key; My labs shows each
+  lab's private address, reachable from the course network.
 - **AWS:** `AWS_CLIENT_CIDRS` is required and lists the internal ranges
   allowed in (same limits: no `0.0.0.0/0`, nothing broader than a `/8`);
   leave `AWS_ROUTER_INSTANCE_ID` empty. Everything in
@@ -1058,7 +1058,7 @@ closes lab DNS on GCP.
 6. **Verify with one VM.** Turn on `ORPHAN_REAPER_DRY_RUN=true` for the first
    session. As a test student, deploy one cloud group: with a router, the
    first deployment of a session starts it first (allow roughly a minute).
-   Check that `/list` shows a private address inside the slot's `/26`, that
+   Check that **my labs** shows a private address inside the slot's `/26`, that
    you reach it over the VPN, and that the router (if any) is running.
    Destroy it, then check the inventory below is empty apart from the
    router, and that the router stops after the idle minutes. Read the
@@ -1192,8 +1192,8 @@ A tier is used for a lab only if every machine has a spec for that backend and
 the lab needs nothing the backend lacks. On a cloud that excludes `group_mode`
 labs and the lab network keys (`address`, `dns`, `start_after`, `ready`). A
 tier of the top-level order that does not fit is left out for that lab, and
-administrators see why on the Deploy Order page and as `config_notes` in
-`/templates`. In a group's own order it is an error, and the lab is not
+administrators see why on the **settings** page, under "Where labs run" and "Lab
+catalog", and as `config_notes` in `/templates`. In a group's own order it is an error, and the lab is not
 deployed until the catalog is corrected.
 
 ### Thresholds
@@ -1228,8 +1228,8 @@ deployed until the catalog is corrected.
 | undecided | a lab of many machines on nearly full nodes, for which the search for a fit ran out of time | nothing else is tried; the student is asked to try again, and staff get an alert |
 
 If no tier is left, the student reads that all lab capacity is in use, or, when
-no tier answered at all, that no lab can be started right now. The Deploy Order
-page shows which tier refused and why.
+no tier answered at all, that no lab can be started right now. "Where labs
+run" on the **settings** page shows which tier refused and why.
 
 **How down is decided.** The portal asks a backend for an answer with a
 5-second timeout, twice. An answer that refuses the portal, or an untrusted
@@ -1247,9 +1247,9 @@ should wait instead.
 
 ### A student's lab on a backend that is down
 
-My Labs shows that the lab cannot be reached. If the student deploys again,
-the portal offers a replacement on another backend and starts it only after a
-second click. The offer needs `on_unavailable: next` and another tier.
+My labs shows that the lab cannot be reached. If the student launches it again,
+the portal asks in a dialog whether to start a replacement on another backend,
+and starts it only after that second click. The offer needs `on_unavailable: next` and another tier.
 
 - The old lab stays on record and is marked as replaced. It is destroyed when
   its backend answers again, **with any work on it**. The student is told so
@@ -1277,6 +1277,11 @@ each launch before it sends it, on every backend and with or without a
 use**: its VMID, its memory, its place under `max_vms` and the cap, and its
 networks. Its owner cannot start another lab, and its group or King of the Hill
 game cannot give its networks away.
+
+The owner's launch shows as **not confirmed** on My labs, and ends by itself as
+done or failed once the portal knows. A restart of the portal ends the jobs it
+had running in the same way, and the portal settles their launches from the next
+minute on, without waiting for the 15 minutes a dead launch holds its numbers.
 
 The portal looks at open launches every minute, at most 20 on each backend and for
 about 30 seconds in all. The next minute goes on with the others. It settles a
@@ -1324,9 +1329,11 @@ given up by mistake, but more is left to you:
   the portal does not take "no clone runs" from such a list. Placing labs by memory needs
   this privilege anyway.
 
-**Deploy Order** lists the open launches, also on a site without a `deploy_order`.
-Staff get an alert about one that is still open after an hour, and again after a
-restart of the portal. It gives the VMID, the node and the reason:
+The **machines** page lists the open launches under **Not settled**, also on a
+site without a `deploy_order`, with the owner, the lab, the place, the machine
+numbers, the time since, and what the last look found. Staff get an alert about
+one that is still open after an hour, and again after a restart of the portal. The
+list and the alert give the reason:
 
 - **Proxmox is still creating a machine.** The clone or create task has not ended.
   If it hangs, stop the task in Proxmox. The portal sees that it has ended. Without
@@ -1342,13 +1349,12 @@ restart of the portal. It gives the VMID, the node and the reason:
   provider (on a cloud, `lab-playground-vmid` holds the VMID), remove it there, and
   clear the launch.
 
-#### Clear a launch by hand
+#### Clear a launch
 
 Clearing makes the portal forget the launch. A machine that appears later is then
 nobody's, and its VMID and networks may be used again. So first make sure of all three:
 
-1. The portal no longer works on it. The launch is older than 30 minutes, and Deploy
-   Order does not say that its deployment is still in progress.
+1. The portal no longer works on it. The launch is older than 30 minutes.
 2. Nothing creates it any more. On the node, `pvenode task list --source active`
    shows no `qmclone` or `vzcreate` that could be it. After an internal error of
    Proxmox also look for the process: `ps ax | grep 'task UPID'`.
@@ -1356,7 +1362,13 @@ nobody's, and its VMID and networks may be used again. So first make sure of all
    VMID, or what it lists is certainly somebody else's. On a cloud, search the
    instances for `lab-playground-vmid`.
 
-Then read the launch, and delete exactly that one:
+Then press **Clear** next to the launch on the **machines** page, and confirm. The
+portal refuses (409) while the deployment is still in progress. Clearing ends the
+launch's job as failed, lets the owner launch again, and writes an alert with your
+login. An administrator can also send `POST /admin/unsettled/<deployment_id>/clear`.
+
+A release without the button, and a purge while the portal is stopped, need the
+database instead. Read the launch, and delete exactly that one:
 
 ```sql
 SELECT vmid, deployment_id, backend, student_name, template_name, FROM_UNIXTIME(sent_at)
@@ -1367,7 +1379,7 @@ DELETE FROM launch_claims WHERE vmid = <vmid> AND deployment_id = '<deployment_i
 ### Access notes
 
 `ACCESS_NOTE_PROXMOX`, `ACCESS_NOTE_AWS` and `ACCESS_NOTE_GCP` in `.env` each
-show one line of plain text on the lab cards of that backend. They are for
+show one line of plain text on each running lab of that backend on My labs. They are for
 sites where students reach one backend differently. Nothing else tells students
 which backend a lab with a `deploy_order` is on: names, networks and logins that
 a nested `proxmox:` block changes are left out until the lab runs. Then its
@@ -1385,9 +1397,10 @@ backend is not announced, but it is no secret worth a lab nobody can sign in to.
    pinned with `backend:` on each cloud first.
 4. Add `deploy_order`, remove `backend:` from the groups that should follow it,
    and restart the portal.
-5. Open **Deploy Order** as an administrator. It lists each order with live use
-   against its thresholds, the state of each backend, catalog problems, and
-   the labs that went past the first tier.
+5. Open **settings** as an administrator. "Where labs run" lists each order with
+   live use against its thresholds, the state of each backend, catalog problems,
+   and the labs that went past the first tier. It is there only when the catalog
+   has a `deploy_order`, or something is left of one.
 
 ### Turn it off or roll back
 
@@ -1403,6 +1416,8 @@ replacement would extend the old lab with it, so both would keep running.
 1. Give each group that should stay on a cloud its `backend:`, remove
    `deploy_order` and restart. No further replacement can start.
 2. Block new deployments at your proxy and wait for the running ones to finish.
+   `scripts/list_unsettled.py` shows what is still open
+   (`docs/PRODUCTION_DEPLOYMENT.md`).
 3. Run this query until it returns **no row**:
 
    ```sql
@@ -1414,7 +1429,7 @@ replacement would extend the old lab with it, so both would keep running.
    ```
 
    A replaced lab goes when its backend answers. Destroy one the portal could
-   not prove to be the right machine under **All VMs**, after checking it. An
+   not prove to be the right machine on the **machines** page, after checking it. An
    unsettled launch goes within about 20 minutes, or see
    [above](#a-launch-nobody-confirmed).
 4. Stop the portal, run the query once more, and switch to the older release.
