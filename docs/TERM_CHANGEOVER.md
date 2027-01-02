@@ -150,8 +150,9 @@ It reports these counts:
 - Live student machines, with their catalog deployment names but no student
   identifiers. This includes group and King of the Hill machines, even if
   an administrator launched them; it excludes an administrator's own machines.
-- Deployments in progress: games marked `deploying` and unexpired VM
-  reservations. A deployment may be represented by both.
+- Deployments in progress: games marked `deploying`, unexpired VM reservations,
+  launches that are not settled, and launches and destroys that run or are not
+  confirmed. A deployment may be represented by several of these.
 - Old pre-auth keys to expire once the portal holds the new roster.
 
 A real term change needs new keys, and stage 1 issues them only under
@@ -179,6 +180,8 @@ zero live student machines.
 
 Keep access to deployment actions blocked at your ingress during the
 changeover and let any in-progress deployments finish before applying.
+`scripts/list_unsettled.py` in the portal container lists the launches and
+destroys that are still open.
 Keep the portal application running: the script checks it can read the new
 roster before purging. The roster lock does not stop new deployment requests.
 If a live machine or deployment in progress blocks the final check, the
@@ -473,6 +476,13 @@ transaction: it commits all of its deletes together or none of them. A failed
 statement or a session that ends before the commit rolls everything back, so a
 purge never stops with the accounts gone and the whitelist, with its keys,
 still admitting them.
+
+The purge refuses to run while a launch or a destroy is running or not confirmed,
+or while a machine of a launch is not settled, and then changes nothing. The
+message starts `Duplicate entry 'PURGE REFUSED`, which is how a plain SQL script
+says no. Wait until the portal has settled them, and run it again. It needs the
+`CREATE TEMPORARY TABLES` right, which an account with all rights on its own
+database has.
 
 It verifies that the purge removed all roster-owned rows.
 
