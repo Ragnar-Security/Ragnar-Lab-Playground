@@ -19,7 +19,8 @@
     <tbody role="rowgroup">
       {% for name, page, example in examples %}
       <tr role="row">
-        <td role="cell" data-label="example"><a class="link" href="{{ page }}?case={{ name }}">{{ name }}</a></td>
+        <td role="cell" data-label="example"><a class="link" href="{{ page }}?case={{ name }}">{{ name }}</a>{% for _ in example.snapshots or [] %}
+          <a class="link" href="{{ page }}?case={{ name }}.{{ loop.index }}" aria-label="{{ name }}, moment {{ loop.index }}">{{ loop.index }}</a>{% endfor %}</td>
         <td role="cell" data-label="for">{{ example.viewer }}</td>
         <td role="cell" data-label="what it shows" class="text">{{ example.shows }}</td>
       </tr>

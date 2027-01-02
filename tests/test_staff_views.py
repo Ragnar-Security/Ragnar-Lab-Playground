@@ -13,6 +13,7 @@ import pytest
 
 from tests.js_views import clock_time
 from tests.lab_api import case, cases
+from tests.terminals import boxes_of
 
 VIEWS = Path(__file__).resolve().parent.parent / 'static' / 'js' / 'views'
 HOSTILE = '<img src=x onerror="alert(1)">'
@@ -548,7 +549,7 @@ def test_the_destroy_question_counts_and_names_the_machines():
 
 def test_jobs_that_are_not_done_are_shown_with_their_staff_details():
     jobs = [case('jobs', name)['job'] for name in ('done', 'staff_failed', 'staff_running')]
-    markup = _run('machines', 'view.jobsView(input.jobs, new Set())', jobs=jobs)
+    markup = _run('machines', 'view.jobsView(input.jobs, input.terminals)', jobs=jobs, terminals=boxes_of(jobs))
     assert markup.count('<section class="panel"') == 2
     assert markup.index(jobs[2]['id']) < markup.index(jobs[1]['id'])  # what runs comes first
     assert jobs[1]['staff']['starter'] in markup

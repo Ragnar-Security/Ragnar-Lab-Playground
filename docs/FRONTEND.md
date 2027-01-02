@@ -127,8 +127,8 @@ after a reload or on another device. So:
 - The only lines that a page writes itself are about its own connection. They are
   gone after a reload.
 
-Lines keep every space of their markup (`white-space: pre-wrap`), so selected text
-is the same as copied text.
+Time and mark keep their spaces (`.terminal__columns`), so selected text is the same
+as copied text.
 
 ## Failed, connection, unknown
 

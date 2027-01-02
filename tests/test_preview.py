@@ -137,6 +137,10 @@ def test_each_example_can_be_looked_at():
         for name, example in cases(file).items():
             requests.append((example['viewer'], 'GET', _with_scope(path, example), f'/labs?case={name}'))
             expected.append((200, file, [example[part]]))
+    for name, example in cases('terminals').items():
+        for number, terminal in enumerate(example['snapshots'], 1):
+            requests.append((example['viewer'], 'GET', '/api/jobs', f'/labs?case={name}.{number}'))
+            expected.append((200, 'terminals', [terminal]))
     for name, example in cases('unsettled').items():
         requests.append(('staff', 'GET', '/api/jobs?scope=all', f'/machines?case={name}'))
         expected.append((200, 'unsettled', [example['unsettled']]))

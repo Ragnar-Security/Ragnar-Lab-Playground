@@ -6,6 +6,7 @@ test stack has no lab server. So a test can also lose an answer, delay it, or
 let another device change something."""
 
 import re
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import Error, Page, expect
@@ -13,6 +14,7 @@ from playwright.sync_api import Error, Page, expect
 from tests.integration import live_portal
 from tests.integration.live_portal import serving
 from tests.lab_api import case
+from tests.terminals import boxes_of, only_new
 
 STUDENT = ('teststudent', 'student-pass-123')
 STAFF = ('admin', 'testadmin123')
@@ -35,13 +37,14 @@ class Portal:
         self.url = base_url
         self.jobs = []
         self.labs = []
+        self.boxes = None  # the terminals, if not simply those of the jobs
         self.offer = case('templates', 'student')['answer']
         self.answers = {}  # path: (status, answer), or a function of the route
         self.changes = []  # (path, fields)
         self.reads = []    # paths
         self.is_away = False
         page.route(re.compile(r'/(api/(jobs|labs)|templates)(\?.*)?$'), self._read)
-        page.route(re.compile(r'/(create|destroy|extend|api/jobs/\w+/dismiss)$'), self._change)
+        page.route(re.compile(r'/(create|destroy|extend|api/terminals/\w+/hide)$'), self._change)
 
     def _read(self, route):
         path = re.sub(r'^https?://[^/]+|\?.*$', '', route.request.url)
@@ -52,7 +55,12 @@ class Portal:
             route.fulfill(json=self.offer)
         else:
             name = path.rpartition('/')[2]
-            route.fulfill(json={'success': True, name: getattr(self, name)})
+            answer = {'success': True, name: getattr(self, name)}
+            if name == 'jobs':
+                after = parse_qs(urlsplit(route.request.url).query).get('after', [])
+                self.asked_after = after
+                answer['terminals'] = only_new(boxes_of(self.jobs) if self.boxes is None else self.boxes, after)
+            route.fulfill(json=answer)
 
     def _change(self, route):
         path = re.sub(r'^https?://[^/]+', '', route.request.url)
@@ -107,8 +115,13 @@ def _panel(page, name):
     return page.locator('#labs .panel').filter(has=page.get_by_role('heading', name=name, exact=True))
 
 
-def _steps(page):
-    return page.locator('.log__line')
+def _lines(page):
+    return page.locator('.terminal__line')
+
+
+def _text(panel):
+    """Everything in the terminal of a panel, as a person could copy it."""
+    return panel.locator('.terminal__line').evaluate_all('(lines) => lines.map((line) => line.textContent)')
 
 
 def _launch(page):
@@ -127,56 +140,223 @@ def _accept_launch(portal, job=None):
 
 # ---- From launch to a running lab --------------------------------------------
 
-def test_a_launch_shows_its_steps_and_then_the_lab(page: Page, portal: Portal):
+def test_a_launch_shows_what_happens_and_then_the_lab(page: Page, portal: Portal):
     portal.answers['/create'] = _accept_launch(portal)
     portal.open('/launch')
     _launch(page).click()
     expect(page).to_have_url(f'{portal.url}/labs')
     expect(_panel(page, 'Pivot Lab')).to_contain_text('starting')
-    expect(_steps(page).first).to_contain_text('now')
+    expect(_lines(page).first).to_contain_text('launch Pivot Lab')
+    expect(_lines(page).last).to_contain_text('[ .. ]  check the lab')
     assert portal.sent('/create') == [{'deployment_group': 'Pivot Lab'}]
     assert re.fullmatch('[0-9a-f]{32}', portal.keys[0])
 
     started = _job('running_check')
     portal.jobs = [_job('running_create', id=started['id'])]
     portal.wait(3)
-    expect(_steps(page).first).to_contain_text('done')
+    expect(_panel(page, 'Pivot Lab')).to_contain_text('create web01 and start it')
     expect(page.locator('.path__host', has_text='attacker')).to_contain_text('started')
 
     portal.labs = [_lab('up')]
     portal.jobs = [_job('done', id=started['id'], launch=portal.labs[0]['launch'])]
     portal.wait(5)
-    expect(page.locator('#notice')).to_contain_text('Pivot Lab is in your list')
     expect(_panel(page, 'Pivot Lab')).to_have_count(1)
     expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
     expect(page.locator('#lab-summary')).to_have_text(re.compile(r'1 lab, next ends in\s+03:57'))
 
 
-# Catches a log that is written again, which a screen reader reads from the start.
-def test_steps_change_in_place(page: Page, portal: Portal):
-    portal.jobs = [_job('running_check')]
-    portal.open('/labs')
-    expect(_steps(page)).to_have_count(6)
-    page.evaluate("document.querySelectorAll('.log__line').forEach((line) => { line.isOld = true; })")
-    portal.jobs = [_job('running_cleanup', id=_job('running_check')['id'])]
-    portal.wait(3)
-    expect(_steps(page).last).to_contain_text('remove what was created')
-    old = page.evaluate("[...document.querySelectorAll('.log__line')].map((line) => line.isOld === true)")
-    assert old == [True] * 5 + [False]
-
-
-def test_a_launch_that_was_done_at_once_says_so(page: Page, portal: Portal):
+# The launch writes into the terminal of the lab that runs already.
+def test_a_launch_that_finds_its_lab_running_leads_to_it(page: Page, portal: Portal):
+    portal.labs = [_lab('recon'), _lab('ends_soon')]
     job = _job('done_already_there')
-    portal.labs = [_lab('ends_soon')]
-    job['launch'] = portal.labs[0]['launch']
     portal.answers['/create'] = lambda route: (
         setattr(portal, 'jobs', [job]), route.fulfill(json={'success': True, 'job': job}))
     portal.open('/launch')
     _launch(page).click()
-    expect(page.locator('#notice')).to_contain_text('was there already')
+    expect(page.get_by_role('heading', name='Windows Desktop')).to_be_focused()
+    expect(_panel(page, 'Windows Desktop')).to_have_count(1)
+    expect(_panel(page, 'Windows Desktop')).to_contain_text('10.101.4.21')
+
+
+# ---- The terminal ------------------------------------------------------------
+
+def _story(portal, moment, job=None, **changes):
+    """Let the portal tell the life of a lab up to this moment."""
+    portal.boxes = [case('terminals', 'story')['snapshots'][moment - 1]]
+    portal.jobs = [_job(job, launch=_lab('up')['launch'], terminal=_lab('up')['terminal'], **changes)] if job else []
+
+
+# The promise of the page. Every step of it is a way in which a text got lost or was
+# written anew before: another list, a reload, a lost connection, another browser.
+def test_the_text_of_a_lab_only_grows(page: Page, portal: Portal, browser):
+    panel, texts = _panel(page, 'Pivot Lab'), []
+
+    def expect_more(last, window=panel):
+        expect(window.locator('.terminal__line').last).to_contain_text(last)
+        text = _text(window)
+        for before in texts:
+            assert text[:len(before)] == before
+        texts.append(text)
+
+    _story(portal, 1, 'running_check')
+    portal.open('/labs')
+    expect_more('checked the lab')
+    page.evaluate("document.querySelectorAll('.terminal__line').forEach((line) => { line.isOld = true; })")
+    _story(portal, 3, 'running_create')
+    portal.wait(3)
+    expect_more('create files and start it')
+    # Not one line was written again, which a screen reader would read again.
+    assert page.evaluate("[...document.querySelectorAll('.terminal__line')].map((line) => line.isOld === true)"
+                         ) == [True] * 2 + [False] * 4
+    assert portal.asked_after == [f'{_lab("up")["terminal"]}:2']
     page.reload()
-    expect(_panel(page, 'Windows Desktop')).to_be_visible()
-    expect(page.locator('#notice')).to_be_empty()
+    expect_more('create files and start it')
+    portal.labs = [{**_lab('up'), 'can_extend': True}]
+    _story(portal, 6, 'done')
+    portal.wait(3)
+    expect(panel.locator('tbody tr')).to_have_count(3)
+    expect_more('web01 has 10.101.4.13')
+
+    def extend(route):
+        _story(portal, 8, 'done')
+        route.fulfill(json=case('answers', 'extended')['answer'])
+    portal.answers['/extend'] = extend
+    page.get_by_role('button', name='Extend Pivot Lab').click()
+    expect_more('extended by 24 hours, runs until')
+
+    def destroy(route):
+        _story(portal, 9, 'destroy_running')
+        route.fulfill(status=202, json={'success': True, 'job': portal.jobs[0]})
+    portal.answers['/destroy'] = destroy
+    _destroy(page)
+    expect(panel).to_contain_text('destroying')
+    expect_more('delete attacker')
+    portal.labs = []
+    _story(portal, 11, 'destroy_done')
+    portal.wait(3)
+    expect(panel).to_contain_text('destroyed')
+    expect_more('Pivot Lab is gone')
+    expect(panel).to_have_count(1)
+    expect(panel.locator('table')).to_have_count(0)
+
+    context = browser.new_context()
+    other = context.new_page()
+    other.clock.install()
+    elsewhere = Portal(other, portal.url)
+    elsewhere.boxes, elsewhere.jobs = portal.boxes, portal.jobs
+    elsewhere.open('/labs')
+    expect_more('Pivot Lab is gone', _panel(other, 'Pivot Lab'))
+    assert texts[-1] == texts[-2]
+    context.close()
+
+
+@pytest.mark.parametrize('story, job', [('failed', 'failed'), ('settled_later', 'unconfirmed_restarted')])
+def test_the_text_also_grows_when_a_launch_does_not_work(page: Page, portal: Portal, story, job):
+    before = []
+    for number, box in enumerate(case('terminals', story)['snapshots']):
+        portal.boxes = [box]
+        portal.jobs = [_job('failed' if box['ended'] else job if number else 'running_create',
+                            id=_job(job)['id'], terminal=box['id'])]
+        if number:
+            portal.wait(31)
+        else:
+            portal.open('/labs')
+        expect(_lines(page)).to_have_count(len(box['lines']))
+        text = _text(_panel(page, 'Pivot Lab'))
+        assert text[:len(before)] == before
+        before = text
+    expect(_lines(page).last).to_contain_text('[fail]  Pivot Lab did not start')
+
+
+# The lines about the connection are in the text where it was lost, and push nothing
+# away. They are only for this browser.
+def test_a_lost_connection_writes_one_line_and_its_return_another(page: Page, portal: Portal):
+    panel = _panel(page, 'Pivot Lab')
+    _story(portal, 3, 'running_create')
+    portal.open('/labs')
+    expect(_lines(page)).to_have_count(6)
+    before = _text(panel)
+    portal.go_offline()
+    expect(_lines(page)).to_have_count(7)
+    portal.wait_with_answers(40)
+    lost = _text(panel)
+    assert lost[:6] == before
+    assert re.fullmatch(r' {7}\[wait]  this device is offline since \d\d:\d\d; this page is checking by itself', lost[6])
+    _expect_connection(panel)
+    _story(portal, 4, 'running_create')
+    portal.come_back()
+    expect(_lines(page)).to_have_count(10)
+    back = _text(panel)
+    assert back[:7] == lost
+    assert re.fullmatch(r' {7}\[ ok ]  connected again at \d\d:\d\d', back[7])
+    assert back[8:] == ['00:58  [ ok ]  created attacker and told it to start',
+                        '01:01  [ ok ]  created web01 and told it to start']
+    page.reload()
+    expect(_lines(page)).to_have_count(8)
+    assert _text(panel) == before + back[8:]
+
+
+def test_the_terminal_follows_its_end_unless_somebody_reads(page: Page, portal: Portal):
+    lines = page.locator('.terminal__lines')
+    to_the_end = page.get_by_role('button', name='to the end')
+
+    def is_at_the_end():
+        return lines.evaluate('(box) => box.scrollHeight - box.scrollTop - box.clientHeight < 2')
+    _story(portal, 8, 'done')
+    portal.open('/labs')
+    expect(_lines(page)).to_have_count(16)
+    assert is_at_the_end()
+    expect(to_the_end).to_be_hidden()
+    _story(portal, 9, 'destroy_running')
+    portal.wait(31)
+    expect(_lines(page)).to_have_count(18)
+    assert is_at_the_end()
+
+    lines.evaluate('(box) => { box.scrollTop = 30; }')
+    expect(to_the_end).to_be_visible()
+    _story(portal, 10, 'destroy_running')
+    portal.wait(5)
+    expect(_lines(page)).to_have_count(20)
+    assert lines.evaluate('(box) => box.scrollTop') == 30
+    to_the_end.click()
+    expect(to_the_end).to_be_hidden()
+    expect(lines).to_be_focused()
+    assert is_at_the_end()
+    _story(portal, 11, 'destroy_done')
+    portal.wait(5)
+    expect(_lines(page)).to_have_count(24)
+    assert is_at_the_end()
+    page.set_viewport_size({'width': 360, 'height': 740})
+    page.wait_for_timeout(100)
+    assert is_at_the_end()
+
+
+def test_the_whole_text_can_be_copied(page: Page, portal: Portal):
+    page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+    _story(portal, 11)
+    portal.open('/labs')
+    button = page.get_by_role('button', name='copy of what happened to Pivot Lab')
+    button.click()
+    expect(button).to_have_text('copied')
+    copied = page.evaluate('navigator.clipboard.readText()')
+    assert copied.replace('\r\n', '\n').split('\n') == _text(_panel(page, 'Pivot Lab'))
+    selected = page.evaluate("""() => {
+      getSelection().selectAllChildren(document.querySelector('.terminal__lines'));
+      return getSelection().toString();
+    }""")
+    assert selected.strip().split('\n') == _text(_panel(page, 'Pivot Lab'))
+
+
+# Catches a page that asks for every line again every two seconds.
+def test_the_page_asks_only_for_what_is_new(page: Page, portal: Portal):
+    portal.jobs = [_job('running_create'), _job('failed')]
+    portal.open('/labs')
+    expect(page.locator('#labs .panel')).to_have_count(2)
+    count = _lines(page).count()
+    portal.wait(5)
+    page.wait_for_timeout(100)
+    assert portal.asked_after == [f'{box["id"]}:{len(box["lines"])}' for box in boxes_of(portal.jobs)]
+    expect(_lines(page)).to_have_count(count)
 
 
 # ---- No connection, and failure ------------------------------------------------
@@ -308,10 +488,10 @@ def test_what_is_on_the_page_stays_while_the_portal_does_not_answer(page: Page, 
     portal.jobs = [_job('running_create')]
     portal.labs = [_lab('recon')]
     portal.open('/labs')
-    expect(_steps(page)).to_have_count(6)
+    expect(_lines(page)).to_have_count(6)
     expect(_panel(page, 'Active Recon')).to_be_visible()
     expect(page.locator('#labs')).not_to_contain_text('last seen')
-    before = _steps(page).all_inner_texts()
+    before = _text(_panel(page, 'Pivot Lab'))
     time_left = page.locator('#labs [data-seconds-left]').last
     was_left = time_left.inner_text()
 
@@ -322,7 +502,7 @@ def test_what_is_on_the_page_stays_while_the_portal_does_not_answer(page: Page, 
     for name in ('Pivot Lab', 'Active Recon'):
         expect(_panel(page, name).locator('.panel__head')).to_contain_text(re.compile(r', last seen \d\d:\d\d'))
     portal.wait_with_answers(20)
-    assert _steps(page).all_inner_texts() == before
+    assert _text(_panel(page, 'Pivot Lab'))[:-1] == before
     assert time_left.inner_text() != was_left
     _expect_connection(page.locator('#labs'))
 
@@ -348,7 +528,7 @@ def _destroy(page):
 @pytest.mark.parametrize('lose', [_lose, _hang, _begin_without_saying_how_it_stands])
 def test_a_lost_destroy_finds_its_job(page: Page, portal: Portal, lose):
     job = _job('destroy_running')
-    portal.labs = [_lab('up', launch=job['launch'])]
+    portal.labs = [_lab('up', launch=job['launch'], terminal=job['terminal'])]
     portal.answers['/destroy'] = lose
     portal.open('/labs')
     _destroy(page)
@@ -435,7 +615,7 @@ def test_a_lost_change_is_checked_as_soon_as_the_connection_is_back(page: Page, 
 def test_a_hide_without_an_answer_gives_up(page: Page, portal: Portal):
     job = _job('failed')
     portal.jobs = [job]
-    portal.answers[f'/api/jobs/{job["id"]}/dismiss'] = _hang
+    portal.answers[f'/api/terminals/{job["terminal"]}/hide'] = _hang
     portal.open('/labs')
     page.get_by_role('button', name='Hide').click()
     page.wait_for_timeout(100)
@@ -484,7 +664,7 @@ def test_a_hidden_tab_does_not_start_to_ask_after_a_lost_answer(page: Page, port
 def test_errors_make_the_page_ask_less_often(page: Page, portal: Portal):
     portal.jobs = [_job('running_check')]
     portal.open('/labs')
-    expect(_steps(page)).to_have_count(6)
+    expect(_lines(page)).to_have_count(2)
     portal.is_away = True
     portal.wait_with_answers(4)
     portal.reads.clear()
@@ -499,7 +679,7 @@ def test_several_jobs_that_end_at_once_reload_the_labs_once(page: Page, portal: 
     expect(page.locator('#labs .panel')).to_have_count(3)
     page.wait_for_timeout(200)
     portal.reads.clear()
-    portal.jobs = [_job('failed', id=job['id']) for job in jobs]
+    portal.jobs = [_job('failed', id=job['id'], terminal=job['terminal']) for job in jobs]
     portal.wait(5)
     expect(page.locator('#labs .panel').first).to_contain_text('did not start')
     page.wait_for_timeout(200)
@@ -519,7 +699,6 @@ def test_changes_on_another_device_show_up(page: Page, portal: Portal):
     expect(_panel(page, 'Windows Desktop')).not_to_contain_text('ends soon')
 
 
-# Catches a launch that leaves the page without a word.
 def test_a_launch_that_is_settled_after_all_is_reported(page: Page, portal: Portal):
     portal.jobs = [_job('unconfirmed_not_recorded')]
     portal.open('/labs')
@@ -527,8 +706,7 @@ def test_a_launch_that_is_settled_after_all_is_reported(page: Page, portal: Port
     portal.labs = [_lab('up')]
     portal.jobs = [_job('done', id=_job('unconfirmed_not_recorded')['id'], launch=portal.labs[0]['launch'])]
     portal.wait(31)
-    expect(page.locator('#notice')).to_contain_text('Pivot Lab is in your list')
-    expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
+    expect(_panel(page, 'Pivot Lab').filter(has_text='10.101.4.12')).to_have_count(1)
 
 
 def test_an_old_answer_that_arrives_late_is_ignored(page: Page, portal: Portal):
@@ -555,7 +733,7 @@ def test_an_old_answer_that_arrives_late_is_ignored(page: Page, portal: Portal):
 def test_a_hidden_tab_asks_nothing_and_catches_up(page: Page, portal: Portal):
     portal.jobs = [_job('running_create')]
     portal.open('/labs')
-    expect(_steps(page)).to_have_count(6)
+    expect(_lines(page)).to_have_count(6)
     _hide_tab(page, True)
     page.wait_for_timeout(200)
     portal.reads.clear()
@@ -580,23 +758,11 @@ def test_a_machine_that_is_coming_up_is_looked_at_more_often(page: Page, portal:
     assert ('/api/labs' in portal.reads) == is_soon
 
 
-# Catches "is in your list" about a lab that another device has destroyed since.
-def test_a_launch_that_is_done_is_only_listed_if_the_list_says_so(page: Page, portal: Portal):
-    running = _job('running_create')
-    portal.jobs = [running]
-    portal.open('/labs')
-    expect(_panel(page, 'Pivot Lab')).to_contain_text('starting')
-    portal.jobs = [_job('done', id=running['id'])]
-    portal.wait(5)
-    expect(page.locator('#notice')).to_contain_text(
-        'The launch of Pivot Lab has finished, but the lab is not in your list any more.')
-
-
 # ---- Ending, extending, trying again ------------------------------------------
 
 def test_destroy_asks_first_and_names_the_launch(page: Page, portal: Portal):
     lab = _lab('group_through')
-    job = _job('destroy_running', lab='Team Lab', launch=lab['launch'])
+    job = _job('destroy_running', lab='Team Lab', launch=lab['launch'], terminal=lab['terminal'])
     portal.labs = [lab]
     portal.answers['/destroy'] = lambda route: (
         setattr(portal, 'jobs', [job]), route.fulfill(status=202, json={'success': True, 'job': job}))
@@ -616,10 +782,13 @@ def test_destroy_asks_first_and_names_the_launch(page: Page, portal: Portal):
     expect(page.get_by_role('heading', name='Team Lab')).to_be_focused()
     assert portal.changes == [('/destroy', {'launch': lab['launch']})]
 
-    portal.jobs = [_job('destroy_done', id=job['id'], lab='Team Lab', launch=lab['launch'])]
+    portal.jobs = [_job('destroy_done', id=job['id'], lab='Team Lab', launch=lab['launch'], terminal=lab['terminal'])]
     portal.labs = []
     portal.wait(3)
-    expect(page.locator('#notice')).to_contain_text('Team Lab is gone.')
+    expect(_panel(page, 'Team Lab')).to_contain_text('destroyed')
+    portal.answers[f'/api/terminals/{lab["terminal"]}/hide'] = lambda route: (
+        setattr(portal, 'jobs', []), route.fulfill(json={'success': True}))
+    page.get_by_role('button', name='Hide Team Lab').click()
     expect(page.locator('#labs')).to_contain_text('You have no labs.')
     expect(page.locator('#lab-summary')).to_have_text('no labs')
 
@@ -627,12 +796,12 @@ def test_destroy_asks_first_and_names_the_launch(page: Page, portal: Portal):
 # Catches an answer that reaches the lab somebody has launched under the same name
 # while the question was open, or another one of the list.
 def test_the_answer_is_for_the_launch_the_question_was_about(page: Page, portal: Portal):
-    asked, other = _lab('up', launch='a' * 32), _lab('recon')
+    asked, other = _lab('up', launch='a' * 32, terminal='a' * 32), _lab('recon')
     portal.labs = [asked, other]
     portal.answers['/destroy'] = (404, case('refusals', 'launch_gone')['answer'])
     portal.open('/labs')
     page.get_by_role('button', name='Destroy Pivot Lab').click()
-    portal.labs = [other, _lab('up', launch='b' * 32)]
+    portal.labs = [other, _lab('up', launch='b' * 32, terminal='b' * 32)]
     portal.wait(31)
     expect(page.locator('#labs h2').first).to_have_text('Active Recon')
     page.get_by_role('dialog').get_by_role('button', name='Destroy').dblclick()
@@ -678,13 +847,13 @@ def test_a_failed_launch_can_be_reported_and_hidden(page: Page, portal: Portal):
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
     job = _job('failed')
     portal.jobs = [job]
-    portal.answers[f'/api/jobs/{job["id"]}/dismiss'] = lambda route: (
+    portal.answers[f'/api/terminals/{job["terminal"]}/hide'] = lambda route: (
         setattr(portal, 'jobs', []), route.fulfill(json={'success': True}))
     portal.open('/labs')
     page.get_by_role('button', name='copy report').click()
     expect(page.get_by_role('button', name='copy report')).to_have_text('copied')
-    report = page.evaluate('navigator.clipboard.readText()')
-    assert job['id'] in report and 'create web01 and start it: no answer' in report
+    title, *lines = page.evaluate('navigator.clipboard.readText()').replace('\r\n', '\n').split('\n')
+    assert job['id'] in title and lines == _text(_panel(page, 'Pivot Lab'))
     page.get_by_role('button', name='Hide').click()
     expect(page.locator('#labs')).to_contain_text('You have no labs.')
 
@@ -731,7 +900,7 @@ def test_a_refused_launch_says_why_above_the_button(page: Page, portal: Portal, 
         job = refusal['answer']['job']
         portal.jobs = [_job('failed'), job]
         link.click()
-        expect(page.locator(f'#job-{job["id"]}')).to_be_focused()
+        expect(page.locator(f'#lab-{job["terminal"]}')).to_be_focused()
         return
     expect(_launch(page)).to_be_enabled()
 
@@ -805,7 +974,7 @@ class TestLaunchChoice:
 def test_the_whole_flow_by_keyboard(page: Page, portal: Portal):
     lab = _lab('recon')
     portal.answers['/create'] = _accept_launch(portal, _job('running_cloud'))
-    destroying = _job('destroy_running_cloud', launch=lab['launch'])
+    destroying = _job('destroy_running_cloud', launch=lab['launch'], terminal=lab['terminal'])
     portal.answers['/destroy'] = lambda route: (
         setattr(portal, 'jobs', [destroying]),
         route.fulfill(status=202, json={'success': True, 'job': destroying}))

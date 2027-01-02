@@ -127,6 +127,17 @@ def test_an_open_dialog_a_running_time_and_a_copied_button_stay(run):
       """) == [True, '00:01:40', '00:00:50', 'copied', 'copy', '50']
 
 
+# Catches "destroying 03:57:41 so far": the time that the lab had left.
+def test_a_time_that_now_runs_the_other_way_is_a_new_one(run):
+    assert run("""
+      patch(place, html`<p>up <span data-seconds-left="9000">02:30:00</span></p>`);
+      tick();
+      patch(place, html`<p>destroying <span data-seconds-since="5">00:00:05</span></p>`);
+      const texts = [place.textContent];
+      tick();
+      return [...texts, place.textContent]""") == ['destroying 00:00:05'] * 2
+
+
 def test_a_string_is_refused_and_changes_nothing(run):
     assert run("""
       patch(place, html`<p>${'<b>text</b>'}</p>`);

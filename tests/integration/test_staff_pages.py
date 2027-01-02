@@ -7,6 +7,7 @@ examples in tests/fixtures/lab_api."""
 import json
 import re
 from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -16,6 +17,7 @@ from tests.integration.live_portal import (  # noqa: F401  (fixtures)
     STUDENT, Portal, no_test_stack, portal,
 )
 from tests.lab_api import case
+from tests.terminals import boxes_of, only_new
 
 IMG_PAYLOAD = '<img src=x onerror=window.__xss=1>'
 SVG_PAYLOAD = '"><svg onload=window.__xss=1>'
@@ -693,7 +695,11 @@ def _under_way(page: Page, labs=(), jobs=(), unsettled=()):
     lists; the page asks for them again."""
     state = {'jobs': list(jobs), 'unsettled': list(unsettled)}
     page.route(LABS, lambda route: route.fulfill(json={'success': True, 'labs': list(labs)}))
-    page.route(JOBS_ALL, lambda route: route.fulfill(json={'success': True, **state}))
+
+    def jobs_and_terminals(route):
+        after = parse_qs(urlsplit(route.request.url).query).get('after', [])
+        route.fulfill(json={'success': True, **state, 'terminals': only_new(boxes_of(state['jobs']), after)})
+    page.route(JOBS_ALL, jobs_and_terminals)
     return state
 
 
@@ -734,7 +740,7 @@ def test_machines_are_listed_at_once_and_completed_when_the_labs_arrive(page: Pa
     held = []
     page.route(LABS, lambda route: held.append(route))
     page.route(JOBS_ALL, lambda route: route.fulfill(
-        json={'success': True, 'jobs': [], 'unsettled': []}))
+        json={'success': True, 'jobs': [], 'terminals': [], 'unsettled': []}))
     _open(page, portal, '/machines')
     expect(_machine_row(page, 1)).to_contain_text('student01')
     expect(page.locator('#machines-counts')).to_have_text('4 machines, 2 owners')
@@ -925,8 +931,8 @@ def test_a_job_can_be_hidden_started_again_and_reported(page: Page, portal: Port
     state = _under_way(page, jobs=[job])
     sent = []
 
-    def dismiss(route):
-        sent.append('dismiss')
+    def hide(route):
+        sent.append('hide')
         state['jobs'] = []
         route.fulfill(json={'success': True})
 
@@ -934,25 +940,25 @@ def test_a_job_can_be_hidden_started_again_and_reported(page: Page, portal: Port
         sent.append(route.request.post_data)
         route.fulfill(status=202, json=case('answers', 'launch_accepted_staff')['answer'])
 
-    page.route('**/api/jobs/*/dismiss', dismiss)
+    page.route(f"**/api/terminals/{job['terminal']}/hide", hide)
     page.route('**/create', create)
     page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
     _open(page, portal, '/machines')
     jobs = page.locator('#machine-jobs')
     expect(jobs).to_contain_text(job['staff']['detail'])
 
-    jobs.get_by_role('button', name=f"copy report of {job['lab']}").click()
-    expect(jobs.get_by_role('button', name=f"copy report of {job['lab']}")).to_have_text('copied')
+    jobs.get_by_role('button', name=f"copy report of what happened to {job['lab']}").click()
+    expect(jobs.get_by_role('button', name=f"copy report of what happened to {job['lab']}")).to_have_text('copied')
     assert job['id'] in page.evaluate('navigator.clipboard.readText()')
 
     jobs.get_by_role('button', name=f"Try again: {job['lab']}").click()
-    expect(jobs.get_by_role('button', name=f"Hide: {job['lab']}")).to_be_enabled()
+    expect(jobs.get_by_role('button', name=f"Hide {job['lab']}")).to_be_enabled()
     for name, value in job['retry'].items():
         assert f'name="{name}"\r\n\r\n{value}' in sent[0]
 
-    jobs.get_by_role('button', name=f"Hide: {job['lab']}").click()
+    jobs.get_by_role('button', name=f"Hide {job['lab']}").click()
     expect(jobs).to_be_empty()
-    assert sent[1] == 'dismiss'
+    assert sent[1] == 'hide'
 
 
 # Catches a list that still shows machines after their destroy has ended.

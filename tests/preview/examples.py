@@ -5,7 +5,8 @@ The preview is the portal itself: a launch or a destroy really runs there, on
 pretend servers. A page whose address names examples shows those instead:
 /labs?case=failed shows the example "failed" and nothing else. Several names
 stand with commas between them, and "all" means every example the account may
-see. An example of a refusal is the answer to what it refuses: open
+see. A terminal is shown as it is at one moment of its story: "story.3" is its
+third moment, and "story" the last one. An example of a refusal is the answer to what it refuses: open
 /launch?case=just_started and press Launch. Nothing else can be changed on such a
 page.
 
@@ -23,10 +24,11 @@ from app.auth import get_authenticated_user
 from app.page_context import render_page
 from app.routes.pages import page_login_required
 from tests.lab_api import cases
+from tests.terminals import boxes_of, only_new
 
 # These pages have examples of their own, which scenarios/ brings.
 OTHER_PAGES = re.compile(r'/people|/groups|/access|/settings')
-FILES = ('jobs', 'labs', 'templates', 'unsettled', 'refusals')
+FILES = ('jobs', 'labs', 'terminals', 'templates', 'unsettled', 'refusals')
 
 
 def register(app, preview):
@@ -85,7 +87,7 @@ def _answer(names, viewer):
         return None  # The portal refuses it.
     for name in names:
         # A name can stand in several files.
-        found = [cases(file)[name] for file in FILES if name in cases(file)]
+        found = [cases(file)[name] for file in FILES if name in cases(file)] + _moments([name])
         if not found and name != 'all':
             return _refuse(f'There is no example "{name}".', 404)
         if found and not any(_is_for(example, viewer) for example in found):
@@ -115,9 +117,32 @@ def _list(names, viewer):
         # Staff get other facts about a lab in each of the two lists.
         return _examples('labs', 'lab', names, viewer, (_scope(),))
     answer = _examples('jobs', 'job', names, viewer, {_scope(), 'mine'})
+    if isinstance(answer, dict):
+        answer['terminals'] = _terminals(names, viewer, answer['jobs'])
     if _scope() == 'all' and isinstance(answer, dict):
         answer['unsettled'] = _examples('unsettled', 'unsettled', names, viewer)['unsettled']
     return answer
+
+
+def _moments(names):
+    """The examples of terminals that are named, each with its one `terminal`."""
+    found = []
+    for name in names:
+        story, _, number = name.partition('.')
+        example = cases('terminals').get(story)
+        if example and (not number or number.isdecimal() and 0 < int(number) <= len(example['snapshots'])):
+            found.append({**example, 'terminal': example['snapshots'][int(number or 0) - 1]})
+    return found
+
+
+def _terminals(names, viewer, jobs):
+    if 'all' in names:
+        names = list(cases('terminals'))
+    told = [example['terminal'] for example in _moments(names)
+            if _is_for(example, viewer) and example['scope'] in (_scope(), 'mine')]
+    known = {terminal['id'] for terminal in told}
+    return only_new(told + [box for box in boxes_of(jobs) if box['id'] not in known],
+                    request.args.getlist('after'))
 
 
 def _examples(file, part, names, viewer, scopes=()):

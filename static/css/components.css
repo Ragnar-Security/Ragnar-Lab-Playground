@@ -641,8 +641,8 @@
    whole width. views/terminal.js writes the markup, and pages/terminals.js
    follows the end of the text.
 
-   A line keeps every space that is written in its markup, so that the text can
-   be selected and copied as it stands there.                                */
+   The columns in front of the text keep their spaces, so that the text can be
+   selected and copied as it stands there.                                   */
 
 .terminal { background: var(--bg); }
 
@@ -678,8 +678,9 @@
   color: var(--text-soft);
   overflow-wrap: anywhere;
   text-indent: -15ch;
-  white-space: pre-wrap;
 }
+
+.terminal__columns { white-space: pre; }
 
 .terminal__line time { color: var(--text-weak); }
 

@@ -1,6 +1,6 @@
 """What the pages for launching and watching labs show, run in Node on the
-examples in tests/fixtures/lab_api: the network path, the jobs, running labs, and
-the labs to launch."""
+examples in tests/fixtures/lab_api: the network path, the terminal, the jobs, My
+labs, and the labs to launch."""
 
 import re
 import shlex
@@ -12,6 +12,7 @@ import pytest
 
 from tests.js_views import clock_time, render_view
 from tests.lab_api import case, cases
+from tests.terminals import box_of_job, boxes_of
 
 
 def _text(markup):
@@ -24,14 +25,19 @@ def _job(name):
 
 
 def _job_view(name, **options):
-    return render_view('jobs', 'jobView', _job(name), options)
+    job = _job(name)
+    return render_view('jobs', 'jobView', job, {'terminal': _keyed(box_of_job(job)), **options})
+
+
+def _keyed(box):
+    """As pages/terminals.js keeps it."""
+    return {**box, 'lines': [{**line, 'key': line['n']} for line in box['lines']]}
 
 
 def _lines(markup):
-    """(word, step) of each line of a log."""
-    return [tuple(_text(part) for part in line) for line in re.findall(
-        r'<li class="log__line[^>]*>\s*<time>[^<]*</time>\s*(<span.*?</span>)\s*(<span>.*?)</li>',
-        markup, re.S)]
+    """The lines of each terminal, with every space that is in them."""
+    return [unescape(re.sub(r'<[^>]*>', '', line)) for line in re.findall(
+        r'<div class="terminal__line[^>]*>(.*?)</div>', markup, re.S)]
 
 
 def _stops(markup):
@@ -107,140 +113,148 @@ def test_an_empty_path_is_nothing():
     assert render_view('path', 'pathView', [], []) == ''
 
 
+# Catches a map that loses its hosts, or calls them up, after the lab is gone.
+def test_the_map_stays_after_the_end():
+    def hosts(name):
+        return [(line, 'pending' in classes) for _apart, stop in _stops(_job_view(name))[1:]
+                for _name, line, classes in stop]
+    assert hosts('destroy_done_several') == [('gone', True)] * 3
+    assert hosts('failed') == [('external', True), ('external', True), ('internal', True)]
+
+
+# ---- Terminal ----------------------------------------------------------------
+
+def _terminal(lines, **options):
+    return render_view('terminal', 'terminalView', {
+        'id': 'a', 'lab': 'Pivot Lab', 'lines': [{**line, 'key': line['n']} for line in lines], **options})
+
+
+def _clock(instant):
+    return clock_time(instant)
+
+
+def test_the_text_of_a_lab():
+    lines = case('terminals', 'story')['snapshots'][-1]['lines']
+    text = _lines(_terminal(lines))
+    began, extended = lines[0]['at'], lines[14]['at']
+    assert text[:4] == [f'{_clock(began)}  student $ launch Pivot Lab',
+                        '00:01  [ ok ]  checked the lab',
+                        '00:02  [ ok ]  reserved a place for 3 machines',
+                        '00:02  [ .. ]  create attacker and start it']
+    assert text[10] == f'01:37  [ ok ]  Pivot Lab runs until {_clock(lines[10]["until"])}'
+    assert text[14] == f'{_clock(extended)}  student $ extend Pivot Lab'
+    # It ends on another day than the line is from, whatever today is.
+    assert re.fullmatch(rf'00:00  \[ ok \]  extended by 24 hours, runs until Jan \d, {_clock(lines[15]["until"])}', text[15])
+    assert text[-1] == '00:43  [ ok ]  Pivot Lab is gone'
+
+
+# The promise of the terminal. Catches a word that depends on what comes later.
+@pytest.mark.parametrize('name', cases('terminals'))
+def test_what_was_written_is_the_beginning_of_everything_after_it(name):
+    before = []
+    for box in case('terminals', name)['snapshots']:
+        text = _lines(_terminal(box['lines'], isBusy=not box['ended']))
+        assert len(text) == len(box['lines']) and text[:len(before)] == before
+        before = text
+
+
+def test_each_kind_of_line_has_its_mark():
+    lines = [{'n': number, 'kind': kind, 'at': '2027-01-01T10:00:00-05:00', 'seconds': 3700, 'who': None,
+              'text': 'x', 'until': None}
+             for number, kind in enumerate(('begin', 'ok', 'fail', 'unclear', 'note', 'later_version'), 1)]
+    markup = _terminal(lines)
+    assert [line[10:16] for line in _lines(markup)] == [
+        '[ .. ]', '[ ok ]', '[fail]', '[ ?? ]', '[info]', '[info]']
+    assert _lines(markup)[0] == '01:01:40  [ .. ]  x'
+    assert re.findall(r'<span class="(\w+)" role="img" aria-label="(\w[^"]*):">', markup)[:4] == [
+        ('soft', 'begins'), ('ok', 'done'), ('bad', 'failed'), ('warn', 'not clear')]
+
+
+def test_somebody_whose_name_is_not_for_everyone_has_a_neutral_word():
+    lines = case('terminals', 'launched_by_a_mate')['snapshots'][-1]['lines']
+    prompts = [line[7:] for line in _lines(_terminal(lines)) if ' $ ' in line]
+    assert prompts == ['someone $ launch Team Lab', 'student $ extend Team Lab']
+
+
+# Catches a name from the catalog that writes a line of its own.
+def test_a_name_cannot_begin_another_line():
+    line = {'n': 1, 'kind': 'ok', 'at': '2027-01-01T10:00:00-05:00', 'seconds': 0, 'who': None, 'until': None,
+            'text': 'created a\r\n00:01  [ ok ]  <b>box'}
+    markup = _terminal([line])
+    assert _lines(markup) == ['00:00  [ ok ]  created a 00:01 [ ok ] <b>box'] and '<b>' not in markup
+
+
+def test_only_a_terminal_in_which_something_runs_has_a_cursor():
+    assert 'terminal--busy' in _job_view('running_create')
+    for name in ('failed', 'unconfirmed_restarted', 'destroy_done'):
+        assert 'terminal--busy' not in _job_view(name)
+
+
 # ---- Jobs --------------------------------------------------------------------
-
-def test_every_job_has_its_word():
-    words = {'running': 'running', 'done': 'done', 'failed': 'failed', 'unconfirmed': 'not confirmed'}
-    for name, example in cases('jobs').items():
-        assert render_view('jobs', 'jobWord', example['job']) == words[example['job']['state']], name
-
 
 @pytest.mark.parametrize('name, headline', [
     ('running_create', 'starting 00:01:12 so far'),
     ('running_group', 'starting 00:00:31 so far, for Team One'),
     ('running_cleanup', 'did not start 00:02:23 so far'),
     ('destroy_running', 'destroying 00:00:31 so far'),
-    ('done', 'done took 01:37'),
+    ('done', 'started took 01:37'),
+    ('destroy_done', 'destroyed took 00:52'),
     ('failed', 'did not start stopped after 02:31'),
     ('failed_cleared', 'did not start stopped after 01:30:10'),
     ('destroy_not_ours', 'not destroyed stopped after 00:03'),
     ('unconfirmed_restarted', 'not confirmed'),
-    ('destroy_unconfirmed', 'not confirmed')])
+    ('destroy_unconfirmed', 'not confirmed that it is gone')])
 def test_the_head_says_what_is_going_on(name, headline):
     assert _text(re.search(r'<p class="soft">(.*?)</p>', _job_view(name), re.S).group(1)) == headline
-
-
-def test_the_steps_are_those_of_the_portal():
-    markup = _job_view('running_create')
-    assert _lines(markup) == [
-        ('done', 'check the lab'), ('done', 'reserve a place for 3 machines'),
-        ('done', 'create attacker and start it'), ('now', 'create web01 and start it'),
-        ('now', 'create files and start it'), ('next', 'save the lab and start its clock')]
-    assert markup.count('log__cursor') == 2
-    assert 'role="log"' in markup
-
-
-# Catches a step that will never run announced as the next one.
-def test_skipped_steps_are_not_shown():
-    assert _lines(_job_view('failed'))[-1] == ('done', 'remove what was created')
-    assert ('failed', 'create web01 and start it: no answer from the server it runs on'
-            ) in _lines(_job_view('failed'))
-    assert _lines(_job_view('failed_not_begun')) == []
-    assert 'role="log"' not in _job_view('failed')
 
 
 # Catches "failed" for something that nobody knows.
 @pytest.mark.parametrize('name', ['unconfirmed_restarted', 'unconfirmed_not_recorded', 'destroy_unconfirmed'])
 def test_a_job_that_is_not_confirmed_never_says_failed(name):
-    job = _job(name)
-    assert 'failed' in [step['state'] for step in job['steps']]
-    for text in (_text(_job_view(name)), render_view('jobs', 'jobReport', job)):
-        assert 'unclear' in text
-        assert 'failed' not in text
-
-
-# The job can be done all the same: what it was for has happened.
-def test_a_step_that_nobody_knows_the_end_of_is_unclear():
-    assert _lines(_job_view('destroy_done_unclear'))[-1] == (
-        'unclear', 'remove the network: the portal does not know whether this was finished')
-    assert 'unclear  remove the network' in render_view('jobs', 'jobReport', _job('destroy_done_unclear'))
-
-
-def test_what_the_portal_does_later_is_not_called_done():
-    assert _lines(_job_view('destroy_done'))[-1] == (
-        'later', 'remove the network: still in use or not answering; the portal removes it later')
-
-
-# Catches the path of machines that are being removed or were never there.
-def test_the_path_is_shown_only_while_the_portal_knows_the_hosts():
-    shown = {name for name, example in cases('jobs').items()
-             if 'class="path"' in render_view('jobs', 'jobView', example['job'])}
-    assert shown == {name for name, example in cases('jobs').items() if example['job']['hosts']}
+    text = _text(_job_view(name))
+    assert '[ ?? ]' in text and not re.search('fail', text, re.I)
 
 
 def _actions(markup):
-    return re.findall(r'data-action="([^"]+)"\s+data-job="([^"]+)"', markup)
+    return re.findall(r'data-action="(retry|hide|terminal-copy)"\s+(?:data-(?:job|terminal)="([^"]+)")?', markup)
 
 
 def test_buttons_are_for_whoever_may_use_them():
     job = _job('failed')
     assert _actions(_job_view('failed')) == [
-        ('retry', job['id']), ('dismiss', job['id']), ('copy-report', job['id'])]
-    assert [action for action, _id in _actions(_job_view('failed_by_a_mate'))] == ['copy-report']
-    assert [action for action, _id in _actions(_job_view('unconfirmed_restarted'))] == ['copy-report']
-    assert _actions(_job_view('running_create')) == []
+        ('retry', job['id']), ('hide', job['terminal']), ('terminal-copy', '')]
+    mate = _job('failed_by_a_mate')
+    assert _actions(_job_view('failed_by_a_mate', terminal=_keyed({**box_of_job(mate), 'can_hide': False}))) == [
+        ('terminal-copy', '')]
+    assert _actions(_job_view('running_create')) == [('terminal-copy', '')]
 
 
-def test_only_the_job_that_the_page_chooses_has_the_main_action():
-    assert 'button--main' not in _job_view('failed')
-    main = _job_view('failed', isMain=True)
-    assert main.count('button--main') == main.count('data-shortcut="Enter"') == 1
-    busy = _job_view('failed', isBusy=True)
-    assert len(re.findall(r'<button[^>]*\bdisabled\b', busy)) == 2
+def test_while_a_button_of_a_job_works_none_can_be_pressed():
+    assert len(re.findall(r'<button[^>]*\bdisabled\b', _job_view('failed', isBusy=True))) == 2
 
 
-def test_an_unconfirmed_launch_says_when_it_can_be_tried_again():
-    for name, when in (
-            ('unconfirmed_waits', f", at {clock_time(_job('unconfirmed_waits')['next_look'])} at the earliest"),
-            ('unconfirmed_not_recorded', '')):
-        assert f'You can launch again when this is settled{when}.' in _text(_job_view(name)), name
-    assert 'launch again' not in _text(_job_view('destroy_unconfirmed'))
+def test_an_unconfirmed_launch_says_when_it_is_settled():
+    when = clock_time(_job('unconfirmed_waits')['next_look'])
+    assert f'not confirmed settled at {when} at the earliest' in _text(_job_view('unconfirmed_waits'))
+    assert 'at the earliest' not in _text(_job_view('unconfirmed_not_recorded'))
 
 
 def test_details_for_staff_are_shown_only_where_the_portal_sends_them():
     detail = _job('staff_failed')['staff']['detail']
-    assert detail in unescape(_job_view('staff_failed'))
-    assert detail not in render_view('jobs', 'jobReport', _job('staff_failed'))
+    markup = _job_view('staff_failed')
+    assert detail in unescape(markup) and detail not in '\n'.join(_lines(markup))
     assert 'started by' not in _job_view('failed')
     assert 'owner' not in _job_view('staff_bulk_running')
 
 
-def test_a_job_that_did_not_work_says_whom_to_ask():
-    def shown(name, **state):
-        return render_view('jobs', 'jobView', _job(name), state)
-    for name in ('failed', 'unconfirmed_not_recorded'):
-        assert 'href="mailto:help@example.edu"' in shown(name, contact='help@example.edu')
-        assert 'Help: room 3 &lt;b&gt;' in shown(name, contact='room 3 <b>')
-        assert 'Help:' not in shown(name)
-    assert 'Help:' not in shown('running_create', contact='room 3')
-
-
-def test_the_report_has_what_an_instructor_needs():
+# The rest of the report is the text of the terminal.
+def test_a_report_begins_with_what_it_is_about():
     job = _job('failed_by_a_mate')
-    report = render_view('jobs', 'jobReport', job)
-    assert report.splitlines() == [
-        'lab:     Team Lab (for Team One)',
-        f'job:     launch {job["id"]}',
-        'started: 2027-01-01T10:00:00-05:00',
-        'state:   failed',
-        'message: Team Lab did not start: srv01 did not start. Nothing is left running.',
-        '',
-        '00:00    done     check the lab',
-        '00:01    done     reserve a place for 2 machines',
-        '00:02    done     create gateway and start it',
-        '00:02    failed   create srv01 and start it: it did not start',
-        '02:01    done     remove what was created',
-        '         skipped  save the lab and start its clock']
+    [title] = re.findall(r'data-report="([^"]*)"', _job_view('failed_by_a_mate'))
+    assert title == f'Team Lab for Team One, launch of 2027-01-01T10:00:00-05:00, job {job["id"]}'
+    for name in ('failed', 'unconfirmed_restarted'):
+        assert 'copy report' in _text(_job_view(name))
+    assert 'data-report' not in _job_view('running_create')
 
 
 # ---- Names from others -------------------------------------------------------
@@ -250,15 +264,13 @@ HOSTILE_HOST = '<b onclick="x">box'
 
 
 def test_hostile_names_stay_text():
-    job = _job('hostile_name')
     markup = _job_view('hostile_name')
     lab = case('labs', 'hostile_name')['lab']
     path = render_view('path', 'pathView', lab['path'], lab['hosts'])
     for part in (markup, path):
         assert '<img' not in part and '<b ' not in part
     assert HOSTILE_LAB in _text(markup) and HOSTILE_HOST in _text(path)
-    # The report is copied as plain text, not put on the page.
-    assert HOSTILE_HOST in render_view('jobs', 'jobReport', job)
+    assert HOSTILE_HOST in '\n'.join(_lines(markup))
 
 
 # ---- Running labs ------------------------------------------------------------
@@ -267,12 +279,16 @@ def _lab(name):
     return case('labs', name)['lab']
 
 
-def _lab_view(name, **options):
-    return render_view('labs', 'labView', _lab(name), options)
+def _labs_page(jobs=(), labs=(), terminals=None, **state):
+    """My labs. Without `terminals`, those of the jobs."""
+    if terminals is None and jobs is not None:
+        terminals = boxes_of(jobs)
+    return render_view('labs', 'labsPage', {
+        'jobs': jobs, 'labs': labs, 'terminals': terminals and [_keyed(box) for box in terminals], **state})
 
 
-def _labs_page(**state):
-    return render_view('labs', 'labsPage', {'jobs': [], 'labs': [], **state})
+def _lab_view(name, **state):
+    return _labs_page(labs=[_lab(name)], **state)
 
 
 def _headline(markup):
@@ -345,7 +361,8 @@ def _lab_buttons(markup):
 def test_only_possible_changes_are_offered():
     assert _lab_buttons(_lab_view('up')) == {'extend': True, 'destroy': False}
     assert _lab_buttons(_lab_view('ends_soon')) == {'extend': False, 'destroy': False}
-    assert _lab_buttons(_lab_view('ends_soon', busy='extend')) == {'extend': True, 'destroy': True}
+    assert _lab_buttons(_lab_view('ends_soon', busy={_lab('ends_soon')['launch']: 'extend'})
+                        ) == {'extend': True, 'destroy': True}
     for name in ('staff_managed', 'replaced'):
         assert _lab_buttons(_lab_view(name)) == {}
 
@@ -360,11 +377,15 @@ def _main_button(markup):
     return buttons[0] if buttons else None
 
 
-def test_jobs_come_before_labs_and_running_ones_first():
-    jobs = [_job(name) for name in ('failed', 'unconfirmed_restarted', 'done', 'running_create')]
-    markup = _labs_page(jobs=jobs, labs=[_lab('up')])
-    assert _panels(markup) == [f'job-{jobs[3]["id"]}', f'job-{jobs[1]["id"]}', f'job-{jobs[0]["id"]}',
-                               f'lab-{_lab("up")["launch"]}']
+# Catches a panel that jumps while somebody reads it.
+def test_the_panels_are_in_the_order_of_the_portal():
+    jobs = [_job(name) for name in ('failed', 'unconfirmed_restarted', 'running_cloud')]
+    labs = [_lab('ends_soon'), _lab('up')]
+    boxes = [box_of_job(jobs[1]), {**box_of_job(_job('done')), 'id': _lab('up')['terminal']}, box_of_job(jobs[2]),
+             box_of_job(jobs[0])]
+    # A lab from before the portal kept its text has no terminal, and is listed all the same.
+    assert _panels(_labs_page(jobs=jobs, labs=labs, terminals=boxes)) == [
+        f'lab-{one}' for one in [box['id'] for box in boxes] + [_lab('ends_soon')['terminal']]]
 
 
 def test_a_page_has_one_main_action():
@@ -375,21 +396,69 @@ def test_a_page_has_one_main_action():
     assert _main_button(_labs_page(labs=[_lab('up')])) is None
 
 
-# Catches a lab that is in neither of the two lists for a moment.
-def test_a_lab_that_is_destroyed_is_its_job_until_nothing_is_running():
-    lab, job = _lab('up'), {**_job('destroy_running'), 'launch': _lab('up')['launch']}
-    assert _panels(_labs_page(jobs=[job], labs=[lab])) == [f'job-{job["id"]}']
-    # The same at the end of a launch: the lab is recorded, and its job still runs.
-    launch = {**_job('running_recorded'), 'launch': lab['launch']}
-    assert _panels(_labs_page(jobs=[launch], labs=[lab])) == [f'job-{launch["id"]}']
-    unconfirmed = {**job, 'state': 'unconfirmed'}
-    assert len(_panels(_labs_page(jobs=[unconfirmed], labs=[lab]))) == 2
-    done = _job('done')
-    assert _panels(_labs_page(jobs=[done], labs=[])) == []
-    assert _panels(_labs_page(jobs=[done], labs=[], ending=[done['id']])) == [f'job-{done["id"]}']
-    # A lab that is on the page stays there: hiding it would drop the focus in it.
-    there = {**lab, 'launch': done['launch']}
-    assert _panels(_labs_page(jobs=[done], labs=[there], ending=[done['id']])) == [f'lab-{done["launch"]}']
+def _life():
+    """(job, lab, moment of the story) from the launch of a lab to its end."""
+    lab = _lab('up')
+    destroying = {**_job('destroy_running'), 'launch': lab['launch'], 'terminal': lab['terminal']}
+    return [(_job('running_create'), None, 3), (_job('running_recorded'), lab, 4), (_job('done'), None, 5),
+            (_job('done'), lab, 6), (_job('done'), lab, 7), (destroying, lab, 8), (destroying, None, 9),
+            ({**destroying, 'state': 'done', 'seconds': 43}, lab, 11),
+            ({**destroying, 'state': 'done', 'seconds': 43}, None, 11)]
+
+
+# Catches a second panel, a text that starts over, and a lab that seems to run after
+# its end, because one of the two lists is older than the other.
+def test_a_lab_has_one_panel_from_its_launch_until_after_its_end():
+    heads, tables, before = [], [], []
+    for job, lab, moment in _life():
+        box = case('terminals', 'story')['snapshots'][moment - 1]
+        markup = _labs_page(jobs=[job], labs=[lab] if lab else [], terminals=[box])
+        assert _panels(markup) == [f'lab-{box["id"]}'] and 'class="path"' in markup
+        text = _lines(markup)
+        assert text[:len(before)] == before
+        before = text
+        heads.append(re.sub(r' 0\d:.*', '', _headline(markup)))
+        tables.append('<table' in markup)
+    assert heads == ['starting', 'starting', 'started took', 'up', 'up', 'destroying', 'destroying',
+                     'destroyed took', 'destroyed took']
+    assert tables == [False, False, False, True, True, False, False, False, False]
+
+
+def test_the_parts_of_a_panel_are_in_order():
+    markup = _labs_page(jobs=[_job('done')], labs=[_lab('up')], terminals=[case('terminals', 'story')['snapshots'][6]])
+    places = [markup.index(part) for part in ('panel__head', 'class="path"', 'class="terminal', '<table')]
+    assert places == sorted(places)
+
+
+def test_an_end_without_a_job_is_an_end():
+    box = case('terminals', 'time_is_up')['snapshots'][-1]
+    for jobs in ([], [{**_job('done'), 'terminal': box['id']}]):
+        markup = _labs_page(jobs=jobs, labs=[_lab('ends_soon')], terminals=[box])
+        assert _headline(markup) == 'gone' and '<table' not in markup
+        assert 'Hide Windows Desktop' in markup
+
+
+# Catches "gone" for a lab that one answer has left out.
+def test_a_lab_that_is_only_not_listed_is_not_called_gone():
+    box = case('terminals', 'story')['snapshots'][6]
+    assert _headline(_labs_page(terminals=[box])) == 'not in the list right now'
+
+
+def test_a_destroy_that_did_not_work_leaves_the_lab_usable():
+    lab = _lab('ends_soon')
+    for state, words in (('failed', 'not destroyed'), ('unconfirmed', 'not confirmed that it is gone')):
+        job = {**_job('destroy_not_ours'), 'state': state, 'launch': lab['launch'], 'terminal': lab['terminal']}
+        markup = _labs_page(jobs=[job], labs=[lab])
+        assert _headline(markup).endswith(f', {words}') and '<table' in markup
+        assert _lab_buttons(markup) == {'extend': False, 'destroy': False}
+
+
+def test_a_launch_that_did_not_work_says_whom_to_ask():
+    for name in ('failed', 'unconfirmed_not_recorded'):
+        assert 'href="mailto:help@example.edu"' in _labs_page(jobs=[_job(name)], contact='help@example.edu')
+        assert 'Help: room 3 &lt;b&gt;' in _labs_page(jobs=[_job(name)], contact='room 3 <b>')
+        assert 'Help:' not in _labs_page(jobs=[_job(name)])
+    assert 'Help:' not in _labs_page(jobs=[_job('running_create')], contact='room 3')
 
 
 # Catches "You have no labs" while the portal has not said so.
@@ -403,39 +472,12 @@ def test_no_labs_is_said_only_when_the_portal_has_answered():
     assert 'You have no labs.' not in _labs_page(jobs=[_job('failed')])
 
 
-@pytest.mark.parametrize('name, is_listed, sentence', [
-    ('done', True, 'Pivot Lab is in your list, and its time is running.'),
-    # Another device has destroyed it since.
-    ('done', False, 'The launch of Pivot Lab has finished, but the lab is not in your list any more.'),
-    ('done_already_there', True, 'Windows Desktop was there already, so nothing was created.'),
-    ('destroy_done', False, 'Active Recon is gone. Not done yet: remove the network: still in use or not '
-                     'answering; the portal removes it later.')])
-def test_what_is_said_when_a_job_is_done(name, is_listed, sentence):
-    assert render_view('jobs', 'doneSentence', _job(name), is_listed) == sentence
-
-
-# Catches steps that melt into one, because two machines have the same name.
-def test_every_step_has_a_key_of_its_own():
-    job = _job('staff_bulk_running')
-    job['steps'] = [{**job['steps'][0], 'state': 'done'}, job['steps'][0], *job['steps'][1:]]
-
-    def keys():
-        markup = render_view('jobs', 'jobView', job)
-        return re.findall(r'<li class="log__line[^>]*data-key="([^"]*)"', markup)
-
-    before = keys()
-    assert len(before) == len(set(before)) == 4
-    # A step that appears in front leaves the keys of the others alone.
-    job['steps'].insert(0, {'text': 'check', 'state': 'done', 'at': 0, 'reason': None})
-    assert keys()[1:] == before
-
-
 # Catches old data that looks like new data, and a missing answer in red.
 def test_what_is_on_the_page_without_a_connection_says_when_it_was_seen():
-    markup = _labs_page(jobs=[_job('running_create')], labs=[_lab('up')], jobsSeen='21:14', labsSeen='21:15',
+    markup = _labs_page(jobs=[_job('running_create')], labs=[_lab('recon')], lastSeen='21:14',
                         problem={'text': 'The portal did not answer.', 'kind': 'connection'})
     assert 'starting 00:01:12 so far , last seen 21:14' in _text(markup)
-    assert 'up 03:57:41 left , last seen 21:15' in _text(markup)
+    assert re.search(r'up 03:\d\d:\d\d left , last seen 21:14', _text(markup))
     assert '<span class="warn">connection</span>' in markup and 'class="bad"' not in markup
     assert '<span class="bad">error</span>' in _labs_page(problem={'text': 'Broken.', 'kind': 'bad'})
     assert 'last seen' not in _labs_page(jobs=[_job('running_create')], labs=[_lab('up')])
@@ -447,7 +489,7 @@ def _desktop_row(**changes):
     host = lab['hosts'][0]
     host['connect'].update({key: changes.pop(key) for key in ('port', 'username') if key in changes})
     host.update(changes)
-    return _rows(render_view('labs', 'labView', lab))[0][2]
+    return _rows(_labs_page(labs=[lab]))[0][2]
 
 
 # Catches a value from the catalog that adds a line to the file.
@@ -601,10 +643,10 @@ def test_the_launch_button_and_the_message_above_it():
 
 def test_every_example_is_shown_without_a_gap():
     for name, example in cases('labs').items():
-        markup = render_view('labs', 'labView', example['lab'])
+        markup = _labs_page(labs=[example['lab']])
         assert not re.search(r'undefined|null|NaN|\[object', markup), name
     for name, example in cases('jobs').items():
-        markup = render_view('jobs', 'jobView', example['job'])
+        markup = _job_view(name) + _labs_page(jobs=[example['job']])
         assert not re.search(r'undefined|null|NaN|\[object', markup), name
     for viewer in ('student', 'staff'):
         for lab in case('templates', viewer)['answer']['deployment_groups']:

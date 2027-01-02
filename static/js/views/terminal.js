@@ -50,20 +50,21 @@ function endTime(until, at) {
 
 /* A name from the lab catalog cannot begin a line of its own. */
 function oneLine(text) {
-  return text.replace(/\p{Cc}+/gu, ' ');
+  return text.replace(/[\s\p{Cc}]+/gu, ' ');
 }
 
 /* The text of the element is the line as people copy it, so there is nothing in
- * it, not even a space, that is not a part of the line. */
+ * it, not even a space, that is not a part of the line. Only the columns in front
+ * of the text have more than one space in a row. */
 function lineView({ key, kind, at, seconds, who, text, until }) {
   if (kind === 'prompt') {
-    return html`<div class="terminal__line terminal__line--prompt" data-key="${key}"><time>${
-      clockTime(new Date(at))}</time>  <span class="soft">${oneLine(who ?? SOMEBODY)} $</span> ${oneLine(text)}</div>`;
+    return html`<div class="terminal__line terminal__line--prompt" data-key="${key}"><span class="terminal__columns"><time>${
+      clockTime(new Date(at))}</time>  </span><span class="soft">${oneLine(who ?? SOMEBODY)} $</span> ${oneLine(text)}</div>`;
   }
   const [mark, color, word] = MARKS[kind] ?? MARKS.note;
   const time = seconds === null || seconds === undefined ? NO_TIME : html`<time>${shortTime(seconds)}</time>`;
-  return html`<div class="terminal__line" data-key="${key}">${time}  <span class="${color}" role="img" aria-label="${word}:">${
-    mark}</span>  ${oneLine(text)}${until && ` until ${endTime(until, at)}`}</div>`;
+  return html`<div class="terminal__line" data-key="${key}"><span class="terminal__columns">${time}  <span class="${
+    color}" role="img" aria-label="${word}:">${mark}</span>  </span>${oneLine(text)}${until && ` until ${endTime(until, at)}`}</div>`;
 }
 
 /** Returns the terminal of one lab. Options:

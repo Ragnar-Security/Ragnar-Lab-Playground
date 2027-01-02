@@ -27,9 +27,11 @@ import { render } from './dom.js';
 const KEPT_ATTRIBUTES = ['open', 'data-word', 'data-away'];
 
 /* Text that somebody else writes: tick() in ui.js the running times, and
- * copyText() the word "copied". */
-function hasOwnText(element) {
-  return element.matches('[data-seconds-left], [data-seconds-since], [data-word]');
+ * copyText() the word "copied". A time that ran down and now runs up is another
+ * one, so its text is new. */
+function keepsItsText(old, next) {
+  return old.hasAttribute('data-word') || ['data-seconds-left', 'data-seconds-since']
+    .some((name) => old.hasAttribute(name) && next.hasAttribute(name));
 }
 
 function keyOf(node) {
@@ -50,8 +52,9 @@ function patchNode(old, next) {
     if (old.data !== next.data) old.data = next.data;
     return;
   }
+  const isKept = keepsItsText(old, next);
   patchAttributes(old, next);
-  if (!hasOwnText(old)) patchChildren(old, next);
+  if (!isKept) patchChildren(old, next);
 }
 
 function removeAndNext(node) {
