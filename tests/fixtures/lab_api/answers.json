@@ -14,6 +14,7 @@
           "lab": "Pivot Lab",
           "group": null,
           "launch": null,
+          "terminal": "a400537ddde939044951752db4ffbc8d",
           "started_at": "2027-01-01T10:00:00-05:00",
           "seconds": 72,
           "path": [
@@ -47,8 +48,27 @@
           "message": null,
           "next_look": null,
           "retry": null,
-          "can_dismiss": false,
           "request_key": "096ec003f66ed2c9645adb8a282f89c7"
+        }
+      ],
+      "terminals": [
+        {
+          "id": "a400537ddde939044951752db4ffbc8d",
+          "launch": null,
+          "lab": "Pivot Lab",
+          "group": null,
+          "ended": false,
+          "can_hide": false,
+          "lines": [
+            {"n": 1, "kind": "prompt", "at": "2027-01-01T10:00:00-05:00", "seconds": 0, "who": "student",
+             "text": "launch Pivot Lab", "until": null},
+            {"n": 2, "kind": "ok", "at": "2027-01-01T10:00:01-05:00", "seconds": 1, "who": null,
+             "text": "checked the lab", "until": null},
+            {"n": 3, "kind": "ok", "at": "2027-01-01T10:00:02-05:00", "seconds": 2, "who": null,
+             "text": "reserved a place for 3 machines", "until": null},
+            {"n": 4, "kind": "begin", "at": "2027-01-01T10:00:02-05:00", "seconds": 2, "who": null,
+             "text": "create attacker and start it", "until": null}
+          ]
         }
       ]
     }
@@ -68,6 +88,7 @@
           "lab": "Pivot Lab",
           "group": null,
           "launch": null,
+          "terminal": "c522ea9fe165b48efbdb53441dd7941f",
           "started_at": "2027-01-01T10:00:00-05:00",
           "seconds": 84,
           "path": [
@@ -108,13 +129,34 @@
           "message": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.",
           "next_look": null,
           "retry": null,
-          "can_dismiss": false,
           "request_key": null,
           "staff": {
             "owner": "student02",
             "starter": "student02",
             "detail": "The portal restarted. Two machines are not accounted for."
           }
+        }
+      ],
+      "terminals": [
+        {
+          "id": "c522ea9fe165b48efbdb53441dd7941f",
+          "launch": null,
+          "lab": "Pivot Lab",
+          "group": null,
+          "ended": false,
+          "can_hide": false,
+          "lines": [
+            {"n": 1, "kind": "prompt", "at": "2027-01-01T10:00:00-05:00", "seconds": 0, "who": "student02",
+             "text": "launch Pivot Lab", "until": null},
+            {"n": 2, "kind": "ok", "at": "2027-01-01T10:00:01-05:00", "seconds": 1, "who": null,
+             "text": "checked the lab", "until": null},
+            {"n": 3, "kind": "ok", "at": "2027-01-01T10:00:02-05:00", "seconds": 2, "who": null,
+             "text": "reserved a place for 3 machines", "until": null},
+            {"n": 4, "kind": "begin", "at": "2027-01-01T10:00:02-05:00", "seconds": 2, "who": null,
+             "text": "create attacker and start it", "until": null},
+            {"n": 5, "kind": "unclear", "at": "2027-01-01T10:01:24-05:00", "seconds": 84, "who": null,
+             "text": "The portal restarted while Pivot Lab was being created. It finds out what was created and removes it, which can take up to 30 minutes.", "until": null}
+          ]
         }
       ],
       "unsettled": [
@@ -141,6 +183,7 @@
       "labs": [
         {
           "launch": "0f4137ed1502b5045d6083aa258b5c42",
+          "terminal": "1315aebd7713a64cf1d65833f18c0e36",
           "name": "Windows Desktop",
           "group": null,
           "state": "up",
@@ -188,6 +231,7 @@
       "labs": [
         {
           "launch": "0f4137ed1502b5045d6083aa258b5c42",
+          "terminal": "1315aebd7713a64cf1d65833f18c0e36",
           "name": "Windows Desktop",
           "group": null,
           "state": "up",
@@ -241,6 +285,7 @@
         "lab": "Pivot Lab",
         "group": null,
         "launch": null,
+        "terminal": "a400537ddde939044951752db4ffbc8d",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 1,
         "path": [
@@ -274,7 +319,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": "096ec003f66ed2c9645adb8a282f89c7"
       }
     }
@@ -293,6 +337,7 @@
         "lab": "Staff Demo",
         "group": "Team One",
         "launch": null,
+        "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 18,
         "path": [
@@ -309,7 +354,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": "78be52050ae15975e4b72985f346966b",
         "staff": {"owner": "team-1", "starter": "staff", "detail": null}
       }
@@ -329,6 +373,7 @@
         "lab": "Linux Basics",
         "group": null,
         "launch": null,
+        "terminal": "fcb1c1badcf59211cee845096a6d2029",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 24,
         "path": [
@@ -350,7 +395,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": "6c88b4c830680a08e6cf55e6e8380e61"
       }
     }
@@ -369,6 +413,7 @@
         "lab": "Windows Desktop",
         "group": null,
         "launch": "0f4137ed1502b5045d6083aa258b5c42",
+        "terminal": "1315aebd7713a64cf1d65833f18c0e36",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 2,
         "path": [
@@ -385,7 +430,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": "b9a0dc6f20206b1b9868716980424345"
       }
     }
@@ -404,6 +448,7 @@
         "lab": "Pivot Lab",
         "group": null,
         "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+        "terminal": "a400537ddde939044951752db4ffbc8d",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 31,
         "path": [
@@ -430,7 +475,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": null
       }
     }
@@ -449,6 +493,7 @@
         "lab": "Staff Demo",
         "group": "Team One",
         "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+        "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 5,
         "path": [
@@ -460,7 +505,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": null,
         "staff": {"owner": "team-1", "starter": "staff", "detail": null}
       }
@@ -480,6 +524,7 @@
         "lab": "3 machines",
         "group": null,
         "launch": null,
+        "terminal": "f6d76785615fb1186e46a32f128e769d",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 20,
         "path": [],
@@ -502,7 +547,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": null,
         "staff": {"owner": "", "starter": "staff", "detail": null}
       }
@@ -520,10 +564,10 @@
       "new_expiration": "2027-01-01T12:42:10-05:00"
     }
   },
-  "dismissed": {
-    "shows": "The job is hidden.",
+  "hidden": {
+    "shows": "The box of a launch that failed, or of a lab that is gone, is hidden.",
     "viewer": "everyone",
-    "request": ["POST /api/jobs/<id>/dismiss"],
+    "request": ["POST /api/terminals/<id>/hide"],
     "status": 200,
     "answer": {"success": true}
   },

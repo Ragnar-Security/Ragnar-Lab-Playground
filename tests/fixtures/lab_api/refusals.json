@@ -14,6 +14,7 @@
         "lab": "Pivot Lab",
         "group": null,
         "launch": null,
+        "terminal": "a400537ddde939044951752db4ffbc8d",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 72,
         "path": [
@@ -47,7 +48,6 @@
         "message": null,
         "next_look": null,
         "retry": null,
-        "can_dismiss": false,
         "request_key": "096ec003f66ed2c9645adb8a282f89c7"
       }
     }
@@ -223,10 +223,10 @@
     "status": 400,
     "answer": {"success": false, "error": "machines required"}
   },
-  "job_gone": {
-    "shows": "Hide a job that is not there, that still runs, or that somebody else started: always the same answer.",
+  "terminal_gone": {
+    "shows": "Hide a box that is not there, whose lab still runs, or that somebody else filled: always the same answer.",
     "viewer": "everyone",
-    "request": ["POST /api/jobs/<id>/dismiss"],
+    "request": ["POST /api/terminals/<id>/hide"],
     "status": 404,
     "answer": {"success": false, "error": "This entry is already gone."}
   },
@@ -293,6 +293,7 @@
         "lab": "Linux Basics",
         "group": null,
         "launch": null,
+        "terminal": "e378858f901fb9147cd332e24c6c6285",
         "started_at": "2027-01-01T10:00:00-05:00",
         "seconds": 4,
         "path": [
@@ -319,7 +320,6 @@
         "message": "Linux Basics did not start: all lab capacity is in use right now. Nothing was changed. Try again later.",
         "next_look": null,
         "retry": {"deployment_group": "Linux Basics"},
-        "can_dismiss": true,
         "request_key": "54b31061f6d5d93b52099dfac7ea751a"
       }
     }

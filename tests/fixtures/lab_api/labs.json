@@ -5,6 +5,7 @@
     "scope": "mine",
     "lab": {
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "name": "Pivot Lab",
       "group": null,
       "state": "up",
@@ -69,6 +70,7 @@
     "scope": "mine",
     "lab": {
       "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "terminal": "1315aebd7713a64cf1d65833f18c0e36",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -105,6 +107,7 @@
     "scope": "mine",
     "lab": {
       "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "name": "Active Recon",
       "group": null,
       "state": "up",
@@ -147,6 +150,7 @@
     "scope": "mine",
     "lab": {
       "launch": "a1234b3161b4fbfdfb96dd576b65bbea",
+      "terminal": "a8af826206a5936b4cc86089255f21d1",
       "name": "Cloud Database",
       "group": null,
       "state": "up",
@@ -195,6 +199,7 @@
     "scope": "mine",
     "lab": {
       "launch": "ad5f82e879a9c5d6b5b442eb37e50551",
+      "terminal": "6f7968b4afdaf4c50079738027b7f046",
       "name": "Small Domain",
       "group": null,
       "state": "up",
@@ -259,6 +264,7 @@
     "scope": "mine",
     "lab": {
       "launch": "f894427cc1c571f79da49605ef8b112f",
+      "terminal": "fc3880d61202ae22bac8d41fc4639ab2",
       "name": "Team Lab",
       "group": "Team One",
       "state": "up",
@@ -307,6 +313,7 @@
     "scope": "mine",
     "lab": {
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "name": "Staff Demo",
       "group": "Team One",
       "state": "up",
@@ -343,6 +350,7 @@
     "scope": "mine",
     "lab": {
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "name": "Pivot Lab",
       "group": null,
       "state": "up",
@@ -407,6 +415,7 @@
     "scope": "mine",
     "lab": {
       "launch": "10a46762ac7a31faa07d9e6784170760",
+      "terminal": "2f72e526d9f2d72cbbfe210c56b8f1db",
       "name": "Pivot Lab",
       "group": null,
       "state": "partly",
@@ -471,6 +480,7 @@
     "scope": "mine",
     "lab": {
       "launch": "8aa35bdaabc13cca2bb3bd742be2844d",
+      "terminal": "74538a231451ab8fef6fbde22066b360",
       "name": "Windows Desktop",
       "group": null,
       "state": "off",
@@ -507,6 +517,7 @@
     "scope": "mine",
     "lab": {
       "launch": "cac5b6d36f335244cb0096246f8b74eb",
+      "terminal": "c3a3bbc4ba59d473bb0031f7efd48b4f",
       "name": "Team Lab",
       "group": "Team One",
       "state": "partly",
@@ -555,6 +566,7 @@
     "scope": "mine",
     "lab": {
       "launch": "a5c9fcff3db0d2d75b191ea86ff3df43",
+      "terminal": "9b3a833a1cf8b7532babf7db17738da6",
       "name": "Cloud Database",
       "group": null,
       "state": "unknown",
@@ -608,6 +620,7 @@
     "scope": "mine",
     "lab": {
       "launch": "d5db5ef27fa0f98e422eaea3c0628147",
+      "terminal": "034cd19d356572fa525eb2782892af88",
       "name": "Pivot Lab",
       "group": null,
       "state": "partly",
@@ -672,6 +685,7 @@
     "scope": "mine",
     "lab": {
       "launch": "fe35b4c3c0dce6a7bb43e163ae3d49c2",
+      "terminal": "d5058109d896886f540b25aa5feb151f",
       "name": "Linux Basics",
       "group": null,
       "state": "unknown",
@@ -722,6 +736,7 @@
     "scope": "mine",
     "lab": {
       "launch": "e206a54e97690cce50cc872dd70ee896",
+      "terminal": "fcb1c1badcf59211cee845096a6d2029",
       "name": "Linux Basics",
       "group": null,
       "state": "up",
@@ -763,6 +778,7 @@
     "scope": "mine",
     "lab": {
       "launch": "aaabf0d39951f3e6c3e8a7911df524c2",
+      "terminal": "a15b33b5e75e591d6726367c24f40300",
       "name": "Linux Service",
       "group": null,
       "state": "up",
@@ -811,6 +827,7 @@
     "scope": "mine",
     "lab": {
       "launch": "6f984f439fabd0aacda79fbca596e02e",
+      "terminal": "b9def73c6ccc3417fba6fc64dcc4ed12",
       "name": "Active Recon",
       "group": null,
       "state": "up",
@@ -853,6 +870,7 @@
     "scope": "mine",
     "lab": {
       "launch": "0e92bf902d2585441e7b1cf41f145a22",
+      "terminal": "0d76ce91c14aac92990125980e503012",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -889,6 +907,7 @@
     "scope": "mine",
     "lab": {
       "launch": "04aa109c49c134295815ec1211da6fba",
+      "terminal": "d2b775a0254daa160ceb712d127fc64a",
       "name": "Team Lab",
       "group": "Team One",
       "state": "up",
@@ -941,6 +960,7 @@
     "scope": "mine",
     "lab": {
       "launch": "record-3",
+      "terminal": "record-3",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -977,6 +997,7 @@
     "scope": "mine",
     "lab": {
       "launch": "493fb62d6b5bce44276861e07114ad8f",
+      "terminal": "09ab4237fff3b0efee1a2d6f0269f19c",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -1013,6 +1034,7 @@
     "scope": "mine",
     "lab": {
       "launch": "0f5264038205edfb1ac05fbb0e8c5e94",
+      "terminal": "a72edf3c091907ae541fabc09264e95e",
       "name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
       "group": null,
       "state": "up",
@@ -1054,6 +1076,7 @@
     "scope": "mine",
     "lab": {
       "launch": "bae60998ffe4923b131e3d6e4c19993e",
+      "terminal": "c256d1f2341e3e31eabd3c07de4ff9f5",
       "name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
       "group": null,
       "state": "up",
@@ -1095,6 +1118,7 @@
     "scope": "mine",
     "lab": {
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "name": "Staff Demo",
       "group": "Team One",
       "state": "up",
@@ -1131,6 +1155,7 @@
     "scope": "all",
     "lab": {
       "launch": "dca758fd47f2bcd3bbf3f20bbfe2e975",
+      "terminal": "a400537ddde939044951752db4ffbc8d",
       "name": "Pivot Lab",
       "group": null,
       "state": "up",
@@ -1199,6 +1224,7 @@
     "scope": "all",
     "lab": {
       "launch": "0f4137ed1502b5045d6083aa258b5c42",
+      "terminal": "1315aebd7713a64cf1d65833f18c0e36",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -1237,6 +1263,7 @@
     "scope": "all",
     "lab": {
       "launch": "1a1bc75936666095fffebc6b8db9281c",
+      "terminal": "690687dbd024a89c6c48218540d765d3",
       "name": "Active Recon",
       "group": null,
       "state": "up",
@@ -1281,6 +1308,7 @@
     "scope": "all",
     "lab": {
       "launch": "f894427cc1c571f79da49605ef8b112f",
+      "terminal": "fc3880d61202ae22bac8d41fc4639ab2",
       "name": "Team Lab",
       "group": "Team One",
       "state": "up",
@@ -1332,6 +1360,7 @@
     "scope": "all",
     "lab": {
       "launch": "fe01ce2a7fbac8fafaed7c982a04e229",
+      "terminal": "60391a2c6c55b74eee78e32c5a7e2ba0",
       "name": "Staff Demo",
       "group": "Team One",
       "state": "up",
@@ -1370,6 +1399,7 @@
     "scope": "all",
     "lab": {
       "launch": "0f5264038205edfb1ac05fbb0e8c5e94",
+      "terminal": "a72edf3c091907ae541fabc09264e95e",
       "name": "Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789",
       "group": null,
       "state": "up",
@@ -1413,6 +1443,7 @@
     "scope": "all",
     "lab": {
       "launch": "bae60998ffe4923b131e3d6e4c19993e",
+      "terminal": "c256d1f2341e3e31eabd3c07de4ff9f5",
       "name": "<img src=x onerror=\"document.title='broken'\"> & 'Co'",
       "group": null,
       "state": "up",
@@ -1456,6 +1487,7 @@
     "scope": "all",
     "lab": {
       "launch": "96895d71108d2b1a4b656a0db5fe2a89",
+      "terminal": "e1f7f3e36d4b000830332f88d7b56723",
       "name": "Small Domain",
       "group": null,
       "state": "up",
@@ -1524,6 +1556,7 @@
     "scope": "all",
     "lab": {
       "launch": "ea49cf8683ad25158ad59c1c0018b5d5",
+      "terminal": "92a2b944229e4eca2af8d3f24eb20842",
       "name": "Linux Basics",
       "group": null,
       "state": "up",
@@ -1567,6 +1600,7 @@
     "scope": "all",
     "lab": {
       "launch": "984013735eac368156f38b05f43f1740",
+      "terminal": "42e943ddcccb70de07d95c7d25fd9f89",
       "name": "Linux Service",
       "group": null,
       "state": "up",
@@ -1623,6 +1657,7 @@
     "scope": "all",
     "lab": {
       "launch": "ebfffc0d8a0b22c939bcaed7aedb9eec",
+      "terminal": "5d306d2e1df5517904f28fd9cdd2b826",
       "name": "Cloud Database",
       "group": null,
       "state": "unknown",
@@ -1679,6 +1714,7 @@
     "scope": "all",
     "lab": {
       "launch": "fb54abc3c78867c2337cc4db68b763bf",
+      "terminal": "024e18c6cc4f4786850aba3051d9f65c",
       "name": "Linux Basics",
       "group": null,
       "state": "unknown",
@@ -1731,6 +1767,7 @@
     "scope": "all",
     "lab": {
       "launch": "1969662f3f336a2ab6c277433961cd75",
+      "terminal": "359e25e7360f61833a569d3a8386427c",
       "name": "Pivot Lab",
       "group": null,
       "state": "being_removed",
@@ -1769,6 +1806,7 @@
     "scope": "all",
     "lab": {
       "launch": "record-19",
+      "terminal": "record-19",
       "name": "Windows Desktop",
       "group": null,
       "state": "up",
@@ -1807,6 +1845,7 @@
     "scope": "all",
     "lab": {
       "launch": "f2f645b7cf0962908fdb5bb485bd0cad",
+      "terminal": "003bc1f0a7efdaa1dfe14aa9dce7cd2b",
       "name": "Arena",
       "group": null,
       "state": "up",

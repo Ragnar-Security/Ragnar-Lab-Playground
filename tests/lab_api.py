@@ -12,7 +12,8 @@ the examples.
 
 Every example says in `shows` what it is there for, and in `viewer` who gets it:
 "student", "staff" or "everyone". `scope` is the list it is in: "mine", or "all"
-for what administrators only get with ?scope=all.
+for what administrators only get with ?scope=all. An example of a terminal has
+`snapshots`: the same box again and again, as it grows.
 
 Rules that a shape cannot say:
 
@@ -38,6 +39,20 @@ Rules that a shape cannot say:
   gone, which is what it was for.
 - `next_look` of a launch that is not settled is when the portal can settle it at the
   earliest. null: it may be settled any minute, or there is nothing to settle.
+- `terminal` of a job and of a lab is the id of the box that its text is in: one for
+  the launch, every extension and the destroy of the same lab. It is there from
+  the first second and never changes. A destroy of machines of several labs has
+  a box of its own, which only administrators see.
+- `lines` of a terminal only ever grow: what was sent once stays as it was, and is
+  the beginning of every later answer. `n` counts from 1 without gaps.
+  GET /api/jobs?after=<id>:<n> leaves out the lines up to `n`. `terminals` are in
+  the order in which the boxes began, the newest first. A box that is not in an
+  answer is over.
+- `kind` of a line: "prompt" is what somebody asked for, by `who`, if the viewer may
+  know; "begin", "ok", "fail" and "unclear" are about a step, and the last one
+  of an action is about the whole of it; "note" is anything else that happened.
+  `seconds` is the time since the action of the line began. `until` is the time
+  the lab then runs until.
 - `at` of a step is when it began, in seconds since the job did. `seconds` of the
   job is how long it runs, or ran.
 - `state` of a lab: "up" if every machine runs, "partly" if some do, "off" if
@@ -100,7 +115,7 @@ JOB = {
     'id': str, 'kind': {'launch', 'destroy'},
     'state': {'running', 'done', 'failed', 'unconfirmed'},
     'lab': str, 'group': TEXT_OR_NULL, 'launch': TEXT_OR_NULL,
-    'started_at': instant, 'seconds': int,
+    'terminal': str, 'started_at': instant, 'seconds': int,
     'path': [STOP],
     'hosts': [{'name': str, 'state': {
         'waiting', 'starting', 'start_requested', 'started', 'up', 'failed'}}],
@@ -108,12 +123,19 @@ JOB = {
                'at': NUMBER_OR_NULL, 'reason': TEXT_OR_NULL}],
     'message': TEXT_OR_NULL, 'next_look': (instant, None),
     'retry': ({'deployment_group': str, 'deploy_for?': {'me', 'group'}, 'group_slug?': str}, None),
-    'can_dismiss': bool,
     # What the page that launched sent along, for the person who launched only.
     'request_key': TEXT_OR_NULL,
 }
 # What an administrator gets, whoever started the job.
 STAFF_JOB = {**JOB, 'staff': {'owner': str, 'starter': str, 'detail': TEXT_OR_NULL}}
+
+LINE = {'n': int, 'kind': {'prompt', 'begin', 'ok', 'fail', 'unclear', 'note'}, 'at': instant,
+        'seconds': int, 'who': TEXT_OR_NULL, 'text': str, 'until': (instant, None)}
+TERMINAL = {'id': str, 'launch': TEXT_OR_NULL, 'lab': str, 'group': TEXT_OR_NULL,
+            # The lab is gone or did not start, and nothing is under way.
+            'ended': bool,
+            # Ended, and the viewer asked for something in it.
+            'can_hide': bool, 'lines': [LINE]}
 
 RUNS_ON = ({'kind': {'proxmox', 'aws', 'gcp'}, 'name': str, 'region': TEXT_OR_NULL}, None)
 CONNECT = ({'protocol': {'ssh', 'rdp', 'http', 'https'}, 'port': int, 'username': TEXT_OR_NULL},
@@ -126,7 +148,7 @@ LAB_HOST = {
     'start': ({'kind': {'ssh', 'rdp', 'http', 'https', 'custom'}, 'command': str}, None),
 }
 LAB = {
-    'launch': str, 'name': str, 'group': TEXT_OR_NULL,
+    'launch': str, 'terminal': str, 'name': str, 'group': TEXT_OR_NULL,
     'state': {'up', 'partly', 'off', 'unknown', 'being_removed'},
     'seconds_left': NUMBER_OR_NULL, 'until_game_ends': bool,
     'managed_by_staff': bool, 'can_extend': bool, 'can_destroy': bool,
