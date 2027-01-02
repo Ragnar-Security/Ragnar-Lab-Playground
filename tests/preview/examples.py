@@ -140,8 +140,11 @@ def _answer(names, viewer):
         if (sequence['viewer'] == viewer and 'refusal' not in sequence
                 and _is_about_this_request(cases('answers')[sequence['answer']])):
             return _begin(name)
-    return _whole_answer(next(name for name, example in cases('answers').items()
-                              if _is_about_this_request(example) and _is_for(example, viewer)))
+    for name, example in cases('answers').items():
+        if _is_about_this_request(example) and _is_for(example, viewer):
+            return _whole_answer(name)
+    # Only its refusals have examples: the portal answers, with the seeded data.
+    return None
 
 
 def _begin(sequence):
