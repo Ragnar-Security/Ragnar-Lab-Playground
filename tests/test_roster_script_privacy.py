@@ -120,7 +120,7 @@ def test_roster_reimport_warns_about_disabled_accounts_without_enabling_them(
         app, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(import_students, 'create_app', lambda **_: app)
     with app.app_context():
-        user = User(login_id='alice', disabled=True)
+        user = User(login_id='alice', disabled=True, entry_vlan_tag=100, internal_vlan_tag=200)
         user.set_password('placeholder')
         db.session.add(user)
         db.session.commit()
