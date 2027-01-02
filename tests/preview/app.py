@@ -34,7 +34,7 @@ os.environ.update({
     'UNTRACKED_SURVIVORS_FILE': str(DATA / 'untracked-survivors.jsonl'),
     'ENABLED_BACKENDS': 'proxmox,aws,gcp',
     'AWS_REGION': 'us-east-1', 'AWS_MAX_VMS': '30',
-    'GCP_REGION': 'us-east1', 'GCP_MAX_VMS': '30',
+    'GCP_REGION': 'us-east1', 'GCP_MAX_VMS': '30', 'GCP_ROUTER_INSTANCE': 'router',
 })
 
 from flask import Blueprint, render_template, request

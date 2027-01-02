@@ -497,6 +497,7 @@ def test_pool_covers_a_class_wide_destroy_wave(distributed, per_holder):
     """Each holder reads its VMRecord under the lock, so its session
     connection stays checked out through the Proxmox stop and delete."""
     from app.config import ProductionConfig
+    from app.lab_jobs import LAB_JOB_CONNECTIONS
 
     engine = _CountingEngine()
     holders = WAVE_DESTROYS + WAVE_EXPIRY_HOLDERS
@@ -526,8 +527,10 @@ def test_pool_covers_a_class_wide_destroy_wave(distributed, per_holder):
     assert errors == []
     assert engine.peak == holders * per_holder
     options = ProductionConfig.SQLALCHEMY_ENGINE_OPTIONS
-    budget = options['pool_size'] + options['max_overflow']
-    assert engine.peak + WAVE_LIST_RENDERS <= budget
+    pool = options['pool_size'] + options['max_overflow']
+    assert engine.peak + WAVE_LIST_RENDERS <= pool
+    # The steps of jobs have a pool of their own (LabJobs.engine).
+    budget = pool + LAB_JOB_CONNECTIONS
     # Two workers at a full pool must still fit MySQL's max_connections
     # (300 in docker-compose.prod.yml) with room for backups and a shell.
     assert 2 * budget <= 300

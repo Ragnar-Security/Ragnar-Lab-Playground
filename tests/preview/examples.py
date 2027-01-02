@@ -47,7 +47,11 @@ LISTS = ('jobs', 'labs', 'templates', 'unsettled')
 
 def register(app, preview):
     """Put the examples in front of the routes of the portal."""
-    has_own_answers = any(rule.rule == '/api/labs' for rule in app.url_map.iter_rules())
+    # Until launching answers with a job, the portal's own answers cannot show one.
+    # Both change together, and /list goes with them: then only the first
+    # condition is left.
+    paths = {rule.rule for rule in app.url_map.iter_rules()}
+    has_own_answers = '/api/labs' in paths and '/list' not in paths
 
     @app.before_request
     def answer_with_examples():

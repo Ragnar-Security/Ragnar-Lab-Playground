@@ -483,7 +483,9 @@ class ProductionConfig(Config):
     # closed (wait_timeout).
     SQLALCHEMY_ENGINE_OPTIONS = {
         'pool_size': 50,
-        'max_overflow': 100,
+        # With the 3 connections that lab_jobs.py keeps for itself, two portals
+        # (an old one that is shutting down) stay below MySQL's 300.
+        'max_overflow': 97,
         'pool_pre_ping': True,
         'pool_recycle': 3600,
         'pool_timeout': 10,
