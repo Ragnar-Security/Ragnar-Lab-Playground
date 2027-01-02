@@ -1044,7 +1044,8 @@ class LabJobs:
             terminal_id = lab_terminal.begin_job(conn, job_id, job, now)
             conn.execute(insert(_JOBS).values(
                 id=job_id, kind=job.kind, state=RUNNING, lab_name=job.lab_name,
-                launch_key=job.launch_key, terminal_id=terminal_id, backend=job.backend, created_by_user_id=job.user_id,
+                launch_key=job.launch_key, terminal_id=terminal_id, backend=job.backend,
+                created_by_user_id=job.user_id,
                 owner_group_id=job.owner_group_id, owner_name=job.owner_name,
                 staff_only=job.staff_only, policy=job.policy, machines=json.dumps(job.machines),
                 choice=job.choice, runner=RUNNER, created_at=now,

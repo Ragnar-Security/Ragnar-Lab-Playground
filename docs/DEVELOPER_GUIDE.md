@@ -53,6 +53,7 @@ Ragnar-Lab-Playground/
 │   ├── lab_destroy.py   ← The work of a destroy job
 │   ├── lab_view.py      ← The running labs, as the pages show them
 │   ├── lab_job_view.py  ← Which jobs a person sees, and in which words
+│   ├── lab_terminal.py  ← The text about each lab, to which lines are only added
 │   ├── launch_claims.py ← Launches whose outcome is not settled
 │   ├── config.py        ← Settings & env variables
 │   ├── models.py        ← Database schema
@@ -163,12 +164,16 @@ then the record stays and the job ends `unconfirmed`.
 
 ### Jobs and claims
 
-There are two records, with two purposes:
+There are three records, with three purposes:
 
 - A **claim** (`launch_claims`) is the obligation: a machine may exist that no
   `VMRecord` knows.
 - A **job** (`lab_jobs`, `lab_job_steps`) is the display: its steps and its
   closing sentence.
+- A **terminal** (`lab_terminals`, `lab_terminal_lines`) is the text about one
+  lab, from its launch to its destroy. Its lines are written in the transaction
+  that stores what they tell, and never change afterwards: see
+  `app/lab_terminal.py`.
 
 What happened is decided from claims and records, never from steps. After a
 restart the supervisor takes over the jobs of the last process: until it has,

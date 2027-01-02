@@ -134,7 +134,7 @@ LINE = {'n': int, 'kind': {'prompt', 'begin', 'ok', 'fail', 'unclear', 'note'}, 
 TERMINAL = {'id': str, 'launch': TEXT_OR_NULL, 'lab': str, 'group': TEXT_OR_NULL,
             # The lab is gone or did not start, and nothing is under way.
             'ended': bool,
-            # Ended, and the viewer asked for something in it.
+            # Each person hides it for themselves, and not before it has ended.
             'can_hide': bool, 'lines': [LINE]}
 
 RUNS_ON = ({'kind': {'proxmox', 'aws', 'gcp'}, 'name': str, 'region': TEXT_OR_NULL}, None)

@@ -10,6 +10,7 @@ may run in several places reads the same for a student in each of them: see
 same_in_every_place().
 """
 
+import functools
 import json
 import logging
 from dataclasses import dataclass, replace
@@ -17,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from flask import current_app, jsonify
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, bindparam, or_, select
 from sqlalchemy.orm import aliased, selectinload
 
 from . import launch_claims
@@ -68,6 +69,14 @@ def count_machines(number: int) -> str:
 
 
 # ---- Who sees what -----------------------------------------------------------
+#
+# The queries are built once for students and once for administrators, because
+# building one takes longer than running it. moments() has their parameters.
+
+def moments(user) -> dict:
+    now = datetime.now()
+    return {'user_id': user.id, 'done_after': now - SHOW_DONE, 'ended_after': now - SHOW_ENDED}
+
 
 @dataclass(frozen=True)
 class SeenJob:
@@ -80,12 +89,13 @@ class SeenJob:
     next_look: Optional[datetime]
 
 
-def is_mine(user, model):
+def is_mine(is_admin: bool, model):
     """Which jobs (LabJob) or terminals (LabTerminal) are of this person or of one
     of their groups, as a condition."""
-    groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user.id)
-    started = model.created_by_user_id == user.id
-    if user.is_admin:
+    user_id = bindparam('user_id')
+    groups = select(StudentGroupMember.group_id).where(StudentGroupMember.user_id == user_id)
+    started = model.created_by_user_id == user_id
+    if is_admin:
         return or_(started, model.owner_group_id.in_(groups))
     # After leaving a group, its jobs are no longer theirs.
     return and_(or_(and_(started, model.owner_group_id.is_(None)),
@@ -93,8 +103,8 @@ def is_mine(user, model):
                 model.staff_only.is_(False))
 
 
-def is_shown(user):
-    """Whether the terminal of a lab is on the pages of `user`, as a condition: as
+def is_shown():
+    """Whether the terminal of a lab is on the pages of a person, as a condition: as
     long as the lab is there, and then for SHOW_ENDED, or until they hide it or its
     owner launches again."""
     newer = aliased(LabTerminal)
@@ -105,19 +115,19 @@ def is_shown(user):
         newer.created_at >= LabTerminal.ended_at).exists()
     is_hidden = select(LabTerminalHide.user_id).where(
         LabTerminalHide.terminal_id == LabTerminal.id,
-        LabTerminalHide.user_id == user.id).exists()
+        LabTerminalHide.user_id == bindparam('user_id')).exists()
     return and_(~is_hidden, or_(LabTerminal.ended_at.is_(None), and_(
-        LabTerminal.ended_at > datetime.now() - SHOW_ENDED, ~launched_again)))
+        LabTerminal.ended_at > bindparam('ended_after'), ~launched_again)))
 
 
-def _query(user, *, everyone):
+def _query(is_admin, everyone):
     """The jobs that `user` may see, except for the one rule that needs the
     catalog (_hides_its_lab)."""
     query = (select(LabJob, StudentGroup.display_name, User.login_id)
              .join(User, User.id == LabJob.created_by_user_id)
              .outerjoin(StudentGroup, StudentGroup.id == LabJob.owner_group_id)
              .options(selectinload(LabJob.steps)))
-    return query if everyone else query.where(is_mine(user, LabJob))
+    return query if everyone else query.where(is_mine(is_admin, LabJob))
 
 
 def _hides_its_lab(user, job: LabJob) -> bool:
@@ -145,10 +155,8 @@ def _seen(user, rows) -> List[SeenJob]:
             or (access is not None and access.resolve(seen.job.lab_name) is not None)]
 
 
-def jobs_for(user, *, everyone: bool) -> List[SeenJob]:
-    """What the pages list, the newest first: what goes on, and how the last thing
-    that was done with a lab ended. `everyone` is for administrators."""
-    now = datetime.now()
+@functools.lru_cache(maxsize=None)
+def _listed(is_admin, everyone):
     newer = aliased(LabJob)
     is_last = ~select(newer.id).where(newer.terminal_id == LabJob.terminal_id,
                                       newer.created_at > LabJob.created_at).exists()
@@ -156,15 +164,27 @@ def jobs_for(user, *, everyone: bool) -> List[SeenJob]:
     # read how it went. Staff would get those of everybody.
     shown_long = LabJob.state == FAILED
     if not everyone:
-        shown_long = or_(shown_long, and_(LabJob.kind == DESTROY, is_mine(user, LabTerminal)))
-    return _seen(user, db.session.execute(
-        _query(user, everyone=everyone)
+        shown_long = or_(shown_long, and_(LabJob.kind == DESTROY, is_mine(is_admin, LabTerminal)))
+    return (
+        _query(is_admin, everyone)
         .join(LabTerminal, LabTerminal.id == LabJob.terminal_id).where(or_(
             LabJob.state.in_((RUNNING, UNCONFIRMED)),
-            and_(is_shown(user), is_last, or_(
-                LabJob.finished_at > now - SHOW_DONE,
-                and_(LabJob.finished_at > now - SHOW_ENDED, shown_long)))))
-        .order_by(LabJob.created_at.desc(), LabJob.id)))
+            and_(is_shown(), is_last, or_(
+                LabJob.finished_at > bindparam('done_after'),
+                and_(LabJob.finished_at > bindparam('ended_after'), shown_long)))))
+        .order_by(LabJob.created_at.desc(), LabJob.id))
+
+
+def jobs_for(user, *, everyone: bool) -> List[SeenJob]:
+    """What the pages list, the newest first: what goes on, and how the last thing
+    that was done with a lab ended. `everyone` is for administrators."""
+    return _seen(user, db.session.execute(
+        _listed(bool(user.is_admin), everyone), moments(user)))
+
+
+@functools.lru_cache(maxsize=None)
+def _one(is_admin):
+    return _query(is_admin, is_admin).where(LabJob.id == bindparam('job_id'))
 
 
 def job_for(user, job_id: Optional[str]) -> Optional[SeenJob]:
@@ -172,7 +192,7 @@ def job_for(user, job_id: Optional[str]) -> Optional[SeenJob]:
     if job_id is None:
         return None
     rows = db.session.execute(
-        _query(user, everyone=user.is_admin).where(LabJob.id == job_id))
+        _one(bool(user.is_admin)), {'user_id': user.id, 'job_id': job_id})
     return next(iter(_seen(user, rows)), None)
 
 

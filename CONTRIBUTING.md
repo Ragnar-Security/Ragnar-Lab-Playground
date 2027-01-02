@@ -309,6 +309,7 @@ app/                        # Flask app (blueprints, models, helpers)
   deploy_order_view.py      # the data of "Where labs run" on the settings page
   lab_jobs.py / lab_destroy.py  # launches and destroys that run as jobs
   lab_view.py / lab_job_view.py # what the pages show of labs and jobs, and who sees it
+  lab_terminal.py           # the text about each lab; lines are added and never changed
   lab_start.py / lab_topology.py / lab_places.py  # login commands, networks and places
   page_context.py           # the list of pages, navigation and status bar
   orphan_reaper.py          # Proxmox + cloud leftover sweep

@@ -150,7 +150,7 @@ def _example(backend):
 
 
 def test_a_lab_reads_the_same_in_every_place_but_for_its_logins(two_places):
-    told = {}
+    told, number_of_lines = {}, 0
     for backend in ('proxmox', 'aws'):
         numbers = two_places.add_lab(_example(backend), backend=backend, deploy_tier=1)
         [lab] = two_places.get('student', '/api/labs')['labs']
@@ -167,10 +167,16 @@ def test_a_lab_reads_the_same_in_every_place_but_for_its_logins(two_places):
         job = two_places.seen('student', job_id)
         for key in ('id', 'started_at', 'seconds'):
             del job[key]
-        told[backend] = [lab, job]
+        # Its terminal goes on, because it has the same key in both places here.
+        two_places.get('student', '/api/labs')
+        [box] = two_places.get('student', '/api/jobs')['terminals']
+        lines = [(line['kind'], line['text']) for line in box['lines'][number_of_lines:]]
+        assert ('ok', 'web has 10.101.4.20') in lines and ('prompt', f'destroy {LAB_NAME}') in lines
+        told[backend] = [lab, job, lines]
         assert not [word for word in TELLS if word in json.dumps(told[backend])]
         two_places.remove(*numbers)
         two_places.run(two_places.jobs.settle)
+        number_of_lines = len(two_places.get('student', '/api/jobs')['terminals'][0]['lines'])
     assert told['proxmox'] == told['aws']
 
 

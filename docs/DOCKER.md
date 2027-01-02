@@ -146,8 +146,9 @@ The `vm_records` table tracks all created VMs:
 | catalog_name | String | What the catalog called the machine at launch |
 
 The other tables the jobs use are `lab_jobs` (one launch or destroy) and
-`lab_job_steps` (its steps). `launch_claims` holds launches whose outcome is not
-settled.
+`lab_job_steps` (its steps). `lab_terminals` and `lab_terminal_lines` hold the text
+that people read about each lab, `lab_terminal_hides` who has hidden it.
+`launch_claims` holds launches whose outcome is not settled.
 
 ## Environment Variables
 

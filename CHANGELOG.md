@@ -190,7 +190,7 @@ Scripts and other clients of the portal need changes; its own pages do not.
   game.
 - `POST /auth/reset-password` and `/auth/reset-password/link` also answer
   `signed_in_as`, the login this browser is signed in as, or `null`.
-- New: `POST /api/jobs/<id>/dismiss` and, for administrators,
+- New: `POST /api/terminals/<id>/hide` and, for administrators,
   `GET /admin/deploy-order` and `POST /admin/unsettled/<deployment_id>/clear`.
 
 ### Upgrade notes
@@ -238,9 +238,10 @@ whole sequence for a site with Google Cloud only).
    ```
 
    They add columns to `vm_records` and the tables `backend_health`,
-   `deploy_order_events`, `launch_claims`, `lab_jobs` and `lab_job_steps`. The
-   previous release ignores all of them. The portal refuses to start while a
-   column is missing, and names the migration. Then update the checkout on the operator
+   `deploy_order_events`, `launch_claims`, `lab_jobs`, `lab_job_steps`,
+   `lab_terminals`, `lab_terminal_lines` and `lab_terminal_hides`. The previous
+   release ignores all of them. The portal refuses to start while a column is
+   missing, and names the migration. Then update the checkout on the operator
    host: the new `term_changeover.sh` needs these tables, and `purge_roster.sql`
    needs the `CREATE TEMPORARY TABLES` right.
 3. **Grant the Proxmox privileges** before you start the new portal (a site

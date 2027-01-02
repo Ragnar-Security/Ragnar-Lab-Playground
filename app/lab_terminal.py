@@ -22,6 +22,7 @@ thing that somebody does with it, and has none until then.
 The order of locks: the row of a job, then that of the box.
 """
 
+import functools
 import json
 import logging
 from collections import Counter
@@ -29,11 +30,11 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
+from sqlalchemy import and_, bindparam, delete, exists, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .lab_job_view import (
-    REASONS, destroy_message, is_mine, is_shown, launch_message, reason_everywhere,
+    REASONS, destroy_message, is_mine, is_shown, launch_message, moments, reason_everywhere,
     same_in_every_place, step_text)
 from .lab_jobs import (
     DESTROY, DONE, FAILED, LAUNCH, RUNNING, SKIPPED, TELL_AFTER_SECONDS, UNCONFIRMED, UNKNOWN)
@@ -459,47 +460,61 @@ def read_positions(values: Iterable[str]) -> Dict[str, int]:
     return positions
 
 
+@functools.lru_cache(maxsize=None)
+def _boxes_query(is_admin, everyone):
+    wanted = LabTerminal.id.in_(bindparam('ids', expanding=True))
+    if not everyone:
+        # That somebody tried a lab which did not start is not for every member
+        # of the group to know; those who may have its job in the list of jobs.
+        is_known = or_(LabTerminal.launch_key.is_not(None), LabTerminal.owner_group_id.is_(None),
+                       LabTerminal.created_by_user_id == bindparam('user_id'))
+        wanted = or_(wanted, and_(is_mine(is_admin, LabTerminal), is_shown(), is_known))
+    return (select(*_BOXES.c, StudentGroup.display_name)
+            .outerjoin(StudentGroup, StudentGroup.id == LabTerminal.owner_group_id)
+            .where(wanted).order_by(LabTerminal.created_at.desc(), LabTerminal.id))
+
+
+@functools.lru_cache(maxsize=None)
+def _lines_query(is_admin):
+    return (select(*(_LINES.c[name] for name in (
+                'terminal_id', 'kind', 'text', 'action_at', 'after', 'until', 'user_id')),
+                   User.login_id)
+            .outerjoin(User, User.id == _LINES.c.user_id)
+            .where(_LINES.c.terminal_id.in_(bindparam('ids', expanding=True)),
+                   or_(_LINES.c.audience.is_(None),
+                       _LINES.c.audience == (STAFF if is_admin else STUDENTS)))
+            .order_by(_LINES.c.terminal_id, _LINES.c.n))
+
+
 def terminals_for(user, jobs, *, everyone: bool, after: Mapping[str, int]) -> List[dict]:
     """The boxes of `jobs` (lab_job_view.SeenJob), and unless it is the list of
     `everyone` those of this person's labs; the newest first. The order never
     changes."""
-    wanted = LabTerminal.id.in_({seen.job.terminal_id for seen in jobs})
-    if not everyone:
-        # That somebody tried a lab which did not start is not for every member
-        # of the group to know; those who may have its job in `jobs`.
-        is_known = or_(LabTerminal.launch_key.is_not(None), LabTerminal.owner_group_id.is_(None),
-                       LabTerminal.created_by_user_id == user.id)
-        wanted = or_(wanted, and_(is_mine(user, LabTerminal), is_shown(user), is_known))
     boxes = db.session.execute(
-        select(LabTerminal, StudentGroup.display_name)
-        .outerjoin(StudentGroup, StudentGroup.id == LabTerminal.owner_group_id)
-        .where(wanted).order_by(LabTerminal.created_at.desc(), LabTerminal.id)).all()
-    lines = {box.id: [] for box, _group in boxes}
-    audience = STAFF if user.is_admin else STUDENTS
-    for line, login in db.session.execute(
-            select(LabTerminalLine, User.login_id)
-            .outerjoin(User, User.id == LabTerminalLine.user_id)
-            .where(LabTerminalLine.terminal_id.in_(list(lines)),
-                   or_(LabTerminalLine.audience.is_(None), LabTerminalLine.audience == audience))
-            .order_by(LabTerminalLine.terminal_id, LabTerminalLine.n)):
-        lines[line.terminal_id].append((line, login))
+        _boxes_query(bool(user.is_admin), everyone),
+        {**moments(user), 'ids': list({seen.job.terminal_id for seen in jobs})}).all()
+    lines = {box.id: [] for box in boxes}
+    if boxes:
+        for line in db.session.execute(
+                _lines_query(bool(user.is_admin)), {'ids': list(lines)}):
+            lines[line.terminal_id].append(line)
     # A box without a line for this person says that staff did something.
     return [{
-        'id': box.id, 'launch': box.launch_key, 'lab': box.lab_name, 'group': group,
+        'id': box.id, 'launch': box.launch_key, 'lab': box.lab_name, 'group': box.display_name,
         'ended': box.ended_at is not None, 'can_hide': box.ended_at is not None,
         # Counted by what this person reads: a gap would say that there is more.
-        'lines': [_line_json(number, line, login, user)
-                  for number, (line, login) in enumerate(lines[box.id], start=1)
+        'lines': [_line_json(number, line, user)
+                  for number, line in enumerate(lines[box.id], start=1)
                   if number > after.get(box.id, 0)],
-    } for box, group in boxes if lines[box.id]]
+    } for box in boxes if lines[box.id]]
 
 
-def _line_json(number, line, login, user) -> dict:
+def _line_json(number, line, user) -> dict:
     seconds = int(line.after)
     return {
         'n': number, 'kind': line.kind,
         'at': _iso_local(line.action_at + timedelta(seconds=seconds)), 'seconds': seconds,
-        'who': login if user.is_admin or line.user_id == user.id else None,
+        'who': line.login_id if user.is_admin or line.user_id == user.id else None,
         'text': line.text, 'until': _iso_local(line.until)}
 
 

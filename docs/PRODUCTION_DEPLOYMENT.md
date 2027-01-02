@@ -685,8 +685,10 @@ ignores the additions, and its inserts leave the new columns empty.
 ignores the additions, and its inserts leave the new columns empty.
 
 `migrate_add_lab_jobs.py` adds `networks`, `address_hidden` and `catalog_name`
-to `vm_records`, all nullable, and the `lab_jobs` and `lab_job_steps` tables,
-which hold the launches and destroys the portal runs. The old code ignores them,
+to `vm_records`, all nullable, the `lab_jobs` and `lab_job_steps` tables, which
+hold the launches and destroys the portal runs, and the `lab_terminals`,
+`lab_terminal_lines` and `lab_terminal_hides` tables with the text that people read
+about each lab. The old code ignores them,
 and its inserts leave the new columns empty. It waits at most five seconds for a
 lock and adds columns without copying the table, so run it with the old portal
 stopped. Afterwards the portal refuses to start while a column is missing, and

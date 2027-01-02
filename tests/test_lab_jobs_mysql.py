@@ -336,7 +336,8 @@ def test_mysql_a_class_launches_watches_and_destroys(world, monkeypatch):  # noq
                 assert job['state'] == 'done', job
                 assert box['id'] == job['terminal'] and box['ended'] is (job['kind'] == 'destroy')
                 return client.get('/api/labs').get_json()['labs']
-            time.sleep(0.2)
+            # Twice as often as a page does
+            time.sleep(1)
         raise AssertionError('the job did not end')
 
     def one_person(client):

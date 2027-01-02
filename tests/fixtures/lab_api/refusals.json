@@ -224,7 +224,7 @@
     "answer": {"success": false, "error": "machines required"}
   },
   "terminal_gone": {
-    "shows": "Hide a box that is not there, whose lab still runs, or that somebody else filled: always the same answer.",
+    "shows": "Hide a box that is not there, whose lab still runs, or that is not for this person: always the same answer.",
     "viewer": "everyone",
     "request": ["POST /api/terminals/<id>/hide"],
     "status": 404,

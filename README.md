@@ -81,6 +81,7 @@ Ragnar-Lab-Playground/
 │   ├── lab_destroy.py            # The work of a destroy job
 │   ├── lab_view.py               # The running labs, as the pages show them
 │   ├── lab_job_view.py           # Which jobs a person sees, and in which words
+│   ├── lab_terminal.py           # The text about each lab, to which lines are only added
 │   ├── lab_start.py              # Login facts of a machine: connect and start_here
 │   ├── lab_topology.py           # Which networks a machine is on, and the path to it
 │   ├── launch_claims.py          # Launches whose outcome is not settled
@@ -740,8 +741,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | GET | `/templates` | Deployment groups you may launch (sign-in required) |
 | POST | `/create` | Launch a lab: `deployment_group`, for staff `deploy_for`/`group_slug`, and `request_key` (32 lowercase hex digits; a repeated request finds its first launch). Answers 202 with a job (200 once it has ended). A request with an `Origin` or `Sec-Fetch-Site` header, as every browser sends, must have the key, or it answers 409 and starts nothing; other clients may leave it out |
 | GET | `/api/labs` | Running labs of you and your groups; `?scope=all` for staff |
-| GET | `/api/jobs` | Launches and destroys that run, are not confirmed, failed in the last day or finished in the last ten minutes; `?scope=all` for staff also lists unsettled launches |
-| POST | `/api/jobs/<id>/dismiss` | Hide a failed job you started |
+| GET | `/api/jobs` | Launches and destroys that run or are not confirmed, and how the last one of each lab ended: for 24 hours if it failed or destroyed your lab, or else for ten minutes. `terminals`: for each lab the lines that tell everything done with it, until 24 hours after the lab is gone, until you hide them or until its owner launches again. Lines are only ever added; `?after=<id>:<n>`, once for each box, leaves out the lines up to `n`. `?scope=all` for staff also lists unsettled launches |
+| POST | `/api/terminals/<id>/hide` | Hide, for you only, what is told about a lab that is gone or did not start |
 | POST | `/extend` | Give one launch more time: `launch`, the key from `/api/labs`; only in the last hour |
 | POST | `/destroy` | Destroy one launch: `launch`; answers with a job |
 | GET | `/time-remaining` | Check VM expiration time |
