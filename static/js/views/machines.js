@@ -160,7 +160,10 @@ function leftCell(row) {
 }
 
 function actionsCell(row) {
-  if (row.isGame) return html`<a class="link" href="/admin/koth">game page</a>`;
+  if (row.isGame) {
+    return html`<a class="button button--inline" href="/admin/koth"
+      aria-label="game page, ${controlName(row)}">game page</a>`;
+  }
   const button = (action) => rowButton(action, controlName(row), { action, id: row.id }, { opensDialog: true });
   /* The portal does not extend a machine that is to be removed. */
   return html`${!row.isReplaced && !row.isLeftover && button('extend')} ${button('destroy')}`;
@@ -191,7 +194,7 @@ export function machineTable(rows, { selected = [], isRemoved = false, total = r
         cell: (row) => html`${row.owner}${row.group && html` <span class="weak">${row.group}</span>`}`,
       },
       { head: 'lab', class: 'soft', wide: true, cell: (row) => row.lab },
-      !isRemoved && { head: 'address', cell: addressCell },
+      !isRemoved && { head: 'address', class: 'short', cell: addressCell },
       { head: 'runs on', class: 'soft', wide: true, cell: runsOnCell },
       isRemoved
         ? { head: 'removed', class: 'soft short', cell: (row) => removedOn(row.removedAt) }
@@ -255,9 +258,10 @@ export function unsettledView(launches) {
         columns: [
           { head: 'lab', cell: (launch) => launch.lab },
           { head: 'owner', cell: (launch) => launch.owner },
-          { head: 'place', cell: (launch) => launch.place },
+          { head: 'place', class: 'short', cell: (launch) => launch.place },
           {
             head: 'machines',
+            class: 'short',
             cell: (launch) => launch.machines.map(
               (machine) => html`<div>${machine.vmid} on ${machine.node}</div>`),
           },

@@ -125,22 +125,6 @@ def _case():
     return parse_qs(page.query).get('case', [None])[0]
 
 
-def _test_alerts():
-    """Pretend results, so that the preview never sends a message, even where
-    mail is configured."""
-    def outcome(channel, result):
-        if request.form.get(f'test_{channel}') != 'true':
-            return {'status': 'skipped', 'sent': False, 'error': 'Not requested'}
-        return result
-
-    return jsonify({'success': False, 'results': {
-        'file': {'status': 'sent', 'logged': True},
-        'database': {'status': 'sent', 'created': True},
-        'email': outcome('email', {'status': 'sent', 'sent': True}),
-        'webhook': outcome('webhook', {'status': 'failed', 'sent': False, 'error': 'HTTPError, HTTP 404'}),
-    }})
-
-
 def _group_in_path():
     """The group that /admin/groups/<id>... names, or None."""
     parts = request.path.split('/')
@@ -198,8 +182,6 @@ def _before_request():
     if case == 'refused':
         return jsonify({'success': False, 'error':
                         'The preview refuses this change, to show what a refusal looks like.'}), 409
-    if path == '/admin/test-alerts':
-        return _test_alerts()
     return _pretend_machines()
 
 

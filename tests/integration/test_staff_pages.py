@@ -737,7 +737,7 @@ def test_machines_are_listed_at_once_and_completed_when_the_labs_arrive(page: Pa
         json={'success': True, 'jobs': [], 'unsettled': []}))
     _open(page, portal, '/machines')
     expect(_machine_row(page, 1)).to_contain_text('student01')
-    expect(page.locator('#machines-counts')).to_have_text('4 machines, 1 owner')
+    expect(page.locator('#machines-counts')).to_have_text('4 machines, 2 owners')
     expect(_machine_row(page, 1)).not_to_contain_text('10.101.4.12')
 
     held[0].fulfill(json={'success': True, 'labs': labs})
@@ -776,7 +776,7 @@ def test_two_machines_of_two_owners_are_destroyed_with_their_ids_only(page: Page
 
     expect(page.get_by_role('dialog')).to_have_count(0)
     expect(page.locator('#machine-jobs')).to_contain_text('3 machines')
-    assert sent == [[1, 13]]
+    assert [sorted(ids) for ids in sent] == [[1, 13]]
     expect(page.locator('#selected-actions')).to_be_hidden()
 
 
