@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from app import create_app
 from app.models import db, User, StudentWhitelist
-from app.vlan_allocator import VlanPoolExhausted, _used_tags, user_pair_for_index, vlan_layout
+from app.vlan_allocator import choose_student_pairs, vlan_layout
 from sqlalchemy import text
 
 
@@ -178,43 +178,15 @@ def migrate_whitelist_table():
 def _assign_vlans(records, other_model, label):
     """Give every record without VLAN tags a pair, or raise before touching any.
 
-    A record whose login has both tags in `other_model` takes that pair: one
-    login holds one pair. Every other record takes the lowest index whose
-    entry and internal tags are both unused anywhere (users, whitelist, groups,
-    live KOTH games) and not already chosen in this call. The pairs are all
-    chosen first and set together, so an exhausted pool leaves nothing
-    half-numbered.
+    The pairs are all chosen first (choose_student_pairs) and set together, so
+    an exhausted pool leaves nothing half-numbered.
     """
     pending = [r for r in records if r.entry_vlan_tag is None]
     if not pending:
         print(f"  Assigned 0 new dual VLAN tags to {label}")
         return
 
-    owners = {
-        o.login_id: o
-        for o in other_model.query.filter(
-            other_model.login_id.in_([r.login_id for r in pending]),
-            other_model.entry_vlan_tag.isnot(None),
-            other_model.internal_vlan_tag.isnot(None),
-        ).all()
-    }
-    used = _used_tags()
-
-    chosen = []
-    for record in pending:
-        owner = owners.get(record.login_id)
-        if owner is not None:
-            pair = (owner.entry_vlan_tag, owner.internal_vlan_tag)
-        else:
-            layout = vlan_layout()
-            for pair in (user_pair_for_index(index) for index in range(layout.roster_max)):
-                if pair[0] not in used and pair[1] not in used:
-                    break
-            else:
-                raise VlanPoolExhausted(
-                    f"No VLAN pair is free for {record.login_id}; nothing was assigned")
-        used.update(pair)
-        chosen.append((record, pair))
+    chosen = list(zip(pending, choose_student_pairs([r.login_id for r in pending], other_model)))
 
     for record, (entry_vlan, internal_vlan) in chosen:
         record.entry_vlan_tag = entry_vlan

@@ -585,8 +585,8 @@ def test_a_staff_machine_known_only_to_the_survivor_file_blocks_too(
 
 # --- whose networks they are ---------------------------------------------------------------
 
-# Catches a staff lab starting on networks that the roster gives to a student,
-# who can reach them over the VPN.
+# Catches a lab starting on networks that the roster gives to somebody else,
+# who can reach them over the VPN. Losing the role does not free the networks.
 @pytest.mark.parametrize('pair', [(103, 250), (150, 203)], ids=['entry', 'internal'])
 @pytest.mark.parametrize('lab', ['Staff Lab', 'Solo Lab'])
 def test_networks_that_belong_to_a_student_take_no_lab(portal, pair, lab):  # noqa: F811
@@ -600,6 +600,11 @@ def test_networks_that_belong_to_a_student_take_no_lab(portal, pair, lab):  # no
         409, {'success': False, 'error': NETWORKS_OF_ANOTHER})
     assert portal.clones() == []
     assert _launch(portal, group_slug='team-a')[1]['success'] is True
+    clones = len(portal.clones())
+    _demote(portal)
+    assert _launch_plainly(portal, 'Solo Lab', 'admin') == (
+        409, {'success': False, 'error': NETWORKS_OF_ANOTHER})
+    assert len(portal.clones()) == clones
 
 
 def test_the_own_roster_row_is_no_conflict(portal):  # noqa: F811

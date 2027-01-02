@@ -486,11 +486,12 @@ print("\t".join(map(str, [len(students), len(remove), len(create), len(missing_k
                           key_file_state, digest])))'
 
 # Compares the portal database with the roster snapshot and the key file.
-# stdin: the key file, the whitelist (login, SIS ID, key) and the non-admin
-# accounts (login, key), each base64 on one line. Identities (login and SIS
-# ID) are compared apart from keys: when only keys differ the portal keeps
-# its accounts and gets the new keys in place, and only a changed identity
-# set calls for a purge. Writes the "login,key" rows a key update needs to
+# stdin: the key file, the whitelist (login, SIS ID, key) and the accounts
+# (login, key, 1 for an administrator), each base64 on one line.
+# Identities (login and SIS ID) are compared apart from keys: when only keys
+# differ the portal keeps its accounts and gets the new keys in place, and
+# only a changed identity set, which administrators do not count for, calls
+# for a purge. Writes the "login,key" rows a key update needs to
 # argv[4] and prints: whitelist rows, rows to delete and to seed, whether
 # everything matches, whether the identities match, and the stale key count.
 DB_SUMMARY_PY='import base64,contextlib,csv,io,sys
@@ -512,13 +513,15 @@ key_of = {login: keys.get(login, ("", ""))[1] for _, login in students}
 expected = sorted((login, uid, key_of[login]) for uid, login in students)
 actual = sorted(rows(lines[1]))
 accounts = rows(lines[2])
-if any(len(row) != 3 for row in actual) or any(len(row) != 2 for row in accounts):
+if any(len(row) != 3 for row in actual + accounts):
     raise SystemExit("Portal inventory returned an invalid payload")
 identity_same = (sorted(row[:2] for row in actual) == sorted(row[:2] for row in expected)
-                 and all(login in key_of for login, _ in accounts))
+                 and all(login in key_of for login, _, admin in accounts if admin == "0"))
 stale = sum(1 for row in actual if row not in expected)
 if identity_same:
-    stale += sum(1 for login, key in accounts if key != key_of[login])
+    # Administrators too: the purge keeps their accounts, and the page shows
+    # the key of the account, which would be expired with the old ones.
+    stale += sum(1 for login, key, _ in accounts if key != key_of.get(login.lower(), key))
 exact = identity_same and stale == 0
 with open(sys.argv[4], "w", encoding="utf-8") as out:
     writer = csv.writer(out)
@@ -529,23 +532,35 @@ print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact e
                           int(exact), int(identity_same), stale])))'
 
 # An administrator keeps the account and its VLAN pair through the purge, and
-# the seed (scripts/init_db.py) leaves that pair out. Refuses a roster that
-# does not fit beside them, which the restarted portal could not seed.
+# the seed (scripts/init_db.py) leaves that pair out. Refuses an administrator
+# on the roster without a complete pair, with whom no policy can be rendered,
+# and, when argv[4] says that a purge comes, a roster that does not fit beside
+# the administrators, which the restarted portal could not seed.
 # stdin: login, entry and internal VLAN of each administrator.
-ROOM_CHECK_PY='import sys
+PAIR_CHECK_PY='import sys
 sys.path.insert(0, sys.argv[1])
 from scripts.build_students_merged import vlan_layout
 layout = vlan_layout(sys.argv[2])
 with open(sys.argv[3], encoding="utf-8") as handle:
     students = set(handle.read().split())
-taken, own = set(), 0
+taken, own, incomplete = set(), 0, []
 for line in sys.stdin.read().splitlines():
     if not line:
         continue
     login, entry, internal = line.split("\t")
-    own += bool(entry and internal and login.lower() in students)
+    if login.lower() in students:
+        if entry and internal:
+            own += 1
+        else:
+            incomplete.append(login)
     taken.update(int(tag) - band.first for tag, band in
                  ((entry, layout.entry), (internal, layout.internal)) if tag)
+if incomplete:
+    raise SystemExit("administrator(s) on the roster without a VLAN pair of their own: %s. Give every "
+                     "such account a free pair (docker exec %s python scripts/migrate_add_vlan.py), or "
+                     "take the login out of the export" % (", ".join(sorted(incomplete)), sys.argv[5]))
+if sys.argv[4] != "purge":
+    raise SystemExit
 free = layout.roster_max - sum(1 for index in taken if 0 <= index < layout.roster_max)
 if len(students) - own > free:
     raise SystemExit("%d students need a VLAN pair, but administrators hold %d of the %d pairs, "
@@ -929,7 +944,7 @@ fetch_portal_whitelist_b64() {
 
 fetch_portal_accounts_b64() {
     local rows
-    rows="$(portal_mysql "SELECT login_id, COALESCE(headscale_key, '') FROM users WHERE is_admin=0 ORDER BY login_id;")" \
+    rows="$(portal_mysql "SELECT login_id, COALESCE(headscale_key, ''), is_admin FROM users ORDER BY login_id;")" \
         || return 1
     printf '%s' "$rows" | base64 -w0
     printf '\n'
@@ -999,12 +1014,14 @@ require_no_student_deployment_activity() {
     [[ -z "$action" ]] || die "Refusing to purge. ${action}Re-run when clear (docs/TERM_CHANGEOVER.md). $outcome"
 }
 
-require_room_for_roster() {
-    local rows
+require_pairs_for_roster() {
+    local rows purge=purge
+    ((IDENTITIES_SAME == 0)) || purge=keep
     rows="$(portal_mysql "SELECT login_id, COALESCE(entry_vlan_tag, ''), COALESCE(internal_vlan_tag, '') FROM users WHERE is_admin=1 ORDER BY login_id;")" \
         || die "Could not read the administrators' VLAN pairs. Nothing was changed."
-    printf '%s\n' "$rows" | "$PYTHON" -c "$ROOM_CHECK_PY" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/logins" \
-        || die "The roster does not fit beside the administrators (above). Nothing was changed."
+    printf '%s\n' "$rows" | "$PYTHON" -c "$PAIR_CHECK_PY" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/logins" \
+        "$purge" "$PORTAL_APP_CONTAINER" \
+        || die "The roster does not go together with the administrators' networks (above). Nothing was changed."
 }
 
 file_hash_local() {
@@ -1179,11 +1196,15 @@ check_container_reads_roster() {
 # Same accounts, new keys: put each roster login's key from the key file
 # into both portal key columns in one transaction (the image's
 # scripts/update_headscale_keys.py, as key rotation does), with no purge.
-# The keys travel on SSH stdin only.
 update_portal_keys() {
-    local output
     check_container_reads_roster
     backup_portal_database
+    store_portal_keys
+}
+
+# The keys travel on SSH stdin only.
+store_portal_keys() {
+    local output
     output="$(ssh "${SSH_OPTIONS[@]}" "$PORTAL_HOST" "$PORTAL_FENCE
         cd '$PORTAL_DIR' && docker compose -f '$PORTAL_COMPOSE' exec -T vm-automation python scripts/update_headscale_keys.py" \
         < "$TMP_DIR/key-updates")" \
@@ -1231,6 +1252,11 @@ purge_and_seed_database() {
         cd '$PORTAL_DIR' && docker compose -f '$PORTAL_COMPOSE' restart vm-automation >/dev/null"
     wait_for_portal
     read_db_summary
+    # The seed gives the new keys to the whitelist. An administrator on the
+    # roster kept the account, and with it the key that is about to expire.
+    if ((IDENTITIES_SAME == 1 && KEYS_STALE > 0)); then
+        store_portal_keys
+    fi
     [[ "$WHITELIST_EXACT" == 1 ]] \
         || die "The restarted portal did not seed the exact $ROSTER_COUNT-row whitelist."
 }
@@ -1325,8 +1351,8 @@ if ((APPLY == 1)); then
     if ((IDENTITIES_SAME == 0)); then
         printf '[preflight] Live student machines and deployments in progress\n'
         require_no_student_deployment_activity "Nothing was changed."
-        require_room_for_roster
     fi
+    require_pairs_for_roster
     printf '[preflight] Paths the stages write\n'
     prepare_apply_paths
     printf '  ready: data/ and the backup directories exist and are writable.\n'
@@ -1428,7 +1454,7 @@ read_db_summary
 printf '\n[3/4] Production database\n'
 if ((APPLY == 0)); then
     report_student_deployment_activity "Nothing was changed."
-    ((IDENTITIES_SAME == 1)) || require_room_for_roster
+    require_pairs_for_roster
 fi
 if ((PENDING_KEYS == 0 && IDENTITIES_SAME == 0)); then
     printf '  whitelist rows to delete: %s\n' "$WHITELIST_DELETE"

@@ -17,11 +17,16 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - A new roster no longer gives a student the lab networks of an administrator
   whose account stays from an earlier term. That student could not register,
   and the Headscale policy let them into the administrator's labs. The roster
-  seed and `import_students.py` now number students around every registered
-  account, and `term_changeover.sh` refuses, before it changes anything, a
-  roster that does not fit beside them.
-- `/create` refuses an administrator's own lab, with status 409, while the
-  roster gives the administrator's networks to a student.
+  seed and `import_students.py` now give each student the first pair that no
+  account, roster row, group or KOTH game holds.
+- `term_changeover.sh` refuses, before it changes anything, a roster that does
+  not fit beside the administrators' networks, and an administrator on the new
+  roster whose account has no networks. `import_students.py` refuses such an
+  account too.
+- An administrator on the new roster gets the new VPN key before the old one
+  expires. Before, the dashboard went on showing the expired key.
+- `/create` refuses an individual lab, with status 409, while the roster gives
+  the account's networks to another person too.
 - Extend and Destroy in My Labs work in a browser view inside another app, as on
   some tablets. They did nothing there, without a message, because such a view
   shows no browser dialogs. The question and any error are now part of the page.
@@ -59,16 +64,21 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 ### Upgrade notes
 
 1. If you ran a term changeover or imported a roster with an earlier release,
-   check that no administrator shares a network with a student. This query must
-   return no row. If it returns one, see "Lab networks" in
-   `docs/AUTHENTICATION.md`.
+   check that no account shares a network with another person on the roster. This
+   query must return no row:
 
    ```sql
-   SELECT u.login_id AS account, w.login_id AS student
+   SELECT u.login_id AS account, w.login_id AS roster_login
    FROM users u JOIN student_whitelist w ON w.login_id <> u.login_id
-   WHERE (w.entry_vlan_tag = u.entry_vlan_tag OR w.internal_vlan_tag = u.internal_vlan_tag)
+   WHERE (w.entry_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag)
+          OR w.internal_vlan_tag IN (u.entry_vlan_tag, u.internal_vlan_tag))
      AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
    ```
+
+   If it returns one, first destroy the labs of the account, then take its
+   networks away, then apply the network policy and check it. The steps are in
+   `docs/AUTHENTICATION.md`, "Lab networks". Machines keep their networks when
+   the account loses them, so the order matters.
 
 2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
    and delete the lines of those that are gone. A fixed address in that file is

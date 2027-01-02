@@ -16,8 +16,8 @@ from app import production_policy
 from app.config import is_production
 from app.models import User, StudentWhitelist, VMRecord
 from app.vlan_allocator import (
-    VlanPoolExhausted, account_vlans, check_vlan_layout_record, next_student_pair,
-    vlan_layout,
+    VlanPoolExhausted, accounts_without_pair, check_vlan_layout_record,
+    choose_student_pairs, vlan_layout,
 )
 from app.template_manager import TemplateConfigError
 from sqlalchemy import inspect
@@ -304,10 +304,10 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
     Without `csv_path`, look in ./data/ for local use or /app/data/ for Docker.
 
     Students are numbered in file order with the per-student pairs of
-    VLAN_BANDS (entry.first+k / internal.first+k). A registered account on the
-    roster keeps its own pair, and the pair of one that is not (an
-    administrator from an earlier term) is left out. A file with more students
-    than pairs remain raises ValueError before any row is added.
+    VLAN_BANDS (entry.first+k / internal.first+k), leaving out every pair in
+    use. A registered account on the roster keeps its own pair
+    (choose_student_pairs). A file with more students than pairs remain raises
+    ValueError before any row is added.
     """
     import csv
 
@@ -343,22 +343,20 @@ def import_student_whitelist(csv_path: Optional[str] = None) -> None:
             seen.add(login_id)
             new_rows.append((login_id, row))
 
-    own, held = account_vlans()
-    pairs = []
-    index = 0
+    logins = [login_id for login_id, _row in new_rows]
     try:
-        for login_id, _row in new_rows:
-            pair = own.get(login_id)
-            if pair is None:
-                pair, index = next_student_pair(index, held)
-            pairs.append(pair)
+        pairs = choose_student_pairs(logins, User)
     except VlanPoolExhausted:
-        others = len(own.keys() - seen)
         raise ValueError(
             f"{csv_path} has {len(new_rows)} students; the per-student VLAN pool "
-            f"holds {vlan_layout().roster_max}"
-            + (f", {others} pair(s) of them held by other accounts" if others else "")
+            f"holds {vlan_layout().roster_max}, less the pairs that other accounts, groups "
+            "and KOTH games hold"
         ) from None
+    incomplete = accounts_without_pair(logins)
+    if incomplete:
+        # Not a reason to keep the portal down; the changeover refuses it first.
+        print(f"⚠️  {len(incomplete)} account(s) on the roster have no VLAN pair, so the "
+              "Headscale policy cannot be rendered. Run scripts/migrate_add_vlan.py.")
 
     for (login_id, row), (entry_vlan, internal_vlan) in zip(new_rows, pairs):
         sis_user_id = row.get('SIS User ID', '').strip()

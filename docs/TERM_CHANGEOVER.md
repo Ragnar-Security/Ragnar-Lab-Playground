@@ -61,6 +61,10 @@ cd ~/lab-playground
    match the portal's `.env`) and refuses a larger roster before changing anything.
    An administrator whose account came from an earlier roster keeps the account and its
    pair, so each of them leaves room for one student less. The script counts them too.
+   It also refuses an administrator who is on the new roster but whose account has no
+   pair: give every account without one a free pair
+   (`docker exec <PORTAL_APP_CONTAINER> python scripts/migrate_add_vlan.py`), or take the
+   login out of the export.
 8. After a seed,
    `docker exec <PORTAL_APP_CONTAINER> python scripts/export_network_slots.py | python3 scripts/audit_vlan_pairs.py -`
    must print `ok`.
@@ -490,7 +494,8 @@ The startup command runs `scripts/init_db.py` before Gunicorn.
 
 The script waits for a healthy container.
 
-It then compares every whitelist login, SIS ID, and Headscale key.
+It then compares every whitelist login, SIS ID, and Headscale key. An administrator on the
+new roster kept the account, so the script stores the new key there too and compares it.
 
 #### Retire the old keys
 

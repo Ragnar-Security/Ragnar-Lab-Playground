@@ -21,9 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import create_app
 from app.models import db, StudentWhitelist, User
-from app.vlan_allocator import (
-    VlanPoolExhausted, account_vlans, next_student_pair, vlan_layout,
-)
+from app.vlan_allocator import VlanPoolExhausted, accounts_without_pair, choose_student_pairs
 from scripts.init_db import database_error_classes, discard_failed_session
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -88,7 +86,7 @@ def _import_rows(csv_path, verbose):
     updated_count = 0
     skipped_count = 0
     disabled_logins = set()
-    own, held = account_vlans()
+    new_students = []
 
     with _open_roster(csv_path) as csvfile:
         reader = csv.DictReader(csvfile)
@@ -165,42 +163,46 @@ def _import_rows(csv_path, verbose):
                     skipped_count += 1
                 continue
 
-            # A registered account keeps its own pair. Every other student is
-            # numbered after the highest entry tag in the whitelist, leaving
-            # out the pairs that accounts hold.
-            if login_id in own:
-                entry_vlan, internal_vlan = own[login_id]
-            else:
-                max_entry_vlan = db.session.query(db.func.max(StudentWhitelist.entry_vlan_tag)).scalar()
-                index = 0 if max_entry_vlan is None else max_entry_vlan - vlan_layout().entry.first + 1
-                try:
-                    (entry_vlan, internal_vlan), _next = next_student_pair(index, held)
-                except VlanPoolExhausted:
-                    db.session.rollback()
-                    sys.exit(
-                        f"Error: the per-student VLAN pool is full after {imported_count} "
-                        f"new students; nothing from this file was imported"
-                    )
-
             # Get headscale key if available
             headscale_key = row.get('headscale_key', '').strip() if has_headscale else None
 
-            # Add new student to whitelist with pre-assigned VLANs
+            # Its VLAN pair follows below, once every new login is known.
             student = StudentWhitelist(
                 login_id=login_id,
                 sis_user_id=sis_user_id,
                 full_name=full_name,
                 student_id=student_id,
                 section=section,
-                entry_vlan_tag=entry_vlan,
-                internal_vlan_tag=internal_vlan,
                 headscale_key=headscale_key or None
             )
 
             db.session.add(student)
-            if verbose:
-                print(f"  Added {login_id} (SIS User ID: {sis_user_id}, entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan})")
+            new_students.append(student)
             imported_count += 1
+
+    logins = [student.login_id for student in new_students]
+    incomplete = accounts_without_pair(logins)
+    if incomplete:
+        db.session.rollback()
+        sys.exit(
+            f"Error: {len(incomplete)} login(s) in this file have an account without a VLAN pair"
+            + (f" ({', '.join(incomplete)})" if verbose else " (--verbose names them)")
+            + "; nothing from this file was imported. Run scripts/migrate_add_vlan.py, which gives "
+            "every account without a pair a free one, or take the logins out of the file."
+        )
+    try:
+        pairs = choose_student_pairs(logins, User)
+    except VlanPoolExhausted:
+        db.session.rollback()
+        sys.exit(
+            f"Error: the per-student VLAN pool has no room for {len(logins)} new students; "
+            "nothing from this file was imported"
+        )
+    for student, (entry_vlan, internal_vlan) in zip(new_students, pairs):
+        student.entry_vlan_tag, student.internal_vlan_tag = entry_vlan, internal_vlan
+        if verbose:
+            print(f"  Added {student.login_id} (SIS User ID: {student.sis_user_id}, "
+                  f"entry VLAN: {entry_vlan}, internal VLAN: {internal_vlan})")
 
     return imported_count, updated_count, skipped_count, len(disabled_logins)
 

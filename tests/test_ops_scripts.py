@@ -1522,7 +1522,7 @@ elif "docker inspect --format" in command:
 elif "DELETE FROM" in sql:
     event("PURGE")
     set_flag("purged")
-elif "COALESCE(headscale_key, '') FROM users" in sql:
+elif "COALESCE(headscale_key, ''), is_admin FROM users" in sql:
     out("")
 elif "FROM users WHERE is_admin=1 ORDER BY" in sql:
     out(os.environ.get("ADMIN_ROWS", ""))
@@ -1882,6 +1882,10 @@ def test_term_changeover_refuses_a_roster_larger_than_the_vlan_pool(tmp_path):
      "99 students need a VLAN pair, but administrators hold 2 of the 100 pairs, so only 98 are free"),
     # An administrator on the roster keeps one pair, not two.
     ("staff-one\t150\t250\nstudent7\t151\t251\n", None),
+    # Without a pair of its own, the account breaks the policy after the purge.
+    ("student7\t\t\n", "without a VLAN pair of their own: student7. Give every such account a free "
+     "pair (docker exec lab-playground python scripts/migrate_add_vlan.py)"),
+    ("student7\t150\t\n", "without a VLAN pair of their own: student7"),
 ])
 def test_term_changeover_counts_the_pairs_administrators_keep(tmp_path, admins, problem):
     repo, env, _, roster = _term_rig(tmp_path)
@@ -2087,7 +2091,7 @@ elif "docker inspect --format" in command:
 elif reads_sql:
     if "DELETE FROM" in sql:
         set_flag("purged")
-    elif "COALESCE(headscale_key, '') FROM users" in sql:
+    elif "COALESCE(headscale_key, ''), is_admin FROM users" in sql:
         accounts = os.path.join(state, "db-accounts")
         out(open(accounts).read() if os.path.exists(accounts) else "")
     elif "SELECT login_id, sis_user_id" in sql:
@@ -2136,7 +2140,7 @@ if "update_headscale_keys" in args:
     accounts = os.path.join(state, "db-accounts")
     if os.path.exists(accounts):
         lines = [line.split("\\t") for line in open(accounts).read().splitlines() if line]
-        open(accounts, "w").write("".join(f"{login}\\t{keys[login]}\\n" for login, _ in lines))
+        open(accounts, "w").write("".join(f"{login}\\t{keys[login]}\\t{admin}\\n" for login, _, admin in lines))
     open(os.path.join(state, "keys-updated"), "a").write(",".join(sorted(keys)) + "\\n")
     print(json.dumps({"updated": sorted(keys), "unchanged": [], "unknown": []}))
 elif "sha256sum /app/data/students_merged.csv" in args:
@@ -3084,7 +3088,7 @@ def test_merge_tool_refuses_a_repeated_login(tmp_path):
 # accounts, and the old keys are expired only after that is verified.
 def test_term_changeover_updates_keys_in_place_when_only_keys_change(tmp_path):
     def registered(repo, hs, portal, backups):
-        (tmp_path / "state" / "db-accounts").write_text("student1\tnew-key\n")
+        (tmp_path / "state" / "db-accounts").write_text("student1\tnew-key\t0\n")
     result, live, _ = _run_with_local_hosts(tmp_path, "absent", setup=registered)
     assert result.returncode == 0, result.stdout + result.stderr
     state = tmp_path / "state"
@@ -3102,7 +3106,7 @@ def test_term_changeover_updates_keys_in_place_when_only_keys_change(tmp_path):
     assert applied.returncode == 0, applied.stdout + applied.stderr
     assert not (state / "purged").exists()
     assert (state / "db-key").read_text() == "newer-key"
-    assert (state / "db-accounts").read_text() == "student1\tnewer-key\n"
+    assert (state / "db-accounts").read_text() == "student1\tnewer-key\t0\n"
     assert len(list((tmp_path / "backups").glob("pre-term-changeover-*"))) == dumps + 1
     out = applied.stdout
     assert "keys to update in place: 2 (the students and SIS IDs are unchanged; no purge)" in out
@@ -3110,6 +3114,32 @@ def test_term_changeover_updates_keys_in_place_when_only_keys_change(tmp_path):
             < out.index("verified: the 1 old key(s) live before this run no longer work."))
     assert (state / "retired").read_text() == "3 60\n"
     assert "Changeover complete. Every stage has nothing to do." in result.rerun().stdout
+
+
+# Catches an administrator on the new roster keeping the account's old key:
+# the seed gives the new one to the whitelist only, and the page went on
+# showing a key that the run had just expired.
+def test_term_changeover_gives_a_kept_account_its_new_key_before_the_old_one_expires(tmp_path):
+    state = tmp_path / "state"
+
+    def kept(repo, hs, portal, backups):
+        (state / "db-accounts").write_text("student1\told-admin-key\t1\n")
+        (state / "extra-users").write_text("student1")
+        (state / "hs-keys.json").write_text(json.dumps({"student1": [[60, "old-admin-key"]]}))
+    result, _, _ = _run_with_local_hosts(tmp_path, "present", setup=kept)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / "purged").exists()
+    assert (state / "db-accounts").read_text() == "student1\tnew-key\t1\n"
+    assert "3 60\n" in (state / "retired").read_text()
+
+    # A later run sees an account that fell behind, without calling for a purge.
+    (state / "db-accounts").write_text("student1\told-admin-key\t1\n")
+    (state / "purged").unlink()
+    dry = result.rerun()
+    assert "keys to update in place: 1 " in dry.stdout, dry.stdout + dry.stderr
+    assert result.rerun("--apply").returncode == 0
+    assert (state / "db-accounts").read_text() == "student1\tnew-key\t1\n"
+    assert not (state / "purged").exists()
 
 
 # Catches a purge against a roster the app container cannot read: it would
