@@ -532,11 +532,11 @@ print("\t".join(map(str, [len(actual), 0 if exact else len(actual), 0 if exact e
                           int(exact), int(identity_same), stale])))'
 
 # An administrator keeps the account and its VLAN pair through the purge, and
-# the seed (scripts/init_db.py) leaves that pair out. Refuses an administrator
-# on the roster without a complete pair, with whom no policy can be rendered,
-# and, when argv[4] says that a purge comes, a roster that does not fit beside
-# the administrators, which the restarted portal could not seed.
-# stdin: login, entry and internal VLAN of each administrator.
+# the seed (scripts/init_db.py) leaves that pair out. Refuses an account that
+# stays and is on the roster without a complete pair, with which no policy can
+# be rendered, and, when argv[4] says that a purge comes, a roster that does
+# not fit beside the administrators, which the restarted portal could not seed.
+# stdin: login, entry and internal VLAN of each account that stays.
 PAIR_CHECK_PY='import sys
 sys.path.insert(0, sys.argv[1])
 from scripts.build_students_merged import vlan_layout
@@ -556,7 +556,7 @@ for line in sys.stdin.read().splitlines():
     taken.update(int(tag) - band.first for tag, band in
                  ((entry, layout.entry), (internal, layout.internal)) if tag)
 if incomplete:
-    raise SystemExit("administrator(s) on the roster without a VLAN pair of their own: %s. Give every "
+    raise SystemExit("account(s) on the roster without a VLAN pair of their own: %s. Give every "
                      "such account a free pair (docker exec %s python scripts/migrate_add_vlan.py), or "
                      "take the login out of the export" % (", ".join(sorted(incomplete)), sys.argv[5]))
 if sys.argv[4] != "purge":
@@ -1015,13 +1015,14 @@ require_no_student_deployment_activity() {
 }
 
 require_pairs_for_roster() {
-    local rows purge=purge
-    ((IDENTITIES_SAME == 0)) || purge=keep
-    rows="$(portal_mysql "SELECT login_id, COALESCE(entry_vlan_tag, ''), COALESCE(internal_vlan_tag, '') FROM users WHERE is_admin=1 ORDER BY login_id;")" \
-        || die "Could not read the administrators' VLAN pairs. Nothing was changed."
+    # Only a purge removes the accounts that are no administrator's.
+    local rows purge=purge staying="WHERE is_admin=1"
+    ((IDENTITIES_SAME == 0)) || { purge=keep; staying=""; }
+    rows="$(portal_mysql "SELECT login_id, COALESCE(entry_vlan_tag, ''), COALESCE(internal_vlan_tag, '') FROM users $staying ORDER BY login_id;")" \
+        || die "Could not read the accounts' VLAN pairs. Nothing was changed."
     printf '%s\n' "$rows" | "$PYTHON" -c "$PAIR_CHECK_PY" "$REPO_ROOT" "${VLAN_BANDS:-}" "$TMP_DIR/logins" \
         "$purge" "$PORTAL_APP_CONTAINER" \
-        || die "The roster does not go together with the administrators' networks (above). Nothing was changed."
+        || die "The roster does not go together with the accounts' networks (above). Nothing was changed."
 }
 
 file_hash_local() {

@@ -87,6 +87,7 @@ def _import_rows(csv_path, verbose):
     skipped_count = 0
     disabled_logins = set()
     new_students = []
+    logins = set()
 
     with _open_roster(csv_path) as csvfile:
         reader = csv.DictReader(csvfile)
@@ -133,6 +134,7 @@ def _import_rows(csv_path, verbose):
                 print(f"  Skipping a row with no SIS User ID and a digest login id")
                 continue
 
+            logins.add(login_id)
             if (login_id not in disabled_logins and
                     db.session.query(User.id).filter_by(login_id=login_id, disabled=True).first()):
                 disabled_logins.add(login_id)
@@ -180,7 +182,6 @@ def _import_rows(csv_path, verbose):
             new_students.append(student)
             imported_count += 1
 
-    logins = [student.login_id for student in new_students]
     incomplete = accounts_without_pair(logins)
     if incomplete:
         db.session.rollback()
@@ -191,11 +192,11 @@ def _import_rows(csv_path, verbose):
             "every account without a pair a free one, or take the logins out of the file."
         )
     try:
-        pairs = choose_student_pairs(logins, User)
+        pairs = choose_student_pairs([student.login_id for student in new_students], User)
     except VlanPoolExhausted:
         db.session.rollback()
         sys.exit(
-            f"Error: the per-student VLAN pool has no room for {len(logins)} new students; "
+            f"Error: the per-student VLAN pool has no room for {len(new_students)} new students; "
             "nothing from this file was imported"
         )
     for student, (entry_vlan, internal_vlan) in zip(new_students, pairs):

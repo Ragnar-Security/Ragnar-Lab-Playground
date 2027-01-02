@@ -1526,6 +1526,8 @@ elif "COALESCE(headscale_key, ''), is_admin FROM users" in sql:
     out("")
 elif "FROM users WHERE is_admin=1 ORDER BY" in sql:
     out(os.environ.get("ADMIN_ROWS", ""))
+elif "COALESCE(internal_vlan_tag, '') FROM users" in sql:
+    out(os.environ.get("ACCOUNT_ROWS", ""))
 elif "SELECT login_id, sis_user_id" in sql:
     event("WHITELIST READ")
     out("student1\\t1001\\tfake-key\\n" if flag("seeded") else "olduser\\t999\\told-key\\n")
@@ -1903,6 +1905,25 @@ def test_term_changeover_counts_the_pairs_administrators_keep(tmp_path, admins, 
         if problem:
             assert problem in result.stderr and "Nothing was changed." in result.stderr
             assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(_events(env))
+
+
+# Catches a student's account with half a pair passing when the roster is
+# unchanged: nothing is purged, so the account stays and the policy fails.
+@pytest.mark.parametrize("account, refused", [
+    ("student1\t100\t\n", True), ("student1\t\t200\n", True), ("student1\t100\t200\n", False),
+    # Not on the roster, so the policy does not name it.
+    ("operator\t\t\n", False)])
+def test_term_changeover_checks_every_account_that_stays(tmp_path, account, refused):
+    repo, env, _, roster = _term_rig(tmp_path)
+    (tmp_path / "state" / "seeded").touch()
+    env["ACCOUNT_ROWS"] = account
+    for mode in ([], ["--apply"]):
+        result = subprocess.run(
+            ["bash", str(repo / "scripts" / "term_changeover.sh"), *mode, str(roster)],
+            env=env, capture_output=True, text=True, timeout=60)
+        assert (result.returncode != 0) == refused, result.stdout + result.stderr
+        assert ("without a VLAN pair of their own: student1" in result.stderr) == refused
+        assert not {"DB BACKUP", "PURGE", "PORTAL RESTART"} & set(_events(env))
 
 
 # Catches site.env overwriting the operator's exported policy paths, so the

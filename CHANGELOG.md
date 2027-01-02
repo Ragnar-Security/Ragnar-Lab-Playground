@@ -20,20 +20,24 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
   seed and `import_students.py` now give each student the first pair that no
   account, roster row, group or KOTH game holds.
 - `term_changeover.sh` refuses, before it changes anything, a roster that does
-  not fit beside the administrators' networks, and an administrator on the new
-  roster whose account has no networks. `import_students.py` refuses such an
-  account too.
+  not fit beside the administrators' networks, and an account that stays on the
+  roster without a complete pair of networks. `import_students.py` refuses such
+  an account too, and `migrate_add_vlan.py` also repairs one that lacks only the
+  internal network.
 - An administrator on the new roster gets the new VPN key before the old one
   expires. Before, the dashboard went on showing the expired key.
 - `/create` refuses an individual lab, with status 409, while the roster gives
-  the account's networks to another person too.
+  the account's networks to another person too, or when the account's networks
+  change while the request waits.
 - Extend and Destroy in My Labs work in a browser view inside another app, as on
   some tablets. They did nothing there, without a message, because such a view
   shows no browser dialogs. The question and any error are now part of the page.
 - The answer to that question is only for the machines it was asked about. If
   another member of the group destroys and launches the lab meanwhile, `/destroy`
   and `/extend` answer with status 409 and change nothing. A lab that waits for
-  an answer keeps its button locked when the list is loaded again.
+  an answer keeps its button locked when the list is loaded again. If no answer
+  comes within 5 minutes for Destroy or 1 minute for Extend, the page looks at
+  the list instead. It never sends the request a second time.
 - Launching a lab again no longer deletes the running machines of an
   administrator's own copy when the lab has gained a machine or one is gone.
   `/create` answers with status 409, names the machines that are still there
@@ -75,10 +79,10 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
      AND NOT EXISTS (SELECT 1 FROM users r WHERE r.login_id = w.login_id);
    ```
 
-   If it returns one, first destroy the labs of the account, then take its
-   networks away, then apply the network policy and check it. The steps are in
-   `docs/AUTHENTICATION.md`, "Lab networks". Machines keep their networks when
-   the account loses them, so the order matters.
+   If it returns one, follow the steps in `docs/AUTHENTICATION.md`, "Lab
+   networks", in their order: pause launches, destroy the labs of the account,
+   take its networks away, give it new ones, and only then apply the network
+   policy. Machines keep their networks when the account loses them.
 
 2. If `data/untracked-survivors.jsonl.corrupt` exists, check each guest it names
    and delete the lines of those that are gone. A fixed address in that file is

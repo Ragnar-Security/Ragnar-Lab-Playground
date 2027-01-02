@@ -1,6 +1,10 @@
 """Per-student VLAN numbering in the seed, the importer and the migration."""
 
+import re
+from unittest.mock import patch
+
 import pytest
+from sqlalchemy import text
 
 from app import create_app
 from app.models import db, KothGame, StudentGroup, StudentWhitelist, User
@@ -195,16 +199,19 @@ def test_an_account_with_the_last_pair_leaves_the_others_free(
 
 # Catches a roster login whose account has no networks: the policy export
 # reads the account and fails, after the roster is already in.
-@pytest.mark.parametrize('pair', [(None, None), (150, None)])
+@pytest.mark.parametrize('listed', [False, True], ids=['new', 'already listed'])
+@pytest.mark.parametrize('pair', [(None, None), (150, None), (None, 250)])
 def test_import_students_refuses_an_account_without_a_pair(
-        app, tmp_path, monkeypatch, capsys, pair):
+        app, tmp_path, monkeypatch, pair, listed):
     with app.app_context():
         db.session.add(_row(User, 's001', *pair))
+        if listed:
+            db.session.add(_row(StudentWhitelist, 's001', 101, 201))
         db.session.commit()
     with pytest.raises(SystemExit, match='without a VLAN pair.*migrate_add_vlan.py'):
         _import(app, _roster(tmp_path / 'r.csv', 2), monkeypatch)
     with app.app_context():
-        assert StudentWhitelist.query.count() == 0
+        assert _pairs() == ({'s001': (101, 201)} if listed else {})
 
 
 ASSIGNERS = [(StudentWhitelist, 'assign_vlans_to_whitelist'), (User, 'assign_vlans_to_users')]
@@ -288,6 +295,27 @@ def test_migrate_add_vlan_refuses_when_no_globally_safe_pair_exists(app, model, 
             getattr(migrate_add_vlan, assign)([target])
         db.session.rollback()
         assert model.query.filter_by(login_id='late').one().entry_vlan_tag is None
+
+
+# Catches the repair that the importer and the changeover ask for passing over
+# a record with only one of its two networks.
+@pytest.mark.parametrize('model', [User, StudentWhitelist])
+@pytest.mark.parametrize('pair', [(150, None), (None, 250)])
+def test_migrate_add_vlan_completes_a_half_pair(app, model, pair):
+    with app.app_context():
+        db.session.add_all([_row(model, 'half', *pair), _row(model, 'whole', 100, 200)])
+        db.session.commit()
+        migrate = (migrate_add_vlan.migrate_users_table if model is User
+                   else migrate_add_vlan.migrate_whitelist_table)
+        with patch.object(migrate_add_vlan, 'text', _sqlite_columns):
+            migrate()
+        assert _pairs(model) == {'half': (101, 201), 'whole': (100, 200)}
+
+
+def _sqlite_columns(statement):
+    """The migration's look into information_schema, for SQLite."""
+    table, column = re.findall(r"_name='(\w+)'", statement)
+    return text(f"SELECT name FROM pragma_table_info('{table}') WHERE name='{column}'")
 
 
 def test_a_site_whose_roster_is_there_at_first_start_can_start(tmp_path, monkeypatch):
