@@ -88,8 +88,7 @@ def test_rules_take_their_values_from_the_tokens(sheet):
         if re.search(r'#[0-9a-f]{3,8}\b|\b(rgb|hsl)a?\(', value, re.I):
             found.append(f'{name}: {value}')
         if re.match(r'(margin|padding|gap|column-gap|row-gap|font-size|font$)', name):
-            # A column as wide as one button is a measure, not a distance.
-            if re.search(r'\d(px|rem|em)\b', value) and (name, value) != ('padding-right', '7rem'):
+            if re.search(r'\d(px|rem|em)\b', value):
                 found.append(f'{name}: {value}')
     assert not found
 

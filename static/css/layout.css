@@ -96,8 +96,8 @@
   content: '';
   position: absolute;
   inset: auto 0 0;
-  height: 2px;
-  background: var(--accent);
+  /* A border, because high-contrast modes paint over a background. */
+  border-top: 2px solid var(--accent);
 }
 
 /* The number in front of a page is also its key. */
@@ -229,6 +229,10 @@
     justify-content: center;
     min-height: var(--bottombar-height);
     padding-inline: var(--space-1);
+    /* With very large text, "my labs" takes two lines. */
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
   }
 
   /* In the bar at the bottom, the red line is at the top of the tab. */
@@ -261,8 +265,8 @@
   /* In the menu, the red line is at the left. */
   .topbar__tabs--staff .tab[aria-current]::after {
     inset: 0 auto 0 0;
-    width: 2px;
-    height: auto;
+    border-top: 0;
+    border-left: 2px solid var(--accent);
   }
 
   /* Who is signed in, and "sign out" */
@@ -275,7 +279,7 @@
   }
 
   .topbar__account > p {
-    flex: 1;
+    flex: 1 1 8rem;
     min-width: 0;
     overflow-wrap: anywhere;
   }

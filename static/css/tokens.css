@@ -12,7 +12,8 @@
      pages/*.css     the few rules that only one page needs
 
    Rules of the design:
-     - Red is for the one main action of a page and for "you are here".
+     - Red is for the one main action of a page, for "you are here", and for
+       what is switched on.
      - Color never carries meaning alone: a word always stands next to it.
      - The mono font is for navigation, names, addresses and commands.
        Sentences use the sans font, which is easier to read.
@@ -118,9 +119,13 @@
   /* Shape and measures */
   --radius: 2px;
   --page-width: 1200px;
-  --label-width: 6rem;      /* name column of facts and of stacked tables */
-  --topbar-height: 45px;    /* 44px to click, and the line below */
-  --bottombar-height: 33px; /* status bar, with the line above */
+  /* Name column of facts and of stacked tables: at most a third of a phone,
+     however large the text is. */
+  --label-width: min(6rem, 32vw);
+
+  /* The bars grow with the text. */
+  --topbar-height: max(45px, 2.8rem);      /* 44px to click, and a line */
+  --bottombar-height: max(33px, 2.05rem);  /* status bar, and a line */
 
   /* Smallest height of something to click. With a mouse, 24px is the limit of
      WCAG 2.2; fingers need more (see below). */
@@ -131,14 +136,14 @@
 @media (pointer: coarse), (width <= 960px) {
   :root {
     --target: 44px;
-    --bottombar-height: 45px;
+    --bottombar-height: max(45px, 2.8rem);
   }
 }
 
 @media (width <= 960px) {
   :root {
-    --topbar-height: 52px;
-    --bottombar-height: 54px; /* here the bottom bar holds the navigation */
+    --topbar-height: max(52px, 3.25rem);
+    --bottombar-height: max(54px, 3.375rem); /* here it holds the navigation */
   }
 }
 

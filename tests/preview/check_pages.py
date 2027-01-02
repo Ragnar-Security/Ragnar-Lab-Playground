@@ -5,16 +5,19 @@
     uv run python tests/preview/check_pages.py --self-test
 
 It starts the preview (app.py) by itself, or uses a running one with --url.
-Each page is opened at every width, on small ones as a touch screen, and
-checked for:
+Each page is opened at every width, on small ones as a touch screen and once with
+text twice as large, and checked for:
 
     sideways   the page or a part of it scrolls sideways
     clipped    text that is cut off or runs out of its box
     touch      something to click that is too small
     zoom       a field whose text is so small that phones zoom in on it
     contrast   text or the frame of a field that is too close to its background
-    focus      something that shows no ring when the Tab key reaches it, or
-               that a fixed bar covers
+    focus      something that shows no ring when the Tab key reaches it, that
+               a fixed bar covers, or that does not get the focus back when
+               its dialog closes
+    names      two buttons of a table with the same name for a screen reader,
+               or a table that hides its headings from it
     console    an error or a warning in the console of the browser
     foreign    a request to another host
 
@@ -35,10 +38,11 @@ from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
 
-# Width, height, touch screen. 1024 is a small laptop as well as a tablet.
+# Width, height, touch screen, size of the text in percent. 1024 is a small
+# laptop as well as a tablet. 320 is a wide screen at 400 percent zoom.
 SCREENS = (
-    (360, 740, True), (390, 844, True), (768, 1024, True), (1024, 768, True),
-    (1024, 768, False), (1440, 900, False),
+    (320, 640, True, 100), (360, 740, True, 100), (390, 844, True, 100), (390, 844, True, 200),
+    (768, 1024, True, 100), (1024, 768, True, 100), (1024, 768, False, 100), (1440, 900, False, 100),
 )
 
 # The account with the longest name; app.py has the same one.
@@ -66,8 +70,15 @@ FIND_PROBLEMS = r"""
     const name = element.id ? `#${element.id}` : [...element.classList].map((c) => `.${c}`).join('');
     return `<${element.localName}${name}> "${text}"`;
   }
+  /* Text that is only for screen readers is clipped to nothing. */
+  function isClippedAway(element) {
+    for (let node = element; node; node = node.parentElement) {
+      if (getComputedStyle(node).clipPath === 'inset(50%)') return true;
+    }
+    return false;
+  }
   const visible = (element) => element.checkVisibility({ visibilityProperty: true })
-    && !element.closest('.visually-hidden') && element.getClientRects().length > 0;
+    && element.getClientRects().length > 0 && !isClippedAway(element);
 
   /* ---- Colors. A canvas turns every notation into numbers. ---- */
   const canvas = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
@@ -186,6 +197,21 @@ FIND_PROBLEMS = r"""
       report('touch', control, `${Math.round(box.width)} x ${Math.round(box.height)}px, needs ${least}`);
     }
   }
+
+  /* ---- Names: what a screen reader says in a table ---- */
+  for (const table of scope.querySelectorAll('table')) {
+    const names = new Set();
+    for (const button of table.querySelectorAll('button')) {
+      const name = button.getAttribute('aria-label') || button.innerText.trim();
+      if (visible(button) && names.has(name)) report('names', button, 'another button here has this name');
+      names.add(name);
+    }
+    for (const head of table.querySelectorAll('thead, th:not(.only-wide)')) {
+      if (visible(table) && getComputedStyle(head).display === 'none') {
+        report('names', head, 'is hidden from screen readers');
+      }
+    }
+  }
   return found;
 }
 """
@@ -209,12 +235,12 @@ FOCUS_PROBLEMS = r"""
   if (!ring) problems.push(['focus', describe(element), 'shows no ring']);
 
   const box = (element.closest('label') ?? element).getBoundingClientRect();
-  const x = Math.min(Math.max(box.left + box.width / 2, 0), innerWidth - 1);
-  const y = Math.min(Math.max(box.top + Math.min(box.height, 40) / 2, 0), innerHeight - 1);
-  const top = document.elementFromPoint(x, y);
-  const shown = top && (element.contains(top) || top.contains(element) || top.closest('label')?.contains(element));
-  const inside = box.bottom > 0 && box.top < innerHeight;
-  if (!shown || !inside) problems.push(['focus', describe(element), 'is covered or outside of the window']);
+  const [from, to] = [Math.max(box.top, 0), Math.min(box.bottom, innerHeight)];
+  const isShown = from < to && [0.1, 0.3, 0.5, 0.7, 0.9].some((part) => {
+    const top = document.elementFromPoint(box.left + box.width / 2, from + (to - from) * part);
+    return top && (element.contains(top) || top.closest('label')?.contains(element));
+  });
+  if (!isShown) problems.push(['focus', describe(element), 'is covered or outside of the window']);
   return problems;
 }
 """
@@ -230,6 +256,8 @@ BROKEN_PAGE = """<!DOCTYPE html><html lang="en"><title>broken</title>
 <button style="height:10px;padding:0">low</button>
 <label>field <input style="font-size:12px;min-height:60px;border:1px solid #222;background:#000;color:#fff"></label>
 <button style="outline:none;width:80px;height:60px">no ring</button>
+<table><tr><td><button style="width:80px;height:60px">copy</button></td>
+<td><button style="width:80px;height:60px">copy</button></td></tr></table>
 <img src="http://elsewhere.invalid/picture.png" alt="">
 <script>console.error('broken on purpose')</script>"""
 
@@ -254,26 +282,39 @@ def _look(page, touch):
 
 
 def _check_states(page, touch, picture):
-    """Check the page as it opens, then its menu, then each of its dialogs."""
+    """Check the page as it opens, then its menu, then each of its dialogs, also
+    those that only open from the menu."""
     states = [('', _look(page, touch))]
     picture('')
     menu = page.locator('.topbar__menu')
-    if menu.is_visible():
+    has_menu = menu.is_visible()
+    if has_menu:
         menu.click()
         states.append(('menu', _look(page, touch)))
-        menu.focus()
+        # Tab has left the menu and closed it.
+        if menu.get_attribute('aria-expanded') == 'false':
+            menu.click()
         picture('menu')
-        page.keyboard.press('Escape')
+        menu.click()
     for number in range(page.locator(DIALOG_OPENERS).count()):
         opener = page.locator(DIALOG_OPENERS).nth(number)
+        in_menu = has_menu and opener.evaluate("element => element.closest('#menu') !== null")
+        if in_menu:
+            menu.click()
         if not opener.is_visible():
             continue
         name = f'dialog-{number + 1}'
         opener.click()
         page.locator('dialog[open]').wait_for()
-        states.append((name, _look(page, touch)))
+        problems = _look(page, touch)
         picture(name)
         page.keyboard.press('Escape')
+        page.locator('dialog[open]').wait_for(state='detached')
+        # The menu closes when one of its dialogs opens, so its button is next.
+        back = menu if in_menu else opener
+        if not back.evaluate('element => element === document.activeElement'):
+            problems.append(('focus', name, 'does not give the focus back'))
+        states.append((name, problems))
     return states
 
 
@@ -282,8 +323,8 @@ def check_page(browser, base_url, name, pictures=None):
     path, login, expected_status = PAGES[name]
     host = urlsplit(base_url).netloc
     findings = []
-    for width, height, touch in SCREENS:
-        screen = f'{width}{" touch" if touch else ""}'
+    for width, height, touch, text_size in SCREENS:
+        screen = f'{width}{" touch" if touch else ""}{" large" if text_size > 100 else ""}'
         context = browser.new_context(
             viewport={'width': width, 'height': height}, has_touch=touch, is_mobile=touch,
             reduced_motion='reduce')
@@ -297,6 +338,7 @@ def check_page(browser, base_url, name, pictures=None):
         response = page.goto(base_url + path, wait_until='networkidle')
         if response.status != expected_status:
             sys.exit(f'{path} answered {response.status}, not {expected_status}')
+        page.evaluate('size => { document.documentElement.style.fontSize = `${size}%`; }', text_size)
         page.evaluate('document.fonts.ready')
 
         def picture(state):
@@ -337,7 +379,7 @@ def self_test(browser):
     events = _listen(page, 'localhost')
     page.set_content(BROKEN_PAGE)
     found = {problem[0] for problem in _look(page, True) + events}
-    return {'sideways', 'clipped', 'touch', 'zoom', 'contrast', 'focus', 'console', 'foreign'} - found
+    return {'sideways', 'clipped', 'touch', 'zoom', 'contrast', 'focus', 'names', 'console', 'foreign'} - found
 
 
 @contextmanager
@@ -384,7 +426,7 @@ def main():
                 total += len(findings)
                 print(f'{name}: {len(findings) or "no"} findings')
                 for screen, state, check, element, detail in findings:
-                    print(f'  {screen:>10} {state:<9} {check:<8} {element}: {detail}')
+                    print(f'  {screen:>15} {state:<9} {check:<8} {element}: {detail}')
         return 1 if total else 0
 
 

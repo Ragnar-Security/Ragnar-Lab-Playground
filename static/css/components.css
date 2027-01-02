@@ -163,7 +163,10 @@
 .field--filter { margin-bottom: var(--space-4); }
 
 /* Takes the free space of a row, for example at the foot of a panel */
-.field--grow { flex: 1; }
+.field--grow {
+  flex: 1;
+  min-width: 0;
+}
 
 /* Below 16px, phones and tablets zoom into the page when a field is tapped. */
 @media (pointer: coarse), (width <= 960px) {
@@ -236,8 +239,8 @@
 
 .choice {
   display: grid;
-  grid-auto-columns: 1fr;
-  grid-auto-flow: column;
+  /* Side by side, or below each other where there is no room for that */
+  grid-template-columns: repeat(auto-fit, minmax(min(6rem, 100%), 1fr));
   border: 1px solid var(--line-control);
   border-radius: var(--radius);
 }
@@ -251,6 +254,7 @@
   padding: var(--space-2);
   border: 1px solid transparent;
   color: var(--text-soft);
+  overflow-wrap: anywhere;
   text-align: center;
   cursor: pointer;
 }
@@ -308,7 +312,7 @@
 }
 
 .panel__head > :first-child {
-  flex: 1;
+  flex: 1 1 8rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -419,28 +423,36 @@
    value has the heading of its column in front (data-label). Leave the
    variant out for two or three short columns that fit on a phone. */
 @media (width <= 960px) {
-  .table--stack thead { display: none; }
+  /* Like .visually-hidden: screen readers still say the headings. */
+  .table--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
 
   .table--stack tr {
-    position: relative;
     display: block;
     padding: var(--space-3) var(--space-4);
   }
 
   .table--stack tr + tr { border-top: 1px solid var(--line); }
 
+  /* flow-root: the block is never lower than the heading beside the value. */
   .table--stack td {
-    position: relative;
-    display: block;
-    min-height: 1.875rem;  /* room for the heading when the value is empty */
+    display: flow-root;
     padding: var(--space-1) 0 var(--space-1) var(--label-width);
     border: 0;
   }
 
   .table--stack td::before {
     content: attr(data-label);
-    position: absolute;
-    left: 0;
+    /* The same, but not read out a second time; older browsers skip it. */
+    content: attr(data-label) / '';
+    float: left;
+    width: calc(var(--label-width) - var(--space-2));
+    margin-left: calc(-1 * var(--label-width));
     color: var(--text-weak);
     font: 400 var(--size-small)/1.7 var(--mono);
   }
@@ -451,11 +463,16 @@
     font-weight: 600;
   }
 
+  /* Here every value has a line of its own, so it may wrap. */
   .table--stack .num { text-align: left; }
+
+  .table--stack .num,
+  .table--stack .short { white-space: normal; }
 
   /* Several buttons share one line below the values. */
   .table--stack .row-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
     padding: var(--space-2) 0 0;
   }
@@ -466,12 +483,18 @@
   .table--stack .row-actions::before { content: none; }
 
   /* A single button stands at the right, which keeps a long list short. */
-  .table--stack tr:has(.row-actions .button:only-child) { padding-right: 7rem; }
+  .table--stack tr:has(.row-actions .button:only-child) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+  }
 
-  .table--stack .row-actions:has(.button:only-child) {
-    position: absolute;
-    top: var(--space-3);
-    right: var(--space-4);
+  .table--stack tr:has(.row-actions .button:only-child) > td:not(.row-actions) { grid-column: 1; }
+
+  .table--stack tr > .row-actions:has(.button:only-child) {
+    grid-row: 1 / span 9;
+    grid-column: 2;
+    align-self: start;
     padding: 0;
   }
 }
@@ -481,7 +504,7 @@
    How full a place is. Write the numbers next to it: "3 of 10 machines".    */
 
 .meter {
-  width: 7rem;
+  width: min(7rem, 100%);
   height: 6px;
   margin-right: var(--space-2);
   border: 0;
@@ -532,8 +555,6 @@
   color: var(--text-weak);
 }
 
-.steps__item > .command { margin-top: var(--space-3); }
-
 
 /* Command =================================================================
    Something to type or to paste, with a button that copies it. Plain inside a
@@ -560,15 +581,21 @@
   background: var(--bg);
 }
 
+.command--block:not(:first-child) { margin-top: var(--space-3); }
+
 
 /* Log =====================================================================
    What the portal is doing or what has happened, one line per step: time, one
-   word (done, now, next, failed, or the name of a team), and the step. Give
-   the list role="log" while lines are added, so that they are read out.     */
+   word (done, now, next, failed, or the name of a team), and the step.
+
+   While lines are added, give the list role="log", so that they are read out.
+   Then keep the list on the page: add new lines at the end and change old ones
+   in place. Whoever replaces the whole list has all of it read out again.   */
 
 .log {
+  container-type: inline-size;
   display: grid;
-  grid-template-columns: minmax(3rem, max-content) fit-content(8rem) minmax(0, 1fr);
+  grid-template-columns: minmax(3rem, max-content) fit-content(min(8rem, 22vw)) minmax(0, 1fr);
   column-gap: var(--space-4);
   padding-block: var(--space-3);
 }
@@ -587,6 +614,18 @@
 }
 
 .log__line time { color: var(--text-weak); }
+
+/* No room for three columns, because the screen is very narrow or the text
+   very large: the step goes below its time and its word. */
+@container (width < 18rem) {
+  .log__line {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--space-4);
+  }
+
+  .log__line > :last-child { flex-basis: 100%; }
+}
 
 /* The step that is running, and the steps after it */
 .log__line--now  { background: var(--bg-active); }
@@ -714,12 +753,11 @@
 
   .path__host {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     justify-content: space-between;
-    gap: var(--space-3);
+    column-gap: var(--space-3);
   }
-
-  .path__host small { flex: none; }
 }
 
 
@@ -730,8 +768,8 @@
 
 
 /* Dialog ==================================================================
-   A question or a short form above the page. confirmDialog() and formDialog()
-   in static/js/core/ui.js build it. For text that is always the same, write a
+   A question or a short form above the page. static/js/core/dialog.js builds
+   it: confirmDialog(), formDialog(), and openDialog() for the rest. For text that is always the same, write a
    <dialog> into the page and open it with a button that has data-dialog.    */
 
 .dialog {
@@ -747,8 +785,15 @@
 
 .dialog .panel__body { border-top: 1px solid var(--line); }
 
+/* What went wrong. Empty until then. */
+.dialog__error > .hint {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-4);
+}
+
 .dialog__actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   padding: 0 var(--space-4) var(--space-4);
