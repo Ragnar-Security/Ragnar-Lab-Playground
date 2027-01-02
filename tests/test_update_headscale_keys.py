@@ -2,7 +2,7 @@
 
 Key rotation only reaches students if both key columns change together:
 `student_whitelist.headscale_key` seeds future registrations and
-`users.headscale_key` is what a registered student sees on the dashboard.
+`users.headscale_key` is what a registered student sees on the VPN page.
 """
 
 import io
@@ -134,7 +134,7 @@ def test_cli_reads_keys_from_stdin_and_reports_without_echoing_them(engine, tmp_
 @pytest.mark.parametrize(
     "stdin",
     [
-        "alice,\n",  # empty key would blank the student's dashboard
+        "alice,\n",  # empty key would blank the student's VPN page
         "alice,new-1\nalice,new-2\n",  # ambiguous: which key is real?
         "alice\n",  # malformed row
         "",  # nothing to do is an operator mistake, not success

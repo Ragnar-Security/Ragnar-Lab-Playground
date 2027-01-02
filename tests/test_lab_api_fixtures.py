@@ -301,30 +301,6 @@ def test_networks_that_depend_on_the_place_are_not_known():
     assert LABS['all_deploy_order_differs']['hosts'][0]['networks'] == ['entry']
 
 
-# ---- From a change to its end ------------------------------------------------
-
-@pytest.mark.parametrize('name', cases('sequences'))
-def test_a_sequence_is_about_one_change(name):
-    sequence = case('sequences', name)
-    accepted = case('answers', sequence['answer'])
-    assert accepted['status'] == 202 and accepted['viewer'] == sequence['viewer']
-    job = accepted['answer']['job']
-    assert sequence['then'][0]['after'] == 0
-    seconds = -1
-    for frame in sequence['then']:
-        [shown] = [JOBS[name] for name in frame['jobs']]
-        assert shown['id'] == job['id'] and shown['lab'] == job['lab']
-        assert shown['seconds'] >= seconds
-        seconds = shown['seconds']
-        for example in [*(case('jobs', name) for name in frame['jobs']),
-                        *(case('labs', name) for name in frame['labs'])]:
-            assert (example['viewer'], example['scope']) == (sequence['viewer'], 'mine')
-    assert JOBS[sequence['then'][0]['jobs'][0]] == job
-    assert shown['state'] == 'done'
-    launches = [LABS[name]['launch'] for name in frame['labs']]
-    assert shown['launch'] is None or (shown['launch'] in launches) is (job['kind'] == 'launch')
-
-
 def _catalog():
     groups = yaml.safe_load(CATALOG.read_text(encoding='utf-8'))['deployment_groups']
     return {group['display_name']: group for group in groups}

@@ -33,7 +33,14 @@ def _authenticated_client(app, headscale_key=None):
     return client
 
 
-def test_operator_branding_preserves_current_login_and_index_text(app):
+def _pages(app, *paths, headscale_key=None):
+    """The sign-in form, and the pages at `paths` for somebody who is signed in."""
+    client = _authenticated_client(app, headscale_key)
+    return [app.test_client().get("/").get_data(as_text=True),
+            *(client.get(path).get_data(as_text=True) for path in paths)]
+
+
+def test_operator_branding_is_on_every_page(app):
     app.config.update(
         SITE_NAME="Example Lab",
         SITE_BRAND_TAG="Acme",
@@ -41,15 +48,14 @@ def test_operator_branding_preserves_current_login_and_index_text(app):
         VPN_LOGIN_SERVER="https://vpn.example.edu",
     )
 
-    login_html = app.test_client().get("/").get_data(as_text=True)
-    index_html = _authenticated_client(app).get("/").get_data(as_text=True)
+    sign_in, launch, vpn = _pages(app, "/launch", "/vpn", headscale_key=_KEY)
 
-    assert "<title>Login - Acme Example Lab</title>" in login_html
-    assert '<span class="course-label">Acme</span>' in login_html
-    assert "<h3>Example Lab</h3>" in login_html
-    assert "<title>Acme Example Lab</title>" in index_html
-    assert "sudo tailscale up --login-server=https://vpn.example.edu --auth-key=" in index_html
-    assert "&copy; 2026 Acme Example Lab - Example University. All rights reserved." in index_html
+    assert "<title>Sign in - Acme Example Lab</title>" in sign_in
+    assert "<h1>Acme Example Lab</h1>" in sign_in
+    assert "<title>Launch a lab - Acme Example Lab</title>" in launch
+    assert '<span class="topbar__name">Acme Example Lab</span>' in launch
+    assert all("Example University" in page for page in (sign_in, launch, vpn))
+    assert "sudo tailscale up --login-server=https://vpn.example.edu --auth-key=" in vpn
 
 
 def test_neutral_defaults_omit_deployment_identity_and_login_server(app):
@@ -60,14 +66,13 @@ def test_neutral_defaults_omit_deployment_identity_and_login_server(app):
         VPN_LOGIN_SERVER="",
     )
 
-    login_html = app.test_client().get("/").get_data(as_text=True)
-    index_html = _authenticated_client(app).get("/").get_data(as_text=True)
-    rendered = login_html + index_html
+    sign_in, launch, vpn = _pages(app, "/launch", "/vpn", headscale_key=_KEY)
+    rendered = sign_in + launch + vpn
 
-    assert "<title>Login - Lab Playground</title>" in login_html
-    assert "<h3>Lab Playground</h3>" in login_html
-    assert "sudo tailscale up --auth-key=" in index_html
-    assert "--login-server" not in index_html
+    assert "<title>Sign in - Lab Playground</title>" in sign_in
+    assert "<h1>Lab Playground</h1>" in sign_in
+    assert "sudo tailscale up --auth-key=" in vpn
+    assert "--login-server" not in vpn
     assert "Acme" not in rendered
     assert "Example University" not in rendered
     assert "vpn.example.edu" not in rendered
@@ -77,59 +82,63 @@ _KEY = "hskey-0123456789abcdef"
 _HOSTILE = '<script>alert("x")</script> & <b>bold</b>'
 
 
-def _dashboard(app, **settings):
+def _open(app, **settings):
+    """The pages that may speak of a VPN, and /auth/me."""
     app.config.update(VPN_LOGIN_SERVER="https://vpn.example.edu", **settings)
     client = _authenticated_client(app, headscale_key=_KEY)
-    return client.get("/").get_data(as_text=True), client.get("/auth/me").get_json()
+    launch, labs = (client.get(path).get_data(as_text=True) for path in ("/launch", "/labs"))
+    return launch + labs, client.get("/vpn"), client.get("/auth/me").get_json()
 
 
-# Catches the Headscale default changing: Tailscale setup, the login server
-# and the student's own key, exactly as before.
-def test_headscale_mode_keeps_the_tailscale_panel_and_key(app):
-    html, me = _dashboard(app, VPN_MODE="headscale")
-    assert 'id="tailscale-setup"' in html
+# Catches the Headscale default changing: Tailscale setup, the login server and
+# the person's own key.
+def test_headscale_mode_has_the_tailscale_steps_and_the_key(app):
+    others, vpn, me = _open(app, VPN_MODE="headscale")
+    html = vpn.get_data(as_text=True)
     assert "sudo tailscale up --login-server=https://vpn.example.edu --auth-key=" in html
-    assert 'id="vpn-setup"' not in html
-    assert "You must be on the course VPN first." in html
+    assert 'id="vpn-external"' not in html
+    assert "Connect to the VPN first." in others
     assert me["user"]["headscale_key"] == _KEY
+    # Only /auth/me tells the key, when somebody asks for it.
+    assert _KEY not in html + others
 
 
-# Catches a Headscale key or Tailscale instructions reaching students who use
+# Catches a Headscale key or Tailscale instructions reaching people who use
 # another VPN, and operator text rendered as markup.
 def test_external_mode_shows_the_operators_vpn_and_no_key(app):
-    html, me = _dashboard(
+    others, vpn, me = _open(
         app, VPN_MODE="external", VPN_NAME="the lab VPN",
         VPN_INSTRUCTIONS_URL="https://vpn.example.edu/guide?a=1&b=2",
         VPN_INSTRUCTIONS=_HOSTILE)
-    assert "tailscale" not in html.lower() and "--auth-key" not in html
-    assert "headscale" not in html.lower() and "vpn.example.edu --" not in html
-    assert 'id="vpn-setup"' in html
+    html = vpn.get_data(as_text=True)
+    assert "tailscale" not in (html + others).lower() and "--auth-key" not in html + others
+    assert "headscale" not in (html + others).lower()
     assert "Connect to the lab VPN before you use them." in html
     assert 'href="https://vpn.example.edu/guide?a=1&amp;b=2"' in html
     assert "&lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; &amp; &lt;b&gt;bold&lt;/b&gt;" in html
     assert "<script>alert" not in html and "<b>bold</b>" not in html
-    assert "You must be on the course VPN first." in html
+    assert "Connect to the VPN first." in others
     assert "headscale_key" not in me["user"] and _KEY not in str(me)
 
 
-# Catches VPN instructions, a VPN warning or a key shown to students who are
+# Catches VPN instructions, a VPN warning or a key shown to people who are
 # already on the course network.
 def test_none_mode_shows_no_vpn_text_and_no_key(app):
-    html, me = _dashboard(app, VPN_MODE="none")
-    assert "tailscale" not in html.lower() and "--auth-key" not in html
-    assert 'id="vpn-setup"' not in html
-    assert "VPN" not in html
-    assert "It works only from the" in html and "course network" in html
-    assert 'data-vpn-mode="none"' in html
+    others, vpn, me = _open(app, VPN_MODE="none")
+    assert (vpn.status_code, vpn.headers["Location"]) == (302, "/launch")
+    assert "tailscale" not in others.lower() and "--auth-key" not in others
+    assert "vpn" not in others.lower()
+    assert "It works only from the course network" in others
     assert "headscale_key" not in me["user"] and _KEY not in str(me)
 
 
-# Catches a roster row without a Headscale key breaking the dashboard in any mode.
+# Catches a roster row without a Headscale key breaking a page in any mode.
 @pytest.mark.parametrize("mode", ["headscale", "external", "none"])
-def test_dashboard_works_without_a_headscale_key(app, mode):
+def test_pages_work_without_a_headscale_key(app, mode):
     app.config.update(VPN_MODE=mode, VPN_INSTRUCTIONS="Connect first.")
     client = _authenticated_client(app, headscale_key=None)
-    assert client.get("/").status_code == 200
+    assert client.get("/launch").status_code == client.get("/labs").status_code == 200
+    assert client.get("/vpn").status_code == (302 if mode == "none" else 200)
     me = client.get("/auth/me")
     assert me.status_code == 200 and me.get_json()["success"] is True
 

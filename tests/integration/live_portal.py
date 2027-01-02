@@ -1,27 +1,29 @@
-"""A portal of its own for the browser tests of the staff and account pages:
-the real application with an empty database, served from the test process.
+"""A portal of its own for browser tests: the real application with an empty
+database, served from the test process.
 
-These tests need no lab server and change the accounts they sign in with, so
-they do not use the shared test stack. Import the fixtures into a test module:
+Tests that change accounts, games or settings use it instead of the shared test
+stack. Import the fixtures into a test module:
 
-    from tests.integration.live_portal import no_test_stack, portal, page_errors
+    from tests.integration.live_portal import no_test_stack, portal
+
+serving() serves an application that a test has prepared itself.
 """
 
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pytest
 from werkzeug.serving import make_server
 
 from app.models import StudentGroup, StudentGroupMember, StudentWhitelist, User, VMRecord, db
-from tests.preview.account_pages import serve_new_account_pages
 
 STAFF = ('staff', 'staff-pass-1')
 STUDENT = ('student01', 'student-pass-1')
 
 
 class Portal:
-    """The running portal: its address, and what a test prepares in it."""
+    """A running portal: its address, and what a test prepares in it."""
 
     def __init__(self, app, url):
         self.app = app
@@ -75,6 +77,25 @@ class Portal:
                                            form={'login_id': login, 'password': password})
         assert answer.json()['success'], answer.text()
 
+    def open(self, page, path, account=STAFF):
+        """Sign in as `account` and open the page at `path`."""
+        self.sign_in(page, account)
+        page.goto(self.url + path)
+
+
+@contextmanager
+def serving(app):
+    """Serve `app` from this process, over HTTP. Yields its address."""
+    app.config['SESSION_COOKIE_SECURE'] = False
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}'
+    finally:
+        server.shutdown()
+        thread.join()
+
 
 @pytest.fixture(name='ensure_server')
 def no_test_stack():
@@ -83,24 +104,9 @@ def no_test_stack():
 
 @pytest.fixture
 def portal(app):
-    app.config.update(SESSION_COOKIE_SECURE=False, SELF_SERVICE_PASSWORD_RESET=True,
-                      SITE_NAME='Lab Playground')
-    serve_new_account_pages(app)
-    server = make_server('127.0.0.1', 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    running = Portal(app, f'http://127.0.0.1:{server.server_port}')
-    running.account(*STAFF, is_admin=True)
-    running.account(*STUDENT, full_name='Sam Sample')
-    yield running
-    server.shutdown()
-    thread.join()
-
-
-@pytest.fixture(autouse=True)
-def page_errors(page):
-    """No test passes while a script of the page breaks."""
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    yield errors
-    assert not errors
+    app.config.update(SELF_SERVICE_PASSWORD_RESET=True, SITE_NAME='Lab Playground')
+    with serving(app) as url:
+        running = Portal(app, url)
+        running.account(*STAFF, is_admin=True)
+        running.account(*STUDENT, full_name='Sam Sample')
+        yield running

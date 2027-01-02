@@ -13,33 +13,29 @@ import pytest
 import yaml
 from flask import Response
 from playwright.sync_api import Page, expect
-from werkzeug.serving import make_server
 
-from app import koth_scorer
+from app import koth_scorer, proxmox_service
 from app.models import (
     KothBox, KothFlag, KothGame, KothTeam, StudentGroup, StudentGroupMember, User, db)
 from tests import koth_examples as examples
+from tests.integration import live_portal
+from tests.integration.live_portal import no_test_stack, serving  # noqa: F401  (a fixture)
+from tests.preview.proxmox import PretendProxmox
 
 CATALOG = {'deployment_groups': [{'display_name': 'Arena', 'koth_mode': True, 'templates': [
     {'name': 'web01'}, {'name': 'mail'}, {'name': 'vault'}]}]}
 
 
-@pytest.fixture(name='ensure_server')
-def no_test_stack():
-    """Replaces the check for the shared test stack in conftest.py."""
-
-
-class Portal:
-    """The running portal. `claims` is what the hosts answer: a token by box id."""
+class Portal(live_portal.Portal):
+    """The password of an account is its login. `claims` is what the hosts
+    answer: a token by box id."""
 
     def __init__(self, app, url, claims):
-        self.app, self.url, self.claims = app, url, claims
+        super().__init__(app, url)
+        self.claims = claims
 
     def open(self, page, login, path):
-        answer = page.context.request.post(f'{self.url}/auth/login',
-                                           form={'login_id': login, 'password': login})
-        assert answer.json()['success'], answer.text()
-        page.goto(self.url + path)
+        super().open(page, path, (login, login))
 
     def game(self):
         """A running game: team Red of the player holds web01, Blue holds mail."""
@@ -83,28 +79,14 @@ def portal(app, monkeypatch, tmp_path):
     catalog.write_text(yaml.safe_dump(CATALOG), encoding='utf-8')
     monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(catalog))
     monkeypatch.setattr(koth_scorer, '_read_claim_files', lambda boxes: dict(claims))
-    app.config['SESSION_COOKIE_SECURE'] = False
-    with app.app_context():
+    # Before a game goes, the portal looks whether it has left a machine.
+    cluster = PretendProxmox()
+    monkeypatch.setattr(proxmox_service, 'ProxmoxAPI', lambda *args, **kwargs: cluster)
+    with serving(app) as url:
+        running = Portal(app, url, claims)
         for login in ('staff', 'player', 'rival'):
-            user = User(login_id=login, session_version=1, is_admin=login == 'staff')
-            user.set_password(login)
-            db.session.add(user)
-        db.session.commit()
-    server = make_server('127.0.0.1', 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield Portal(app, f'http://127.0.0.1:{server.server_port}', claims)
-    server.shutdown()
-    thread.join()
-
-
-@pytest.fixture(autouse=True)
-def page_errors(page):
-    """No test passes while a script of the page breaks."""
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    yield errors
-    assert not errors
+            running.account(login, login, is_admin=login == 'staff')
+        yield running
 
 
 def _dialog(page):

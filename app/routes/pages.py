@@ -44,18 +44,15 @@ def page_admin_required(view):
 
 @pages_bp.route('/')
 def index():
-    """The sign-in form, and the dashboard for whoever is signed in.
+    """The sign-in form. Whoever is signed in goes on to the page in ?next=, or
+    to the labs to launch.
 
-    With ?next=<page>, a signed-in person is sent on to that page. So the form
-    only has to open its own address again after signing in, and no script ever
-    decides where to go.
+    So the form only has to open its own address again after signing in, and no
+    script ever decides where to go.
     """
     if get_authenticated_user() is None:
-        return render_template('login.html')
-    wanted = safe_next(request.args.get('next'))
-    if wanted:
-        return redirect(wanted)
-    return render_template('index.html')
+        return render_template('pages/signin.html')
+    return redirect(safe_next(request.args.get('next')) or url_for('api.pages.launch_page'))
 
 
 @pages_bp.route('/launch')
@@ -113,10 +110,9 @@ def settings_page(user):
 
 @pages_bp.route('/register')
 def register_page():
-    """Registration page"""
     if get_authenticated_user() is not None:
-        return render_template('index.html')
-    return render_template('register.html')
+        return redirect(url_for('api.pages.launch_page'))
+    return render_template('pages/register.html')
 
 
 @pages_bp.route('/reset-password')
@@ -124,13 +120,12 @@ def reset_password_page():
     """Password reset page, including the landing page of admin-issued links.
 
     The link's token sits in the URL fragment, which browsers never send, so
-    this route cannot see it; the page script reads it. no-referrer is
-    defense in depth for the page's CDN requests: a fragment is never part
-    of a Referer, but a later change to the link format must not leak it.
+    this route cannot see it; the page script reads it. Somebody who is signed
+    in gets the same page: a browser keeps the fragment when it is redirected,
+    so the token would stay in the address of the next page. no-referrer is
+    defense in depth: a fragment is never part of a Referer, but a later change
+    to the link format must not leak it.
     """
-    if get_authenticated_user() is not None:
-        response = make_response(render_template('index.html'))
-    else:
-        response = make_response(render_template('reset_password.html'))
+    response = make_response(render_template('pages/reset_password.html'))
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response

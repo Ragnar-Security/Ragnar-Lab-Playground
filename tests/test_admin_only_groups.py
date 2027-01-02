@@ -509,8 +509,8 @@ def test_existing_groups_unchanged(portal):
         assert VMRecord.query.filter_by(destroyed=False).count() == 0
 
 
-# Catches the member's dashboard offering Extend and Destroy on a staff lab,
-# or the admin's dashboard losing them.
+# Catches My labs offering a member Extend and Destroy on a staff lab,
+# or losing them for an admin.
 def test_member_sees_admin_only_vm_read_only(portal):
     portal.staff_record()
     portal.ordinary_record()

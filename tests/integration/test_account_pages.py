@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from tests.integration.live_portal import (  # noqa: F401  (fixtures)
-    STAFF, STUDENT, Portal, no_test_stack, page_errors, portal,
+    STAFF, STUDENT, Portal, no_test_stack, portal,
 )
 
 NEW_PASSWORD = 'link-reset-pass-9'

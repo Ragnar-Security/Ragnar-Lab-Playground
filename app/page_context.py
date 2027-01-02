@@ -114,6 +114,23 @@ def keep_pages_private(response):
     return response
 
 
+# What a page of the portal may load and do: only what the portal itself serves,
+# and no script or style that is written into the HTML. So markup that gets into
+# a page by mistake runs nothing and sends nothing anywhere.
+CONTENT_SECURITY_POLICY = '; '.join((
+    "default-src 'self'", "script-src 'self'", "style-src 'self'", "font-src 'self'",
+    "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'",
+    "form-action 'self'", "frame-ancestors 'self'"))
+
+
+def restrict_pages(response):
+    """After every request: send the policy with every HTML answer, error pages
+    of the framework included."""
+    if response.mimetype == 'text/html':
+        response.headers['Content-Security-Policy'] = CONTENT_SECURITY_POLICY
+    return response
+
+
 def render_page(template, user, current, **values):
     """Render a template that extends layout/page.html for `user`. `current` is
     the name of the page in PAGES, which marks its tab."""

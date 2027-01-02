@@ -419,6 +419,21 @@ def test_concurrent_issuance_leaves_exactly_one_live_link(tmp_path, wall_clock):
 
 # ---- the page ----
 
+# Catches a redirect, with which a browser would keep the token of the link in
+# the address of the next page.
+def test_somebody_who_is_signed_in_can_open_a_link(app):
+    with app.app_context():
+        user = User(login_id='staff01', session_version=1, password_hash='unused')
+        db.session.add(user)
+        db.session.commit()
+        user_id = user.id
+    client = app.test_client()
+    with client.session_transaction() as session:
+        session.update(user_id=user_id, session_version=1)
+    page = client.get('/reset-password')
+    assert page.status_code == 200 and 'id="link-form"' in page.get_data(as_text=True)
+
+
 def test_reset_page_sends_no_referrer(app):
     response = app.test_client().get('/reset-password')
 
@@ -433,8 +448,8 @@ def test_page_offers_link_form_and_tells_students_to_ask_for_a_link(app):
 
     page = app.test_client().get('/reset-password').get_data(as_text=True)
 
-    assert 'id="tokenResetForm"' in page
-    assert 'id="resetForm"' not in page
+    assert 'id="link-form"' in page
+    assert 'id="reset-form"' not in page
     assert 'ask an administrator for a password reset link' in page.lower()
 
 

@@ -65,7 +65,7 @@ def _refuse_connections(event, arguments):
 
 def replace_services(app, alert_log):
     """Needs the app, because the modules of the portal have to be imported."""
-    from app import koth_scorer, proxmox_service, tasks
+    from app import koth_scorer, network_protection, proxmox_service, tasks
     from tests.preview.proxmox import PretendProxmox
 
     os.environ.update({
@@ -80,6 +80,8 @@ def replace_services(app, alert_log):
 
     server = PretendProxmox()
     proxmox_service.ProxmoxAPI = lambda *args, **kwargs: server
+    # No jumpbox reports that it protects the networks of the groups.
+    network_protection.deployment_refusal = lambda entry, internal: None
     koth_scorer.probe_port = lambda host, port, timeout=0: 'open' if host else 'closed'
     koth_scorer.probe_beacon = lambda host, port, timeout=0: ('closed', None)
 

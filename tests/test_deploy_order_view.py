@@ -6,9 +6,8 @@ import importlib
 import pytest
 
 from app import proxmox_service
-from tests.test_admin_pages_js import DOM, _run
+from tests.js_views import render_view
 from tests.test_deploy_order_deploy import clock, deploy, world  # noqa: F401
-from tests.test_vm_operations_js import _card
 
 config = importlib.import_module('app.config')
 
@@ -71,7 +70,8 @@ def test_an_unsettled_launch_is_listed_and_counted(world, view):  # noqa: F811
     [launch] = answer['unsettled']
     assert (launch['backend'], launch['owner']) == ('aws', 's')
     assert uses(answer) == [[(1, 5)]]
-    assert 'outcome is not known' in _run(RENDER_ORDER, answer)
+    assert 'outcome of the launch is not known' in render_view(
+        'deploy_order', 'deployOrderView', answer)
 
 
 def test_a_catalog_without_an_order_reads_no_provider(world, view, monkeypatch):  # noqa: F811
@@ -105,79 +105,14 @@ def test_an_access_note_shows_on_its_backends_labs_only(world, monkeypatch):  # 
     assert notes == [None, 'Use the second VPN profile.']
 
 
-# --- the pages ----------------------------------------------------------------
+# --- the page -----------------------------------------------------------------
 
-RENDER_ORDER = DOM + r"""
-load('utils.js');
-load('admin.js');
-process.stdout.write(JSON.stringify(vm.runInContext(
-  'deployOrderHtml(' + args[1] + ')', context)));
-"""
-
-RENDER_CARDS = DOM + r"""
-context.setInterval = () => 0; context.clearInterval = () => {};
-context.fetch = () => Promise.resolve({ json: () => Promise.resolve(JSON.parse(args[1])) });
-(async () => {
-  load('utils.js');
-  load('vm-operations.js');
-  vm.runInContext('loadVMList()', context);
-  await settle();
-  process.stdout.write(JSON.stringify(element('my-labs-content').innerHTML));
-})();
-"""
-
-REPLACE = DOM + r"""
-const posts = [];
-context.setInterval = () => 0; context.clearInterval = () => {};
-context.fetch = (url, options) => {
-  posts.push(Object.fromEntries(options.body));
-  return Promise.resolve({ json: () => Promise.resolve(JSON.parse(args[1])) });
-};
-(async () => {
-  load('utils.js');
-  load('vm-operations.js');
-  context.deploymentGroupsData = {};
-  element('deployment_group').value = 'Lab';
-  element('admin-group-mode-fields').style.display = 'none';
-  element('create-form').handlers.submit({ preventDefault() {} });
-  await settle();
-  const before = posts.length;
-  element('start-replacement').handlers.click();
-  await settle();
-  process.stdout.write(JSON.stringify({ before, posts,
-    shown: element('create-result').innerHTML }));
-})();
-"""
-
-
-def test_the_admin_page_shows_use_state_and_escapes(world, view):  # noqa: F811
+def test_the_settings_page_shows_use_state_and_escapes(world, view):  # noqa: F811
     world.lab('<b>Lab')
     world.order('proxmox', 'aws', proxmox={'max_memory_percent': 80}, aws={'max_vms': 30})
     world.down('proxmox')
     assert deploy(world.user('s'), '<b>Lab')[1]['success']
-    html = _run(RENDER_ORDER, view())
-    assert '? of 80 % memory' in html and '1 of 30 machines' in html
-    assert 'no route to host' in html and 'use the next one' in html
+    html = render_view('deploy_order', 'deployOrderView', view())
+    assert 'unknown of 80 % of the memory' in html and '1 of 30 machines' in html
+    assert 'no route to host' in html and 'the next one is used' in html
     assert '<b>Lab' not in html and '&lt;b&gt;Lab' in html
-
-
-def test_a_replacement_is_posted_only_after_the_click():
-    result = _run(REPLACE, {'success': False, 'replacement_available': True,
-                            'replacement_confirmation': 'exactly-this-offer',
-                            'error': 'Your lab cannot be reached.'})
-    assert result['before'] == 1
-    assert [post.get('replacement_confirmation') for post in result['posts']] == [
-        None, 'exactly-this-offer']
-    assert 'Your lab cannot be reached.' in result['shown']
-
-
-def test_a_lost_card_says_so_and_a_replaced_one_has_no_buttons():
-    lost = _card('individual', student_name='s')
-    lost['deployment_groups'][0].update(unreachable='Proxmox', access_note='<i>note')
-    html = _run(RENDER_CARDS, {'success': True, 'students': [lost]})
-    assert 'Proxmox cannot be reached right now' in html and 'destroy-lab-btn' in html
-    assert '&lt;i&gt;note' in html
-    lost['deployment_groups'][0]['replaced'] = True
-    html = _run(RENDER_CARDS, {'success': True, 'students': [lost]})
-    assert 'deleted as soon as its backend is back' in html
-    assert 'destroy-lab-btn' not in html and 'extend-lab-btn' not in html

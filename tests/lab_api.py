@@ -12,8 +12,7 @@ the examples.
 
 Every example says in `shows` what it is there for, and in `viewer` who gets it:
 "student", "staff" or "everyone". `scope` is the list it is in: "mine", or "all"
-for what administrators only get with ?scope=all. sequences.json puts examples in
-the order in which one person sees them after a change.
+for what administrators only get with ?scope=all.
 
 Rules that a shape cannot say:
 

@@ -354,12 +354,12 @@ def _backend_problems(env, check):
 
 
 _MODE_SUMMARY = {
-    'headscale': 'students reach labs over the Headscale tailnet; the dashboard '
+    'headscale': 'students reach labs over the Headscale tailnet; the VPN page '
                  'shows Tailscale setup and each student\'s Headscale key',
     'external': 'students reach labs over a VPN the portal does not run; the '
-                'dashboard shows VPN_NAME and the VPN instructions, never a Headscale key',
+                'VPN page shows VPN_NAME and the VPN instructions, never a Headscale key',
     'none': 'students are already on an internal network routed to the labs; '
-            'the dashboard shows no VPN instructions. Labs stay private',
+            'the portal has no VPN page. Labs stay private',
 }
 
 

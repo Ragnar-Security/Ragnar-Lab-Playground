@@ -218,6 +218,46 @@ deployment_groups:
         connect: {protocol: "ssh", port: 22, username: "<i>root"}
         template_locations: {node1: 7110, node2: 7210}
 
+  # What a failure looks like, and a launch that nobody can confirm
+  - display_name: "Faulty Server"
+    description: "Its database never starts, so this launch always fails."
+    enabled: true
+    uptime_minutes: 60
+    extend_time_minutes: 30
+    templates:
+      - name: "db01"
+        type: "qemu"
+        memory: 2048
+        cores: 1
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        ready: {agent: true}
+        template_locations: {node1: 7119, node2: 7219}
+      - name: "app01"
+        type: "qemu"
+        memory: 2048
+        cores: 1
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        start_after: ["db01"]
+        template_locations: {node1: 7120, node2: 7220}
+  - display_name: "Silent Server"
+    description: "Nobody learns whether it was created, until the portal has looked for it."
+    enabled: true
+    uptime_minutes: 60
+    extend_time_minutes: 30
+    templates:
+      - name: "box"
+        type: "qemu"
+        memory: 2048
+        cores: 1
+        storage: 20
+        entry_point: true
+        internal_nic: false
+        template_locations: {node1: 7121, node2: 7221}
+
   # Only staff see the rest.
   - display_name: "Staff Demo"
     description: "A lab to show in front of a class."
