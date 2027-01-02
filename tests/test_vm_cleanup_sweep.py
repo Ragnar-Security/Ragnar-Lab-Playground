@@ -9,8 +9,8 @@ class OwnGuests(StaticInventoryBackend):
     """Every listed guest carries the failed deployment's notes, so only the
     name decides here."""
 
-    def launched(self, ref):
-        return True
+    def launched_for(self, ref):
+        return 'failed'
 
 
 class ExactCleanupSweepTestCase(unittest.TestCase):
@@ -25,7 +25,7 @@ class ExactCleanupSweepTestCase(unittest.TestCase):
                    return_value=OwnGuests(inventory)), \
              patch('app.routes.vm_creation.cleanup_vms',
                    side_effect=cleanup):
-            _cleanup_with_sweep([], **kwargs)
+            _cleanup_with_sweep([], deployment_id='failed', **kwargs)
         return captured
 
     def test_hyphenated_group_slug_neighbour_is_not_swept(self):

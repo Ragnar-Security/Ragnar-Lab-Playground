@@ -427,12 +427,14 @@ class ProxmoxBackend:
             self._endpoint(ref).config.get(), ref.vm_type, ref.deployment_id)
 
     @_operation
-    def made_by_portal(self, ref: VMRef) -> bool:
-        """Whether the guest's notes carry the end time that every guest of
-        the portal has. Raises when its config cannot be read."""
-        from app.orphan_reaper import _parse_expiration  # Lazy, as the routes are.
-        return _parse_expiration(
-            self._endpoint(ref).config.get().get('description')) is not None
+    def launched_for(self, ref: VMRef) -> Optional[str]:
+        """The deployment that the guest's own notes name, or None. A restored
+        copy is not the guest its notes speak of. Raises when its config cannot
+        be read."""
+        config = self._endpoint(ref).config.get()
+        deployment_id, _generation = proxmox_service.described_generation(config)
+        ours = proxmox_service.launched_by(config, ref.vm_type, deployment_id)
+        return deployment_id if ours else None
 
     @_operation
     def trace_launch(self, ref: VMRef, request_id: str

@@ -481,12 +481,27 @@ class KothAdminRoutesTestCase(unittest.TestCase):
         db.session.add(g); db.session.commit()
         # No VMRecord rows — the SIGTERM happened before any landed.
         # Mock the Proxmox sweep to report two stranded VMs and assert
-        # cleanup_vms is called with both.
+        # cleanup_vms is called with both. A game of another portal on the
+        # same cluster may have the same number, so a third guest's notes
+        # name a launch that nothing here knows.
+        from datetime import datetime
+        from app.models import VMRecord
+        db.session.add(VMRecord(
+            vmid=9400, vm_name='gone', vm_type='qemu', node='pve', template_name='x/gone',
+            student_name=str(g.id), koth_game_id=g.id, deployment_id='k' * 32,
+            expires_at=datetime.now(), destroyed=True))
+        db.session.commit()
+
+        class Launched(StaticInventoryBackend):
+            def launched_for(self, ref):
+                return ('o' if ref.vmid == 9503 else 'k') * 32
         stranded = [
             {'vmid': 9501, 'node': 'pve', 'vm_type': 'qemu',
              'name': f'koth-{g.id}-final-dc'},
             {'vmid': 9502, 'node': 'pve2', 'vm_type': 'qemu',
              'name': f'koth-{g.id}-final-app-portal'},
+            {'vmid': 9503, 'node': 'pve2', 'vm_type': 'qemu',
+             'name': f'koth-{g.id}-final-dc'},
         ]
         # The sweep reads the Proxmox backend's inventory through
         # koth_admin's get_backend.
@@ -496,7 +511,9 @@ class KothAdminRoutesTestCase(unittest.TestCase):
             return {item['vmid'] for item in payload}
 
         with patch('app.routes.koth_admin.get_backend',
-                   return_value=StaticInventoryBackend(stranded)), \
+                   return_value=Launched(stranded)), \
+             patch('app.routes.vm_creation.get_backend',
+                   return_value=Launched(stranded)), \
              patch('app.routes.koth_admin.cleanup_vms', side_effect=fake_cleanup) as mock_cleanup:
             n = _destroy_game_vms(g.id)
         self.assertEqual(n, 2)

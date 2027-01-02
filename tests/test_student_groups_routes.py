@@ -168,13 +168,27 @@ class DetailUpdateDeleteTestCase(GroupsRoutesBaseTestCase):
              'name': 'group-team-a-windows-workstation'},
         ]
         swept = []
+        # Another machine of the same launch did get a record.
+        from datetime import datetime
+        from app.models import VMRecord
+        db.session.add(VMRecord(
+            vmid=500, vm_name='gone', vm_type='qemu', node='node1', template_name='Lab/gone',
+            student_name='team', owner_group_id=group['id'], deployment_id='a' * 32,
+            expires_at=datetime.now(), destroyed=True))
+        db.session.commit()
+
+        class Launched(StaticInventoryBackend):
+            def launched_for(self, ref):
+                return 'a' * 32 if ref.vmid == 501 else None
 
         def cleanup(payload, **_checks):
             swept.extend(payload)
             return {item['vmid'] for item in payload}
 
         with patch('app.routes.student_groups.get_backend',
-                   return_value=StaticInventoryBackend(inventory)), \
+                   return_value=Launched(inventory)), \
+             patch('app.routes.vm_creation.get_backend',
+                   return_value=Launched(inventory)), \
              patch('app.routes.student_groups.cleanup_vms',
                    side_effect=cleanup):
             response = self.client.delete(

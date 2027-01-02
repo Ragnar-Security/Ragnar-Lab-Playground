@@ -20,6 +20,7 @@ import pytest
 import yaml
 from sqlalchemy import event
 
+from app import launch_claims
 from app.models import (
     KothGame, KothTeam, StudentGroup, StudentGroupMember, User, VMRecord, db,
 )
@@ -97,7 +98,7 @@ def test_a_deploy_never_takes_another_owners_unrecorded_name(portal, stage):
 def test_a_reserved_guest_is_nobody_elses_straggler(portal):
     with portal.app.app_context():
         vmid = get_next_available_vmid(portal.fake, reservation_id='c' * 32)
-    portal.fake.add_guest(vmid, 'group-team-a-entry', node='node1', description=MADE_HERE)
+    portal.leftover(vmid, 'group-team-a-entry')
     member = portal.client('member')
     status, body = _post(member, '/create', deployment_group='Ordinary Lab')
     assert status == 409 and body['success'] is False, body
@@ -132,7 +133,7 @@ RENAMED = dict(machine('entry', entry_point=True), proxmox={'name': 'web'})
 # gets: its straggler survives, and an unrelated guest blocks the lab.
 def test_preflight_uses_the_name_the_clone_gets(portal):
     portal.set_catalog(catalog(ordinary_lab(machines=[RENAMED])))
-    portal.fake.add_guest(820, 'group-team-a-web', node='node1', description=MADE_HERE)
+    portal.leftover(820, 'group-team-a-web')
     status, body = _post(portal.client('member'), '/create',
                          deployment_group='Ordinary Lab')
     assert body['success'] is True, body
@@ -384,6 +385,65 @@ def test_a_group_with_a_pending_survivor_keeps_its_vlans(portal, change):
         assert (group.entry_vlan_tag, group.internal_vlan_tag) == (300, 400)
     # The rest of the group stays editable.
     assert admin.put(url, json={'display_name': 'Renamed'}).status_code == 200
+
+
+# Catches a guest being destroyed with a group because of its name: one that
+# another portal on the cluster, or an earlier group of that name, launched.
+@pytest.mark.parametrize('notes', [
+    '', MADE_HERE, f"{MADE_HERE}\nDeployment: {'e' * 32}"],
+    ids=['none', 'no launch', 'unknown launch'])
+def test_deleting_a_group_leaves_a_guest_whose_launch_nobody_knows(portal, notes):
+    portal.fake.add_guest(840, 'group-team-a-entry', node='node1', description=notes)
+    response = _delete_group(portal)
+    assert response.status_code == 409, response.data
+    assert 'group-team-a-entry (VMID 840 on node1)' in response.get_json()['error']
+    assert 840 in portal.fake.guests and _group_exists(portal)
+
+
+def test_deleting_a_group_leaves_a_guest_of_somebody_elses_launch(portal):
+    portal.leftover(840, 'group-team-a-entry')
+    with portal.app.app_context():
+        VMRecord.query.filter_by(vmid=700).one().owner_group_id = None
+        db.session.commit()
+    assert _delete_group(portal).status_code == 409
+    assert 840 in portal.fake.guests and _group_exists(portal)
+
+
+def test_deleting_a_group_takes_a_leftover_of_its_own_launch(portal):
+    # Its lab has left the catalog since; the notes still prove whose it is.
+    portal.leftover(840, 'group-team-a-old', lab='Dropped Lab')
+    assert _delete_group(portal).status_code == 200
+    assert 840 not in portal.fake.guests and not _group_exists(portal)
+
+
+# Catches a group's networks being given away while a launch of it may still
+# bring a machine up on them.
+@pytest.mark.parametrize('backend', ['proxmox', 'aws'])
+def test_a_group_keeps_its_networks_while_a_launch_is_open(portal, backend):
+    with portal.app.app_context():
+        launch_claims.record({
+            'vmid': 840, 'node': 'node1', 'backend': backend, 'deployment_id': 'd' * 32,
+            'student_name': 'team-a', 'owner_group_id': portal.ids['team-a'],
+            'template_name': 'failed-deploy-leftover/Ordinary Lab/entry',
+            'vm_name': 'group-team-a-entry', 'vm_type': 'qemu'}, 'request')
+    vmid = portal.ordinary_record()
+    admin = portal.client('admin')
+    url = f"/admin/groups/{portal.ids['team-a']}"
+    pair = {'entry_vlan_tag': 355, 'internal_vlan_tag': 455}
+    for response in (
+            admin.put(url, json=pair),
+            _apply_groups(admin, {'name': 'team-a', 'display_name': 'Team A',
+                                  'members': ['member'], **pair}),
+            _delete_group(portal)):
+        assert response.status_code == 409, response.data
+        error = response.get_json()['error']
+        assert 'group-team-a-entry (VMID 840 on node1)' in error
+        assert 'A launch nobody confirmed' in error
+    assert vmid in portal.fake.guests and portal.deletes() == []
+    with portal.app.app_context():
+        assert db.session.get(StudentGroup, portal.ids['team-a']).entry_vlan_tag == 300
+        launch_claims.release(840)
+    assert _delete_group(portal).status_code == 200
 
 
 # Catches the group row being deleted on the check made before the teardown.

@@ -28,6 +28,7 @@ from app.backends.base import (
 )
 from app.backends.proxmox import ProxmoxBackend
 from app.models import AlertOutbox, KothGame, StudentGroup, User, VMRecord, db
+from app.proxmox_service import guest_description
 from app.routes.koth_admin import _destroy_game_vms
 from app.routes.vm_creation import (
     DeployFailed, _cleanup_with_sweep, cleanup_vms, deploy_bundle,
@@ -541,9 +542,15 @@ def test_koth_destroy_sweeps_stranded_proxmox_guests_of_its_game_only(
     game = KothGame(name='Game', deployment_group_name='koth-lab',
                     entry_vlan_tag=300, internal_vlan_tag=400)
     db.session.add(game)
+    db.session.flush()
+    # Another machine of the same launch did get a record.
+    db.session.add(VMRecord(
+        vmid=9500, vm_name='gone', vm_type='qemu', node='node-a', template_name='koth-lab/gone',
+        student_name=str(game.id), koth_game_id=game.id, deployment_id='a' * 32,
+        expires_at=datetime.now(), destroyed=True))
     db.session.commit()
-    proxmox.add_guest(9501, f'koth-{game.id}-box', node='node-a',
-                      status='running')
+    proxmox.add_guest(9501, f'koth-{game.id}-box', node='node-a', status='running',
+                      description=guest_description(datetime.now(), 'a' * 32))
     proxmox.add_guest(9502, f'koth-{game.id + 1}-box', node='node-a',
                       status='running')
     forget_proxmox_caches()

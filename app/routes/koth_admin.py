@@ -18,7 +18,7 @@ from ..models import (
     KothFlagSubmission, KothClaimEvent, VMRecord,
 )
 from ..config import KOTH_CLAIM_MODES, KOTH_TEAM_COLORS, get_koth_defaults
-from .. import network_protection, tasks, untracked_survivors
+from .. import launch_claims, network_protection, tasks, untracked_survivors
 from ..vlan_allocator import validate_vlan_free, VlanInUse
 from ..template_manager import (
     admin_only_group_names, load_template_config, get_deployment_group_by_name,
@@ -34,6 +34,7 @@ from ..backends.base import BACKEND_PROXMOX
 from ..backends.template_spec import backend_block, resolve_group_backend
 from .vm_creation import (
     FAILED_DEPLOY_MARKER, deploy_bundle, DeployFailed, cleanup_vms, named_instances,
+    proven_guest,
 )
 
 logger = logging.getLogger(__name__)
@@ -114,7 +115,8 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
     ]
 
     # 2. Sweep Proxmox for stranded VMs matching the name prefix that we
-    # have NO record for. These are the SIGTERM-orphaned ones.
+    # have NO record for. These are the SIGTERM-orphaned ones. The prefix only
+    # finds them: each one's own notes must name a launch of this game.
     prefix = f'koth-{game_id}-'
     stranded_infos = []
     try:
@@ -123,6 +125,7 @@ def _destroy_game_vms(game_id: int, *, blockers=None) -> int:
             dict(vm, vm_name=vm['name'])
             for vm in named_instances(backend, prefix)
             if vm['vmid'] not in record_ids
+            and proven_guest(vm, lambda record: record.koth_game_id == game_id)
         ]
     except Exception:
         logger.exception("KOTH inventory unavailable for game %d", game_id)
@@ -234,9 +237,11 @@ def _wipe_ended_games() -> Dict[int, List[str]]:
 
 def _deletion_blockers(game_id: int, survivors) -> List[str]:
     """Why this game's rows cannot go yet: a VM record not marked destroyed
-    (NULL included), or a pending survivor entry for one of its guests.
+    (NULL included), a pending survivor entry for one of its guests, or a
+    launch that is not settled.
     `survivors` is None when the pending survivor file cannot be read."""
-    reasons = []
+    unsettled = launch_claims.of_network_owner(koth_game_id=game_id)
+    reasons = [unsettled] if unsettled else []
     unaccounted = (VMRecord.query
                    .filter(VMRecord.koth_game_id == game_id,
                            or_(VMRecord.destroyed.is_(None),

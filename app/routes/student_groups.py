@@ -24,10 +24,10 @@ from ..vlan_allocator import (
     _used_tags, allocate_pair, group_vlans_locked, vlan_layout, VlanInUse,
     VlanLayoutStale, VlanPoolExhausted,
 )
-from .. import network_protection, vm_provisioning
+from .. import launch_claims, network_protection, vm_provisioning
 from .vm_creation import (
     _acquire_deploy_lock, _expected_vm_names, _vm_name_prefix, cleanup_vms,
-    named_instances,
+    named_instances, proven_guest,
 )
 from ..untracked_survivors import pending_survivors
 
@@ -280,8 +280,14 @@ def _survivors_unreadable(group_id):
 
 def _survivor_refusal(group_id):
     """The error response while a machine of this group waits in the survivor
-    files, on any backend; None otherwise. Such a machine may still use the
-    group's networks, though no record, and perhaps no listing, shows it."""
+    files, or a launch of it is not settled, on any backend; None otherwise.
+    Such a machine may still use the group's networks, though no record, and
+    perhaps no listing, shows it."""
+    unsettled = launch_claims.of_network_owner(owner_group_id=group_id)
+    if unsettled:
+        return jsonify({
+            'error': f'{unsettled} The group was not changed.',
+        }), 409
     try:
         machines = [f"{entry['vm_name']} (VMID {entry['vmid']})"
                     for entry in pending_survivors()
@@ -299,12 +305,12 @@ def _split_stranded(candidates, group_id, expected_names):
     is; one that is another owner's is in neither list. An entry that only
     shares the name proves nothing, but entries that disagree, or one that
     names no group (a corrupt line), make the guest unclear.
-    A guest without such proof is unclear while a create reserves its
-    VMID or when its name starts like another group's too: group and machine
-    names both may hold hyphens, and a lab since dropped from the catalog may
-    have made it. Otherwise it is the group's if the catalog has its name, and
-    is left alone if not. Raises OSError when the survivor files cannot be
-    read.
+    Without one, the guest is unclear while a create reserves its VMID, and
+    the group's when its own notes prove it (proven_guest). If they do not, it
+    is unclear when the catalog has its name, or when the name starts like
+    another group's too: group and machine names both may hold hyphens, and a
+    lab since dropped from the catalog may have made it. Any other guest is
+    left alone. Raises OSError when the survivor files cannot be read.
     """
     from ..models import VMRecord
     # A create releases its reservation, and recovery drops a survivor entry,
@@ -333,11 +339,12 @@ def _split_stranded(candidates, group_id, expected_names):
         elif proven:
             if proven == {group_id}:
                 own.append(vm)
-        elif (vm['vmid'] in reserved or vm['name'].startswith(other_prefixes)
-              or claimed - {group_id}):
+        elif vm['vmid'] in reserved or claimed - {group_id}:
             unclear.append(vm)
-        elif vm['name'] in expected_names:
+        elif proven_guest(vm, lambda record: record.owner_group_id == group_id):
             own.append(vm)
+        elif vm['name'].startswith(other_prefixes) or vm['name'] in expected_names:
+            unclear.append(vm)
     return own, unclear
 
 

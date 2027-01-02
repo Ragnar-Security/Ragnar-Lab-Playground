@@ -22,6 +22,7 @@ from uuid import uuid4
 logger = logging.getLogger(__name__)
 
 from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
 
 from ..models import db, VMRecord
 from ..proxmox_service import (
@@ -37,6 +38,7 @@ from .. import (
     backend_health, deploy_order, deploy_order_log, launch_claims, network_protection,
     vm_provisioning,
 )
+from ..alert_outbox import enqueue_alert
 from ..auth import login_required, get_authenticated_user
 from .. import lab_network, lab_order
 from ..lab_network import lab_catalog_errors
@@ -605,22 +607,74 @@ def named_instances(backend, prefix):
     ]
 
 
-def _may_sweep(vm, deployment_id):
-    """True when a guest found only by its name may join the cleanup of the
-    failed `deployment_id`: its own notes name that deployment. Anything that
-    cannot be read is left out."""
+# Guests staff were told about, once per process.
+_unknown_guests_told: "set[tuple]" = set()
+
+
+def proven_guest(vm, owns, deployment_id=None):
+    """Whether a Proxmox guest without a record, found by its name, may be
+    destroyed for the owner whose records `owns` accepts. Every path that
+    finds guests by name asks this.
+
+    A name proves nothing: the guest's own notes must name a launch that this
+    portal knows by a record, a pending survivor entry or a launch claim, and
+    all of those must be that owner's. `deployment_id` is the caller's own
+    launch, which may have left no trace here. Another portal on the same cluster writes the same
+    kind of notes, so a guest whose launch nothing here knows stays, and staff
+    are told. False when anything cannot be read.
+    """
+    ref = VMRef(vmid=vm['vmid'], vm_name=vm['name'], vm_type=vm['vm_type'],
+                location=vm['node'], backend=BACKEND_PROXMOX)
     try:
-        return get_backend(BACKEND_PROXMOX).launched(_proxmox_ref(vm, deployment_id)) is True
+        made_by = get_backend(BACKEND_PROXMOX).launched_for(ref)
+        if made_by is not None and made_by == deployment_id:
+            return True
+        entries = _unrecorded_guests()
+        launches = [] if made_by is None else [
+            *(_survivor_view(entry) for entry in entries
+              if entry.get('deployment_id') == made_by),
+            *VMRecord.query.filter_by(deployment_id=made_by)]
+        # A guest still being created has no notes yet; its claim names it.
+        expected = (any(entry.get('vmid') == ref.vmid for entry in entries)
+                    or is_vmid_reserved(ref.vmid))
     except Exception as error:
-        logger.warning("Sweep: the notes of VM %s are unread: %s", vm['vmid'],
-                       staff_reason(error))
+        logger.error("VM %s (%s) on node %s was left alone, because it could not be told "
+                     "whose it is: %s", ref.vmid, ref.vm_name, ref.location,
+                     staff_reason(error))
         return False
+    if launches and all(owns(launch) for launch in launches):
+        return True
+    reason = ('its notes name no launch' if made_by is None
+              else 'its notes name another launch' if launches
+              else f'its notes name the launch {made_by}, which this portal does not know')
+    logger.error("VM %s (%s) on node %s has the name of a machine of this portal, but %s. "
+                 "It was left alone", ref.vmid, ref.vm_name, ref.location, reason)
+    if not launches and not expected:
+        _tell_of_unknown_guest(ref, reason)
+    return False
 
 
-def _proxmox_ref(vm, deployment_id=None):
-    """The VMRef of one of named_instances()'s Proxmox guests."""
-    return VMRef(vmid=vm['vmid'], vm_name=vm['name'], vm_type=vm['vm_type'],
-                 location=vm['node'], backend=BACKEND_PROXMOX, deployment_id=deployment_id)
+def _tell_of_unknown_guest(ref, reason):
+    guest = (ref.location, ref.vmid, ref.vm_name)
+    if guest in _unknown_guests_told:
+        return
+    try:
+        # Not the caller's transaction, which may still be rolled back.
+        with Session(db.engine) as session:
+            enqueue_alert(
+                session=session, alert_type='unknown_guest', severity='warning',
+                title=f'Nobody knows the Proxmox machine {ref.vm_name}',
+                message=(f"VM {ref.vmid} ({ref.vm_name}) on node {ref.location} has the name of "
+                         f"a machine of this portal, but {reason}. It was left alone. A launch "
+                         'that needs the name is refused until you have removed or renamed the '
+                         'machine. First check that nobody uses it: it may belong to another '
+                         'portal on the same cluster.'),
+                vmid=ref.vmid, vm_name=ref.vm_name,
+                details={'vmid': ref.vmid, 'node': ref.location, 'name': ref.vm_name})
+            session.commit()
+        _unknown_guests_told.add(guest)
+    except Exception:
+        logger.exception("Could not alert staff about VM %s", ref.vmid)
 
 
 def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
@@ -640,11 +694,7 @@ def _sweep_proxmox_by_name(payload, *, prefix, templates, owning_identifier,
     for vm in named_instances(get_backend(BACKEND_PROXMOX), prefix):
         if (vm.get('name') in expected_names
                 and (vm['vmid'], vm['node']) not in known):
-            if not _may_sweep(vm, deployment_id):
-                logger.error(
-                    "Sweep: %s (VM %s on %s) has the name of a machine of this "
-                    "deployment, but its notes do not name the deployment; "
-                    "leaving it untouched", vm.get('name'), vm['vmid'], vm['node'])
+            if not proven_guest(vm, _attempt_owner(deployment_id), deployment_id):
                 continue
             matching_template = next(
                 (
@@ -871,15 +921,15 @@ def _preflight_deployment_group(templates, *, owning_identifier,
       staff-managed lab where this one is not (or the reverse), a record
       whose provider identity differs, a create that still reserves the VMID,
       or a launch claim of another owner or lab. So is a Proxmox guest that
-      nothing accounts for and whose notes do not show that the portal made
-      it. The caller refuses and changes nothing.
+      no record accounts for and whose notes do not name a launch of this
+      lab (proven_guest). The caller refuses and changes nothing.
     - ('already_deployed', list[vm]) — every expected VM name is present and
       each is tracked by a live record of this lab. Caller should no-op and
       report success; double-clicking deploy is a free retry.
     - ('partial', list[vm]) — some expected names exist, or some existing
-      ones have no live record. Every listed guest is this lab's, or one
-      the portal made and nothing tracks. Caller should destroy the returned
-      list, then proceed with a fresh deploy of all templates.
+      ones have no live record. Every listed guest is this lab's. Caller
+      should destroy the returned list, then proceed with a fresh deploy of
+      all templates.
     - ('fresh', []) — no matching VMs. Caller proceeds normally.
 
     Compares by exact name match, so unrelated VMs sharing the prefix are
@@ -927,9 +977,11 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         koth_game_id=koth_game_id, backend_name=backend_name,
         staff_managed=staff_managed)
     # Before the records: a create releases its reservation only after its
-    # record committed. The allocator never hands out a VMID a guest already
-    # uses, so cleanup under the lifecycle lock need only re-read the record.
+    # record committed, and its claim goes in that commit. The allocator never
+    # hands out a VMID a guest already uses, so cleanup under the lifecycle
+    # lock need only re-read the record.
     reserved = {vm['vmid'] for vm in existing if is_vmid_reserved(vm['vmid'])}
+    claims = launch_claims.entries()
     live = {
         record.vmid: record
         for record in VMRecord.query.filter(
@@ -938,7 +990,7 @@ def _preflight_deployment_group(templates, *, owning_identifier,
         ).all()
     }
     try:
-        pending = _unrecorded_guests()
+        survivors = pending_survivors()
     except OSError:
         logger.exception("Pre-flight could not read the failed-deploy "
                          "survivor files for %r", prefix)
@@ -960,22 +1012,20 @@ def _preflight_deployment_group(templates, *, owning_identifier,
                 # A failed deploy's leftover is never part of a complete lab.
                 leftovers.append(vm['vmid'])
             continue
-        # A failed deploy's survivor waiting in the fallback file is owned
-        # by that deploy, though no record says so yet.
-        claims = [entry for entry in pending
-                  if entry.get('vmid') == vm['vmid']
-                  or entry.get('vm_name') == vm.get('name')]
-        if not claims and vm['vmid'] in reserved:
+        named = [entry for entry in survivors + claims
+                 if entry.get('vmid') == vm['vmid']
+                 or entry.get('vm_name') == vm.get('name')]
+        if not all(owns(_survivor_view(entry)) for entry in named):
             conflicts.append(vm)
-        elif not claims:
-            if backend_name == BACKEND_PROXMOX and not _made_by_portal(vm):
-                conflicts.append(vm)
-            else:
-                untracked.append(vm['vmid'])
-        elif all(owns(_survivor_view(entry)) for entry in claims):
+        elif any(entry.get('vmid') == vm['vmid'] for entry in survivors):
+            # A failed deploy's survivor waiting in the fallback file is owned
+            # by that deploy, though no record says so yet.
             leftovers.append(vm['vmid'])
-        else:
+        elif vm['vmid'] in reserved or (
+                backend_name == BACKEND_PROXMOX and not proven_guest(vm, owns)):
             conflicts.append(vm)
+        else:
+            untracked.append(vm['vmid'])
     if conflicts:
         return ('conflict', conflicts)
 
@@ -994,24 +1044,6 @@ def _preflight_deployment_group(templates, *, owning_identifier,
             deployment_group_name, owning_identifier, len(existing),
             backend_name, sorted(untracked + leftovers))
     return ('partial', existing)
-
-
-def _made_by_portal(vm):
-    """Whether a Proxmox guest that nothing accounts for shows by its notes
-    that the portal made it. Staff are told of one that does not: its name
-    keeps a lab from being launched until they remove or rename it."""
-    try:
-        made = get_backend(BACKEND_PROXMOX).made_by_portal(_proxmox_ref(vm))
-        reason = 'its notes have no Expires: line'
-    except Exception as error:
-        made, reason = False, f'its notes could not be read: {staff_reason(error)}'
-    if not made:
-        logger.error(
-            "Pre-flight: VM %s (%s) on node %s has the name of a machine of this lab, but "
-            "nothing shows that the portal made it (%s). It was left alone and the launch "
-            "was refused; remove or rename it by hand if it is a leftover",
-            vm['vmid'], vm['name'], vm['node'], reason)
-    return made
 
 
 def _machine_config(template_config, backend_name):

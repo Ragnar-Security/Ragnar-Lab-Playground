@@ -48,12 +48,17 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 - Room for all machines of a lab is now reserved together, before the first one
   is created. A lab that does not fit as a whole creates nothing. The error is
   now "No suitable nodes available" once, not once for each machine.
-- The portal no longer deletes a Proxmox machine because of its name alone. If a
-  machine has the name that a launch needs, but no record and no notes that show
-  that the portal made it, `/create` answers 409 "Another lab already uses the
-  machine name" and changes nothing. The portal log names the machine, its VMID
-  and its node. After a failed launch, only machines whose notes name that launch
-  are removed.
+- The portal no longer deletes a Proxmox machine because of its name alone. A
+  machine without a record is removed only if its own notes name a launch that
+  this portal knows. This also protects the machines of another portal on the same
+  cluster. It applies before a launch, after a failed one, when a group is deleted
+  and when a King of the Hill game is ended, reset or redeployed. Any other machine
+  with such a name stays, and staff get one alert with its name, VMID and node. A
+  launch that needs the name answers 409 "Another lab already uses the machine
+  name" and changes nothing.
+- A group or a King of the Hill game cannot be deleted, and the VLANs of a group
+  cannot be changed, while the outcome of one of its launches is unknown. The
+  answer names the machine and says what to do.
 - A Proxmox clone carries its end time and its deployment in its notes from the
   start, not only once it is finished.
 - All VMs shows the backend of each machine.
@@ -164,12 +169,13 @@ lacks it (`scripts/release_notes.py`), and the GitHub Release shows it.
 10. Before you remove a person's administrator role, destroy the staff-only labs
     that they launched with "Just me". The labs are hidden from the account, but
     the person can reach the machines until they expire.
-11. Look for Proxmox machines that an earlier version left behind without notes.
-    The portal used to delete such a machine when a launch needed its name. Now
-    it refuses the launch until you have removed or renamed the machine by hand.
-    When somebody reports "Another lab already uses the machine name", run
-    `docker compose logs vm-automation | grep "Pre-flight: VM"` to get the VMID
-    and the node. Check that nobody uses the machine before you delete it.
+11. Look for Proxmox machines that an earlier version left behind without a
+    record. The portal used to delete such a machine when a launch needed its
+    name. Now it refuses the launch and sends the alert "Nobody knows the Proxmox
+    machine ..." with the VMID and the node. Check that nobody uses the machine,
+    also not another portal on the same cluster, and then remove or rename it by
+    hand. The orphan reaper still removes a student's or group's machine once its
+    end time is over.
 
 #### Rollback
 

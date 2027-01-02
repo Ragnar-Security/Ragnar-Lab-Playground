@@ -152,6 +152,21 @@ def entries() -> List[dict]:
         return [json.loads(entry) for entry in conn.execute(select(_CLAIMS.c.entry)).scalars()]
 
 
+def of_network_owner(**owner: int) -> Optional[str]:
+    """Why the networks of a group (`owner_group_id`) or a game
+    (`koth_game_id`) cannot be given away yet, for staff; None when no launch
+    of it is open. Read before the records: a claim goes in the commit that
+    writes the record."""
+    [(field, owner_id)] = owner.items()
+    machines = [f"{entry['vm_name']} (VMID {entry['vmid']} on {entry['node']})"
+                for entry in entries() if entry.get(field) == owner_id]
+    if not machines:
+        return None
+    return (f"It is not known yet whether a launch left a machine on these networks: "
+            f"{', '.join(machines)}. That usually settles itself within half an hour. If it "
+            'does not, see "A launch nobody confirmed" in docs/CLOUD_BACKENDS.md.')
+
+
 def unsettled() -> List[dict]:
     """Every open claim, for staff, the oldest first."""
     return [{

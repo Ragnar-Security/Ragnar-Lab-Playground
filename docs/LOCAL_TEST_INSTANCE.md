@@ -20,8 +20,8 @@ credentials. Everything else in this guide is convenience.
    unset or empty enables it. `docker-compose.local.example.yml` sets it as well, and you prove it
    with a first start that has no cluster access before the real host and token exist (steps 3-4).
 2. **Test logins and a test network.** Deployed VMs are named `student-<login>-<template>`, and a
-   deploy cleans up an existing guest with the same name that any portal made. Use logins that no
-   real user has (for example a `zz-` prefix). Put test users on a VLAN pair that production does not use anywhere: a
+   deploy refuses when a guest it does not know has the same name. Use logins that no real user has
+   (for example a `zz-` prefix). Put test users on a VLAN pair that production does not use anywhere: a
    build or lab network with its own DHCP, so the test VM gets an address you can reach. Step 2
    shows how to check the pair.
 3. **A test-only catalog.** List only the templates you are testing (`templates.local.example.yaml`),

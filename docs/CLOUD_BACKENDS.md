@@ -1282,7 +1282,8 @@ until one of these is certain:
 - The provider's inventory, read twice at least 15 minutes apart, does not list
   it. Then its place is free again.
 
-Until then its owner cannot start another lab. **Deploy Order** lists these
+Until then its owner cannot start another lab, and the networks of its group or
+King of the Hill game cannot be given away. **Deploy Order** lists these
 launches, also on a site without a `deploy_order`. Staff get an alert about one
 that is still open after an hour. It gives the VMID, the node and the reason:
 

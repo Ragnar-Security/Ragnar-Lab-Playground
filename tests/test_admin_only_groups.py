@@ -76,6 +76,11 @@ def catalog(*groups):
 DEFAULT_CATALOG = catalog(ordinary_lab(), staff_lab(), solo_lab())
 
 
+# The first line of the notes of every guest that any portal finished.
+MADE_HERE = 'Expires: 2030-01-01T00:00:00'
+KNOWN_LAUNCH = 'f' * 32
+
+
 class Portal:
     """One portal with four students, two groups and a fake Proxmox cluster."""
 
@@ -98,7 +103,8 @@ class Portal:
 
     def add_record(self, *, vmid, vm_name, template_name, created_by,
                    student_name, owner_group=None, staff_managed=False,
-                   expires_in=timedelta(minutes=30), guest=True):
+                   expires_in=timedelta(minutes=30), guest=True,
+                   deployment_id=None, destroyed=False):
         with self.app.app_context():
             now = datetime.now()
             record = VMRecord(
@@ -107,12 +113,23 @@ class Portal:
                 created_by_user_id=self.ids[created_by],
                 owner_group_id=self.ids[owner_group] if owner_group else None,
                 created_at=now, expires_at=now + expires_in,
-                is_entry_point=True, staff_managed=staff_managed)
+                is_entry_point=True, staff_managed=staff_managed,
+                deployment_id=deployment_id, destroyed=destroyed)
             db.session.add(record)
             db.session.commit()
         if guest:
             self.fake.add_guest(vmid, vm_name, node='node1', status='running')
         return vmid
+
+    def leftover(self, vmid, name, lab='Ordinary Lab'):
+        """A guest without a record whose notes name an earlier launch of
+        team-a that the portal still has another record of."""
+        self.add_record(
+            vmid=700, vm_name='group-team-a-gone', template_name=f'{lab}/gone',
+            created_by='member', student_name='team-a', owner_group='team-a', guest=False,
+            deployment_id=KNOWN_LAUNCH, destroyed=True)
+        self.fake.add_guest(vmid, name, node='node1',
+                            description=f'{MADE_HERE}\nDeployment: {KNOWN_LAUNCH}')
 
     def record(self, vmid):
         with self.app.app_context():
@@ -868,14 +885,10 @@ def test_noop_requires_records_of_this_lab(portal):
     assert portal.clones() == [] and portal.deletes() == []
 
 
-# What the notes of every guest the portal finished start with.
-MADE_HERE = 'Expires: 2030-01-01T00:00:00'
-
-
 # Catches the partial path destroying a guest another lab tracks.
 def test_partial_cleanup_destroys_only_untracked_or_same_lab(portal):
     machines = [machine('entry', entry_point=True), machine('web')]
-    portal.fake.add_guest(820, 'group-team-a-entry', node='node1', description=MADE_HERE)
+    portal.leftover(820, 'group-team-a-entry')
     status, existing = _preflight(portal, machines, lab='Ordinary Lab')
     assert status == 'partial' and [vm['vmid'] for vm in existing] == [820]
 
@@ -1129,7 +1142,7 @@ def test_failed_deploy_never_rewrites_another_deployments_record(portal):
 def test_cleanup_revalidates_identity_under_lock(portal, monkeypatch):
     two_machines = [machine('entry', entry_point=True), machine('web')]
     portal.set_catalog(catalog(ordinary_lab(machines=two_machines)))
-    portal.fake.add_guest(830, 'group-team-a-entry', node='node1', description=MADE_HERE)
+    portal.leftover(830, 'group-team-a-entry')
     real_lock = vm_creation.vm_lifecycle_lock
 
     @contextmanager

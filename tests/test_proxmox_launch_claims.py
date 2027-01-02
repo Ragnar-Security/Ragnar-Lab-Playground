@@ -2,6 +2,7 @@
 guest appears late: through /create and the expiry pass, against a cluster
 double that can do all three at a chosen moment."""
 
+import json
 import logging
 from datetime import datetime, timedelta
 
@@ -104,6 +105,7 @@ def site(world, monkeypatch):  # noqa: F811
     world.proxmox = Site(world.cluster)
     monkeypatch.setattr(launch_claims, '_last_look', {})
     monkeypatch.setattr(launch_claims, '_overdue_told', set())
+    monkeypatch.setattr(vm_creation, '_unknown_guests_told', set())
     return world
 
 
@@ -564,24 +566,52 @@ def test_a_container_number_that_is_taken_is_not_ours(site):
     assert claims(site.app) == [] and records(site) == []
 
 
-def test_an_unexplained_guest_with_the_labs_name_refuses_the_launch(site, caplog):
+@pytest.mark.parametrize('notes', [
+    '', 'Expires: 2030-01-01T00:00:00', guest_description(datetime.now(), 'e' * 32)],
+    ids=['none', 'no launch', "another portal's launch"])
+def test_a_guest_nobody_here_knows_refuses_the_launch_and_staff_hear_of_it_once(
+        site, caplog, notes):
     add_lab(site)
     client = site.user('s')
-    site.cluster.add_guest(700, 'student-s-lab0', node='n1', status='running')
+    site.cluster.add_guest(700, 'student-s-lab0', node='n1', status='running',
+                           description=notes)
     with caplog.at_level(logging.ERROR):
-        status, answer = deploy(client)
-    assert status == 409 and 'nothing was changed' in answer['error']
-    assert '700' not in answer['error'] and 'n1' not in answer['error']
+        for _ in range(2):
+            status, answer = deploy(client)
+            assert status == 409 and 'nothing was changed' in answer['error']
+            assert '700' not in answer['error'] and 'n1' not in answer['error']
     assert 'VM 700 (student-s-lab0) on node n1' in caplog.text
     assert site.cluster.guests[700]['status'] == 'running' and site.cluster.creates == []
+    assert site.alerts() == ['unknown_guest']
+    with site.app.app_context():
+        told = json.loads(AlertOutbox.query.one().payload)
+    assert told['details'] == {'vmid': 700, 'node': 'n1', 'name': 'student-s-lab0'}
 
 
-def test_a_leftover_the_portal_marked_is_cleared_for_the_launch(site):
-    add_lab(site)
-    site.cluster.add_guest(700, 'student-s-lab0', node='n1', status='running',
-                           description='Expires: 2030-01-01T00:00:00')
-    assert deploy(site.user('s'))[1]['success']
-    assert 700 not in site.cluster.guests
+def test_a_leftover_of_a_known_launch_is_cleared_for_the_next(site):
+    add_lab(site, count=2)
+    admin = site.user('root', admin=True)
+    assert deploy(admin)[1]['success']
+    first = guests(site)
+    with site.app.app_context():
+        VMRecord.query.filter_by(vmid=first[1]).delete()
+        db.session.commit()
+    assert deploy(admin)[1]['success']
+    assert len(guests(site)) == 2 and not set(first) & set(guests(site))
+    assert site.alerts() == []
+
+
+def test_a_restored_copy_of_a_known_launch_stays(site):
+    add_lab(site, count=2)
+    admin = site.user('root', admin=True)
+    assert deploy(admin)[1]['success']
+    vmid = guests(site)[1]
+    site.cluster.guests[vmid]['config']['vmgenid'] = 'after the restore'
+    with site.app.app_context():
+        VMRecord.query.filter_by(vmid=vmid).delete()
+        db.session.commit()
+    assert deploy(admin)[0] == 409
+    assert vmid in site.cluster.guests
 
 
 def test_an_unsettled_launch_of_another_owner_is_nobodys_leftover(site):
@@ -856,6 +886,62 @@ def test_a_games_late_machine_is_removed_while_its_redeploy_runs_on(
     expiry_pass(site, monkeypatch)
     assert guests(site) == [second] and claims(site.app) == []
     assert site.alerts() == ['launch_recovered']
+
+
+def test_resetting_a_dead_game_deploy_removes_its_own_machine_only(site):
+    add_lab(site)
+    admin = site.user('root', admin=True)
+    site.cluster.happens['accepted'] = Killed()
+    with pytest.raises(Killed):
+        deploy_game(site)
+    [vmid] = guests(site)
+    with site.app.app_context():
+        game_id = KothGame.query.one().id
+    site.cluster.add_guest(vmid + 50, f'koth-{game_id}-lab0', node='n1', status='running',
+                           description=guest_description(datetime.now(), 'e' * 32))
+    answer = admin.post(f'/koth/api/games/{game_id}/force-reset').get_json()
+    assert answer['destroyed_vms'] == 1
+    assert guests(site) == [vmid + 50] and claims(site.app) == []
+    assert site.alerts() == ['unknown_guest']
+
+
+def test_resetting_a_game_leaves_a_machine_still_being_created_to_its_claim(site):
+    add_lab(site)
+    admin = site.user('root', admin=True)
+
+    def half_made(vmid):
+        site.cluster.guests[vmid].update(config={'lock': 'clone'})
+        return Killed()
+    site.cluster.happens['accepted'] = half_made
+    with pytest.raises(Killed):
+        deploy_game(site)
+    with site.app.app_context():
+        game_id = KothGame.query.one().id
+        proxmox_service._clear_vmid_reservations()
+    assert admin.post(f'/koth/api/games/{game_id}/force-reset').status_code == 200
+    assert guests(site) == [claim.vmid for claim in claims(site.app)] != []
+    # The portal knows that machine, so staff are not told that nobody does.
+    assert site.alerts() == []
+
+
+def test_a_game_keeps_its_networks_while_a_launch_of_it_is_open(site):
+    add_lab(site)
+    admin = site.user('root', admin=True)
+    site.cluster.happens['sent'] = Killed()
+    with pytest.raises(Killed):
+        deploy_game(site)
+    [claim] = claims(site.app)
+    with site.app.app_context():
+        game_id = KothGame.query.one().id
+    url = f'/koth/api/games/{game_id}'
+    assert admin.post(f'{url}/force-reset').status_code == 200
+    refused = admin.delete(url)
+    assert refused.status_code == 409
+    assert f'VMID {claim.vmid} on n1' in refused.get_data(as_text=True)
+    with site.app.app_context():
+        launch_claims.clear(claim.deployment_id)
+        db.session.commit()
+    assert admin.delete(url).status_code == 200
 
 
 # --- the start --------------------------------------------------------------------------
