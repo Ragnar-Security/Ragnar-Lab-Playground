@@ -72,10 +72,10 @@ def test_it_leaves_nothing_behind(tmp_path):
 def test_it_shows_the_labs_of_its_people():
     labs, all_jobs, all_labs, offer, machines, game, pages = _visit(
         ('student', 'GET', '/api/labs?scope=mine', '/labs'),
-        ('staff', 'GET', '/api/jobs?scope=all', '/machines'),
-        ('staff', 'GET', '/api/labs?scope=all', '/machines'),
+        ('staff', 'GET', '/api/jobs?scope=all', '/all-labs'),
+        ('staff', 'GET', '/api/labs?scope=all', '/all-labs'),
         ('student', 'GET', '/templates', '/launch'),
-        ('staff', 'GET', '/admin/vms?status=active', '/machines'),
+        ('staff', 'GET', '/admin/vms?status=active', '/all-labs'),
         ('student', 'GET', '/koth/api/state', '/koth'),
         ('student', 'GET', '/labs', '/'))
     check(labs[1]['labs'], [LAB])
@@ -84,7 +84,7 @@ def test_it_shows_the_labs_of_its_people():
     assert offer[1] == case('templates', 'student')['answer']
     assert len(game[1]['teams']) == 3
 
-    # The machines page puts both lists together by the number of the record.
+    # The page of all labs puts both lists together by the number of the record.
     records = {record['id'] for record in machines[1]['vms']}
     assert records == {host['staff']['record_id'] for lab in all_labs[1]['labs'] for host in lab['hosts']}
     # The status bar counts what the page lists.
@@ -138,7 +138,7 @@ def test_each_example_can_be_looked_at():
             requests.append((example['viewer'], 'GET', _with_scope(path, example), f'/labs?case={name}'))
             expected.append((200, file, [example[part]]))
     for name, example in cases('unsettled').items():
-        requests.append(('staff', 'GET', '/api/jobs?scope=all', f'/machines?case={name}'))
+        requests.append(('staff', 'GET', '/api/jobs?scope=all', f'/all-labs?case={name}'))
         expected.append((200, 'unsettled', [example['unsettled']]))
     for name, example in cases('refusals').items():
         for line in example['request']:
@@ -169,7 +169,7 @@ def test_nobody_gets_an_example_for_somebody_else():
                 requests.append(('staff', 'GET', path, f'/labs?case={name}'))
     for name in ('launched_by_staff', 'labs'):
         login = 'staff' if name == 'launched_by_staff' else 'student'
-        requests.append((login, 'GET', '/api/labs?scope=all', f'/machines?case={name}'))
+        requests.append((login, 'GET', '/api/labs?scope=all', f'/all-labs?case={name}'))
     requests += [('student', 'POST', '/create', '/launch?case=choose_who_for'),
                  ('staff', 'POST', '/create', '/launch?case=replacement_offer')]
     for request, (status, answer) in zip(requests, _visit(*requests)):
@@ -192,7 +192,7 @@ def test_nothing_changes_on_a_page_with_an_example():
 
 
 @pytest.mark.parametrize('login, path, asking, status', [
-    ('nobody', '/api/labs', '/labs', 401), ('student', '/api/labs?scope=all', '/machines', 403),
+    ('nobody', '/api/labs', '/labs', 401), ('student', '/api/labs?scope=all', '/all-labs', 403),
     ('student', '/api/labs', '/labs?case=no-such-example', 404),
     ('staff', '/preview/cases', '/', 200),
     # The page brings its own example of that name.
@@ -230,7 +230,7 @@ def test_what_staff_can_press_stays_inside(checkout):
         ('staff', 'GET', '/nodes/resources', '/settings'),
         ('staff', 'GET', '/admin/deploy-order', '/settings'),
         ('staff', 'GET', '/api/labs?scope=all', '/settings'),
-        ('staff', 'GET', '/api/vms/9001', '/machines'),
+        ('staff', 'GET', '/api/vms/9001', '/all-labs'),
         folder=checkout, PROXMOX_HOST='192.0.2.10', ALERT_WEBHOOK_URL='http://192.0.2.12/hook')
     assert alerts[1]['success'] and {channel['status'] for channel in alerts[1]['results'].values()} == {'sent'}
     assert {node['node'] for node in nodes[1]['nodes']} == {'node1', 'node2'}

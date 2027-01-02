@@ -392,7 +392,7 @@ Selected node: node1 (CPU: 45.3%, Memory: 62.1%, Score: 85.42)
 ### Issue: "No suitable nodes available"
 
 **Symptoms**: The launch does not start, and the person reads "all lab capacity is in
-use right now". The **machines** page shows the job with its detail, `No suitable nodes
+use right now". The **all labs** page shows the job with its detail, `No suitable nodes
 available`, for staff.
 
 **Diagnose first.** The app logs one line per skipped node with the reason:
@@ -403,7 +403,7 @@ docker logs --since 1h proxmox-vm-automation-prod 2>&1 | grep -E "Skipping|Node 
 
 - `insufficient effective memory`: compare the `effective` figure with the VM's RAM
   plus 10%. If `available` is large but `committed` is large too, live app VMs
-  have not ramped up yet, or there are stale VMRecords. Check the **machines** page for rows
+  have not ramped up yet, or there are stale VMRecords. Check the **all labs** page for rows
   whose VM no longer exists. If `reserved` stays high with no deploys running,
   a reservation leaked; it clears itself within 15 minutes.
 - If `available` itself is small, the node really is full. Stop idle VMs, or

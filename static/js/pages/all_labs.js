@@ -1,5 +1,5 @@
-/* Page /machines: every machine for staff, with the launches and destroys that
- * are under way above them. The markup comes from views/machines.js.
+/* Page /all-labs: every lab machine for staff, with the launches and destroys
+ * that are under way above them. The markup comes from views/all_labs.js.
  *
  * The list is the portal's records (GET /admin/vms); GET /api/labs adds
  * address, state and time left when it arrives. GET /api/jobs says what is
@@ -21,7 +21,7 @@ import { loadError, unconfirmed } from '../views/load_error.js';
 import {
   clearQuestion, destroyQuestion, filterRows, headCounts, jobsView, machineKey, machineRows,
   machineTable, namedMachine, noticesView, unsettledView,
-} from '../views/machines.js';
+} from '../views/all_labs.js';
 import { newRequestKey, sendLaunch } from './launching.js';
 
 const FAST_MS = 2000;
@@ -36,7 +36,7 @@ const selectionBar = document.getElementById('selection');
 const selectAll = document.getElementById('select-all');
 const tablePlace = document.getElementById('machines');
 
-let isRemoved = false;    // which of the two lists is shown
+let isDeleted = false;    // which of the two lists is shown
 let records = null;       // null until the first answer
 let labs = null;
 let jobs = [];
@@ -73,10 +73,10 @@ function showProblems() {
       const { error, trouble } = problems[name];
       return html`<div data-key="${name}">${noticeView(`${trouble} ${error.message}`, kindOf(error))}</div>`;
     })}
-    ${noticesView(isRemoved ? [] : rows)}`);
+    ${noticesView(isDeleted ? [] : rows)}`);
 }
 
-const canBeTicked = (row) => !isRemoved && !row.isGame;
+const canBeTicked = (row) => !isDeleted && !row.isGame;
 
 function showSelection() {
   const possible = rows.filter(canBeTicked).length;
@@ -89,18 +89,18 @@ function showSelection() {
 
 function showMachines() {
   if (records === null) return;
-  const all = machineRows(records, isRemoved ? null : labs);
+  const all = machineRows(records, isDeleted ? null : labs);
   rows = filterRows(all, filter.value);
   const listed = new Set(rows.filter(canBeTicked).map((row) => row.key));
   for (const key of selected) {
     if (!listed.has(key)) selected.delete(key);
   }
-  patch(tablePlace, machineTable(rows, { selected: [...selected], isRemoved, total: all.length }));
+  patch(tablePlace, machineTable(rows, { selected: [...selected], isDeleted, total: all.length }));
   /* patch() leaves what a person has ticked; the selection is the truth. */
   for (const box of tablePlace.querySelectorAll('[data-select]')) {
     box.checked = selected.has(box.dataset.select);
   }
-  counts.textContent = headCounts(all, isRemoved);
+  counts.textContent = headCounts(all, isDeleted);
   showProblems();
   showSelection();
 }
@@ -145,14 +145,14 @@ async function ask(name, path, apply, trouble) {
 }
 
 function loadRecords() {
-  return ask('records', `/admin/vms?status=${isRemoved ? 'destroyed' : 'active'}`, (answer) => {
+  return ask('records', `/admin/vms?status=${isDeleted ? 'destroyed' : 'active'}`, (answer) => {
     records = answer.vms;
     showMachines();
   }, 'The list of machines could not be loaded.');
 }
 
 function loadLabs() {
-  if (isRemoved) return Promise.resolve(true);
+  if (isDeleted) return Promise.resolve(true);
   return ask('labs', '/api/labs?scope=all', (answer) => {
     labs = answer.labs;
     showMachines();
@@ -378,7 +378,7 @@ const ACTIONS = {
   'extend-selected': () => {
     const chosen = rows.filter((row) => selected.has(row.key) && !row.isReplaced && !row.isLeftover);
     if (chosen.length) extend(chosen);
-    else notice('These machines are to be removed and cannot be extended.', 'warn');
+    else notice('These machines are being deleted and cannot be extended.', 'warn');
   },
   clear: (button) => clear(unsettled.find((one) => one.deployment === button.dataset.deployment)),
   retry: (button) => {
@@ -398,7 +398,7 @@ page.addEventListener('click', (event) => {
 page.addEventListener('change', (event) => {
   const { target } = event;
   if (target.name === 'show') {
-    isRemoved = target.value === 'removed';
+    isDeleted = target.value === 'deleted';
     records = null;
     selected.clear();
     counts.textContent = '';

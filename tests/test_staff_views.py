@@ -368,11 +368,11 @@ def _labs(*names):
 
 
 def _rows(records, labs=None):
-    return _run('machines', 'view.machineRows(input.records, input.labs)', records=records, labs=labs)
+    return _run('all_labs', 'view.machineRows(input.records, input.labs)', records=records, labs=labs)
 
 
 def _machine_table(records, labs=None, **options):
-    return _run('machines', 'view.machineTable(view.machineRows(input.records, input.labs), input.options)',
+    return _run('all_labs', 'view.machineTable(view.machineRows(input.records, input.labs), input.options)',
                 records=records, labs=labs, options={'selected': [], **options})
 
 
@@ -401,12 +401,12 @@ def test_a_state_other_than_up_is_said_in_words():
 # A lab whose place does not answer says why, once, with whose lab it is.
 def test_what_the_portal_says_about_a_lab_is_shown():
     records, labs = _records('all_unreachable'), _labs('all_unreachable')
-    markup = _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+    markup = _run('all_labs', 'view.noticesView(view.machineRows(input.records, input.labs))',
                   records=records, labs=labs)
     [notice] = labs[0]['notices']
     assert markup.count(notice['text']) == 1
     assert f"{labs[0]['name']} of {labs[0]['staff']['owner']}" in markup
-    assert not _run('machines', 'view.noticesView(view.machineRows(input.records, input.labs))',
+    assert not _run('all_labs', 'view.noticesView(view.machineRows(input.records, input.labs))',
                     records=_records('all_up'), labs=_labs('all_up'))
 
 
@@ -420,7 +420,7 @@ def test_the_end_of_a_machine_is_shown_without_the_labs():
 def test_the_machine_name_of_the_place_is_shown_and_can_be_searched():
     records = [_record(1), _record(2, vm_name='student-zed-web01')]
     assert 'student-zed-web01' in _table_row(_machine_table(records), 2)
-    assert _run('machines', 'view.filterRows(view.machineRows(input.records, null), "zed-web")'
+    assert _run('all_labs', 'view.filterRows(view.machineRows(input.records, null), "zed-web")'
                 '.map((row) => row.id)', records=records) == [2]
 
 
@@ -479,7 +479,7 @@ def test_facts_about_an_earlier_machine_are_not_shown_at_the_next(now):
 def _filtered(text):
     records = _records('all_up', 'all_masked', 'all_game')
     labs = _labs('all_up', 'all_masked', 'all_game')
-    return _run('machines', 'view.filterRows(view.machineRows(input.records, input.labs), input.text)'
+    return _run('all_labs', 'view.filterRows(view.machineRows(input.records, input.labs), input.text)'
                 '.map((row) => row.id)', records=records, labs=labs, text=text)
 
 
@@ -500,26 +500,26 @@ def test_the_machine_filter(text, ids):
 
 
 def test_the_head_counts_machines_that_are_up_and_their_owners():
-    def counts(labs, removed=False):
-        return _run('machines', 'view.headCounts(view.machineRows(input.records, input.labs), input.removed)',
-                    records=_records('all_up', 'all_leftover'), labs=labs, removed=removed)
+    def counts(labs, deleted=False):
+        return _run('all_labs', 'view.headCounts(view.machineRows(input.records, input.labs), input.deleted)',
+                    records=_records('all_up', 'all_leftover'), labs=labs, deleted=deleted)
 
     assert counts(None) == '4 machines, 2 owners'
     assert counts(_labs('all_up', 'all_leftover')) == '3 up, 2 owners'
-    assert counts(None, removed=True) == '4 removed, 2 owners'
+    assert counts(None, deleted=True) == '4 deleted, 2 owners'
 
 
-def test_removed_machines_show_when_and_offer_nothing():
+def test_deleted_machines_show_when_and_offer_nothing():
     markup = _machine_table([_record(1, destroyed=True, destroyed_at='2027-01-01T08:30:00')],
-                            isRemoved=True)
+                            isDeleted=True)
     assert 'Jan 1' in markup
     assert 'data-action=' not in markup and 'data-select' not in markup
 
 
 def test_an_empty_list_and_a_filter_without_matches_say_so():
-    assert 'No machines are running.' in _machine_table([], total=0)
+    assert 'There are no lab machines now.' in _machine_table([], total=0)
     assert 'No machine matches this filter.' in _machine_table([], total=3)
-    assert 'No machine has been removed.' in _machine_table([], total=0, isRemoved=True)
+    assert 'No machine has been deleted.' in _machine_table([], total=0, isDeleted=True)
 
 
 # Two buttons of one name cannot be told apart by somebody who hears them.
@@ -533,7 +533,7 @@ def test_the_controls_of_each_machine_have_their_own_name():
 # A confirmation has to name what it was opened for.
 def test_the_destroy_question_counts_and_names_the_machines():
     def ask(*records):
-        return _run('machines', '(({ title, body }) => ({ title, body: String(body) }))'
+        return _run('all_labs', '(({ title, body }) => ({ title, body: String(body) }))'
                     '(view.destroyQuestion(view.machineRows(input.records, null)))', records=records)
 
     question = ask(_record(1), _record(2, 'Pivot Lab/web01'), _record(3, 'Small Domain/dc01', HOSTILE))
@@ -548,7 +548,7 @@ def test_the_destroy_question_counts_and_names_the_machines():
 
 def test_jobs_that_are_not_done_are_shown_with_their_staff_details():
     jobs = [case('jobs', name)['job'] for name in ('done', 'staff_failed', 'staff_running')]
-    markup = _run('machines', 'view.jobsView(input.jobs, new Set())', jobs=jobs)
+    markup = _run('all_labs', 'view.jobsView(input.jobs, new Set())', jobs=jobs)
     assert markup.count('<section class="panel"') == 2
     assert markup.index(jobs[2]['id']) < markup.index(jobs[1]['id'])  # what runs comes first
     assert jobs[1]['staff']['starter'] in markup
@@ -561,7 +561,7 @@ def _unsettled(*names):
 
 def test_unsettled_launches_say_what_is_known_and_can_be_cleared():
     launches = _unsettled('after_restart', 'not_listed', 'hostile_name')
-    markup = _run('machines', 'view.unsettledView(input.launches)', launches=launches)
+    markup = _run('all_labs', 'view.unsettledView(input.launches)', launches=launches)
     for text in ('Not settled', 'Proxmox', 'AWS', '9102 on node1', '9103 on node1', 'not looked yet',
                  'not listed, but it may still appear', 'counts against the machine limit',
                  f"settled at {clock_time(launches[1]['next_look'])} at the earliest"):
@@ -569,12 +569,12 @@ def test_unsettled_launches_say_what_is_known_and_can_be_cleared():
     assert markup.count('at the earliest') == 1
     assert f'data-deployment="{launches[0]["deployment"]}"' in markup
     assert '<img' not in markup and '&lt;img src=x onerror=' in markup
-    assert _run('machines', 'view.unsettledView([])') is None
+    assert _run('all_labs', 'view.unsettledView([])') is None
 
 
 def test_the_question_before_clearing_names_place_numbers_and_owner():
     def question(name):
-        return _run('machines', 'view.clearQuestion(input.launch)', launch=_unsettled(name)[0])
+        return _run('all_labs', 'view.clearQuestion(input.launch)', launch=_unsettled(name)[0])
 
     assert question('after_restart') == (
         'Check at Proxmox that no machine with number 9102 on node1 or 9103 on node1 exists. The '
@@ -791,11 +791,11 @@ def test_labs_past_the_first_place_events_and_problems_are_listed_as_text():
         assert text in markup
 
 
-# The launches whose outcome is not known are on the machines page, once.
-def test_unsettled_launches_are_a_link_to_the_machines_page():
+# The launches whose outcome is not known are on the page All active labs, once.
+def test_unsettled_launches_are_a_link_to_all_labs():
     markup = _order_view(unsettled=[{'vmid': 9001, 'backend': 'aws', 'owner': 'student01',
                                      'lab': 'Lab/vm', 'since': '2027-01-01T08:00:00-05:00'}])
-    assert 'href="/machines"' in markup and 'not known for 1 machine.' in markup
+    assert 'href="/all-labs"' in markup and 'not known for 1 machine.' in markup
     assert '9001' not in markup
 
 

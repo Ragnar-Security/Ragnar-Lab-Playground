@@ -1,10 +1,10 @@
-/* The machines page: every machine, for staff.
+/* The page "All active labs": every lab machine, for staff.
  *
  * A machine is one record of GET /admin/vms. The answer of
  * GET /api/labs?scope=all adds what only the place it runs on knows: address,
  * state and time left. machineRows() puts the two together by the number of the
  * record, and works without the second answer too, so that the list shows at
- * once. No page, no requests; pages/machines.js does both. */
+ * once. No page, no requests; pages/all_labs.js does both. */
 
 import { clockTime } from '../core/connection.js';
 import { html } from '../core/dom.js';
@@ -72,7 +72,7 @@ export function machineRows(records, labs) {
       secondsLeft: lab?.seconds_left ?? null,
       expiresAt: record.expires_at ?? null,
       notices: lab?.notices ?? [],
-      removedAt: record.destroyed ? record.destroyed_at : null,
+      deletedAt: record.destroyed ? record.destroyed_at : null,
     };
   });
 }
@@ -123,9 +123,9 @@ export function filterRows(rows, text) {
 }
 
 /** "5 up, 3 owners", for the head of the page. */
-export function headCounts(rows, isRemoved) {
+export function headCounts(rows, isDeleted) {
   const owners = plural(new Set(rows.map((row) => row.owner)).size, 'owner', 'owners');
-  if (isRemoved) return `${rows.length} removed, ${owners}`;
+  if (isDeleted) return `${rows.length} deleted, ${owners}`;
   if (rows.some((row) => row.state)) {
     return `${rows.filter((row) => row.state === 'up').length} up, ${owners}`;
   }
@@ -141,9 +141,9 @@ const nameOf = (row) => `${row.host} of ${row.owner}`;
  * machine number tells them apart. */
 const controlName = (row) => `${nameOf(row)}, machine ${row.vmid}`;
 
-function hostCell(row, selected, isRemoved) {
+function hostCell(row, selected, isDeleted) {
   const words = marks(row).map((mark) => html` <span class="warn">${mark}</span>`);
-  if (isRemoved || row.isGame) return html`${row.host}${words}`;
+  if (isDeleted || row.isGame) return html`${row.host}${words}`;
   return html`
     <label class="check check--cell">
       <input type="checkbox" data-select="${row.key}" aria-label="select ${controlName(row)}"
@@ -194,29 +194,29 @@ function actionsCell(row) {
 /** The table of `rows`. Options:
  *
  * - selected   keys of the machines whose box is ticked
- * - isRemoved  true for the list of removed machines, which offers nothing
+ * - isDeleted  true for the list of deleted machines, which offers nothing
  * - total      how many machines there are before the filter */
-export function machineTable(rows, { selected = [], isRemoved = false, total = rows.length } = {}) {
+export function machineTable(rows, { selected = [], isDeleted = false, total = rows.length } = {}) {
   const ticked = new Set(selected);
-  const nothing = isRemoved ? 'No machine has been removed.' : 'No machines are running.';
+  const nothing = isDeleted ? 'No machine has been deleted.' : 'There are no lab machines now.';
   return table({
-    label: isRemoved ? 'Removed machines' : 'Running machines',
+    label: isDeleted ? 'Deleted machines' : 'Current machines',
     rows,
     empty: total ? 'No machine matches this filter.' : nothing,
     rowKey: (row) => row.key,
     columns: [
-      { head: 'host', cell: (row) => hostCell(row, ticked, isRemoved) },
+      { head: 'host', cell: (row) => hostCell(row, ticked, isDeleted) },
       {
         head: 'owner',
         cell: (row) => html`${row.owner}${row.group && html` <span class="weak">${row.group}</span>`}`,
       },
       { head: 'lab', class: 'soft', wide: true, cell: (row) => row.lab },
-      !isRemoved && { head: 'address', class: 'short', cell: addressCell },
+      !isDeleted && { head: 'address', class: 'short', cell: addressCell },
       { head: 'runs on', class: 'soft', wide: true, cell: runsOnCell },
-      isRemoved
-        ? { head: 'removed', class: 'soft short', cell: (row) => wallTime(row.removedAt) }
+      isDeleted
+        ? { head: 'deleted', class: 'soft short', cell: (row) => wallTime(row.deletedAt) }
         : { head: 'left', class: 'short', cell: leftCell },
-      !isRemoved && { head: 'actions', class: 'row-actions', cell: actionsCell },
+      !isDeleted && { head: 'actions', class: 'row-actions', cell: actionsCell },
     ].filter(Boolean),
   });
 }

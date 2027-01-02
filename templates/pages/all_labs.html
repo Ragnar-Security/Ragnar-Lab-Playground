@@ -1,20 +1,22 @@
-{# Page /machines: every machine, for staff. static/js/pages/machines.js fills
+{# Page /all-labs: every lab machine, for staff. static/js/pages/all_labs.js fills
    it. Above the list stands what is under way and what is not settled. #}
 {% extends 'layout/page.html' %}
 {% from 'macros/ui.html' import button, choice, filter %}
 
-{% block title %}Machines{% endblock %}
+{% block title %}All active labs{% endblock %}
 
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/pages/staff.css') }}">{% endblock %}
 
 {% block actions %}<p class="soft" id="machines-counts"></p>{% endblock %}
 
 {% block content %}
+<p class="prose intro">Every lab machine of everybody, on every server.</p>
+
 {# Launches and destroys that run, failed or are not confirmed, and the
    launches that only staff can close #}
 <div class="under-way" id="machine-jobs"></div>
 
-<div class="show">{{ choice('show', 'show', [('active', 'running'), ('removed', 'removed')], chosen='active') }}</div>
+<div class="show">{{ choice('show', 'show', [('current', 'current'), ('deleted', 'deleted')], chosen='current') }}</div>
 {{ filter('machines-filter', 'filter: owner: lab: host: node: on:') }}
 <div id="machines-problem" role="status"></div>
 
@@ -33,4 +35,4 @@
 </section>
 {% endblock %}
 
-{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/machines.js') }}"></script>{% endblock %}
+{% block script %}<script type="module" src="{{ url_for('static', filename='js/pages/all_labs.js') }}"></script>{% endblock %}

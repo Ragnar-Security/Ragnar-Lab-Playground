@@ -133,12 +133,12 @@ def _examples(file, part, names, viewer, scopes=()):
 def _page_for(file, example):
     """The page on which an example can be seen."""
     if file == 'unsettled' or example.get('scope') == 'all':
-        return '/machines'
+        return '/all-labs'
     if file == 'templates':
         return '/launch'
     if file == 'refusals':
         line = example['request'][0]
         if '/admin/' in line:
-            return '/machines'
+            return '/all-labs'
         return '/launch' if line in ('POST /create', 'GET /templates') else '/labs'
     return '/labs'

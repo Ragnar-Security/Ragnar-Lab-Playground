@@ -1325,7 +1325,7 @@ given up by mistake, but more is left to you:
   the portal does not take "no clone runs" from such a list. Placing labs by memory needs
   this privilege anyway.
 
-The **machines** page lists the open launches under **Not settled**, also on a
+The **all labs** page lists the open launches under **Not settled**, also on a
 site without a `deploy_order`, with the owner, the lab, the place, the machine
 numbers, the time since, and what the last look found. Staff get an alert about
 one that is still open after an hour, and again after a restart of the portal. The
@@ -1358,7 +1358,7 @@ nobody's, and its VMID and networks may be used again. So first make sure of all
    VMID, or what it lists is certainly somebody else's. On a cloud, search the
    instances for `lab-playground-vmid`.
 
-Then press **Clear** next to the launch on the **machines** page, and confirm. The
+Then press **Clear** next to the launch on the **all labs** page, and confirm. The
 portal refuses (409) while the deployment is still in progress. Clearing ends the
 launch's job as failed, lets the owner launch again, and writes an alert with your
 login. An administrator can also send `POST /admin/unsettled/<deployment_id>/clear`.
@@ -1425,7 +1425,7 @@ replacement would extend the old lab with it, so both would keep running.
    ```
 
    A replaced lab goes when its backend answers. Destroy one the portal could
-   not prove to be the right machine on the **machines** page, after checking it. An
+   not prove to be the right machine on the **all labs** page, after checking it. An
    unsettled launch goes once the portal has found out what became of it, usually
    after 15 to 30 minutes, or see [above](#a-launch-nobody-confirmed).
 4. Stop the portal, check once more on the same image, and run the query once

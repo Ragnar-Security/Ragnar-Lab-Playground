@@ -39,7 +39,7 @@ JSON_ROUTES = {
 ADMIN_ROUTES = {
     '/access', '/admin/assignments', '/admin/deploy-order', '/admin/groups', '/admin/koth',
     '/admin/students', '/admin/students/full', '/admin/vms', '/groups', '/koth/api/_diag',
-    '/koth/api/games/current', '/machines', '/nodes/resources', '/people', '/settings'}
+    '/koth/api/games/current', '/all-labs', '/nodes/resources', '/people', '/settings'}
 # Pages, and answers about the account itself or a game (tests/test_koth_*.py)
 OTHER_ROUTES = {
     '/', '/auth/check', '/auth/health', '/auth/me', '/koth', '/koth/api/my-team',

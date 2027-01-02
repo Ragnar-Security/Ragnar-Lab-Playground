@@ -20,7 +20,7 @@ API has breaking changes.
 ### Added
 
 - A new website, dark only. Every page has its own address: launch, My labs,
-  VPN and King of the Hill, and for staff machines, people, groups, access and
+  VPN and King of the Hill, and for staff all labs, people, groups, access and
   settings. It works on a phone, with the keyboard and with a screen reader, and
   it loads nothing from other sites: Bootstrap, Cytoscape and Google Fonts are
   gone, and the fonts come with the portal. `docs/FRONTEND.md` says how to reuse
@@ -40,9 +40,9 @@ API has breaking changes.
   facts the page shows the address only; nothing is guessed. A value that
   cannot be used is reported as a catalog error. Remote Desktop labs offer the
   `.rdp` file and a help dialog.
-- Staff pages. **Machines** filters by owner, lab, host, node and backend,
-  extends and destroys several machines at once, lists removed machines and the
-  jobs of everybody, and has "Not settled" with "Clear". **People** changes
+- Staff pages. **All labs** shows every lab machine of everybody, on every
+  server. It filters by owner, lab, host, node and backend, extends and destroys
+  several machines at once, lists deleted machines and the jobs of everybody, and has "Not settled" with "Clear". **People** changes
   roles and states and makes reset links. **Access** sets who may launch each lab.
   **Settings** shows where labs run, sends test alerts and lists catalog
   problems.
@@ -60,7 +60,7 @@ API has breaking changes.
 - A launch whose outcome is unknown, on Proxmox or a cloud, keeps its VMID,
   memory, networks and place under `max_vms` and the cap until the machine is
   found and removed, or the backend shows that the launch has ended and left
-  none. Until then its owner cannot start another lab. The Machines page lists
+  none. Until then its owner cannot start another lab. The **all labs** page lists
   these launches, and staff get an alert about one that is still open after an
   hour. What the portal cannot prove is left to staff, who can clear it. See "A
   launch nobody confirmed" in `docs/CLOUD_BACKENDS.md`.

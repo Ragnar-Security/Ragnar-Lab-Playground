@@ -229,7 +229,7 @@ provider only through `app/backends/`, so routes and tasks hold `VMSpec` /
   inventory. "Found" is only a machine that is provably the launch's;
   `LaunchUnproven` stands for anything else at that VMID. This is the only way a
   machine without a record gets one. Staff close a launch that nobody can prove
-  with "Clear" on the Machines page (`launch_claims.clear()`). The cleanup record that it gets makes its
+  with "Clear" on the **all labs** page (`launch_claims.clear()`). The cleanup record that it gets makes its
   `VMRef` `exact`, so `inspect()` proves the machine again before every stop and
   delete. `GUEST_MISMATCH` then says that another machine has the VMID, which ends the
   cleanup; `GUEST_UNKNOWN` keeps the record. Never delete a Proxmox machine because of its name.

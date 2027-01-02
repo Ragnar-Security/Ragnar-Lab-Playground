@@ -30,7 +30,7 @@ PAGES = (
     Page('labs', '/labs', 'my labs', 2),
     Page('vpn', '/vpn', 'vpn', 3),
     Page('koth', '/koth', 'koth', 4),
-    Page('machines', '/machines', 'machines', 5, staff=True),
+    Page('all_labs', '/all-labs', 'all labs', 5, staff=True),
     Page('people', '/people', 'people', 6, staff=True),
     Page('groups', '/groups', 'groups', 7, staff=True),
     Page('access', '/access', 'access', 8, staff=True),

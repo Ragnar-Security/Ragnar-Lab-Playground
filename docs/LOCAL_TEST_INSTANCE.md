@@ -238,7 +238,7 @@ tracking (production's reaper would eventually delete it, but only once it expir
 real capacity until then).
 
 1. **Destroy every test VM through the portal** (**Destroy** on **my labs**, or on the
-   **machines** page as the administrator), while it is still running with a valid token.
+   **all labs** page as the administrator), while it is still running with a valid token.
 
 2. **Verify nothing is left**, locally and on the cluster.
 

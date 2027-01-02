@@ -17,7 +17,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 - **VPN instructions that match the site** -- the vpn page shows Tailscale/Headscale setup and the student's key under `VPN_MODE=headscale`, a site-written connection guide under `external`, and there is no such page under `none`
 
 ### For Admins
-- **Staff pages** -- machines, people, groups, access and settings: bulk extend and destroy, launches that are not settled, accounts, lab catalog problems and alert testing
+- **Staff pages** -- all labs, people, groups, access and settings: bulk extend and destroy, launches that are not settled, accounts, lab catalog problems and alert testing
 - **Lab assignment restrictions** -- control which deployment groups each student can see (unrestricted by default; restrict by assigning specific students)
 - **Student management** -- enable/disable accounts, toggle admin role, view per-student VM counts, issue one-time password reset links
 - **Student groups** -- create groups and set their members on the groups page, or preview and apply a YAML file (`examples/groups.yaml`); each group gets its own entry and internal VLAN
@@ -646,7 +646,7 @@ Assignment names match display names exactly, case included. `templates.yaml` mu
 
 Administrators have five pages more than students:
 
-- **machines** -- every machine, with a filter (`owner:`, `lab:`, `host:`, `node:`, `on:` and plain words), extend by 24 hours and destroy one or several at once, removed machines, the jobs of everybody, and "Not settled" launches with "Clear"
+- **all labs** -- every lab machine of everybody, on every server, with a filter (`owner:`, `lab:`, `host:`, `node:`, `on:` and plain words), extend by 24 hours and destroy one or several at once, deleted machines, the jobs of everybody, and "Not settled" launches with "Clear"
 - **people** -- accounts: role, state, and one-time password reset links
 - **groups** -- student groups and their members, and a groups YAML (preview, then apply); see "Student groups and group labs"
 - **access** -- who may launch each lab, or open it to everyone again
@@ -731,7 +731,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | GET | `/` | Sign-in form; signed in, it goes on to `/launch`, or to `?next=<page>` |
 | GET | `/register`, `/reset-password` | Registration, and a new password |
 | GET | `/launch`, `/labs`, `/vpn`, `/koth` | Student pages (`/vpn` redirects to `/launch` with `VPN_MODE=none`) |
-| GET | `/machines`, `/people`, `/groups`, `/access`, `/settings`, `/admin/koth` | Staff pages |
+| GET | `/all-labs`, `/people`, `/groups`, `/access`, `/settings`, `/admin/koth` | Staff pages |
 
 ### Labs and jobs
 

@@ -1,5 +1,5 @@
 /* Sending what changes a lab: a launch from the launch page or from "Try again",
- * also on the machines page, and on My labs also extend, destroy and hide. */
+ * also on the page All active labs, and on My labs also extend, destroy and hide. */
 
 import { post } from '../core/api.js';
 import { confirmDialog } from '../core/dialog.js';
