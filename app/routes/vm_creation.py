@@ -73,6 +73,8 @@ STAFF_LAB_RUNNING = ('A lab from when this account was an administrator\'s still
                      'networks. Ask an administrator to destroy it, or wait until it expires.')
 OWN_COPY_INCOMPLETE = ('Part of your copy of {lab} is still there: {machines}. Nothing was changed. '
                        'Destroy that copy first, then launch the lab again.')
+SURVIVORS_UNREADABLE = ('Could not check for machines left from an earlier launch; '
+                        'nothing was changed. Try again shortly.')
 NETWORKS_OF_ANOTHER = ('The roster gives your lab networks to a student, who could reach this lab. '
                        'Choose a student group, or have your account\'s networks changed.')
 # template_name prefix of the promptly-expiring records a failed deploy
@@ -864,6 +866,32 @@ def _preflight_deployment_group(templates, *, owning_identifier,
                              owner_group_id=owner_group_id,
                              koth_game_id=koth_game_id)
     try:
+        pending = pending_survivors()
+    except OSError:
+        logger.exception("Pre-flight could not read the failed-deploy "
+                         "survivor files for %r", prefix)
+        return ('unavailable', [])
+    # The inventory below is one backend's, and the same name on another one
+    # is a machine of another lab. The records are read after the survivor
+    # lines and on a transaction of their own, because recovery removes a line
+    # once its row committed.
+    table = VMRecord.__table__
+    with db.engine.connect() as connection:
+        named = connection.execute(
+            select(table.c.vmid, table.c.vm_name, table.c.backend)
+            .where(table.c.destroyed.is_(False), table.c.vm_name.in_(expected_names))).all()
+    elsewhere = [
+        {'vmid': vmid, 'name': name} for vmid, name, backend in named
+        if (backend or BACKEND_PROXMOX) != backend_name
+    ] + [
+        {'vmid': entry.get('vmid'), 'name': entry['vm_name']}
+        for entry in pending
+        if entry.get('vm_name') in expected_names
+        and (entry.get('backend') or BACKEND_PROXMOX) != backend_name
+    ]
+    if elsewhere:
+        return ('conflict', elsewhere)
+    try:
         inventory = named_instances(get_backend(backend_name), prefix)
     except Exception:
         # Without the inventory a guest of another lab cannot be told from
@@ -890,12 +918,6 @@ def _preflight_deployment_group(templates, *, owning_identifier,
             VMRecord.destroyed == False,  # noqa: E712
         ).all()
     }
-    try:
-        pending = pending_survivors()
-    except OSError:
-        logger.exception("Pre-flight could not read the failed-deploy "
-                         "survivor files for %r", prefix)
-        return ('unavailable', [])
 
     conflicts = []
     untracked = []
@@ -2360,6 +2382,15 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
     lock.
     """
     owner_group_id, owning_identifier, entry_vlan, internal_vlan = target
+    leftovers = []
+    if not group_mode and not was_admin:
+        try:
+            # Before the first row is read: recovery removes a line only once
+            # its row committed, so a machine is in one of the two.
+            leftovers = pending_survivors()
+        except OSError:
+            logger.exception("Could not read the failed-deploy survivor files")
+            return jsonify({'success': False, 'error': SURVIVORS_UNREADABLE}), 503
     user = db.session.get(User, user_id)
     if user is None or user.disabled:
         return jsonify({'success': False, 'error': 'Authentication required'}), 401
@@ -2387,7 +2418,10 @@ def _locked_deploy_refusal(*, user_id, was_admin, deployment_group_name,
                 created_by_user_id=user.id, destroyed=False,
                 owner_group_id=None,
             ).all()
-            if any(record.staff_managed for record in existing):
+            if (any(record.staff_managed for record in existing)
+                    or any(entry.get('staff_managed') and entry.get('owner_group_id') is None
+                           and entry.get('created_by_user_id') == user.id
+                           for entry in leftovers)):
                 # Left from when the account was an administrator's. It cannot see
                 # that lab, and nothing new starts beside it on the same networks.
                 return jsonify({'success': False, 'error': STAFF_LAB_RUNNING}), 409

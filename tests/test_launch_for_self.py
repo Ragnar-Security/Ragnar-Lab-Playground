@@ -16,9 +16,10 @@ from app.models import StudentGroupMember, StudentWhitelist, User, VMRecord, db
 from app.routes.vm_creation import (
     ACCOUNT_CHANGED, CHOICE_IS_STAFF_ONLY, CHOOSE_GROUP, CHOOSE_ONE, CHOOSE_WHO_FOR,
     LAB_CHANGED, NEEDS_GROUP, NETWORKS_OF_ANOTHER, NO_OWN_NETWORKS, OWN_COPY_INCOMPLETE,
-    STAFF_LAB_RUNNING,
+    STAFF_LAB_RUNNING, SURVIVORS_UNREADABLE,
 )
 from app.template_manager import validate_template_config
+from app.untracked_survivors import record_untracked_survivors
 from tests.backends.fake_backend import registered_fake_backend
 from tests.backends.test_lifecycle_dispatch import run_one_expiry_pass
 from tests.test_admin_only_groups import (  # noqa: F401  (portal is a fixture)
@@ -199,6 +200,22 @@ def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  #
     assert portal.clones() == [] and _live(portal) == []
 
 
+# Catches a quoted or numeric group_mode, which are both true to Python,
+# passing for the literal true that requires_group asks for.
+@pytest.mark.parametrize('value', ['false', 1])
+def test_requires_group_needs_a_literal_group_mode(portal, value):  # noqa: F811
+    lab = ordinary_lab() | {'requires_group': True, 'group_mode': value}
+    error = "deployment_group 'Ordinary Lab': requires_group: true requires group_mode: true"
+    portal.set_catalog(catalog(lab))
+    with portal.app.app_context():
+        assert error in validate_template_config(catalog(lab))[0]
+
+    for login, form in (('member', {'deploy_for': ''}), ('admin', {'group_slug': 'team-a'})):
+        assert _launch(portal, 'Ordinary Lab', login, **form)[1] == {
+            'success': False, 'error': error}
+    assert portal.clones() == [] and _live(portal) == []
+
+
 # Catches a launch that goes on under settings the operator has just replaced:
 # a lab for several people started for one, or a lab that is now staff-only
 # started without its staff mark.
@@ -208,7 +225,10 @@ def test_an_invalid_requires_group_starts_nothing(portal, login, lab, error):  #
     (ordinary_lab(name='Staff Lab'), staff_lab(), {'group_slug': 'team-a'}),
     (staff_lab(), ordinary_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
     (ordinary_lab(name='Staff Lab'), solo_lab(name='Staff Lab'), {'group_slug': 'team-a'}),
-], ids=['needs-group', 'staff-only-me', 'staff-only-group', 'no-longer-staff', 'individual'])
+    (ordinary_lab(name='Staff Lab') | {'admin_only': False},
+     ordinary_lab(name='Staff Lab') | {'admin_only': 0}, {'deploy_for': 'me'}),
+], ids=['needs-group', 'staff-only-me', 'staff-only-group', 'no-longer-staff', 'individual',
+        'malformed'])
 def test_settings_changed_before_the_lock_start_nothing(
         portal, monkeypatch, before, after, form):  # noqa: F811
     portal.set_catalog(catalog(before))
@@ -511,6 +531,56 @@ def test_a_machine_nobody_recorded_is_still_replaced(portal):  # noqa: F811
 
     assert 850 not in portal.fake.guests
     assert [record['name'] for record in _live(portal)] == ['student-admin-target']
+
+
+# Catches two labs with one machine name, one on each backend.
+@pytest.mark.parametrize('held_by', ['record', 'pending survivor'])
+def test_a_machine_name_in_use_on_another_backend_is_refused(portal, held_by):  # noqa: F811
+    block = {'image': 'projects/example/global/images/lab', 'machine_type': 'e2-medium'}
+    portal.set_catalog(catalog(
+        staff_lab(name='Cloud Lab', backend='gcp',
+                  machines=[{'name': 'target', 'entry_point': True, 'gcp': block}]),
+        solo_lab(machines=[machine('target', entry_point=True)])))
+    if held_by == 'record':
+        assert _launch(portal, 'Solo Lab')[1]['success'] is True
+    else:
+        record_untracked_survivors([{
+            'vmid': 850, 'node': 'node1', 'vm_name': 'student-admin-target',
+            'vm_type': 'qemu', 'student_name': 'admin',
+            'template_name': 'failed-deploy-leftover/Solo Lab/target'}], 'test')
+    before = _live(portal)
+
+    with registered_fake_backend('gcp') as cloud:
+        status, body = _launch(portal, 'Cloud Lab')
+        assert status == 409 and 'student-admin-target' in body['error'], body
+        assert cloud.slot_networks == set()
+    assert _live(portal) == before
+
+
+# Catches a former administrator starting a lab beside the staff machine that
+# only the survivor file knows of after a database outage.
+@pytest.mark.parametrize('readable', [True, False], ids=['listed', 'unreadable'])
+def test_a_staff_machine_known_only_to_the_survivor_file_blocks_too(
+        portal, monkeypatch, readable):  # noqa: F811
+    record_untracked_survivors([{
+        'vmid': 850, 'node': 'node1', 'vm_name': 'student-admin-target',
+        'vm_type': 'qemu', 'student_name': 'admin', 'staff_managed': True,
+        'created_by_user_id': portal.ids['admin'],
+        'template_name': 'failed-deploy-leftover/Staff Lab/target'}], 'test')
+    _demote(portal)
+    if not readable:
+        def refuse():
+            raise OSError('unreadable')
+        monkeypatch.setattr('app.routes.vm_creation.pending_survivors', refuse)
+
+    status, body = _launch_plainly(portal, 'Solo Lab', 'admin')
+
+    assert (status, body['error']) == (
+        (409, STAFF_LAB_RUNNING) if readable else (503, SURVIVORS_UNREADABLE))
+    assert portal.clones() == [] and _live(portal) == []
+    # Somebody else's staff machine is no reason to refuse.
+    if readable:
+        assert _launch_plainly(portal, 'Solo Lab', 'loner')[1]['success'] is True
 
 
 # --- whose networks they are ---------------------------------------------------------------
