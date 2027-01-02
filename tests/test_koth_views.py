@@ -116,16 +116,22 @@ def test_hidden_hosts_say_who_hides_them():
     team = examples.own_team()
     own = _hosts(examples.state(hosts=False), team)
     assert 'You see the ones your team holds.' in own and 'web01' in own
-    # The whole address, because the network has none to read the rest from
-    assert '10.90.0.11' in own and 'internet' not in own
+    # Whole addresses, because the network has none to read the rest from
+    assert '10.90.0.11, 10.91.0.11' in own and 'internet' not in own
+    # Nothing says that web01 is a way inside.
+    assert 'leads to' not in own and 'host--bridge' not in own
     none_held = examples.state(hosts=False, team_id=99)
     assert 'A host appears here when your team holds it.' in _hosts(none_held, {**team, 'id': 99})
     assert _words(_hosts(examples.state(hosts=False, team_id=None), None)) == 'Staff have hidden the hosts.'
 
 
-def test_a_redeploy_says_so():
-    assert 'being set up again' in _hosts(examples.state(status='deploying'), None)
+def test_a_game_without_hosts_says_why():
+    for hosts in (True, False):
+        words = _words(_hosts(examples.state(status='deploying', hosts=hosts), None))
+        assert words == 'The hosts are being set up again. The game goes on when they are ready.'
     assert 'being set up again' not in _hosts(examples.state(), None)
+    assert _words(_hosts({**examples.state(), 'boxes': [], 'networks': []}, None)) == (
+        'There are no hosts right now.')
 
 
 # ---- Score -------------------------------------------------------------------------
@@ -211,13 +217,13 @@ def test_every_answer_to_a_flag_has_a_sentence():
     assert _value('koth', 'flagResult', {'accepted': False}) == ['This is not a flag of this game.', 'bad']
 
 
-def test_events_name_the_team_and_who_lost_the_host():
+# Catches a line that names who held the host before: the state on the page may
+# be newer than the event, and would then name the wrong team.
+def test_events_name_the_team_and_nobody_else():
     state = examples.state()
     claim = {'team_id': 3, 'team_color': 'orange', 'box_id': 1, 'box_name': 'web01'}
     text = _value('koth', 'eventText', 'claim', claim, state)
-    assert (text['team']['display_name'], text['text']) == ('Team 3', 'took web01 from Team 1')
-    for unknown in ({**claim, 'box_id': 6}, {**claim, 'box_id': 99}, {**claim, 'team_id': 1}):
-        assert _value('koth', 'eventText', 'claim', unknown, state)['text'] == 'took web01'
+    assert (text['team']['display_name'], text['text']) == ('Team 3', 'took web01')
     flag = {'team_id': 9, 'team_color': 'red', 'flag_name': 'mail', 'points': 5}
     text = _value('koth', 'eventText', 'flag', flag, None)
     assert (text['team']['display_name'], text['text']) == ('red', 'submitted mail, +5')
@@ -272,6 +278,13 @@ def test_a_deploy_is_not_called_running():
         assert '<span class="warn">deploying</span>' in markup and 'running' not in _words(markup)
 
 
+# Catches a deploy that the page waits for although nothing works on it.
+def test_a_deploy_that_was_cut_off_says_so():
+    words = _words(render_view('koth_manage', 'gameView', examples.managed('deploying', alive=False)))
+    assert 'deploy cut off' in words and 'Nothing works on this deploy any more' in words
+    assert 'deploy cut off' not in _words(_game('deploying'))
+
+
 def test_nothing_can_be_pressed_while_something_long_runs():
     markup = _game('active', busy='ending')
     assert '<span class="warn">ending</span>' in markup
@@ -301,6 +314,13 @@ def test_forms_become_the_numbers_the_portal_wants():
     assert _value('koth_manage', 'newGame', values, [3, 4]) == {
         'name': 'g', 'deployment_group_name': 'Arena', 'entry_vlan_tag': 150, 'internal_vlan_tag': 250,
         'duration_minutes': None, 'team_group_ids': [3, 4]}
+
+
+# Catches a browser that tidies the spaces in the name of a lab, which the
+# catalog then does not know.
+def test_a_lab_is_chosen_by_its_exact_name():
+    markup = render_view('koth_manage', 'newGameView', [{'display_name': 'Arena  "Finals" '}], [])
+    assert '<option value="Arena  &quot;Finals&quot; ">' in markup
 
 
 def test_a_new_game_says_what_is_missing():

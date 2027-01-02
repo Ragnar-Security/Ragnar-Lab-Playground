@@ -53,26 +53,34 @@ function gameActions(status, busy) {
     ${actionButton('End game', 'end', { kind: 'button--danger', busy })}`;
 }
 
-function gameNote({ status, is_active: wasActive }) {
+function gameNote({ status, is_active: wasActive }, isCutOff) {
   if (status === 'draft') return 'Deploy copies the machines of the lab onto these VLANs and starts the game.';
   if (status !== 'deploying') return null;
+  if (isCutOff) {
+    return 'Nothing works on this deploy any more, for example because the portal was restarted. Force reset '
+      + 'destroys the machines it has left and makes the game a draft again. Teams, tokens, flags and scores stay.';
+  }
   return `The machines are being copied, usually one to three minutes for each. This page changes by itself when they are ready.${
     wasActive ? ' Scores stay.' : ''} Force reset is for a deploy that was cut off, for example by a restart of the portal.`;
 }
 
 /** The current game: its state, what can be done with it, its facts and, while
  * it runs, its switches. `secondsLeft` is null for a game without an end. */
-export function gameView({ game, teams, boxes }, { secondsLeft = null, busy = null } = {}) {
+export function gameView(
+  { game, teams, boxes, deploy_is_alive: isAlive }, { secondsLeft = null, busy = null } = {}) {
   const isRunning = game.status === 'active';
-  const [word, kind] = busy ? [busy, 'warn'] : STATUS[game.status];
-  const note = gameNote(game);
+  const isCutOff = game.status === 'deploying' && !isAlive;
+  let [word, kind] = STATUS[game.status];
+  if (isCutOff) [word, kind] = ['deploy cut off', 'bad'];
+  if (busy) [word, kind] = [busy, 'warn'];
+  const note = gameNote(game, isCutOff);
   return html`
     <div class="panel__head">
       <div>
         <h2>${game.name}</h2>
         <p class="soft"><span class="${kind}">${word}</span> &nbsp;${
           isRunning && (secondsLeft === null ? 'no time limit, ' : html`${countdown(secondsLeft)} left, `)}${
-          plural(teams.length, 'team')}${boxes.length > 0 && `, ${plural(boxes.length, 'host')}`}</p>
+          plural(teams.length, 'team')}${isRunning && `, ${plural(boxes.length, 'host')}`}</p>
       </div>
       <div class="actions">${gameActions(game.status, busy)}</div>
     </div>
@@ -255,7 +263,7 @@ export function newGameView(labs, groups) {
       <div>
         <label class="label" for="game-lab">lab</label>
         <div class="field"><select id="game-lab" name="deployment_group_name" required>
-          <option value="">choose a lab</option>${labs.map((lab) => html`<option>${lab.display_name}</option>`)}
+          <option value="">choose a lab</option>${labs.map((lab) => html`<option value="${lab.display_name}">${lab.display_name}</option>`)}
         </select></div>
         ${!labs.length && html`<p class="hint warn">No lab in the catalog has koth_mode: true, so there is nothing to play on.</p>`}
       </div>

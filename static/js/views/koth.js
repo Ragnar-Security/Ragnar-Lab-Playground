@@ -20,16 +20,16 @@ export function teamName(team) {
 /** The map, or the reason why there is none. */
 export function hostsView(state, { team, access }) {
   const isHidden = state.hidden.network_map;
+  const hasHosts = state.boxes.length > 0;
   let note = null;
-  if (isHidden && !team) note = 'Staff have hidden the hosts.';
-  else if (isHidden && !state.boxes.length) note = 'Staff have hidden the hosts. A host appears here when your team holds it.';
+  if (state.game.status !== 'active') note = 'The hosts are being set up again. The game goes on when they are ready.';
+  else if (isHidden && !team) note = 'Staff have hidden the hosts.';
+  else if (isHidden && !hasHosts) note = 'Staff have hidden the hosts. A host appears here when your team holds it.';
   else if (isHidden) note = 'Staff have hidden the hosts. You see the ones your team holds.';
-  if (state.game.status !== 'active') {
-    note = `The hosts are being set up again. ${note ?? 'The game goes on when they are ready.'}`;
-  }
+  else if (!hasHosts) note = 'There are no hosts right now.';
   return html`
     ${note && html`<p class="panel__body prose">${note}</p>`}
-    ${(!isHidden || state.boxes.length > 0) && mapView(state, access)}`;
+    ${hasHosts && mapView(state, access)}`;
 }
 
 
@@ -83,10 +83,10 @@ function fileCommand(path) {
 }
 
 /* One row per file: hosts with the same path share it. While there are hosts
- * that the viewer cannot see, the usual files come first. */
+ * that the viewer cannot see, or none yet, the usual files come first. */
 function fileCommands({ boxes, hidden }) {
   const labels = new Map();
-  if (hidden.network_map) {
+  if (hidden.network_map || !boxes.length) {
     labels.set(USUAL_CLAIM_FILES.linux, 'a file, usually on linux');
     labels.set(USUAL_CLAIM_FILES.windows, 'a file, usually on windows');
   }
@@ -165,15 +165,14 @@ export function flagResult(answer) {
 
 /* Events ================================================================== */
 
-/** What a claim or flag event of the stream says, as { team, text }. `state` is
- * the state before the event: it still knows who held the host until now. */
+/** What a claim or flag event of the stream says, as { team, text }. `state`
+ * only gives the team its name. It cannot say who held the host before: on a
+ * slow connection it may be newer than the event. */
 export function eventText(kind, event, state) {
   const team = state?.teams.find((one) => one.id === event.team_id)
     ?? { color: event.team_color, display_name: event.team_color };
   if (kind === 'flag') return { team, text: `submitted ${event.flag_name}, +${event.points}` };
-  const holder = state?.boxes.find((box) => box.id === event.box_id)?.owner_team_id;
-  const before = holder !== event.team_id && state?.teams.find((one) => one.id === holder);
-  return { team, text: `took ${event.box_name}${before ? ` from ${before.display_name}` : ''}` };
+  return { team, text: `took ${event.box_name}` };
 }
 
 /** One line of the log. Without a team it is about the game itself. */

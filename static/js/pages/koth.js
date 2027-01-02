@@ -1,9 +1,9 @@
 /* Page /koth: the running game. The markup comes from views/koth.js.
  *
  * The portal sends the whole state after every check of the hosts, and claims
- * and flags as they happen, over one stream. Only when the stream fails does
- * the page ask by itself. What it shows is exactly what the portal sends to
- * this viewer; nothing is hidden here. */
+ * and flags as they happen, over one stream. Each time the stream opens, and
+ * while it is broken, the page asks for everything by itself. What it shows is
+ * exactly what the portal sends to this viewer; nothing is hidden here. */
 
 import { get, post } from '../core/api.js';
 import { html } from '../core/dom.js';
@@ -30,7 +30,7 @@ const eventList = part('koth-events');
 const flagForm = part('koth-flag-form');
 const flagResultPlace = part('koth-flag-result');
 
-let state = null;          // the last answer of the portal
+let state = null;          // the last state of the portal
 let team;                  // the viewer's own team with its token, null without one, undefined until known
 let isOver = false;        // the game on the page has ended
 let isTokenShown = false;
@@ -52,10 +52,11 @@ function showClock() {
 }
 
 function showTeam() {
-  part('koth-watching').hidden = team !== null;
-  part('koth-team').hidden = !team || isOver;
+  const canPlay = Boolean(team) && !isOver;
+  part('koth-watching').hidden = isOver || team !== null;
+  part('koth-team').hidden = !canPlay;
   patch(part('koth-team-name'), team ? teamName(team) : html``);
-  patch(claimPlace, team ? claimView(state, team, { isTokenShown }) : html``);
+  patch(claimPlace, canPlay ? claimView(state, team, { isTokenShown }) : html``);
 }
 
 function show() {
@@ -85,51 +86,68 @@ function addEvent(event) {
   part('koth-quiet').hidden = true;
 }
 
+/* Takes the token, and a flag somebody has typed, off the page. `next` is what
+ * is known about the team from now on. */
+function forgetTeam(next) {
+  team = next;
+  isTokenShown = false;
+  flagForm.reset();
+  flagResultPlace.textContent = '';
+}
+
 function endGame() {
   if (isOver || !state) return;
   isOver = true;
+  /* The score still marks the own team. Its token is no longer needed. */
+  forgetTeam(team && { ...team, submission_token: null });
   addEvent({ text: 'the game has ended' });
   show();
 }
 
-
-/* Loading ================================================================= */
-
-async function loadTeam() {
-  ({ team } = await get('/koth/api/my-team'));
-  if (state) show();
-}
-
-/* A new state from the stream or from a request. */
-function apply(next) {
-  if (next.game.id !== state?.game.id) {
-    isOver = false;
-    team = undefined;
-    isTokenShown = false;
-  }
+function applyState(next) {
+  if (next.game.id !== state?.game.id) forgetTeam(undefined);
   state = next;
-  if (team === undefined) loadTeam().catch(() => { /* Asked again with the next state */ });
-  show();
+  isOver = false;
 }
 
-async function loadState() {
-  const next = await get('/koth/api/state');
-  if (next) {
-    apply(next);
-  } else if (state) {
-    endGame();
-  } else {
-    patch(nonePlace, html`<section class="panel"><p class="panel__body prose">No game is running. This page shows the next one as soon as it starts.</p></section>`);
-  }
-}
 
-async function start() {
+/* Asking ================================================================== */
+
+let questions = 0;   // only the answer to the latest question counts
+let news = 0;        // what the stream has sent: states, and the end of a game
+
+/* Asks for the game and for the own team, and shows both. */
+async function sync() {
+  questions += 1;
+  const question = questions;
+  const newsBefore = news;
   try {
-    await loadState();
+    const [next, own] = await Promise.all([get('/koth/api/state'), get('/koth/api/my-team')]);
+    if (question !== questions) return;
+    /* What the stream has sent meanwhile is newer than this answer. */
+    if (newsBefore === news) {
+      if (next) applyState(next);
+      else endGame();
+    }
+    if (!state) {
+      patch(nonePlace, html`<section class="panel"><p class="panel__body prose">No game is running. This page shows the next one as soon as it starts.</p></section>`);
+      return;
+    }
+    if (!isOver) {
+      if (own.team?.id !== team?.id) forgetTeam(own.team);
+      team = own.team;
+    }
+    show();
   } catch (error) {
-    if (!state) patch(nonePlace, html`<p class="prose bad">${error.message}</p>`);
+    if (question !== questions) return;
+    if (!state) {
+      patch(nonePlace, html`<p class="prose bad">${error.message}</p>`);
+    } else if ([401, 403].includes(error.status)) {
+      forgetTeam(undefined);
+      showTeam();
+    }
+    /* Otherwise the page keeps what it has; the next question may work. */
   }
-  openStream();
 }
 
 
@@ -146,10 +164,9 @@ function stopAsking() {
 
 function startAsking() {
   if (asking !== null) return;
-  const ask = () => { loadState().catch(() => { /* The next one may work. */ }); };
   /* What is on the page is old already, so the first question goes out now. */
-  ask();
-  asking = setInterval(ask, ASK_EVERY_MS);
+  sync();
+  asking = setInterval(sync, ASK_EVERY_MS);
 }
 
 function closeStream() {
@@ -163,10 +180,13 @@ function openStream() {
   errors = 0;
   stream = new EventSource('/koth/api/stream');
 
+  /* Also after a break: nobody knows what the page has missed, and a stream
+   * says nothing about a game that has ended meanwhile. */
   stream.addEventListener('open', () => {
     errors = 0;
     stopAsking();
     showConnection('live', 'ok');
+    sync();
   });
   stream.addEventListener('error', () => {
     showConnection('reconnecting', 'warn');
@@ -174,14 +194,29 @@ function openStream() {
     /* The browser gives up at once, without a second try, when the answer is
      * not a stream: the session is over, or a proxy answers while the portal
      * restarts. Nobody would notice that the page has stopped. */
-    if (stream.readyState === EventSource.CLOSED || errors >= ERRORS_BEFORE_ASKING) startAsking();
+    if (!state || stream.readyState === EventSource.CLOSED || errors >= ERRORS_BEFORE_ASKING) startAsking();
   });
 
-  stream.addEventListener('scan', (event) => apply(JSON.parse(event.data)));
+  stream.addEventListener('scan', (event) => {
+    news += 1;
+    const isStart = isOver;
+    applyState(JSON.parse(event.data));
+    show();
+    if (isStart || team === undefined) sync();
+  });
   for (const kind of ['claim', 'flag']) {
     stream.addEventListener(kind, (event) => addEvent(eventText(kind, JSON.parse(event.data), state)));
   }
-  stream.addEventListener('game_ended', endGame);
+  stream.addEventListener('game_ended', () => {
+    news += 1;
+    endGame();
+  });
+  /* The viewer is on another team now, on none, or their team has a new token. */
+  stream.addEventListener('team', () => {
+    forgetTeam(undefined);
+    if (state) showTeam();
+    sync();
+  });
 }
 
 /* The portal keeps a stream open until the page closes it. pagehide also comes
@@ -189,12 +224,11 @@ function openStream() {
  * back with what is true now. */
 window.addEventListener('pagehide', closeStream);
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && !stream) start();
+  if (event.persisted && !stream) openStream();
 });
 
-/* Staff may have moved the viewer to another team or made a new token. */
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && state) loadTeam().catch(() => { /* Keep what is there. */ });
+  if (!document.hidden && stream) sync();
 });
 
 
@@ -240,4 +274,4 @@ flagForm.addEventListener('submit', async (event) => {
   flagResultPlace.className = `hint ${result[1]}`;
 });
 
-start();
+openStream();

@@ -10,6 +10,7 @@ import re
 import threading
 
 import pytest
+import yaml
 from playwright.sync_api import Page, expect
 from werkzeug.serving import make_server
 
@@ -75,11 +76,12 @@ class Portal:
 
 
 @pytest.fixture
-def portal(app, monkeypatch):
+def portal(app, monkeypatch, tmp_path):
     claims = {}
-    monkeypatch.setattr(koth_scorer, 'load_template_config', lambda: CATALOG)
+    catalog = tmp_path / 'templates.yaml'
+    catalog.write_text(yaml.safe_dump(CATALOG), encoding='utf-8')
+    monkeypatch.setattr('app.template_manager.TEMPLATES_FILE', str(catalog))
     monkeypatch.setattr(koth_scorer, '_read_claim_files', lambda boxes: dict(claims))
-    monkeypatch.setattr(koth_scorer, '_open_addresses', {})
     app.config['SESSION_COOKIE_SECURE'] = False
     with app.app_context():
         for login in ('staff', 'player', 'rival'):
@@ -131,7 +133,7 @@ def test_an_open_page_follows_the_game_and_the_switches(page: Page, portal: Port
 
     portal.tick(game_id, mail='red')
     expect(_host(page, 'mail')).to_contain_text('Red')
-    expect(page.locator('#koth-events li')).to_contain_text(['Redtook mail from Blue'])
+    expect(page.locator('#koth-events li')).to_contain_text(['Redtook mail'])
     expect(page.locator('#koth-round')).to_have_text('round 1')
 
     with portal.app.app_context():
@@ -177,7 +179,85 @@ def test_without_a_stream_the_page_asks_by_itself(page: Page, portal: Portal):
     expect(page.locator('#koth-connection')).to_have_text('reconnecting')
     expect(_host(page, 'web01')).to_be_visible()
     page.wait_for_timeout(300)
-    assert len(asked) == 2  # at the start, and once more because the stream is gone
+    assert len(asked) == 1
+
+
+# Catches a page that says "live" and shows a game that ended while its stream
+# was down: the new stream has nothing to say about it.
+def test_a_page_that_reconnects_asks_what_it_has_missed(page: Page, portal: Portal, monkeypatch):
+    from app.routes import koth_player
+    monkeypatch.setattr(koth_player, 'STREAM_REVALIDATE_SEC', 0.2)
+    portal.game()
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-team')).to_be_visible()
+    with portal.app.app_context():
+        db.session.query(KothGame).update({'status': 'ended', 'is_active': False})
+        db.session.commit()
+    # The portal closes the stream, and the browser opens a new one after 5 seconds.
+    expect(page.locator('#koth-clock')).to_have_text('game over', timeout=10_000)
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(page.locator('#koth-team')).to_be_hidden()
+
+
+# Catches an old answer that puts the page back behind what the stream has sent.
+def test_a_late_answer_does_not_replace_a_newer_state(page: Page, portal: Portal):
+    game_id = portal.game()
+    portal.open(page, 'player', '/koth')
+    expect(page.locator('#koth-connection')).to_have_text('live')
+    expect(page.locator('#koth-team')).to_be_visible()
+    held = []
+    page.route('**/koth/api/state', lambda route: held.append(route))
+    with page.expect_request('**/koth/api/state'):
+        page.evaluate('document.dispatchEvent(new Event("visibilitychange"))')
+    old = page.context.request.get(f'{portal.url}/koth/api/state').json()
+    portal.tick(game_id, vault='red')
+    expect(page.locator('#koth-round')).to_have_text('round 1')
+    assert len(held) == 1
+    held[0].fulfill(json=old)
+    page.wait_for_timeout(300)
+    expect(page.locator('#koth-round')).to_have_text('round 1')
+    expect(_host(page, 'vault')).to_contain_text('Red')
+
+
+def _staff_post(portal, path):
+    client = portal.app.test_client()
+    client.post('/auth/login', data={'login_id': 'staff', 'password': 'staff'})
+    return client.post(path)
+
+
+# Catches a page that goes on copying a token that no longer works, and one that
+# keeps it after the team has no more use for it.
+def test_the_token_on_the_page_is_the_one_that_works(page: Page, portal: Portal):
+    game_id = portal.game()
+    portal.open(page, 'player', '/koth')
+    page.get_by_role('button', name='show your token').click()
+    expect(page.locator('#koth-claim')).to_contain_text('token-of-red')
+    with portal.app.app_context():
+        team_id = KothTeam.query.filter_by(color='red').one().id
+    new = _staff_post(portal, f'/koth/api/games/{game_id}/teams/{team_id}/rotate-token').get_json()
+    portal.tick(game_id)
+    expect(page.locator('#koth-claim')).not_to_contain_text('token-of-red')
+    page.get_by_role('button', name='show your token').click()
+    expect(page.locator('#koth-claim')).to_contain_text(new['team']['submission_token'])
+
+    with portal.app.app_context():
+        koth_scorer.mark_game_ended(db.session.get(KothGame, game_id), 'ended_by_admin')
+    expect(page.locator('#koth-clock')).to_have_text('game over')
+    assert new['team']['submission_token'] not in page.content()
+
+
+def test_a_player_who_leaves_the_team_only_watches(page: Page, portal: Portal):
+    game_id = portal.game()
+    portal.open(page, 'player', '/koth')
+    page.get_by_role('button', name='show your token').click()
+    with portal.app.app_context():
+        user = User.query.filter_by(login_id='player').one()
+        db.session.delete(StudentGroupMember.query.filter_by(user_id=user.id).one())
+        db.session.commit()
+    portal.tick(game_id)
+    expect(page.get_by_text('so you can only watch')).to_be_visible()
+    expect(page.locator('#koth-team')).to_be_hidden()
+    assert 'token-of-red' not in page.content()
 
 
 def test_a_flag_is_submitted_with_the_keyboard(page: Page, portal: Portal):
@@ -213,6 +293,99 @@ def test_copied_commands_have_the_token_and_the_file_of_the_host(page: Page, por
 
 def _serve(page, pattern, answer, status=200):
     page.route(pattern, lambda route: route.fulfill(status=status, json=answer))
+
+
+ANOTHER_GAME = {**examples.managed(), 'game': {**examples.managed()['game'], 'id': 2, 'name': 'Other Game'}}
+
+
+# Catches an answer about one game that hits another: somebody else has ended
+# the game in the question and started the next one.
+@pytest.mark.parametrize('status, button, confirm', [
+    ('active', 'End game', 'End game'), ('active', 'Redeploy', 'Redeploy'), ('draft', 'Deploy', 'Deploy'),
+    ('draft', 'Delete draft', 'Delete'), ('deploying', 'Force reset', 'Reset'),
+    ('active', 'Add flag', 'Add'), ('active', 'Upload YAML', 'Upload'),
+    ('active', 'edit mail spool, flag 1', 'Save'), ('active', 'remove mail spool, flag 1', 'Remove'),
+    ('active', 'new token for Team 1', 'New token')])
+@pytest.mark.parametrize('replaced_by', [{'game': None}, ANOTHER_GAME], ids=['no game', 'another game'])
+def test_a_question_goes_with_its_game(page: Page, portal: Portal, status, button, confirm, replaced_by):
+    current = {'answer': examples.managed(status)}
+    page.route('**/games/current', lambda route: route.fulfill(json=current['answer']))
+    _serve(page, '**/templates', {'success': True, 'deployment_groups': []})
+    changes = []
+    page.on('request', lambda request: changes.append(request.url)
+            if request.method != 'GET' and '/koth/api/' in request.url else None)
+    page.clock.install()
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name=button, exact=True).click()
+    expect(_dialog(page).get_by_role('button', name=confirm, exact=True)).to_be_visible()
+
+    current['answer'] = replaced_by
+    page.clock.fast_forward(31_000)
+    expect(page.get_by_role('dialog')).to_have_count(0)
+    expect(page.locator('#notice')).to_contain_text('Friday Game is no longer the current game')
+    assert changes == []
+
+
+# The same in the moment before the page has noticed.
+def test_a_change_names_the_game_it_was_asked_for(page: Page, portal: Portal):
+    current = {'answer': examples.managed()}
+    page.route('**/games/current', lambda route: route.fulfill(json=current['answer']))
+    sent = []
+
+    def refuse(route):
+        sent.append(route.request.url)
+        route.fulfill(status=404, json={'error': 'not found'})
+
+    page.route(re.compile(r'/games/\d+/end$'), refuse)
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='End game').click()
+    current['answer'] = ANOTHER_GAME
+    _dialog(page).get_by_role('button', name='End game').click()
+    expect(page.locator('#notice')).to_contain_text('This is no longer there.')
+    expect(page.locator('#game-panel h2')).to_have_text('Other Game')
+    assert [url.rpartition('/games/')[2] for url in sent] == ['1/end']
+
+
+# Catches a lost answer that is looked up in the next game.
+def test_a_lost_answer_is_looked_up_in_the_same_game(page: Page, portal: Portal):
+    current = {'answer': examples.managed(flags=False)}
+    page.route('**/games/current', lambda route: route.fulfill(json=current['answer']))
+    page.route('**/games/1/flags', lambda route: route.fulfill(status=502, body='gateway'))
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='Add flag').click()
+    for label, value in (('name', 'mail spool'), ('value', 'flag{example-1}'), ('points', '5')):
+        _dialog(page).get_by_label(label, exact=True).fill(value)
+    # The next game has a flag that looks the same.
+    current['answer'] = {**ANOTHER_GAME, 'flags': [
+        {**flag, 'box_id': None} for flag in examples.managed()['flags']]}
+    _dialog(page).get_by_role('button', name='Add').click()
+    expect(_dialog(page).get_by_role('alert')).to_contain_text('did not confirm')
+    expect(_dialog(page).get_by_role('button', name='Add')).to_be_disabled()
+
+
+# Catches flags and tokens that stay in the page when nobody sees them any more.
+@pytest.mark.parametrize('end', ['gone', 'replaced', 'no access'])
+def test_secrets_leave_the_page_with_their_game(page: Page, portal: Portal, end):
+    answers = {'now': lambda route: route.fulfill(json=examples.managed())}
+    page.route('**/games/current', lambda route: answers['now'](route))
+    _serve(page, '**/templates', {'success': True, 'deployment_groups': []})
+    page.clock.install()
+    portal.open(page, 'staff', '/admin/koth')
+    page.get_by_role('button', name='show the value of mail spool, flag 1').click()
+    page.get_by_role('button', name='show the token of Team 1').click()
+    assert 'flag{example-1}' in page.content() and 'example-token-of-team-1' in page.content()
+
+    answers['now'] = {
+        'gone': lambda route: route.fulfill(json={'game': None}),
+        'replaced': lambda route: route.fulfill(json=ANOTHER_GAME),
+        'no access': lambda route: route.fulfill(status=403, json={'error': 'Administrators only.'}),
+    }[end]
+    page.clock.fast_forward(31_000)
+    shown = {'gone': '#new-game', 'replaced': '#game', 'no access': '#game-loading'}[end]
+    expect(page.locator(shown)).to_be_visible()
+    if end == 'replaced':
+        expect(page.locator('#game-panel h2')).to_have_text('Other Game')
+    assert 'flag{example-1}' not in page.content() and 'example-token-of-team-1' not in page.content()
 
 
 def test_switches_change_the_game(page: Page, portal: Portal):

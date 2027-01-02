@@ -14,17 +14,19 @@ const OUTERMOST = 'entry';
 const MAX_COLUMNS = 5;
 
 /** How a host's address is shown: its ending if the name of the zone already
- * says the rest, otherwise all of it. */
+ * says the rest, otherwise every address in full. */
 function addressOf(box, network) {
   if (box.masked) return 'address hidden';
-  if (!network) return Object.values(box.addresses).join(', ') || 'address not known yet';
-  const address = box.addresses[network.key];
-  if (!address) return 'address not known yet';
-  return network.subnet ? address.slice(address.lastIndexOf('.')) : address;
+  const text = network?.subnet
+    ? box.addresses[network.key]?.replace(/^.*\./, '.')
+    : Object.values(box.addresses).join(', ');
+  return text || 'address not known yet';
 }
 
 function hostView(box, { network, next, teams, networks }) {
   const team = teams.find((one) => one.id === box.owner_team_id);
+  /* While the hosts are hidden, the portal names only one network per host, so
+   * nothing leads anywhere. */
   const inward = networks.filter((one) => one !== network && box.networks?.includes(one.key));
   const classes = ['host', !team && 'host--free', inward.includes(next) && 'host--bridge'];
   return html`
