@@ -94,8 +94,7 @@ def test_each_page_opens_and_marks_its_own_tab(staff, path):
 ])
 def test_unknown_targets_are_ignored(student, target):
     answer = student.get('/', query_string={'next': target})
-    assert answer.status_code == 200
-    assert 'Location' not in answer.headers
+    assert (answer.status_code, answer.headers['Location']) == (302, '/launch')
 
 
 def test_the_game_pages_are_valid_targets(staff):
@@ -103,10 +102,11 @@ def test_the_game_pages_are_valid_targets(staff):
         assert staff.get('/', query_string={'next': path}).headers['Location'] == path
 
 
-def test_the_dashboard_stays_at_the_root(student):
-    html = student.get('/').get_data(as_text=True)
-    assert 'id="my-labs-content"' in html
-    assert 'class="topbar"' not in html
+def test_signed_in_people_have_no_use_for_the_forms(client, student):
+    for path, form in (('/', 'signin-form'), ('/register', 'register-form')):
+        assert f'id="{form}"' in client.get(path).get_data(as_text=True)
+        answer = student.get(path)
+        assert (answer.status_code, answer.headers['Location']) == (302, '/launch')
 
 
 # ---- What a browser may keep ---------------------------------------------------
@@ -275,14 +275,30 @@ def test_the_vpn_page_knows_whether_there_is_a_key_but_not_the_key(app, student)
 # ---- Markup ------------------------------------------------------------------
 
 # Catches what a content security policy without exceptions would block.
-def test_pages_have_no_inline_code_and_load_nothing_from_elsewhere(staff, student):
-    pages = [staff.get(path).get_data(as_text=True) for path in EVERYONES_PAGES + STAFF_PAGES]
+def test_pages_have_no_inline_code_and_load_nothing_from_elsewhere(client, staff, student):
+    pages = [staff.get(path).get_data(as_text=True)
+             for path in EVERYONES_PAGES + STAFF_PAGES + ('/koth', '/admin/koth')]
     pages.append(student.get('/people').get_data(as_text=True))
+    pages += [client.get(path).get_data(as_text=True) for path in ('/', '/register', '/reset-password')]
     for html in pages:
         assert not re.search(r'<style|\sstyle=|\son[a-z]+=', html)
         assert not re.search(r'<script(?![^>]*\ssrc=)', html)
         assert re.findall(r'(?:src|href)="(?![/#])([^"]*)"', html) == []
         assert not re.search(r'(?:src|href)="//', html)
+
+
+# Catches a page that forgets the policy. That each page works with it is shown
+# by the browser tests, which fail on every error in the console.
+def test_every_page_may_load_from_the_portal_only(client, staff, student):
+    answers = [client.get(path) for path in ('/', '/register', '/reset-password', '/no-such-page')]
+    answers += [staff.get(path) for path in ('/launch', '/admin/koth')] + [student.get('/people')]
+    for answer in answers:
+        policy = dict(part.split(' ', 1) for part in
+                      answer.headers['Content-Security-Policy'].split('; '))
+        assert policy.pop('img-src') == "'self' data:"
+        assert {policy.pop(name) for name in ('object-src', 'base-uri')} == {"'none'"}
+        assert set(policy.values()) == {"'self'"}
+        assert {'default-src', 'script-src', 'style-src', 'form-action', 'frame-ancestors'} <= set(policy)
 
 
 # Catches the name of an attribute that a template takes from data.

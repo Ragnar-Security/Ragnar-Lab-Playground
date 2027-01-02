@@ -8,12 +8,10 @@
  * on the page never says something else than what will be sent. */
 
 import { html, sitePath } from '../core/dom.js';
-import { colorOf, noticeView } from '../core/ui.js';
+import { colorOf, noticeView, plural } from '../core/ui.js';
 import { pathView } from './path.js';
 
 const PLACES = { proxmox: 'Proxmox', qemu: 'Proxmox', lxc: 'Proxmox', aws: 'AWS', gcp: 'Google Cloud' };
-
-const count = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
 
 /* 480 minutes: "8h" in the list and "8 hours" in the details */
 function timeParts(minutes) {
@@ -24,7 +22,7 @@ function timeParts(minutes) {
 }
 
 const shortTime = (minutes) => timeParts(minutes).map(([number, word]) => `${number}${word[0]}`).join(' ');
-const longTime = (minutes) => timeParts(minutes).map(([number, word]) => count(number, word)).join(' ');
+const longTime = (minutes) => timeParts(minutes).map(([number, word]) => plural(number, word)).join(' ');
 
 
 /* List ==================================================================== */
@@ -41,7 +39,7 @@ function labEntry(lab, position, isChosen) {
       <button class="lab" type="button" data-lab="${position}" ${isChosen && html`aria-current="true"`}>
         <span class="lab__mark" aria-hidden="true">&gt;</span>
         <span class="lab__about">${lab.display_name}<span class="prose">${lab.description}</span></span>
-        <span class="lab__fact soft">${count(lab.template_count, 'host')}</span>
+        <span class="lab__fact soft">${plural(lab.template_count, 'host')}</span>
         <span class="lab__fact soft only-wide">${lab.runs_on?.kind}</span>
         <span class="lab__fact soft only-wide">${shortTime(lab.uptime_minutes)}</span>
       </button>
@@ -67,7 +65,7 @@ function machineSize({ machine_type: type, memory, cores }) {
   return [
     type,
     memory && (memory % 1024 ? `${memory} MB memory` : `${memory / 1024} GB memory`),
-    cores && count(cores, 'core'),
+    cores && plural(cores, 'core'),
   ].filter(Boolean).join(', ');
 }
 

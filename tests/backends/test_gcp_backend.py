@@ -1320,7 +1320,7 @@ def test_delete_resource_network_unverifiable_raises(backend, gce, kind, path):
 # Display reads use the discovered resource
 
 def test_status_and_ips_come_from_discovery_without_a_zonal_read(backend, gce, spec):
-    # Catches a /list render paying a second zonal GET per VM, or showing a
+    # Catches a list of labs paying a second zonal GET per VM, or showing a
     # VM whose listed labels do not match.
     ref = _launch(backend, spec)
     gce.fail('GET', INSTANCE_PATH, status=500, times=10)

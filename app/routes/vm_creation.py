@@ -140,21 +140,6 @@ def validate_user_vlans(user):
     return True, None
 
 
-def check_vm_exists(proxmox, vm_name):
-    """Check if VM with given name already exists on any node"""
-    for node in proxmox.nodes.get():
-        node_name = node['node']
-        # Check LXC
-        for container in proxmox.nodes(node_name).lxc.get():
-            if container['name'] == vm_name:
-                return True, node_name
-        # Check QEMU
-        for vm in proxmox.nodes(node_name).qemu.get():
-            if vm['name'] == vm_name:
-                return True, node_name
-    return False, None
-
-
 def build_vm_name(student_name, template_name):
     """Build standardized VM name"""
     return f"student-{sanitize_name(student_name)}-{sanitize_name(template_name)}"

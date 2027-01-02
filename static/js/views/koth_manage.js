@@ -7,7 +7,7 @@
 
 import { formFields } from '../core/dialog.js';
 import { html } from '../core/dom.js';
-import { countdown, rowButton, table } from '../core/ui.js';
+import { countdown, plural, rowButton, table } from '../core/ui.js';
 import { teamName } from './koth.js';
 
 const STATUS = {
@@ -21,8 +21,6 @@ const SWITCHES = [
   ['show_network_map', 'Show the hosts to players'],
   ['pause_other_deployments', 'Pause all other launches until the game ends'],
 ];
-
-const plural = (count, one) => `${count} ${one}${count === 1 ? '' : 's'}`;
 
 
 /* Game ==================================================================== */

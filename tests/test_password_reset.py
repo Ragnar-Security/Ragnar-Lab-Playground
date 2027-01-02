@@ -232,7 +232,7 @@ def test_disabled_reset_hides_link_and_points_to_admin(app):
     reset_page = client.get('/reset-password').get_data(as_text=True)
 
     assert 'href="/reset-password"' not in login_page
-    assert 'id="resetForm"' not in reset_page
+    assert 'id="reset-form"' not in reset_page
     assert 'administrator' in reset_page.lower()
 
 
@@ -240,7 +240,7 @@ def test_enabled_reset_offers_link_and_form(app):
     client = app.test_client()
 
     assert 'href="/reset-password"' in client.get('/').get_data(as_text=True)
-    assert 'id="resetForm"' in client.get('/reset-password').get_data(as_text=True)
+    assert 'id="reset-form"' in client.get('/reset-password').get_data(as_text=True)
 
 
 # Off unless the operator opts in: the flow trusts a login ID plus a roster

@@ -138,8 +138,9 @@ def create_app(testing=False, test_config=None, check_vlan_layout=True):
     from .lab_destroy import work_of
     app.extensions['lab_jobs'].destroy_work = work_of
 
-    from .page_context import keep_pages_private
+    from .page_context import keep_pages_private, restrict_pages
     app.after_request(keep_pages_private)
+    app.after_request(restrict_pages)
 
     @app.context_processor
     def inject_site_configuration():

@@ -80,6 +80,9 @@ kbd {
   outline-offset: 2px;
 }
 
+/* A heading that a script gives the focus to: the line below it is close. */
+[tabindex="-1"]:focus-visible { outline-offset: 0; }
+
 ::selection {
   background: var(--accent);
   color: var(--on-accent);

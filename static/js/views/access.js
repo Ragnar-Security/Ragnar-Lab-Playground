@@ -16,7 +16,7 @@ const personName = (person) => person.full_name ?? person.login_id;
 
 /* Rows ==================================================================== */
 
-function kindOf(lab) {
+function labKind(lab) {
   if (lab.koth_mode) return 'game';
   if (lab.admin_only) return 'staff';
   return lab.group_mode ? 'group' : 'lab';
@@ -38,7 +38,7 @@ export function accessRows(labs, assignments) {
   const gone = [...new Set(assignments.map((one) => one.deployment_group_name))]
     .filter((name) => !listed.has(name));
   /* Two labs of one name share one choice, so they are one row. */
-  const offered = new Map(labs.map((lab) => [lab.display_name, kindOf(lab)]));
+  const offered = new Map(labs.map((lab) => [lab.display_name, labKind(lab)]));
   const all = [
     ...[...offered].map(([name, kind]) => ({ name, kind })),
     ...gone.map((name) => ({ name, kind: 'gone' })),

@@ -6,13 +6,11 @@ Sign in as "staff". On these pages, ?case= in the address shows what seeded data
 cannot:
 
     ?case=empty     empty lists, and a lab catalog without errors
+    ?case=errors    a lab catalog with many errors
     ?case=refused   the portal refuses every change
     ?case=lost      every change is made, but its answer gets lost
     ?case=ask       sign-in and reset pages of a site without self-service
                     password reset
-
-The preview serves the new account pages at /, /register and /reset-password,
-and under /preview/ as well.
 
 To try registration: login "staff-demo-new", SIS user ID 000000001. To try the
 self-service reset: "staff-demo-sam", SIS user ID 000000002. The password of
@@ -23,15 +21,12 @@ import json
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
-from flask import jsonify, make_response, redirect, render_template, request
+from flask import jsonify, make_response, render_template, request
 
 from app.auth import get_authenticated_user
 from app.models import (
     StudentGroup, StudentGroupMember, StudentLabAssignment, StudentWhitelist, User, db)
-from app.page_context import safe_next
 from app.vlan_allocator import allocate_pair
-from tests.lab_api import cases
-from tests.preview.account_pages import serve_new_account_pages
 
 LONG_NAME = 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789'
 HOSTILE_NAME = '<img src=x onerror="document.title=\'broken\'"> & "Co" </script>'
@@ -40,12 +35,10 @@ LONG_SLUG = 'staff-demo-' + 'a-very-long-slug-without-an-end-' * 2
 WITH_MACHINES, MACHINES = 'staff-demo-blue', 2
 
 # The pages whose requests ?case= changes
-PAGES = {'/people', '/groups', '/access', '/settings', '/', '/register', '/preview/signin',
-         '/preview/register'}
+PAGES = {'/people', '/groups', '/access', '/settings', '/', '/register'}
 
 # The pages that look different without self-service password reset
-WITHOUT_SELF_SERVICE = {'/': 'signin', '/preview/signin': 'signin',
-                        '/reset-password': 'reset_password', '/preview/reset-password': 'reset_password'}
+WITHOUT_SELF_SERVICE = {'/': 'signin', '/reset-password': 'reset_password'}
 
 CATALOG_ERRORS = [
     "deployment_groups[0] 'Scan one server': template_vmid is missing",
@@ -110,7 +103,9 @@ def _seed():
     _group('staff-demo-empty', 'Nobody yet')
     _group('staff-demo-markup', HOSTILE_NAME, [markup], HOSTILE_NAME)
     _group(LONG_SLUG, LONG_NAME, [long], LONG_NAME * 3)
-    _choose('Cloud Database', [sam, robin, kim])
+    # Whoever signs in to look at the preview can launch it too.
+    lookers = User.query.filter(User.login_id.in_(('student', 'newcomer'))).all()
+    _choose('Cloud Database', [sam, robin, kim, *lookers])
     # A lab that the catalog no longer offers
     _choose('Last Term: Web Security', [long, markup])
 
@@ -154,9 +149,6 @@ def _pretend_machines():
 def _before_request():
     case = _case()
     path = request.path
-    if path == '/preview/signin' and get_authenticated_user() is not None:
-        # As the real "/" does for whoever is signed in
-        return redirect(safe_next(request.args.get('next')) or '/launch')
     signed_in_at_root = path == '/' and get_authenticated_user() is not None
     if case == 'ask' and path in WITHOUT_SELF_SERVICE and not signed_in_at_root:
         return render_template(f'pages/{WITHOUT_SELF_SERVICE[path]}.html',
@@ -168,12 +160,7 @@ def _before_request():
             return jsonify({'groups': []})
         if path == '/admin/assignments' and request.method == 'GET':
             return jsonify({'success': True, 'assignments': []})
-        if path == '/templates' and urlsplit(request.referrer or '').path == '/access':
-            return jsonify({'success': True, 'deployment_groups': []})
-    if case != 'empty' and path == '/templates' and urlsplit(request.referrer or '').path == '/access':
-        # The portal's own answer does not say yet which labs are for staff.
-        return jsonify(cases('templates')['staff']['answer'])
-    if path == '/templates' and urlsplit(request.referrer or '').path == '/settings':
+    if path == '/templates' and case in ('empty', 'errors'):
         errors, notes = ([], []) if case == 'empty' else (CATALOG_ERRORS, CATALOG_NOTES)
         return jsonify({'success': True, 'deployment_groups': [],
                         'config_errors': errors, 'config_notes': notes})
@@ -192,9 +179,6 @@ def _after_request(response):
         answer = response.get_json()
         answer['group']['active_vm_count'] = MACHINES
         response.set_data(json.dumps(answer))
-    if request.path == '/preview/reset-password':
-        # As the real /reset-password does
-        response.headers['Referrer-Policy'] = 'no-referrer'
     if request.method != 'GET' and response.status_code < 300 and _case() == 'lost':
         return make_response('The answer got lost.', 502)
     return response
@@ -202,7 +186,6 @@ def _after_request(response):
 
 def register(app):
     app.config['SELF_SERVICE_PASSWORD_RESET'] = True
-    serve_new_account_pages(app)
     _seed()
     app.before_request(_before_request)
     app.after_request(_after_request)

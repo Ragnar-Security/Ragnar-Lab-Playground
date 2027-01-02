@@ -3,11 +3,10 @@
  * pages/groups.js does both. */
 
 import { html } from '../core/dom.js';
-import { rowButton, table } from '../core/ui.js';
+import { plural, rowButton, table } from '../core/ui.js';
 
 const VLAN_FIELDS = ['entry_vlan_tag', 'internal_vlan_tag'];
 
-const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 export function memberCount(count) {
   return count ? plural(count, 'person', 'people') : 'empty';

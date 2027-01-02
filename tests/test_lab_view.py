@@ -158,7 +158,7 @@ def test_a_machine_in_a_cloud_is_up_when_it_runs(portal, monkeypatch, status, st
 
 @pytest.mark.parametrize('index', ['fails', 'lacks the state'])
 def test_a_machine_whose_power_is_not_known_is_not_called_up(portal, monkeypatch, index):
-    portal.add_lab(LABS['ends_soon'])
+    portal.add_lab(LABS['ends_soon'], created_at=soon(minutes=-2))
     read, asked = proxmox_service.get_cluster_vm_index, []
 
     def later_silent(*arguments, **values):
@@ -172,6 +172,26 @@ def test_a_machine_whose_power_is_not_known_is_not_called_up(portal, monkeypatch
     monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', later_silent)
     [lab] = portal.get('student', '/api/labs')['labs']
     assert lab['hosts'][0]['state'] == 'unknown' and lab['state'] == 'unknown'
+
+
+# Catches a lab that is called off, or unknown, right after the job has said that
+# its machines were started.
+@pytest.mark.parametrize('listed', [None, 'stopped'])
+def test_a_machine_that_was_just_launched_is_asked_itself(portal, monkeypatch, listed):
+    [number] = portal.add_lab(LABS['ends_soon'])
+    read = proxmox_service.get_cluster_vm_index
+
+    def old_inventory(*arguments, **values):
+        return {vmid: {**entry, 'status': listed} for vmid, entry in
+                read(*arguments, **values).items()}
+    monkeypatch.setattr(proxmox_service, 'get_cluster_vm_index', old_inventory)
+    [lab] = portal.get('student', '/api/labs')['labs']
+    assert lab['hosts'][0]['state'] == 'up'
+
+    portal.run(lambda: (VMRecord.query.filter_by(id=number).update(
+        {'created_at': soon(minutes=-2)}), db.session.commit()))
+    [lab] = portal.get('student', '/api/labs')['labs']
+    assert lab['hosts'][0]['state'] == ('off' if listed else 'unknown')
 
 
 def test_a_host_on_both_networks_is_reached_at_the_outer_one(portal):

@@ -1,12 +1,12 @@
 """The people, groups, labs and the game of the preview.
 
-Every lab that staff see in tests/fixtures/lab_api/labs.json is in the database
-too, with the same numbers, and its machines are on pretend servers that answer
-as the example says. So a page shows the same whether an answer comes from the
-examples or from the portal itself.
+Every lab that staff see in tests/fixtures/lab_api/labs.json is in the database,
+with the same numbers, and its machines are on pretend servers that answer as
+the example says. So the portal itself answers what the example says.
 """
 
 import json
+import time
 from datetime import datetime, timedelta
 
 from app.backend_health import DOWN, UP
@@ -23,6 +23,7 @@ from app.routes.vm_creation import (
 from app.template_manager import get_template_for_vm, load_template_config
 from tests.backends.fake_backend import FakeBackend
 from tests.lab_api import cases
+from tests.preview.proxmox import ADDRESS_AFTER, address_for
 
 # Members of each group by short name. The names are as bad as they get.
 GROUPS = {
@@ -31,6 +32,9 @@ GROUPS = {
     'team-3': ("<b>Team</b> & 'Three'", ('student04',)),
 }
 GAME_COLORS = {'team-1': 'red', 'team-2': 'blue', 'team-3': 'green'}
+# The labs of catalog.yaml that do not start: this machine fails, and here nobody
+# gets an answer.
+FAULTY, SILENT = ('Faulty Server', 'db01'), 'Silent Server'
 
 
 class PreviewBackend(FakeBackend):
@@ -40,6 +44,8 @@ class PreviewBackend(FakeBackend):
         super().__init__(name)
         self.router_configured = name == 'gcp'
         self.examples = {}
+        self.pace = 0  # As in proxmox.py
+        self._created = {}  # number of a machine that was created here -> (slot, when)
 
     def add(self, record, host):
         self.examples[record.vmid] = host
@@ -50,6 +56,24 @@ class PreviewBackend(FakeBackend):
             'vm_name': record.vm_name, 'deployment_id': record.deployment_id}
         self.expiry[record.vmid] = int(record.expires_at.timestamp())
 
+    def _work(self, seconds):
+        if self.pace:
+            time.sleep(seconds * self.pace)
+
+    def ensure_slot(self, slot):
+        self._work(2)
+        super().ensure_slot(slot)
+
+    def create(self, spec, location, **options):
+        self._work(5)
+        launched = super().create(spec, location, **options)
+        self._created[spec.vmid] = spec.network_slot, time.monotonic()
+        return launched
+
+    def destroy(self, ref, policy):
+        self._work(3)
+        super().destroy(ref, policy)
+
     def status(self, ref):
         state = self.examples.get(ref.vmid, {}).get('state')
         if state == 'unknown':
@@ -57,6 +81,10 @@ class PreviewBackend(FakeBackend):
         return 'stopped' if state == 'off' else super().status(ref)
 
     def ip_addresses(self, ref):
+        if ref.vmid in self._created:
+            slot, began = self._created[ref.vmid]
+            is_ready = time.monotonic() - began >= ADDRESS_AFTER * self.pace
+            return [address_for(slot, ref.vmid)] if is_ready else []
         if ref.vmid not in self.examples:
             return super().ip_addresses(ref)
         address = self.examples[ref.vmid]['address']
@@ -66,6 +94,7 @@ class PreviewBackend(FakeBackend):
 def register(app):
     proxmox = app.extensions['preview_proxmox']
     clouds = {name: PreviewBackend(name) for name in ('aws', 'gcp')}
+    app.extensions['preview_clouds'] = tuple(clouds.values())
     for name, backend in clouds.items():
         register_backend_factory(name, lambda backend=backend: backend)
 
@@ -86,10 +115,14 @@ def register(app):
         for machine in group['templates']:
             for node, vmid in machine.get('template_locations', {}).items():
                 proxmox.add_guest(vmid, f"template-{machine['name']}", node=node, template=1)
+                if group['display_name'] == SILENT:
+                    proxmox.silent_templates.add(vmid)
+                elif (group['display_name'], machine['name']) == FAULTY:
+                    proxmox.faulty_templates.add(vmid)
     db.session.flush()
     _add_game(game, groups, proxmox)
     _add_deploy_order()
-    _add_unsettled(groups)
+    _add_unsettled(groups, proxmox)
     db.session.commit()
 
 
@@ -209,16 +242,21 @@ def _add_deploy_order():
             owner=owner, outcome=outcome, backend=backend, tier=tier, skipped=full))
 
 
-def _add_unsettled(groups):
-    """The launches that the examples call unsettled."""
+def _add_unsettled(groups, proxmox):
+    """The launches that the examples call unsettled. The portal settles the first
+    one by itself; for the others, staff have to look."""
     for name in ('after_restart', 'not_provable', 'hostile_name'):
         launch = cases('unsettled')[name]['unsettled']
         for machine in launch['machines']:
+            if name != 'after_restart':
+                proxmox.add_guest(machine['vmid'], 'of-somebody-else', node=machine['node'])
             db.session.add(LaunchClaim(
                 vmid=machine['vmid'], backend='proxmox', deployment_id=launch['deployment'],
                 request_id=f"{launch['deployment']}-{machine['vmid']}", student_name=launch['owner'],
                 owner_group_id=groups[launch['owner']].id if launch['owner'] in groups else None,
                 template_name=f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine",
-                entry=json.dumps({**machine, 'backend': 'proxmox', 'student_name': launch['owner'],
-                                  'template_name': f"{launch['lab']}/machine"}),
+                entry=json.dumps({
+                    **machine, 'backend': 'proxmox', 'deployment_id': launch['deployment'],
+                    'vm_name': 'machine', 'vm_type': 'qemu', 'student_name': launch['owner'],
+                    'template_name': f"{FAILED_DEPLOY_MARKER}/{launch['lab']}/machine"}),
                 sent_at=(datetime.now() - timedelta(minutes=12)).timestamp()))

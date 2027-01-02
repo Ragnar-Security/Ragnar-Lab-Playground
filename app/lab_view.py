@@ -12,7 +12,7 @@ import importlib
 import logging
 from collections import OrderedDict
 from contextlib import ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Iterable, List, Mapping, Optional, Sequence
 
 from flask import current_app
@@ -23,7 +23,7 @@ from . import (
     backend_health, deploy_order, lab_order, launch_claims, proxmox_service, tasks,
 )
 from .backends import enabled_backends
-from .backends.base import BACKEND_PROXMOX
+from .backends.base import BACKEND_PROXMOX, VMRef
 from .backends.template_spec import machine_name
 from .lab_jobs import Step
 from .lab_places import router_region, runs_on, same_everywhere
@@ -175,14 +175,21 @@ def _with_memory(record, word, addresses) -> List[str]:
 _OFF = ('stopped', 'stopping', 'shutting-down', 'terminated', 'suspended', 'suspending')
 
 
+# The inventory of Proxmox is some seconds old, so it may show a machine that was
+# just launched as switched off, or not at all.
+JUST_LAUNCHED = timedelta(minutes=1)
+
+
 def power_of(backend, record, status) -> str:
     """'up', 'off', or 'unknown' unless the provider says one of the two. For
     Proxmox `status` only says that the machine exists; the inventory that this
-    was read from knows more."""
+    was read from knows more, and about a new machine the machine itself does."""
     if record.backend == BACKEND_PROXMOX:
         try:
             entry = proxmox_service.get_cluster_vm_index(backend.connect()).get(record.vmid)
             status = (entry or {}).get('status')
+            if status != 'running' and datetime.now() - record.created_at < JUST_LAUNCHED:
+                status, _uptime = backend.power_state(VMRef.from_record(record))
         except Exception as error:
             logger.warning('Whether VM %s is switched on is not known: %s', record.vmid, error)
             status = None

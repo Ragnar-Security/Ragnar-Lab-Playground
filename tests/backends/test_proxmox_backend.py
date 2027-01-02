@@ -524,7 +524,7 @@ def test_delete_resource_refuses_a_template(proxmox_case):
 
 # --- display reads -----------------------------------------------------------
 
-# Catches /list regressing from one cluster read per render to one per VM.
+# Catches the list of labs regressing from one cluster read per render to one per VM.
 def test_status_and_ips_share_one_cached_cluster_read(proxmox_case):
     case = proxmox_case
     reset_cluster_vm_index()

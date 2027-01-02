@@ -59,6 +59,10 @@ PAGES = {
         ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),
         ('choice', 'Team+Lab', LONG_LOGIN),
         ('long-name', 'Extraordinarily-Long-Name-Without-Any-Space-In-It-0123456789', 'student'))},
+    # What the portal itself answers, with the labs in the database
+    'labs-student': ('/labs', 'student', 200),
+    'settings-errors': ('/settings?case=errors', LONG_LOGIN, 200),
+    'machines-examples': ('/machines?case=all', LONG_LOGIN, 200),
     # Every example of a job and of a lab. A lab that a job is destroying is not shown
     # itself, so the unusual ones also have a page without jobs.
     'labs-all': ('/labs?case=all', 'student', 200),
@@ -74,7 +78,8 @@ PAGES = {
     **{f'koth-manage-{name}': (f'/admin/koth?game={name}', LONG_LOGIN, 200) for name in (
         'none', 'draft', 'deploying', 'cut-off', 'running', 'no-flags', 'two-teams', 'twelve-teams')},
     # For people who are not signed in.
-    **{name: (f'/preview/{name}', None, 200) for name in ('signin', 'register', 'reset-password')},
+    'signin': ('/', None, 200),
+    **{name: (f'/{name}', None, 200) for name in ('register', 'reset-password')},
 }
 
 # Runs in the page. `scope` is the open dialog or the whole page; returns

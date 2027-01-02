@@ -402,6 +402,56 @@
           "login": "ssh as <i>root"
         },
         {
+          "description": "Its database never starts, so this launch always fails.",
+          "display_name": "Faulty Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": 1, "memory": 2048, "name": "db01", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 1, "memory": 2048, "name": "app01", "storage": 20, "type": "qemu"}
+          ],
+          "uptime_minutes": 60,
+          "hosts": [
+            {"name": "db01", "networks": ["entry"], "entry": true},
+            {"name": "app01", "networks": ["entry"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "db01", "entry": true}, {"name": "app01", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null
+        },
+        {
+          "description": "Nobody learns whether it was created, until the portal has looked for it.",
+          "display_name": "Silent Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [{"connect": null, "cores": 1, "memory": 2048, "name": "box", "storage": 20, "type": "qemu"}],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null
+        },
+        {
           "description": "Its machines name two places.",
           "display_name": "Broken Lab",
           "extend_time_minutes": 120,
@@ -884,6 +934,58 @@
           ],
           "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
           "login": "ssh as <i>root",
+          "admin_only": false
+        },
+        {
+          "description": "Its database never starts, so this launch always fails.",
+          "display_name": "Faulty Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 2,
+          "templates": [
+            {"connect": null, "cores": 1, "memory": 2048, "name": "db01", "storage": 20, "type": "qemu"},
+            {"connect": null, "cores": 1, "memory": 2048, "name": "app01", "storage": 20, "type": "qemu"}
+          ],
+          "uptime_minutes": 60,
+          "hosts": [
+            {"name": "db01", "networks": ["entry"], "entry": true},
+            {"name": "app01", "networks": ["entry"], "entry": true}
+          ],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "db01", "entry": true}, {"name": "app01", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null,
+          "admin_only": false
+        },
+        {
+          "description": "Nobody learns whether it was created, until the portal has looked for it.",
+          "display_name": "Silent Server",
+          "extend_time_minutes": 30,
+          "group_mode": false,
+          "koth_mode": false,
+          "template_count": 1,
+          "templates": [{"connect": null, "cores": 1, "memory": 2048, "name": "box", "storage": 20, "type": "qemu"}],
+          "uptime_minutes": 60,
+          "hosts": [{"name": "box", "networks": ["entry"], "entry": true}],
+          "path": [
+            {"kind": "you", "note": "vpn"},
+            {
+              "kind": "hosts",
+              "network": "entry",
+              "joined": true,
+              "hosts": [{"name": "box", "entry": true}]
+            }
+          ],
+          "runs_on": {"kind": "proxmox", "name": "Proxmox", "region": null},
+          "login": null,
           "admin_only": false
         },
         {

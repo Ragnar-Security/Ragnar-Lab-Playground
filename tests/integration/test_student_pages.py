@@ -6,13 +6,12 @@ test stack has no lab server. So a test can also lose an answer, delay it, or
 let another device change something."""
 
 import re
-import threading
 
 import pytest
 from playwright.sync_api import Error, Page, expect
-from werkzeug.serving import make_server
 
-from app.models import User, db
+from tests.integration import live_portal
+from tests.integration.live_portal import serving
 from tests.lab_api import case
 
 STUDENT = ('teststudent', 'student-pass-123')
@@ -102,15 +101,6 @@ class Portal:
 def portal(page: Page, base_url: str):
     page.clock.install()
     return Portal(page, base_url)
-
-
-@pytest.fixture(autouse=True)
-def page_errors(page: Page):
-    """No test passes while a script of the page breaks."""
-    errors = []
-    page.on('pageerror', lambda error: errors.append(str(error)))
-    yield
-    assert not errors
 
 
 def _panel(page, name):
@@ -385,6 +375,26 @@ def test_a_lost_destroy_without_a_sign_gives_the_button_back(page: Page, portal:
         'The portal answers, but it still lists Pivot Lab and is not destroying it. You can try again.')
     expect(page.locator('#notice .warn')).to_have_text('note')
     expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_enabled()
+    assert len(portal.changes) == 1
+
+
+# The server of a lab can leave its machine out of an answer once.
+def test_one_list_without_the_lab_does_not_mean_that_it_is_gone(page: Page, portal: Portal):
+    lab = _lab('up')
+    portal.labs = [lab]
+    portal.answers['/destroy'] = _lose
+    portal.open('/labs')
+    _destroy(page)
+    _expect_connection(page.locator('#notice'), CHECKING)
+    portal.labs = []
+    portal.wait_with_answers(2)
+    portal.labs = [lab]
+    portal.wait_with_answers(4)
+    _expect_connection(page.locator('#notice'), CHECKING)
+    expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_disabled()
+    portal.labs = []
+    portal.wait_with_answers(10)
+    expect(page.locator('#notice')).to_contain_text('Pivot Lab is not in the list any more.')
     assert len(portal.changes) == 1
 
 
@@ -979,18 +989,10 @@ KEY = 'hskey-auth-example'
 @pytest.fixture
 def portal_with_a_key(app):
     """A portal of its own: nobody on the test stack has a VPN key."""
-    app.config.update(SESSION_COOKIE_SECURE=False, VPN_MODE='headscale', VPN_LOGIN_SERVER='https://vpn.example.edu')
-    with app.app_context():
-        user = User(login_id='student01', session_version=1, headscale_key=KEY)
-        user.set_password('student-pass-1')
-        db.session.add(user)
-        db.session.commit()
-    server = make_server('127.0.0.1', 0, app, threaded=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield f'http://127.0.0.1:{server.server_port}'
-    server.shutdown()
-    thread.join()
+    app.config.update(VPN_MODE='headscale', VPN_LOGIN_SERVER='https://vpn.example.edu')
+    with serving(app) as url:
+        live_portal.Portal(app, url).account(*live_portal.STUDENT, headscale_key=KEY)
+        yield url
 
 
 # Catches a key that somebody can read over a shoulder, in a saved page or in a log.

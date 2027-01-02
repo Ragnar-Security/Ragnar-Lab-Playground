@@ -1,8 +1,8 @@
 """The staff pages in a browser: what staff can do there, what happens when the
 portal refuses or does not answer, and that names from others stay text.
 
-The portal cannot answer /api/jobs and /api/labs yet; the tests serve the
-examples of tests/fixtures/lab_api for them."""
+What the portal says about labs and jobs is decided by each test, with the
+examples in tests/fixtures/lab_api."""
 
 import json
 import re
@@ -13,7 +13,7 @@ from playwright.sync_api import Page, expect
 
 from app.models import StudentGroup, StudentGroupMember, StudentLabAssignment, User, VMRecord, db
 from tests.integration.live_portal import (  # noqa: F401  (fixtures)
-    STUDENT, Portal, no_test_stack, page_errors, portal,
+    STUDENT, Portal, no_test_stack, portal,
 )
 from tests.lab_api import case
 

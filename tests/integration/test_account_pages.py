@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from tests.integration.live_portal import (  # noqa: F401  (fixtures)
-    STAFF, STUDENT, Portal, no_test_stack, page_errors, portal,
+    STAFF, STUDENT, Portal, no_test_stack, portal,
 )
 
 NEW_PASSWORD = 'link-reset-pass-9'
@@ -120,6 +120,14 @@ def test_a_form_that_is_on_its_way_is_not_sent_again(page: Page, portal: Portal)
     assert len(held) == 1
     held[0].continue_()
     expect(page).to_have_url(f'{portal.url}/launch')
+
+
+def test_signing_out_ends_the_session_and_leads_to_the_form(page: Page, portal: Portal):
+    portal.open(page, '/labs', STUDENT)
+    page.locator('.statusbar').get_by_role('button', name='sign out').click()
+    expect(page.get_by_label('login id')).to_be_visible()
+    page.goto(f'{portal.url}/labs')
+    expect(page).to_have_url(f'{portal.url}/?next=/labs')
 
 
 # ---- Register ----------------------------------------------------------------

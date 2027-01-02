@@ -1,8 +1,8 @@
 """Deterministic circular layout for KOTH network map nodes.
 
-The frontend (Cytoscape) does prettier physics-based layout; this module
-provides stable initial positions so the map doesn't reshuffle between page
-loads, and so the backend can persist a default layout per box.
+The map of this release is drawn from the networks of the hosts and does not
+use the positions. They are still stored with each host, because the release
+before 3.0.0 draws its map from them, and an operator can go back to it.
 """
 
 from math import cos, pi, sin

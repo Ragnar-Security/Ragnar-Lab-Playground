@@ -359,7 +359,7 @@ def test_list_uses_backend_private_ip_and_status(app, client, memory_backend_cas
     assert (host['state'], host['address']) == ('up', '192.0.2.10')
 
 
-# Catches a record of a disabled backend vanishing from the dashboard or being
+# Catches a record of a disabled backend vanishing from the lists or being
 # put up for retirement by the list of labs.
 def test_list_shows_disabled_backend_record_as_unknown(
         app, client, memory_backend_case):

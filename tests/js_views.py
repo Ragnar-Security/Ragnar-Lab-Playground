@@ -9,6 +9,7 @@ nor the network, so a test needs no browser:
 import json
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -32,3 +33,9 @@ def render_view(module, function, *args) -> str:
                           capture_output=True, text=True, encoding='utf-8', timeout=30)
     assert done.returncode == 0, done.stderr
     return done.stdout
+
+
+def clock_time(instant: str) -> str:
+    """How a page shows an instant from an answer of the portal: the time of day
+    on the device of the person, here on this computer."""
+    return datetime.fromisoformat(instant).astimezone().strftime('%H:%M')

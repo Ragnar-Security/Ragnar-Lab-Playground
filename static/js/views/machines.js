@@ -6,18 +6,15 @@
  * record, and works without the second answer too, so that the list shows at
  * once. No page, no requests; pages/machines.js does both. */
 
+import { clockTime } from '../core/connection.js';
 import { html } from '../core/dom.js';
-import { countdown, rowButton, table } from '../core/ui.js';
-import { jobView } from './jobs.js';
+import { countdown, endsSoon, plural, rowButton, table } from '../core/ui.js';
+import { byUrgency, jobView } from './jobs.js';
+import { hostState } from './path.js';
 
 /* The names of the records of a launch that failed and is being removed start
  * with this. */
 const LEFTOVER = 'failed-deploy-leftover/';
-
-/* What a state is called; "up" needs no word next to an address. */
-const STATE_WORDS = { off: 'off', no_address: 'no address yet', unknown: 'unknown', broken: 'problem' };
-
-const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
 
 /* Rows ==================================================================== */
@@ -114,7 +111,7 @@ export function filterRows(rows, text) {
   return rows.filter((row) => {
     const keys = filterKeys(row);
     const all = lower([...Object.values(keys).flat(), row.vmName, row.region, row.vmid, row.address,
-      STATE_WORDS[row.state], ...marks(row)]);
+      row.state && hostState(row.state).word, ...marks(row)]);
     return words.every((word) => {
       const colon = word.indexOf(':');
       const key = word.slice(0, colon);
@@ -155,9 +152,11 @@ function hostCell(row, selected, isRemoved) {
     </label>${words}`;
 }
 
+/* "up" needs no word next to an address, and without the labs no state is known. */
 function addressCell(row) {
-  const word = STATE_WORDS[row.state];
-  return html`${row.address}${word && html` <span class="${row.state === 'broken' ? 'bad' : 'warn'}">${word}</span>`}`;
+  if (!row.state || row.state === 'up') return row.address;
+  const { word, color } = hostState(row.state);
+  return html`${row.address} <span class="${color}">${word}</span>`;
 }
 
 function runsOnCell(row) {
@@ -178,8 +177,8 @@ function leftCell(row) {
     return row.expiresAt && html`<span class="soft">until ${wallTime(row.expiresAt)}</span>`;
   }
   if (row.secondsLeft <= 0) return html`<span class="warn">time is up</span>`;
-  return html`<span class="${row.secondsLeft < 3600 && 'warn'}">${
-    countdown(row.secondsLeft, { short: true })}</span>`;
+  const left = countdown(row.secondsLeft, { short: true });
+  return endsSoon(row.secondsLeft) ? html`<span class="warn">${left} ends soon</span>` : left;
 }
 
 function actionsCell(row) {
@@ -261,20 +260,23 @@ export function destroyQuestion(rows) {
 
 /* Jobs and launches ======================================================= */
 
-/* What runs comes first, then what nobody knows about. */
-const JOB_ORDER = { running: 0, unconfirmed: 1, failed: 2 };
-
 /** The jobs that are not done, each as a panel. `busy` holds the ids of jobs
  * that the page is sending something for, and `lastSeen` the time of the last
  * answer while there is no newer one. */
 export function jobsView(jobs, busy, lastSeen = null) {
-  return html`${jobs.filter((job) => job.state !== 'done')
-    .sort((one, other) => JOB_ORDER[one.state] - JOB_ORDER[other.state])
+  return html`${byUrgency(jobs.filter((job) => job.state !== 'done'))
     .map((job) => jobView(job, { isBusy: busy.has(job.id), lastSeen }))}`;
 }
 
 /* Where to look: a number alone does not say on which node or in which zone. */
 const whereabouts = (launch) => launch.machines.map(({ vmid, node }) => `${vmid} on ${node}`);
+
+/* What the portal has found, and when it can settle the launch by itself. Without
+ * that time it may be any minute, or never, if only staff can tell. */
+function lastLook(launch) {
+  return html`${launch.last_look ?? 'not looked yet'}${launch.next_look && html`
+    <div class="weak">settled at ${clockTime(new Date(launch.next_look))} at the earliest</div>`}`;
+}
 
 /** The launches that nobody has confirmed, or null if there are none. */
 export function unsettledView(launches) {
@@ -303,7 +305,7 @@ export function unsettledView(launches) {
               (machine) => html`<div>${machine.vmid} on ${machine.node}</div>`),
           },
           { head: 'since', class: 'soft short', cell: (launch) => wallTime(launch.since) },
-          { head: 'last look', class: 'text', cell: (launch) => launch.last_look ?? 'not looked yet' },
+          { head: 'last look', class: 'text', cell: lastLook },
           {
             head: 'actions',
             class: 'row-actions',

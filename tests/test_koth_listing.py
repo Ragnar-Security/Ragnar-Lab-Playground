@@ -3,8 +3,8 @@
 The VM listing logic lives in app/routes/vm_listing.py. The /api/vms endpoint
 returns a JSON payload of the form {success, count, vms: [<vm_dict>, ...]}
 where each vm_dict comes from VMRecord.to_dict() and includes the 'vm_name'
-key. The /list endpoint returns a nested grouped shape; we assert behavior
-there by walking the structure.
+key. GET /api/labs returns labs with their hosts; we assert
+behavior there by walking the structure.
 """
 
 import unittest

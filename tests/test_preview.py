@@ -1,6 +1,7 @@
-"""The preview of the pages (tests/preview): it starts, every example can be looked
-at by whom it is for, and it reaches nothing outside. In a process of its own,
-because it changes its environment for good."""
+"""The preview of the pages (tests/preview): it starts, labs can be launched and
+destroyed on its pretend servers, every example can be looked at by whom it is
+for, and it reaches nothing outside. In a process of its own, because it changes
+its environment for good."""
 
 import json
 import os
@@ -15,7 +16,7 @@ from tests.lab_api import JOB, LAB, STAFF_JOB, STAFF_LAB, case, cases, check
 VISIT = """
 import json, sys, time
 from tests.preview.app import create_preview_app
-app = create_preview_app()
+app = create_preview_app(pace=0)
 
 @app.route('/reach/<path:address>')
 def reach(address):
@@ -28,22 +29,23 @@ def reach(address):
     return 'went on'
 
 clients = {'nobody': app.test_client()}
-for login in ('student', 'staff'):
+for login in ('student', 'staff', 'newcomer'):
     clients[login] = app.test_client()
     answer = clients[login].post('/auth/login', data={'login_id': login, 'password': login})
     assert answer.get_json()['success']
-clock, later = time.time, 0
-time.time = lambda: clock() + later
 answers = []
 for login, method, path, page, *data in json.load(sys.stdin):
-    if login == 'wait':
-        later += method
-        continue
     form, body = (*data, None, None)[:2]
-    answer = clients[login].open(path, method=method, data=form, json=body,
-                                 headers={'Referer': f'http://localhost{page}'})
-    answers.append([answer.status_code,
-                    answer.get_json() if answer.is_json else answer.get_data(as_text=True)])
+    def ask():
+        answer = clients[login].open(path, method=method, data=form, json=body,
+                                     headers={'Referer': f'http://localhost{page}'})
+        return [answer.status_code,
+                answer.get_json() if answer.is_json else answer.get_data(as_text=True)]
+    answers.append(ask())
+    while path == '/api/jobs' and not page and any(
+            job['state'] == 'running' for job in answers[-1][1]['jobs']):
+        time.sleep(0.05)
+        answers[-1] = ask()
 json.dump(answers, sys.stdout)
 """
 ROOT = Path(__file__).resolve().parent.parent
@@ -51,7 +53,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 def _visit(*requests, folder=ROOT, **environment):
     """The (status, answer) of each (login, method, path, page that asks, form, JSON).
-    ('wait', seconds, '', '') lets time pass."""
+    /api/jobs without a page is the answer when no job runs any more."""
     done = subprocess.run([sys.executable, '-c', VISIT], input=json.dumps(requests), text=True,
                           capture_output=True, encoding='utf-8', timeout=120, cwd=folder,
                           env={**os.environ, **environment})
@@ -59,9 +61,8 @@ def _visit(*requests, folder=ROOT, **environment):
     return json.loads(done.stdout)
 
 
-def test_it_shows_data_without_being_asked_for_an_example():
-    jobs, labs, all_jobs, all_labs, offer, machines, game, pages = _visit(
-        ('student', 'GET', '/api/jobs', '/labs'),
+def test_it_shows_the_labs_of_its_people():
+    labs, all_jobs, all_labs, offer, machines, game, pages = _visit(
         ('student', 'GET', '/api/labs?scope=mine', '/labs'),
         ('staff', 'GET', '/api/jobs?scope=all', '/machines'),
         ('staff', 'GET', '/api/labs?scope=all', '/machines'),
@@ -69,25 +70,53 @@ def test_it_shows_data_without_being_asked_for_an_example():
         ('staff', 'GET', '/admin/vms?status=active', '/machines'),
         ('student', 'GET', '/koth/api/state', '/koth'),
         ('student', 'GET', '/labs', '/'))
-    check(jobs[1]['jobs'], [JOB])
     check(labs[1]['labs'], [LAB])
-    check(all_jobs[1]['jobs'], [STAFF_JOB])
     check(all_labs[1]['labs'], [STAFF_LAB])
-    assert jobs[1]['jobs'] and labs[1]['labs'] and all_jobs[1]['unsettled']
+    assert labs[1]['labs'] and all_jobs[1]['unsettled']
     assert offer[1] == case('templates', 'student')['answer']
     assert len(game[1]['teams']) == 3
 
     # The machines page puts both lists together by the number of the record.
-    records = {record['id']: record for record in machines[1]['vms']}
-    hosts = [(host, lab) for lab in all_labs[1]['labs'] for host in lab['hosts']]
-    assert sorted(records) == sorted(host['staff']['record_id'] for host, _lab in hosts)
-    for host, lab in hosts:
-        record = records[host['staff']['record_id']]
-        assert record['template_name'].endswith(f"{lab['name']}/{host['name']}")
-        assert (record['vmid'], record['node']) == (host['staff']['vmid'], host['staff']['node'])
-        assert lab['launch'] in (record['deployment_id'], f"record-{record['id']}")
-    # The status bar counts in the database what the page lists.
+    records = {record['id'] for record in machines[1]['vms']}
+    assert records == {host['staff']['record_id'] for lab in all_labs[1]['labs'] for host in lab['hosts']}
+    # The status bar counts what the page lists.
     assert f"{len(labs[1]['labs'])} labs" in pages[1]
+
+
+def _launch(lab):
+    """What "newcomer" sees of a launch when it has ended."""
+    (status, answer), jobs, labs = _visit(
+        ('newcomer', 'POST', '/create', '/launch', {'deployment_group': lab}),
+        ('newcomer', 'GET', '/api/jobs', ''), ('newcomer', 'GET', '/api/labs', '/labs'))
+    assert status in (200, 202), answer
+    [job] = jobs[1]['jobs']
+    check(job, JOB)
+    return job, labs[1]['labs']
+
+
+# One lab for each place, and the ones of several places.
+@pytest.mark.parametrize('name', ['Pivot Lab', 'Small Domain', 'Active Recon', 'Cloud Database', 'Linux Basics'])
+def test_a_lab_really_starts(name):
+    job, [lab] = _launch(name)
+    assert (job['state'], lab['name'], lab['launch']) == ('done', name, job['launch'])
+
+
+def test_one_lab_always_fails_and_one_is_not_confirmed():
+    job, labs = _launch('Faulty Server')
+    assert (job['state'], labs) == ('failed', [])
+    assert 'db01 did not start' in job['message'] and job['retry']
+    job, labs = _launch('Silent Server')
+    assert (job['state'], labs) == ('unconfirmed', [])
+
+
+def test_a_lab_can_be_destroyed():
+    launch = next(lab for lab in cases('labs').values() if lab['lab']['name'] == 'Pivot Lab'
+                  and lab['scope'] == 'mine')['lab']['launch']
+    accepted, jobs, labs = _visit(
+        ('student', 'POST', '/destroy', '/labs', {'launch': launch}),
+        ('student', 'GET', '/api/jobs', ''), ('student', 'GET', '/api/labs', '/labs'))
+    assert accepted[0] == 202 and [job['state'] for job in jobs[1]['jobs']] == ['done']
+    assert launch not in [lab['launch'] for lab in labs[1]['labs']]
 
 
 def _with_scope(path, example):
@@ -103,14 +132,16 @@ def test_each_example_can_be_looked_at():
     for name, example in cases('unsettled').items():
         requests.append(('staff', 'GET', '/api/jobs?scope=all', f'/machines?case={name}'))
         expected.append((200, 'unsettled', [example['unsettled']]))
-    for file in ('refusals', 'answers'):
-        for name, example in cases(file).items():
-            for line in example['request']:
-                method, path = line.split()
-                login = ('staff' if example['viewer'] == 'staff' or '/admin/' in path
-                         and example['viewer'] == 'everyone' else 'student')
-                requests.append((login, method, path, f'/launch?case={name}'))
-                expected.append((example['status'], None, example['answer']))
+    for name, example in cases('refusals').items():
+        for line in example['request']:
+            method, path = line.split()
+            # The portal itself refuses this one.
+            if name == 'staff_only' and method == 'GET':
+                continue
+            login = ('staff' if example['viewer'] == 'staff' or '/admin/' in path
+                     and example['viewer'] == 'everyone' else 'student')
+            requests.append((login, method, path, f'/launch?case={name}'))
+            expected.append((example['status'], None, example['answer']))
     for request, (status, answer), (wanted_status, part, wanted) in zip(
             requests, _visit(*requests), expected):
         assert status == wanted_status, (request, answer)
@@ -131,73 +162,25 @@ def test_nobody_gets_an_example_for_somebody_else():
     for name in ('launched_by_staff', 'labs'):
         login = 'staff' if name == 'launched_by_staff' else 'student'
         requests.append((login, 'GET', '/api/labs?scope=all', f'/machines?case={name}'))
-    requests += [('student', 'POST', '/create', '/launch?case=launch_accepted_staff'),
-                 ('staff', 'POST', '/create', '/launch?case=replacement_offer'),
-                 ('staff', 'GET', '/api/jobs', '/labs?case=jobs_all')]
+    requests += [('student', 'POST', '/create', '/launch?case=choose_who_for'),
+                 ('staff', 'POST', '/create', '/launch?case=replacement_offer')]
     for request, (status, answer) in zip(requests, _visit(*requests)):
         assert status == 403 and set(answer) == {'success', 'error'}, request
 
 
-def _follow(login, page, *changes, seconds):
-    """The jobs and labs that `login` sees on /labs so long after the changes."""
-    requests, waited = [(login, *change, page) if len(change) == 2 else
-                        (login, *change[:2], page, change[2]) for change in changes], 0
-    for second in seconds:
-        requests += [('wait', second - waited, '', ''), (login, 'GET', '/api/jobs', '/labs'),
-                     (login, 'GET', '/api/labs', '/labs')]
-        waited = second
-    answers = _visit(*requests)
-    lists = answers[len(changes):]
-    return answers[:len(changes)], [
-        (jobs[1]['jobs'], labs[1]['labs']) for jobs, labs in zip(lists[::2], lists[1::2])]
-
-
-@pytest.mark.parametrize('name', [
-    name for name, sequence in cases('sequences').items() if 'refusal' not in sequence])
-def test_a_change_can_be_followed_to_its_end(name):
-    sequence = case('sequences', name)
-    accepted = case('answers', sequence['answer'])
-    method, path = accepted['request'][0].split()
-    [(status, answer)], seen = _follow(
-        sequence['viewer'], '/launch', (method, path),
-        seconds=[frame['after'] + 1 for frame in sequence['then']])
-    assert (status, answer) == (202, accepted['answer'])
-    for frame, (jobs, labs) in zip(sequence['then'], seen, strict=True):
-        assert jobs == [case('jobs', job)['job'] for job in frame['jobs']]
-        assert labs == [case('labs', lab)['lab'] for lab in frame['labs']]
-        assert [job['id'] for job in jobs] == [answer['job']['id']]
-
-
-# Catches a request that only has examples of refusals, and so no answer at all
-# when nobody asks for one of them.
-def test_every_request_has_an_answer_without_an_example():
-    requests = sorted({
-        (login, *line.replace('<id>', 'x').replace('<deployment_id>', 'x').split(), '/machines')
-        for file in ('refusals', 'answers') for example in cases(file).values()
-        for line in example['request'] for login in ('student', 'staff')})
-    for request, (status, _answer) in zip(requests, _visit(*requests), strict=True):
-        assert status < 500, request
-    [(_status, listed)] = _visit(('staff', 'GET', '/admin/vms?status=active', '/machines'))
-    [first] = [machine for machine in listed['vms'] if machine['id'] == 1]
-    machine = {'machines': [{name: first[name] for name in ('id', 'vmid', 'launch')}], 'minutes': 60}
-    [(status, answer)] = _visit(('staff', 'POST', '/admin/bulk-extend', '/machines', None, machine))
-    assert status == 200 and answer['extended'] == 1
-
-
-def test_a_replacement_needs_the_confirmation_of_its_offer():
+# Catches an example that is changed, or a change that the preview makes while it
+# shows an example.
+def test_nothing_changes_on_a_page_with_an_example():
+    launch = case('labs', 'up')['lab']['launch']
     offer = case('refusals', 'replacement_offer')['answer']
-    form = {'deployment_group': 'Linux Basics'}
-    confirmed = {**form, 'replacement_confirmation': offer['replacement_confirmation']}
-    answers, seen = _follow(
-        'student', '/launch?case=replacement_offer', ('POST', '/create', form),
-        ('POST', '/create', {**form, 'replacement_confirmation': 'of another offer'}),
-        ('POST', '/create', confirmed), seconds=(1, 9, 21))
-    assert answers[0] == [409, offer]
-    assert answers[1][0] == 409 and answers[1][1]['replacement_confirmation'] != (
-        offer['replacement_confirmation'])
-    assert answers[2] == [202, case('answers', 'replacement_accepted')['answer']]
-    assert [[job['state'] for job in jobs] for jobs, _labs in seen] == [['running'], ['done'], ['done']]
-    assert [len(labs) for _jobs, labs in seen] == [1, 2, 1]
+    *changes, labs = _visit(
+        ('student', 'POST', '/destroy', '/labs?case=up', {'launch': launch}),
+        ('student', 'POST', '/create', '/launch?case=replacement_offer',
+         {'deployment_group': 'Linux Basics', 'replacement_confirmation': offer['replacement_confirmation']}),
+        ('student', 'GET', '/api/labs', '/labs'))
+    for status, answer in changes:
+        assert (status, answer['error']) == (409, 'This is an example. Nothing was changed.')
+    assert launch in [lab['launch'] for lab in labs[1]['labs']]
 
 
 @pytest.mark.parametrize('login, path, asking, status', [

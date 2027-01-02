@@ -22,7 +22,8 @@ paths = ["tests"]
 ignore = ["tests/integration"]
 
 [tiers.integration]
-# The Playwright flows, against the stack docker-compose.test.yml starts.
+# The browser tests, against the stack docker-compose.test.yml starts or a portal
+# that they start themselves.
 paths = ["tests/integration"]
 
 # ---- Skips the unit tier may report on the CI runner ----

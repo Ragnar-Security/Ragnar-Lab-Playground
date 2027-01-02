@@ -485,7 +485,7 @@ class _CountingEngine(_FakeMySQLEngine):
 
 
 # A class-wide destroy wave: every student destroys at once while the expiry
-# thread holds one more VMID, and each student's /list render holds its own
+# thread holds one more VMID, and each student's GET /api/labs holds its own
 # session connection across Proxmox calls.
 WAVE_DESTROYS = 45
 WAVE_EXPIRY_HOLDERS = 1
