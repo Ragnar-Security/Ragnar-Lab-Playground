@@ -1,0 +1,41 @@
+/* ==========================================================================
+   Staff pages: the few rules that /people, /groups and /settings need beyond
+   components.css.
+   ========================================================================== */
+
+
+/* Messages ================================================================
+   A list of errors, warnings or notes, each with its word in front, for
+   example the problems of a YAML file or of the lab catalog.                */
+
+.messages {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.messages li {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.messages .prose {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+
+/* Plan ====================================================================
+   What an uploaded YAML file would change, above the list of groups.        */
+
+.plan { margin-bottom: var(--space-5); }
+
+
+/* Group ===================================================================
+   The form "add a person" at the foot of a group, with its error below.     */
+
+.panel__foot > .hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.panel__foot > .hint:empty { display: none; }
