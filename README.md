@@ -21,7 +21,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 - **Lab assignment restrictions** -- control which deployment groups each student can see (unrestricted by default; restrict by assigning specific students)
 - **Student management** -- enable/disable accounts, toggle admin role, view per-student VM counts, issue one-time password reset links
 - **Student groups** -- create groups and set their members in the Groups tab, or preview and apply a YAML file (`examples/groups.yaml`); each group gets its own entry and internal VLAN
-- **Bulk operations** -- extend or destroy many VMs at once; bulk-assign students to labs
+- **Bulk operations** -- extend or destroy many VMs at once
 - **CSV import** -- import student whitelist from Canvas CSV exports; VLAN tags and Headscale keys are pre-assigned
 - **Alert system** -- email, webhook (Slack/Discord), database, and file alerts for failed VM deletions and config corruption
 
@@ -605,13 +605,12 @@ This means admins can progressively lock down labs as the semester progresses:
 
 1. **No assignments for a group** -- all students see it.
 2. **At least one assignment exists** -- only assigned students see it.
-3. **Bulk assign** -- use `POST /admin/assignments/bulk` with lists of user IDs and group names.
-4. **Clear restrictions** -- use `POST /admin/assignments/clear` to remove all assignments for a group, making it visible to all again.
-5. **Replace the list of one lab** -- `PUT /admin/assignments/lab` takes the logins that shall be assigned together with those that were assigned when you looked. It changes all of them or nothing, answers 409 with the present list if somebody else has changed it meanwhile, and removes the last one only with `"open_to_everyone": true`. The admin pages use it.
+3. **Change the list** -- on the Access page, or with `PUT /admin/assignments/lab`: it takes the logins that shall be assigned to one lab together with those that were assigned when you looked. It changes all of them or nothing, and answers 409 with the present list if somebody else has changed it meanwhile.
+4. **Open it to everyone** -- the same request with an empty list and `"open_to_everyone": true`.
 
 The filtering happens at query time; the database stores only (user_id, deployment_group_name) pairs. `GET /templates` and `POST /create` apply one rule (`app/lab_access.py`): a student may see and deploy a group only when it is enabled, not `admin_only`, unrestricted or assigned to them, not group-mode unless they are in a student group, and not `koth_mode`. A student who posts the name of any other group to `/create` gets 403 "This lab is not available to you.", the same answer as for a name that does not exist, so a guessed name does not reveal a hidden lab. Admins list every enabled group and can deploy any group, disabled ones included. `/create` decides access again after it has waited for the deploy lock, so a lab assigned to others or disabled meanwhile is refused.
 
-Assignment names match display names exactly, case included. `templates.yaml` must not hold two display names that differ only in case (MySQL compares assignment names ignoring case): the admin template listing reports such a pair as an error, and neither group is listed or deployed, to students or admins, until one is renamed. Assignments name the group by its display name, so **renaming a group in `templates.yaml` requires moving its assignments first**: assign the students to the new name, then clear the old one. Otherwise the old rows match nothing and the renamed group is unrestricted.
+Assignment names match display names exactly, case included. `templates.yaml` must not hold two display names that differ only in case (MySQL compares assignment names ignoring case): the admin template listing reports such a pair as an error, and neither group is listed or deployed, to students or admins, until one is renamed. Assignments name the group by its display name, so **renaming a group in `templates.yaml` requires moving its assignments**: assign the same students to the new name and remove them from the old one. Otherwise the old rows match nothing and the renamed group is unrestricted. For a name that changes only in case, remove the old list first.
 
 **Assignments restrict launching only.** A lab already running is not taken away when it is hidden later: its owner (for a group lab, every member of the group, whoever launched it) still sees it on the dashboard and can extend or destroy it. Extend and Destroy act on the deployment whose group name matches exactly, and never on KoTH machines, which admins run from the KoTH pages.
 
@@ -625,7 +624,7 @@ The admin dashboard (visible when logged in as an admin) provides:
 - **VM Overview** -- list all VMs across all students with filters by student, group, node, and status
 - **Bulk Destroy** -- select multiple VMs and destroy them in one operation
 - **Bulk Extend** -- select multiple VMs and add time to their expiration
-- **Lab Assignments** -- assign or unassign students to deployment groups, bulk assign, clear all assignments for a group
+- **Lab Assignments** -- choose on the Access page who may launch each lab, or open it to everyone again
 - **Alert Testing** -- send test alerts through email, webhook, database, and file channels to verify configuration
 
 ## Cross-Node Template Sync
@@ -730,10 +729,6 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | PUT | `/admin/students/<id>` | Update student (toggle admin, disable/enable) |
 | POST | `/admin/students/<id>/reset-link` | Create a one-time password reset link (JSON body required; returned once) |
 | GET | `/admin/assignments` | List lab assignments (filter by user_id or group) |
-| POST | `/admin/assignments` | Assign a student to a deployment group |
-| DELETE | `/admin/assignments/<id>` | Remove a specific assignment |
-| POST | `/admin/assignments/bulk` | Bulk assign students to groups |
-| POST | `/admin/assignments/clear` | Clear all assignments for a group |
 | PUT | `/admin/assignments/lab` | Replace the whole list of one lab: `lab`, `expected` (logins seen), `assigned` (logins wanted), `open_to_everyone` for an empty list; 409 if the list has changed meanwhile |
 | GET | `/admin/vms` | List all VMs with optional filters |
 | POST | `/admin/bulk-destroy` | Destroy multiple VMs by record ID |

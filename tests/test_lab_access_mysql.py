@@ -155,7 +155,8 @@ def test_replacing_a_list_leaves_a_case_variant_alone(mysql_url):
         # The database cannot hold bob under both names; he is named.
         refused = client.put('/admin/assignments/lab', json={
             'lab': 'Pivot', 'expected': ['alice'], 'assigned': ['alice', 'bob']})
-        assert refused.status_code == 400 and 'bob' in refused.get_json()['error']
+        assert refused.status_code == 400
+        assert refused.get_json()['error'] == 'bob: conflicts with another lab name in the database'
 
         opened = client.put('/admin/assignments/lab', json={
             'lab': 'Pivot', 'expected': ['alice'], 'assigned': [], 'open_to_everyone': True})

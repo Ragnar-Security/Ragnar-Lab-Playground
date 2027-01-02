@@ -9,7 +9,8 @@ import io
 
 import pytest
 
-from app.models import StudentGroup, StudentLabAssignment, User, db
+from app import tasks
+from app.models import StudentGroup, User, db
 
 FORGED = [
     {'Sec-Fetch-Site': 'cross-site', 'Origin': 'https://evil.example'},
@@ -51,11 +52,20 @@ def accounts(app):
             user.set_password('Correct-Horse-9')
             db.session.add(user)
         db.session.commit()
-        student = User.query.filter_by(login_id='student').one()
-        db.session.add(StudentLabAssignment(
-            user_id=student.id, deployment_group_name='Exam'))
-        db.session.commit()
     return app
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    """The test alerts that the portal has raised."""
+    raised = []
+
+    def log(*_):
+        raised.append(True)
+        return tasks.ALERT_SENT
+
+    monkeypatch.setattr(tasks, '_log_alert_to_file', log)
+    return raised
 
 
 @pytest.fixture
@@ -71,9 +81,10 @@ def _sign_in_form(client, headers):
         'login_id': 'student', 'password': 'Correct-Horse-9'})
 
 
-def _clear_form(client, headers):
-    return client.post('/admin/assignments/clear', base_url=BASE, headers=headers,
-                       data={'deployment_group_name': 'Exam'})
+def _alert_form(client, headers):
+    """An administrator's form that does something: it raises a test alert."""
+    return client.post('/admin/test-alerts', base_url=BASE, headers=headers,
+                       data={'test_email': 'false', 'test_webhook': 'false'})
 
 
 def _import_multipart(client, headers):
@@ -99,10 +110,9 @@ def test_another_site_cannot_sign_a_browser_in(accounts, headers):
 
 
 @pytest.mark.parametrize('headers', FORGED, ids=str)
-def test_another_site_cannot_submit_an_admin_form(accounts, admin, headers):
-    assert _refused(_clear_form(admin, headers))
-    with accounts.app_context():
-        assert StudentLabAssignment.query.count() == 1
+def test_another_site_cannot_submit_an_admin_form(admin, alerts, headers):
+    assert _refused(_alert_form(admin, headers))
+    assert alerts == []
 
 
 @pytest.mark.parametrize('headers', FORGED, ids=str)
@@ -125,9 +135,10 @@ def test_every_unsafe_method_is_covered(admin, method, path):
 
 
 @pytest.mark.parametrize('headers', GENUINE, ids=str)
-def test_the_portals_own_requests_and_plain_clients_pass(accounts, admin, headers):
+def test_the_portals_own_requests_and_plain_clients_pass(accounts, admin, alerts, headers):
     assert _sign_in_form(accounts.test_client(), headers).get_json()['success'] is True
-    assert _clear_form(admin, headers).get_json()['deleted'] == 1
+    assert _alert_form(admin, headers).get_json()['success'] is True
+    assert alerts == [True]
     assert _import_multipart(admin, headers).status_code == 200
     with accounts.app_context():
         assert StudentGroup.query.one().name == 'forged-team'

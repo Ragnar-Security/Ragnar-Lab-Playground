@@ -17,25 +17,16 @@ from playwright.sync_api import Page, expect
 TEST_STUDENT_PASSWORD = 'student-pass-123'
 
 
-# The test stack runs no guests and seeds no assignments, so each panel's
+# The test stack runs no guests, so each panel's
 # successful answer is its empty state. Waiting for that text waits for the
 # fetch to answer and render; an error or a stuck spinner never matches.
 NO_LABS = 'No active labs'
-NO_ASSIGNMENTS = 'No assignments found.'
 NO_VMS = 'No VMs found.'
 STUDENT = 'teststudent'
 
 
 def expect_my_labs_rendered(page: Page):
     expect(page.locator('#my-labs-content')).to_contain_text(NO_LABS)
-
-
-def expect_assignment_form_loaded(page: Page):
-    """Both selects are filled by their own fetches: the students list holds
-    the seeded student, the group list the fixture catalog's group."""
-    expect(page.locator('#assign_students option', has_text=STUDENT)).to_have_count(1)
-    expect(page.locator('#assign_group option', has_text='Windows Lab')).to_have_count(1)
-    expect(page.locator('#assignments-table-container')).to_contain_text(NO_ASSIGNMENTS)
 
 
 # ============ AUTH FLOW TESTS ============
@@ -114,8 +105,7 @@ class TestDashboardFlow:
         expect(page.locator('#userRole')).to_contain_text('Admin')
 
     def test_admin_sees_all_tabs(self, page: Page):
-        """Admin sees Assignments, Students, All VMs, Test Alerts tabs"""
-        expect(page.locator('#assignments-tab')).to_be_visible()
+        """Admin sees Students, All VMs, Test Alerts tabs"""
         expect(page.locator('#admin-students-tab')).to_be_visible()
         expect(page.locator('#admin-vms-tab')).to_be_visible()
         expect(page.locator('#test-alerts-tab')).to_be_visible()
@@ -131,14 +121,6 @@ class TestDashboardFlow:
         """My Labs tab loads without error (admin can also view their own labs)"""
         page.click('[data-tab="my-labs"]')
         expect_my_labs_rendered(page)
-
-    def test_assignments_tab(self, page: Page):
-        """Assignments tab loads with form elements"""
-        page.click('[data-tab="assignments"]')
-        expect_assignment_form_loaded(page)
-        expect(page.locator('#assign_group')).to_be_visible()
-        expect(page.locator('#assign_students')).to_be_visible()
-        expect(page.locator('#assign-btn')).to_be_visible()
 
     def test_students_tab(self, page: Page):
         """Students tab loads student table"""
@@ -172,8 +154,8 @@ class TestAssignmentRestriction:
     Marked as skip if setup not available.
     """
 
-    def test_admin_can_create_assignment_via_api(self, page: Page, base_url: str):
-        """Admin can create an assignment via the API"""
+    def test_admin_can_list_assignments_via_api(self, page: Page, base_url: str):
+        """Admin can read the assignments via the API"""
         # Login as admin
         page.goto(base_url)
         page.fill('#loginUsername', 'admin')
@@ -207,12 +189,11 @@ class TestStudentPerspective:
         expect(page.locator('#userRole')).to_contain_text('Student')
 
     def test_student_does_not_see_admin_tabs(self, page: Page):
-        """Student should NOT see Assignments, Students, All VMs, Test Alerts tabs"""
+        """Student should NOT see Students, All VMs, Test Alerts tabs"""
         # The tabs are hidden in the markup until /auth/me reports an admin, so
         # "hidden" proves nothing before the role is known. #userName shows
         # "Loading..." from the start; the role badge is set by that answer.
         expect(page.locator('#userRole')).to_have_text('Student')
-        expect(page.locator('#assignments-tab')).to_be_hidden()
         expect(page.locator('#admin-students-tab')).to_be_hidden()
         expect(page.locator('#admin-vms-tab')).to_be_hidden()
         expect(page.locator('#test-alerts-tab')).to_be_hidden()
@@ -277,13 +258,6 @@ class TestAdminWorkflows:
         # table and the matching admin row stays.
         expect(rows.filter(has_text=STUDENT)).to_have_count(0)
         expect(rows.filter(has_text='admin')).not_to_have_count(0)
-
-    def test_assignments_tab_assign_button_exists(self, page: Page):
-        """Assignments tab has the full-width assign button"""
-        page.click('[data-tab="assignments"]')
-        expect_assignment_form_loaded(page)
-        expect(page.locator('#assign-btn')).to_be_visible()
-        expect(page.locator('#assign_group')).to_be_visible()
 
     def test_all_vms_filter_controls(self, page: Page):
         """All VMs tab has filter dropdowns and buttons"""
@@ -353,33 +327,6 @@ class TestHostileDataRendering:
         table = page.locator('#admin-vms-table-container')
         expect(table).to_contain_text(IMG_PAYLOAD)
         expect(table).to_contain_text(SVG_PAYLOAD)
-        self._assert_inert(page)
-
-    def test_assignments_show_names_as_text(self, page: Page):
-        self._serve(page, '**/admin/assignments', {'success': True, 'assignments': [{
-            'id': 5, 'user_login_id': IMG_PAYLOAD, 'user_full_name': SVG_PAYLOAD,
-            'deployment_group_name': IMG_PAYLOAD,
-            'assigned_at': '2030-01-01T00:00:00',
-        }]})
-        page.click('[data-tab="assignments"]')
-        table = page.locator('#assignments-table-container')
-        expect(table).to_contain_text(IMG_PAYLOAD)
-        expect(table).to_contain_text(SVG_PAYLOAD)
-        self._assert_inert(page)
-
-    def test_assignment_form_options_show_names_as_text(self, page: Page):
-        self._serve(page, '**/admin/students', {'success': True, 'students': [{
-            'id': 7, 'login_id': IMG_PAYLOAD, 'full_name': SVG_PAYLOAD,
-            'is_admin': False,
-        }]})
-        self._serve(page, '**/templates', {'success': True, 'deployment_groups': [{
-            'display_name': SVG_PAYLOAD, 'description': IMG_PAYLOAD,
-            'template_count': 1, 'templates': [],
-        }]})
-        page.click('[data-tab="assignments"]')
-        expect(page.locator('#assign_students option')).to_have_text(
-            f'{IMG_PAYLOAD} ({SVG_PAYLOAD})')
-        expect(page.locator('#assign_group option').nth(1)).to_have_text(SVG_PAYLOAD)
         self._assert_inert(page)
 
     def test_student_group_views_show_names_as_text(self, page: Page, base_url: str):

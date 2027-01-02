@@ -221,128 +221,6 @@ class TestLabAssignments(unittest.TestCase):
 
     # ---- Admin assignment routes ----
 
-    def test_create_assignment_admin_only(self):
-        """POST /admin/assignments creates assignment (admin only)"""
-        response = self.client.post('/admin/assignments', data={
-            'user_id': self.test_user.id,
-            'deployment_group_name': 'homework1'
-        })
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 201)
-        self.assertTrue(data['success'])
-        self.assertEqual(data['assignment']['deployment_group_name'], 'homework1')
-
-        # Verify in database
-        assignment = StudentLabAssignment.query.filter_by(
-            user_id=self.test_user.id,
-            deployment_group_name='homework1'
-        ).first()
-        self.assertIsNotNone(assignment)
-
-    def test_create_assignment_non_admin_forbidden(self):
-        """Non-admin cannot create assignments"""
-        self.login_as('testuser', 'password123')
-
-        response = self.client.post('/admin/assignments', data={
-            'user_id': self.test_user.id,
-            'deployment_group_name': 'homework1'
-        })
-
-        # Should be forbidden (403) or redirect
-        self.assertIn(response.status_code, [403, 302])
-
-    def test_create_assignment_rejects_duplicate(self):
-        """POST /admin/assignments rejects duplicate assignment"""
-        # Create first assignment
-        self.client.post('/admin/assignments', data={
-            'user_id': self.test_user.id,
-            'deployment_group_name': 'homework1'
-        })
-
-        # Try to create duplicate
-        response = self.client.post('/admin/assignments', data={
-            'user_id': self.test_user.id,
-            'deployment_group_name': 'homework1'
-        })
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 409)
-        self.assertFalse(data['success'])
-
-    def test_delete_assignment(self):
-        """DELETE /admin/assignments/<id> removes assignment"""
-        # Create assignment
-        response = self.client.post('/admin/assignments', data={
-            'user_id': self.test_user.id,
-            'deployment_group_name': 'homework1'
-        })
-        assignment_id = json.loads(response.data)['assignment']['id']
-
-        # Delete it
-        response = self.client.delete(f'/admin/assignments/{assignment_id}')
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-
-        # Verify gone
-        self.assertIsNone(db.session.get(StudentLabAssignment, assignment_id))
-
-    def test_bulk_assign(self):
-        """POST /admin/assignments/bulk creates multiple assignments"""
-        # Create a second user
-        user2 = User(login_id='student2', full_name='Student Two')
-        user2.set_password('password123')
-        db.session.add(user2)
-        db.session.commit()
-
-        response = self.client.post('/admin/assignments/bulk',
-            data=json.dumps({
-                'user_ids': [self.test_user.id, user2.id],
-                'deployment_group_names': ['homework1']
-            }),
-            content_type='application/json'
-        )
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        self.assertEqual(data['created'], 2)
-        self.assertEqual(data['skipped'], 0)
-
-    def test_clear_assignments(self):
-        """POST /admin/assignments/clear removes all for a group"""
-        # Create multiple assignments for homework1
-        user2 = User(login_id='student2', full_name='Student Two')
-        user2.set_password('password123')
-        db.session.add(user2)
-        db.session.commit()
-
-        for uid in [self.test_user.id, user2.id]:
-            a = StudentLabAssignment(user_id=uid, deployment_group_name='homework1')
-            db.session.add(a)
-        db.session.commit()
-
-        self.assertEqual(
-            StudentLabAssignment.query.filter_by(deployment_group_name='homework1').count(), 2
-        )
-
-        response = self.client.post('/admin/assignments/clear',
-            data=json.dumps({'deployment_group_name': 'homework1'}),
-            content_type='application/json'
-        )
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        self.assertEqual(data['deleted'], 2)
-
-        # Verify gone
-        self.assertEqual(
-            StudentLabAssignment.query.filter_by(deployment_group_name='homework1').count(), 0
-        )
-
     def test_list_assignments(self):
         """GET /admin/assignments lists all assignments"""
         # Create some assignments
@@ -411,40 +289,6 @@ class TestLabAssignments(unittest.TestCase):
         self.assertTrue(data['success'])
         self.assertEqual(len(data['assignments']), 1)
         self.assertEqual(data['assignments'][0]['deployment_group_name'], 'homework1')
-
-    def test_clear_nonexistent_group(self):
-        """POST /admin/assignments/clear with a group that has no assignments should succeed with deleted=0"""
-        response = self.client.post('/admin/assignments/clear',
-            data=json.dumps({'deployment_group_name': 'nonexistent_group'}),
-            content_type='application/json'
-        )
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 200)
-        self.assertTrue(data['success'])
-        self.assertEqual(data['deleted'], 0)
-
-    def test_create_assignment_json_body(self):
-        """POST /admin/assignments with JSON content-type should work"""
-        response = self.client.post('/admin/assignments',
-            data=json.dumps({
-                'user_id': self.test_user.id,
-                'deployment_group_name': 'homework1'
-            }),
-            content_type='application/json'
-        )
-        data = json.loads(response.data)
-
-        self.assertEqual(response.status_code, 201)
-        self.assertTrue(data['success'])
-        self.assertEqual(data['assignment']['deployment_group_name'], 'homework1')
-
-        # Verify in database
-        assignment = StudentLabAssignment.query.filter_by(
-            user_id=self.test_user.id,
-            deployment_group_name='homework1'
-        ).first()
-        self.assertIsNotNone(assignment)
 
     # ---- Replacing the list of one lab ----
 
@@ -536,6 +380,35 @@ class TestLabAssignments(unittest.TestCase):
             self.assertIn(login, response.get_json()['error'])
         self.assertNotIn('alice', response.get_json()['error'])
         self.assertEqual(self._chosen(), ['alice'])
+
+    def test_a_disabled_account_that_is_assigned_stays(self):
+        """Only choosing a disabled account anew is refused"""
+        self._accounts('alice', 'gone')
+        self._choose('gone')
+        User.query.filter_by(login_id='gone').one().disabled = True
+        db.session.commit()
+
+        response = self._replace(['gone'], ['alice', 'gone'])
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._chosen(), ['alice', 'gone'])
+
+    def test_the_routes_that_changed_single_assignments_are_gone(self):
+        """One way to write them, so that nothing goes around its checks"""
+        self._accounts('alice')
+        self._choose('alice')
+        row = StudentLabAssignment.query.one()
+
+        for method, path in (('POST', '/admin/assignments'),
+                             ('DELETE', f'/admin/assignments/{row.id}'),
+                             ('POST', '/admin/assignments/bulk'),
+                             ('POST', '/admin/assignments/clear')):
+            response = self.client.open(path, method=method, json={
+                'user_id': row.user_id, 'deployment_group_name': 'homework1',
+                'user_ids': [row.user_id], 'deployment_group_names': ['homework2']})
+            self.assertIn(response.status_code, (404, 405), path)
+        self.assertEqual(self._chosen(), ['alice'])
+        self.assertEqual(self._chosen('homework2'), [])
 
     def test_requests_that_do_not_say_what_they_mean_are_refused(self):
         self._accounts('alice')
