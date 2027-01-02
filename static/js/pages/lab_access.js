@@ -1,5 +1,5 @@
-/* Page /access: who may launch which lab, one row per lab, and a dialog to
- * change it. The markup comes from views/access.js.
+/* Page /lab-access: who may launch which lab, one row per lab, and a dialog to
+ * change it. The markup comes from views/lab_access.js.
  *
  * A change is one request, PUT /admin/assignments/lab, with the new list and the
  * list it was made from: the portal changes all of it or nothing, and nothing if
@@ -14,7 +14,7 @@ import { patch } from '../core/patch.js';
 import { announce, notice } from '../core/ui.js';
 import {
   accessChanges, accessDialog, accessRows, accessTable, everyoneQuestion, isClosed,
-} from '../views/access.js';
+} from '../views/lab_access.js';
 import { loadError, staleList, unconfirmed } from '../views/load_error.js';
 
 const place = document.getElementById('access');

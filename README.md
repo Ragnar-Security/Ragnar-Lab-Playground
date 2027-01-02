@@ -17,7 +17,7 @@ Each deployment group runs on one backend, chosen in `templates.yaml` by `backen
 - **VPN instructions that match the site** -- the vpn page shows Tailscale/Headscale setup and the student's key under `VPN_MODE=headscale`, a site-written connection guide under `external`, and there is no such page under `none`
 
 ### For Admins
-- **Staff pages** -- all labs, people, groups, access and settings: bulk extend and destroy, launches that are not settled, accounts, lab catalog problems and alert testing
+- **Staff pages** -- all labs, people, groups, lab access and settings: bulk extend and destroy, launches that are not settled, accounts, lab catalog problems and alert testing
 - **Lab assignment restrictions** -- control which deployment groups each student can see (unrestricted by default; restrict by assigning specific students)
 - **Student management** -- enable/disable accounts, toggle admin role, view per-student VM counts, issue one-time password reset links
 - **Student groups** -- create groups and set their members on the groups page, or preview and apply a YAML file (`examples/groups.yaml`); each group gets its own entry and internal VLAN
@@ -633,7 +633,7 @@ This means admins can progressively lock down labs as the semester progresses:
 
 1. **No assignments for a group** -- all students see it.
 2. **At least one assignment exists** -- only assigned students see it.
-3. **Change the list** -- on the Access page, or with `PUT /admin/assignments/lab`: it takes the logins that shall be assigned to one lab together with those that were assigned when you looked. It changes all of them or nothing, and answers 409 with the present list if somebody else has changed it meanwhile.
+3. **Change the list** -- on the **lab access** page, or with `PUT /admin/assignments/lab`: it takes the logins that shall be assigned to one lab together with those that were assigned when you looked. It changes all of them or nothing, and answers 409 with the present list if somebody else has changed it meanwhile.
 4. **Open it to everyone** -- the same request with an empty list and `"open_to_everyone": true`.
 
 The filtering happens at query time; the database stores only (user_id, deployment_group_name) pairs. `GET /templates` and `POST /create` apply one rule (`app/lab_access.py`): a student may see and deploy a group only when it is enabled, not `admin_only`, unrestricted or assigned to them, not group-mode unless they are in a student group, and not `koth_mode`. A student who posts the name of any other group to `/create` gets 403 "This lab is not available to you.", the same answer as for a name that does not exist, so a guessed name does not reveal a hidden lab. Admins list every enabled group and can deploy any group, disabled ones included. `/create` decides access again after it has waited for the deploy lock, so a lab assigned to others or disabled meanwhile is refused.
@@ -649,7 +649,7 @@ Administrators have five pages more than students:
 - **all labs** -- every lab machine of everybody, on every server, with a filter (`owner:`, `lab:`, `host:`, `node:`, `on:` and plain words), extend by 24 hours and destroy one or several at once, deleted machines, the jobs of everybody, and "Not settled" launches with "Clear"
 - **people** -- accounts: role, state, and one-time password reset links
 - **groups** -- student groups and their members, and a groups YAML (preview, then apply); see "Student groups and group labs"
-- **access** -- who may launch each lab, or open it to everyone again
+- **lab access** -- who may launch each lab, or open it to everyone again
 - **settings** -- "Where labs run" (with a `deploy_order`), test alerts through email, webhook, database and file channels, and the problems of the lab catalog
 - **King of the Hill** -- the `/admin/koth` page, reached from **koth**: create, deploy, redeploy and end a game, flags, tokens, claim mode (see [docs/KING_OF_THE_HILL.md](docs/KING_OF_THE_HILL.md))
 
@@ -731,7 +731,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` or `fea
 | GET | `/` | Sign-in form; signed in, it goes on to `/launch`, or to `?next=<page>` |
 | GET | `/register`, `/reset-password` | Registration, and a new password |
 | GET | `/launch`, `/labs`, `/vpn`, `/koth` | Student pages (`/vpn` redirects to `/launch` with `VPN_MODE=none`) |
-| GET | `/all-labs`, `/people`, `/groups`, `/access`, `/settings`, `/admin/koth` | Staff pages |
+| GET | `/all-labs`, `/people`, `/groups`, `/lab-access`, `/settings`, `/admin/koth` | Staff pages |
 
 ### Labs and jobs
 

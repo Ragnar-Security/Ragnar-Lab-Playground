@@ -1,4 +1,4 @@
-"""Preview data for the staff pages (people, groups, access, settings) and the
+"""Preview data for the staff pages (people, groups, lab access, settings) and the
 account pages (sign in, register, reset password). /all-labs shows what
 seed.py and the examples bring.
 
@@ -35,7 +35,7 @@ LONG_SLUG = 'staff-demo-' + 'a-very-long-slug-without-an-end-' * 2
 WITH_MACHINES, MACHINES = 'staff-demo-blue', 2
 
 # The pages whose requests ?case= changes
-PAGES = {'/people', '/groups', '/access', '/settings', '/', '/register'}
+PAGES = {'/people', '/groups', '/lab-access', '/settings', '/', '/register'}
 
 # The pages that look different without self-service password reset
 WITHOUT_SELF_SERVICE = {'/': 'signin', '/reset-password': 'reset_password'}

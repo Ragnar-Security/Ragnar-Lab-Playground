@@ -25,7 +25,7 @@ from app.routes.pages import page_login_required
 from tests.lab_api import cases
 
 # These pages have examples of their own, which scenarios/ brings.
-OTHER_PAGES = re.compile(r'/people|/groups|/access|/settings')
+OTHER_PAGES = re.compile(r'/people|/groups|/lab-access|/settings')
 FILES = ('jobs', 'labs', 'templates', 'unsettled', 'refusals')
 
 

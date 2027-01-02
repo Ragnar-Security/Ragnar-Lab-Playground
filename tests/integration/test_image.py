@@ -11,7 +11,7 @@ from playwright.sync_api import Page, expect
 STAFF = ('admin', 'testadmin123')
 STUDENT = ('teststudent', 'student-pass-123')
 OF_EVERYONE = ('launch', 'labs', 'vpn', 'koth')
-OF_STAFF = ('all labs', 'people', 'groups', 'access', 'settings')
+OF_STAFF = ('all labs', 'people', 'groups', 'lab access', 'settings')
 
 
 def _sign_in(page: Page, base_url: str, account):

@@ -602,7 +602,7 @@ STUDENTS = [{'id': number, 'login_id': f'student{number}', 'full_name': name, 'i
 
 
 def _access_rows(labs, assignments=()):
-    return _run('access', 'view.accessRows(input.labs, input.assignments)',
+    return _run('lab_access', 'view.accessRows(input.labs, input.assignments)',
                 labs=labs, assignments=list(assignments))
 
 
@@ -612,7 +612,7 @@ def test_who_a_lab_is_open_to():
     assignments = [_assignment(1, 'Chosen', 1, 'Sam Sample'), _assignment(2, 'Chosen', 2, 'Robin Test'),
                    _assignment(3, 'Chosen', 4), _assignment(4, 'Old Lab', 5, 'Lee Last')]
     rows = _access_rows(labs, assignments)
-    words = {row['name']: _run('access', 'view.openTo(input.row)', row=row) for row in rows}
+    words = {row['name']: _run('lab_access', 'view.openTo(input.row)', row=row) for row in rows}
     assert words == {
         'Open': 'everyone',
         'Team': 'everyone in a group',
@@ -629,7 +629,7 @@ def test_who_a_lab_is_open_to():
 def test_the_access_table_counts_who_is_assigned():
     rows = _access_rows([_lab('Team', group_mode=True), _lab('Secret', admin_only=True)],
                         [_assignment(1, 'Secret', 1, 'Sam Sample')])
-    markup = _run('access', 'view.accessTable(input.rows, "")', rows=rows)
+    markup = _run('lab_access', 'view.accessTable(input.rows, "")', rows=rows)
     assert '>assigned</th>' in markup and '>people<' not in markup
     assert re.findall(r'class="num" data-label="assigned">(\d*)</td>', markup) == ['0', '1']
 
@@ -647,7 +647,7 @@ def test_the_access_table_counts_who_is_assigned():
 ])
 def test_removing_the_assignments_promises_no_more_than_it_does(lab, title, action, says):
     [row] = _access_rows([lab] if lab else [], [_assignment(1, 'Recon', 1)])
-    question = _run('access', 'view.everyoneQuestion(input.row)', row=row)
+    question = _run('lab_access', 'view.everyoneQuestion(input.row)', row=row)
     assert (question['title'], question['action']) == (title, action)
     assert says in question['text'] and 'The list of 1 chosen person is removed.' in question['text']
 
@@ -662,32 +662,32 @@ def test_the_access_table_is_filtered_by_lab_or_person():
     rows = _access_rows([_lab('Pivot'), _lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
 
     def table(filter):
-        return _run('access', 'view.accessTable(input.rows, input.filter)', rows=rows, filter=filter)
+        return _run('lab_access', 'view.accessTable(input.rows, input.filter)', rows=rows, filter=filter)
 
     assert 'Pivot' in table('') and 'Recon' in table('')
     assert 'Pivot' not in table('sam') and 'Recon' in table('sam')
     assert 'Pivot' in table('piv') and 'Recon' not in table('piv')
     assert 'No lab matches this filter.' in table('zzz')
     assert 'aria-label="change Pivot" aria-haspopup="dialog"' in table('')
-    assert 'The catalog offers no labs.' in _run('access', 'view.accessTable([], "")')
+    assert 'The catalog offers no labs.' in _run('lab_access', 'view.accessTable([], "")')
 
 
 def test_names_on_the_access_page_are_text():
     rows = _access_rows([_lab(HOSTILE)], [_assignment(1, HOSTILE, 1, HOSTILE)])
-    _assert_text_only(_run('access', 'view.accessTable(input.rows, "")', rows=rows))
-    _assert_text_only(_run('access', 'view.accessDialog(input.row, input.students)', row=rows[0],
+    _assert_text_only(_run('lab_access', 'view.accessTable(input.rows, "")', rows=rows))
+    _assert_text_only(_run('lab_access', 'view.accessDialog(input.row, input.students)', row=rows[0],
                            students=[{'id': 1, 'login_id': HOSTILE, 'full_name': HOSTILE,
                                       'is_admin': False}]))
 
 
 def test_the_change_dialog_lists_students_and_whoever_is_chosen():
     [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 3, 'Kim Keeper')])
-    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    markup = _run('lab_access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
     assert markup.count('type="checkbox"') == 5  # four students, and the chosen staff account
     assert 'name="person-student3" checked' in markup and 'name="person-student1" >' in markup
     assert 'value="chosen" checked' in markup
     [open_row] = _access_rows([_lab('Recon')])
-    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=open_row,
+    markup = _run('lab_access', 'view.accessDialog(input.row, input.students)', row=open_row,
                   students=STUDENTS)
     assert 'value="everyone" checked' in markup and 'person-student3' not in markup
     assert 'Everyone else stops seeing this lab. Running labs stay.' in markup
@@ -695,13 +695,13 @@ def test_the_change_dialog_lists_students_and_whoever_is_chosen():
 
 def test_the_change_dialog_says_since_when_somebody_is_chosen():
     [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
-    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    markup = _run('lab_access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
     assert markup.count('chosen Jan 1, 2027') == 1
 
 
 def test_a_lab_for_staff_says_that_choosing_has_no_effect():
     [row] = _access_rows([_lab('Secret', admin_only=True)])
-    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
+    markup = _run('lab_access', 'view.accessDialog(input.row, input.students)', row=row, students=STUDENTS)
     assert 'has no effect' in markup
     # Nothing there may promise that somebody can or cannot launch it afterwards.
     assert '>everyone</label>' not in markup and 'stops seeing' not in markup
@@ -711,7 +711,7 @@ def test_a_lab_for_staff_says_that_choosing_has_no_effect():
 def test_the_change_dialog_marks_disabled_accounts():
     [row] = _access_rows([_lab('Recon')], [_assignment(1, 'Recon', 1, 'Sam Sample')])
     students = [{**STUDENTS[0], 'disabled': True}, STUDENTS[1]]
-    markup = _run('access', 'view.accessDialog(input.row, input.students)', row=row, students=students)
+    markup = _run('lab_access', 'view.accessDialog(input.row, input.students)', row=row, students=students)
     assert markup.count(', disabled') == 1
 
 
@@ -727,12 +727,12 @@ def test_the_change_dialog_marks_disabled_accounts():
 ])
 def test_what_a_change_of_access_sends(values, changes):
     [row] = _access_rows([_lab('Recon')], [_assignment(11, 'Recon', 1), _assignment(12, 'Recon', 2)])
-    assert _run('access', 'view.accessChanges(input.row, input.values)', row=row, values=values) == changes
+    assert _run('lab_access', 'view.accessChanges(input.row, input.values)', row=row, values=values) == changes
 
 
 def test_an_open_lab_left_open_sends_nothing():
     [row] = _access_rows([_lab('Recon')])
-    assert _run('access', 'view.accessChanges(input.row, input.values)', row=row,
+    assert _run('lab_access', 'view.accessChanges(input.row, input.values)', row=row,
                 values={'open': 'everyone'}) == {'mode': 'nothing'}
 
 

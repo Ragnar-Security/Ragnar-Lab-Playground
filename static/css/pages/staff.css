@@ -1,6 +1,6 @@
 /* ==========================================================================
-   Staff pages: the few rules that /all-labs, /people, /groups, /access and
-   /settings need beyond components.css.
+   Staff pages: the few rules that /all-labs, /people, /groups, /lab-access
+   and /settings need beyond components.css.
    ========================================================================== */
 
 
@@ -43,7 +43,7 @@
 }
 
 
-/* Access ==================================================================
+/* Lab access ==============================================================
    The list of people in the "change" dialog scrolls by itself.              */
 
 .people {

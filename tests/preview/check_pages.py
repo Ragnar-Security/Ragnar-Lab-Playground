@@ -53,7 +53,7 @@ PAGES = {
     'components': ('/components?' + urlencode({'login': LONG_LOGIN}), None, 200),
     'error': ('/all-labs', 'student', 403),
     **{name: (f'/{name}', LONG_LOGIN, 200) for name in (
-        'launch', 'labs', 'vpn', 'all-labs', 'people', 'groups', 'access', 'settings')},
+        'launch', 'labs', 'vpn', 'all-labs', 'people', 'groups', 'lab-access', 'settings')},
     # On a small screen, the details of a lab are only there with its name in the address.
     **{f'launch-{name}': (f'/launch?case=all#lab={lab}', login, 200) for name, lab, login in (
         ('details', 'Small+Domain', 'student'), ('desktop', 'Windows+Desktop', 'student'),

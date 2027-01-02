@@ -20,8 +20,8 @@ API has breaking changes.
 ### Added
 
 - A new website, dark only. Every page has its own address: launch, My labs,
-  VPN and King of the Hill, and for staff all labs, people, groups, access and
-  settings. It works on a phone, with the keyboard and with a screen reader, and
+  VPN and King of the Hill, and for staff all labs, people, groups, lab access
+  and settings. It works on a phone, with the keyboard and with a screen reader, and
   it loads nothing from other sites: Bootstrap, Cytoscape and Google Fonts are
   gone, and the fonts come with the portal. `docs/FRONTEND.md` says how to reuse
   the styles.
@@ -43,7 +43,8 @@ API has breaking changes.
 - Staff pages. **All labs** shows every lab machine of everybody, on every
   server. It filters by owner, lab, host, node and backend, extends and destroys
   several machines at once, lists deleted machines and the jobs of everybody, and has "Not settled" with "Clear". **People** changes
-  roles and states and makes reset links. **Access** sets who may launch each lab.
+  roles and states and makes reset links. **Lab access** sets who may launch
+  each lab.
   **Settings** shows where labs run, sends test alerts and lists catalog
   problems.
 - `deploy_order` in the lab catalog: an ordered list of backends (Proxmox, AWS,

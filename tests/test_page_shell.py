@@ -13,7 +13,7 @@ from app.routes.vm_creation import FAILED_DEPLOY_MARKER
 from tests.js_views import render_view
 
 EVERYONES_PAGES = ('/launch', '/labs', '/vpn')
-STAFF_PAGES = ('/all-labs', '/people', '/groups', '/access', '/settings')
+STAFF_PAGES = ('/all-labs', '/people', '/groups', '/lab-access', '/settings')
 HOSTILE = '<img src=x onerror="alert(1)">'
 TEMPLATES = Path(__file__).resolve().parent.parent / 'templates'
 
@@ -80,7 +80,7 @@ def test_each_page_opens_and_marks_its_own_tab(staff, path):
     answer = staff.get(path)
     assert answer.status_code == 200
     current = [label for _, label, is_current in _tabs(answer.get_data(as_text=True)) if is_current]
-    assert current == [{'/labs': 'my labs', '/all-labs': 'all labs'}.get(path, path[1:])]
+    assert current == [{'/labs': 'my labs', '/all-labs': 'all labs', '/lab-access': 'lab access'}.get(path, path[1:])]
 
 
 # ---- Where signing in leads --------------------------------------------------
@@ -157,7 +157,7 @@ def test_staff_get_all_pages(staff):
     html = staff.get('/launch').get_data(as_text=True)
     assert [(key, label) for key, label, _ in _tabs(html)] == [
         ('1', 'launch'), ('2', 'my labs'), ('3', 'vpn'), ('4', 'koth'), ('5', 'all labs'),
-        ('6', 'people'), ('7', 'groups'), ('8', 'access'), ('9', 'settings')]
+        ('6', 'people'), ('7', 'groups'), ('8', 'lab access'), ('9', 'settings')]
 
 
 def test_without_a_vpn_the_page_is_gone_and_the_keys_stay(app, student):

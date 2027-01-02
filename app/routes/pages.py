@@ -96,10 +96,10 @@ def groups_page(user):
     return render_page('pages/groups.html', user, 'groups')
 
 
-@pages_bp.route('/access')
+@pages_bp.route('/lab-access')
 @page_admin_required
-def access_page(user):
-    return render_page('pages/access.html', user, 'access')
+def lab_access_page(user):
+    return render_page('pages/lab_access.html', user, 'lab_access')
 
 
 @pages_bp.route('/settings')

@@ -33,7 +33,7 @@ PAGES = (
     Page('all_labs', '/all-labs', 'all labs', 5, staff=True),
     Page('people', '/people', 'people', 6, staff=True),
     Page('groups', '/groups', 'groups', 7, staff=True),
-    Page('access', '/access', 'access', 8, staff=True),
+    Page('lab_access', '/lab-access', 'lab access', 8, staff=True),
     Page('settings', '/settings', 'settings', 9, staff=True),
 )
 

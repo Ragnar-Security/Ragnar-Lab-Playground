@@ -1,9 +1,9 @@
-/* The access page: who may launch which lab.
+/* The page "Lab access": who may launch which lab.
  *
  * The labs come from GET /templates, the choices from GET /admin/assignments.
  * A lab nobody is chosen for is open to everyone; once somebody is, only the
  * chosen people see it. The rules are those of app/lab_access.py. No page, no
- * requests; pages/access.js does both. */
+ * requests; pages/lab_access.js does both. */
 
 import { html } from '../core/dom.js';
 import { rowButton, table } from '../core/ui.js';
