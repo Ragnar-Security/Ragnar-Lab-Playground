@@ -1,0 +1,26 @@
+/* The short sentence about a person's labs in the status bar.
+ *
+ * templates/partials/statusbar.html writes it when a page opens. A page that
+ * loads the person's labs again, because one was launched, extended or
+ * destroyed, calls showLabSummary() with them, so that the bar stays true. */
+
+import { html, render } from './dom.js';
+import { countdown } from './ui.js';
+
+/** Returns the sentence for the answer of GET /api/labs (scope=mine). Counts
+ * like _lab_summary() in app/page_context.py: a game, and labs that are being
+ * removed, are left out. */
+export function labSummary(labs) {
+  const running = labs.filter((lab) => lab.seconds_left > 0
+    && !lab.notices.some((notice) => notice.kind === 'replaced'));
+  if (!running.length) return html`no labs`;
+  const count = new Set(running.map((lab) => JSON.stringify([lab.name, lab.group]))).size;
+  const left = Math.min(...running.map((lab) => lab.seconds_left));
+  return html`${count} lab${count > 1 && 's'}, next ends in
+    <span class="${left < 3600 && 'warn'}">${countdown(left, { short: true })}</span>`;
+}
+
+/** Writes the sentence into the status bar. */
+export function showLabSummary(labs) {
+  render(document.getElementById('lab-summary'), labSummary(labs));
+}
