@@ -28,6 +28,8 @@ Rules that a shape cannot say:
   it is done. It is empty for a destroy, for a launch that found its lab there
   already, and for one that ended otherwise: its machines are being removed, so
   none of these words would be true.
+- `request_key` of a job tells a page whose launch got no answer that this is the
+  job of its own request. Sending the request again gives the same job.
 - `at` of a step is when it began, in seconds since the job did. `seconds` of the
   job is how long it runs, or ran.
 - `state` of a lab: "up" if every machine runs, "partly" if some do, "off" if
@@ -97,6 +99,8 @@ JOB = {
     'message': TEXT_OR_NULL,
     'retry': ({'deployment_group': str, 'deploy_for?': {'me', 'group'}, 'group_slug?': str}, None),
     'can_dismiss': bool,
+    # What the page that launched sent along, for the person who launched only.
+    'request_key': TEXT_OR_NULL,
 }
 # What an administrator gets, whoever started the job.
 STAFF_JOB = {**JOB, 'staff': {'owner': str, 'starter': str, 'detail': TEXT_OR_NULL}}
