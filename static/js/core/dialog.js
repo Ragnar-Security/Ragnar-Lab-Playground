@@ -12,7 +12,7 @@
 
 import { kindOf } from './connection.js';
 import { html, render } from './dom.js';
-import { addLiveRegion, announce } from './ui.js';
+import { addLiveRegion, announce, colorOf } from './ui.js';
 
 let dialogCount = 0;
 
@@ -87,7 +87,7 @@ export function openDialog({ title, body, action, danger = false, send, check, s
   /* Amber if only the answer is missing, or if it is clear now that nothing was
    * done; red if the portal has refused. */
   function showError(text, kind = 'bad') {
-    render(errorPlace, text ? html`<p class="hint ${kind === 'bad' ? 'bad' : 'warn'}">${text}</p>` : html``);
+    render(errorPlace, text ? html`<p class="hint ${colorOf(kind)}">${text}</p>` : html``);
   }
 
   const dialog = {

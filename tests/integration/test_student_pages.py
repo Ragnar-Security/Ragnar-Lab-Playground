@@ -17,7 +17,7 @@ from tests.lab_api import case
 
 STUDENT = ('teststudent', 'student-pass-123')
 STAFF = ('admin', 'testadmin123')
-NO_ANSWER = 'No answer from the portal. Checking whether it worked.'
+CHECKING = 'This page is checking by itself.'
 
 
 def _job(name, **changes):
@@ -76,6 +76,27 @@ class Portal:
         """Let this much time pass for the scripts of the page."""
         self.page.clock.run_for(seconds * 1000)
 
+    def wait_with_answers(self, seconds):
+        """The same in small steps, so that each question gets its answer."""
+        for _ in range(seconds // 2 + 1):
+            self.wait(2)
+            self.page.wait_for_timeout(30)
+
+    def go_offline(self):
+        self.is_away = True
+        self.page.context.set_offline(True)
+
+    def come_back(self):
+        self.is_away = False
+        self.page.context.set_offline(False)
+
+    def sent(self, path):
+        """The fields of each change sent to `path`, without the key that a launch
+        carries; `keys` collects those."""
+        fields = [dict(fields) for where, fields in self.changes if where == path]
+        self.keys = [one.pop('request_key', None) for one in fields]
+        return fields
+
 
 @pytest.fixture
 def portal(page: Page, base_url: str):
@@ -108,6 +129,7 @@ def _accept_launch(portal, job=None):
     job = job or _job('running_check')
 
     def accept(route):
+        job['request_key'] = portal.changes[-1][1]['request_key']
         portal.jobs = [job]
         route.fulfill(status=202, json={'success': True, 'job': job})
     return accept
@@ -122,7 +144,8 @@ def test_a_launch_shows_its_steps_and_then_the_lab(page: Page, portal: Portal):
     expect(page).to_have_url(f'{portal.url}/labs')
     expect(_panel(page, 'Pivot Lab')).to_contain_text('starting')
     expect(_steps(page).first).to_contain_text('now')
-    assert portal.changes == [('/create', {'deployment_group': 'Pivot Lab'})]
+    assert portal.sent('/create') == [{'deployment_group': 'Pivot Lab'}]
+    assert re.fullmatch('[0-9a-f]{32}', portal.keys[0])
 
     started = _job('running_check')
     portal.jobs = [_job('running_create', id=started['id'])]
@@ -130,8 +153,8 @@ def test_a_launch_shows_its_steps_and_then_the_lab(page: Page, portal: Portal):
     expect(_steps(page).first).to_contain_text('done')
     expect(page.locator('.path__host', has_text='attacker')).to_contain_text('started')
 
-    portal.jobs = [_job('done', id=started['id'])]
     portal.labs = [_lab('up')]
+    portal.jobs = [_job('done', id=started['id'], launch=portal.labs[0]['launch'])]
     portal.wait(5)
     expect(page.locator('#notice')).to_contain_text('Pivot Lab is in your list')
     expect(_panel(page, 'Pivot Lab')).to_have_count(1)
@@ -155,6 +178,7 @@ def test_steps_change_in_place(page: Page, portal: Portal):
 def test_a_launch_that_was_done_at_once_says_so(page: Page, portal: Portal):
     job = _job('done_already_there')
     portal.labs = [_lab('ends_soon')]
+    job['launch'] = portal.labs[0]['launch']
     portal.answers['/create'] = lambda route: (
         setattr(portal, 'jobs', [job]), route.fulfill(json={'success': True, 'job': job}))
     portal.open('/launch')
@@ -165,106 +189,281 @@ def test_a_launch_that_was_done_at_once_says_so(page: Page, portal: Portal):
     expect(page.locator('#notice')).to_be_empty()
 
 
-# ---- Lost answers ------------------------------------------------------------
+# ---- No connection, and failure ------------------------------------------------
+#
+# Red and "error" are for what the portal says. A missing answer is amber, says
+# what may have happened, and is replaced by what the page finds out.
 
-def test_a_launch_whose_answer_is_lost_is_found_and_never_repeated(page: Page, portal: Portal):
-    def lose(route):
-        route.abort()
+def _expect_connection(place, *texts):
+    """`place` says that only the answer is missing, and calls nothing a failure."""
+    for text in texts:
+        expect(place).to_contain_text(text)
+    expect(place.locator('.warn')).not_to_have_count(0)
+    expect(place.locator('.bad')).to_have_count(0)
+    expect(place).not_to_contain_text(re.compile('fail|error', re.I))
+
+
+def _message(page):
+    return page.locator('#lab-detail [role="alert"]')
+
+
+def _lose(route):
+    route.abort()
+
+
+def _hang(route):
+    """Neither an answer nor an end of the connection."""
+
+
+def test_offline_before_a_launch_sends_nothing_and_says_so(page: Page, portal: Portal):
+    portal.answers['/create'] = _accept_launch(portal)
+    portal.open('/launch')
+    expect(_launch(page)).to_be_visible()
+    portal.go_offline()
+    _launch(page).click()
+    _expect_connection(_message(page), 'This device is offline, so nothing was sent.')
+    expect(_launch(page)).to_be_enabled()
+    portal.come_back()
+    expect(_message(page)).to_have_text('This device is online again. Nothing was launched, so try again.')
+    assert portal.changes == []
+    _launch(page).click()
+    expect(page).to_have_url(f'{portal.url}/labs')
+
+
+def test_offline_before_a_change_sends_nothing_and_says_so(page: Page, portal: Portal):
+    portal.labs = [_lab('ends_soon')]
+    portal.open('/labs')
+    expect(_panel(page, 'Windows Desktop')).to_be_visible()
+    portal.go_offline()
+    page.get_by_role('button', name='Extend Windows Desktop').click()
+    _expect_connection(page.locator('#notice'), 'connection', 'This device is offline, so nothing was sent.')
+    portal.come_back()
+    expect(page.locator('#notice')).to_contain_text('This device is online again.')
+    expect(page.get_by_role('button', name='Extend Windows Desktop')).to_be_enabled()
+    assert portal.changes == []
+
+
+@pytest.mark.parametrize('lose', [_lose, _hang, lambda route: route.fulfill(status=502, body='gateway')])
+def test_a_launch_whose_answer_is_lost_is_found_and_never_repeated(page: Page, portal: Portal, lose):
     portal.answers['/create'] = lose
-    portal.jobs = [_job('failed')]  # an earlier launch of the same lab is no sign
+    portal.jobs = [_job('failed')]
     portal.open('/launch')
     _launch(page).click()
-    expect(page.get_by_role('alert')).to_have_text(NO_ANSWER)
     expect(_launch(page)).to_be_disabled()
-    portal.jobs = [_job('running_create'), _job('failed')]
+    page.wait_for_timeout(100)
+    if lose is _hang:
+        portal.wait(31)
+    _expect_connection(_message(page), 'The portal did not answer.', 'Pivot Lab may have started.', CHECKING)
+    expect(_message(page).get_by_role('link', name='Open My labs')).to_be_visible()
+    portal.sent('/create')
+    portal.jobs = [_job('running_create', request_key=portal.keys[0]), _job('failed')]
     portal.wait(3)
     expect(page).to_have_url(f'{portal.url}/labs')
     expect(page.locator('#labs .panel').first).to_contain_text('starting')
     assert len(portal.changes) == 1
 
 
-def test_a_launch_that_left_no_sign_can_be_tried_again(page: Page, portal: Portal):
-    portal.answers['/create'] = lambda route: route.fulfill(status=502, body='gateway')
+# Catches staff who launch for one group and are shown the launch of another.
+def test_the_launch_of_somebody_else_is_not_taken_for_the_lost_one(page: Page, portal: Portal):
+    portal.answers['/create'] = _lose
     portal.open('/launch')
     _launch(page).click()
-    expect(page.get_by_role('alert')).to_have_text(NO_ANSWER)
-    for _ in range(17):
-        portal.wait(2)
-        page.wait_for_timeout(50)
-    expect(page.get_by_role('alert')).to_have_text('The portal shows no launch. You can try again.')
+    _expect_connection(_message(page), CHECKING)
+    portal.jobs = [_job('running_create', request_key=None), _job('running_group', lab='Pivot Lab')]
+    portal.wait_with_answers(34)
+    expect(page).to_have_url(f'{portal.url}/launch')
+    expect(_message(page)).to_contain_text(
+        'The portal answers, but it shows no launch from here. Look at My labs before you try again.')
+    expect(_message(page).locator('.bad')).to_have_count(0)
     expect(_launch(page)).to_be_enabled()
     assert len(portal.changes) == 1
 
 
-def test_nothing_is_sent_while_the_portal_does_not_answer(page: Page, portal: Portal):
+# Catches a verdict from a page that has not reached the portal at all.
+def test_a_lost_launch_is_checked_until_the_portal_answers(page: Page, portal: Portal):
+    def lose(route):
+        portal.go_offline()
+        route.abort()
+    portal.answers['/create'] = lose
     portal.open('/launch')
-    expect(_launch(page)).to_be_visible()
-    portal.is_away = True
     _launch(page).click()
-    expect(page.get_by_role('alert')).to_contain_text('Nothing was launched.')
-    assert portal.changes == []
+    _expect_connection(_message(page), 'This device is offline.', 'Pivot Lab may have started.', CHECKING)
+    portal.wait_with_answers(90)
+    _expect_connection(_message(page), 'This device is offline.', CHECKING)
+    portal.sent('/create')
+    portal.jobs = [_job('running_create', request_key=portal.keys[0])]
+    portal.come_back()  # No time passes: the page asks at once.
+    expect(page).to_have_url(f'{portal.url}/labs')
+    assert len(portal.changes) == 1
+
+
+def test_a_failure_is_red_and_says_what_is_left(page: Page, portal: Portal):
+    portal.jobs = [_job('failed')]
+    portal.open('/labs')
+    panel = _panel(page, 'Pivot Lab')
+    expect(panel.locator('.panel__head .bad')).to_have_text('did not start')
+    expect(panel).to_contain_text('no answer from the server it runs on. Nothing is left running')
+    expect(page.locator('#notice')).to_be_empty()
 
 
 # Catches a page that calls a launch failed because the phone lost its connection.
-def test_a_lost_poll_keeps_the_steps(page: Page, portal: Portal):
+def test_what_is_on_the_page_stays_while_the_portal_does_not_answer(page: Page, portal: Portal):
     portal.jobs = [_job('running_create')]
     portal.labs = [_lab('recon')]
     portal.open('/labs')
     expect(_steps(page)).to_have_count(6)
+    expect(_panel(page, 'Active Recon')).to_be_visible()
+    expect(page.locator('#labs')).not_to_contain_text('last seen')
     before = _steps(page).all_inner_texts()
     portal.is_away = True
     portal.wait(31)
     problem = page.locator('#labs [role="status"]')
     expect(problem).to_contain_text('The portal does not answer.')
     assert _steps(page).all_inner_texts() == before
-    expect(_panel(page, 'Active Recon')).to_be_visible()
-    expect(page.locator('#labs')).not_to_contain_text('failed')
-    expect(page.locator('#labs')).not_to_contain_text('did not start')
-    portal.is_away = False
-    portal.wait(31)
-    expect(problem).to_be_empty()
+    assert time_left.inner_text() != was_left
+    _expect_connection(page.locator('#labs'))
+
+    portal.come_back()
+    expect(line).to_be_empty()
+    expect(page.locator('#labs')).not_to_contain_text('last seen')
 
 
-def test_a_lost_destroy_finds_its_job(page: Page, portal: Portal):
-    job = _job('destroy_running')
-    portal.labs = [_lab('up', launch=job['launch'])]
-    portal.answers['/destroy'] = lambda route: route.abort()
+def test_a_portal_that_does_not_answer_is_not_called_offline(page: Page, portal: Portal):
+    portal.labs = [_lab('recon')]
     portal.open('/labs')
+    expect(_panel(page, 'Active Recon')).to_be_visible()
+    portal.is_away = True
+    page.get_by_role('button', name='Reload').click()
+    _expect_connection(page.locator('#labs > [role="status"]'), 'The portal did not answer.')
+
+
+def _destroy(page):
     page.get_by_role('button', name='Destroy Pivot Lab').click()
     page.get_by_role('dialog').get_by_role('button', name='Destroy').click()
-    expect(page.locator('#notice')).to_contain_text(NO_ANSWER)
+
+
+@pytest.mark.parametrize('lose', [_lose, _hang])
+def test_a_lost_destroy_finds_its_job(page: Page, portal: Portal, lose):
+    job = _job('destroy_running')
+    portal.labs = [_lab('up', launch=job['launch'])]
+    portal.answers['/destroy'] = lose
+    portal.open('/labs')
+    _destroy(page)
     expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_disabled()
+    page.wait_for_timeout(100)
+    if lose is _hang:
+        portal.wait(31)
+    _expect_connection(page.locator('#notice'), 'The portal may be destroying Pivot Lab.', CHECKING)
     portal.jobs = [job]
     portal.wait(3)
     expect(_panel(page, 'Pivot Lab')).to_contain_text('destroying')
-    expect(page.locator('#notice')).to_be_empty()
+    expect(page.locator('#notice')).to_contain_text('Pivot Lab is being destroyed.')
     assert len(portal.changes) == 1
 
 
 def test_a_lost_destroy_without_a_sign_gives_the_button_back(page: Page, portal: Portal):
     portal.labs = [_lab('up')]
-    portal.answers['/destroy'] = lambda route: route.abort()
+    portal.answers['/destroy'] = _lose
     portal.open('/labs')
-    page.get_by_role('button', name='Destroy Pivot Lab').click()
-    page.get_by_role('dialog').get_by_role('button', name='Destroy').click()
-    expect(page.locator('#notice')).to_contain_text(NO_ANSWER)
-    page.wait_for_timeout(200)
-    portal.wait(31)
-    expect(page.locator('#notice')).to_contain_text('You can try again.')
+    _destroy(page)
+    _expect_connection(page.locator('#notice'), CHECKING)
+    portal.wait_with_answers(34)
+    expect(page.locator('#notice')).to_contain_text(
+        'The portal answers, but it still lists Pivot Lab and is not destroying it. You can try again.')
+    expect(page.locator('#notice .warn')).to_have_text('note')
     expect(page.get_by_role('button', name='Destroy Pivot Lab')).to_be_enabled()
     assert len(portal.changes) == 1
 
 
-def test_a_lost_extension_is_seen_in_the_time(page: Page, portal: Portal):
+def test_a_lost_change_is_checked_as_soon_as_the_connection_is_back(page: Page, portal: Portal):
+    def lose(route):
+        portal.go_offline()
+        route.abort()
     portal.labs = [_lab('ends_soon')]
-    portal.answers['/extend'] = lambda route: route.abort()
+    portal.answers['/extend'] = lose
     portal.open('/labs')
     page.get_by_role('button', name='Extend Windows Desktop').click()
-    expect(page.locator('#notice')).to_contain_text(NO_ANSWER)
+    _expect_connection(page.locator('#notice'), 'This device is offline.', 'Windows Desktop may have more time.')
+    portal.wait_with_answers(60)
+    _expect_connection(page.locator('#notice'), 'This device is offline.')
     portal.labs = [_lab('ends_soon', seconds_left=9700, can_extend=False)]
-    portal.wait(3)
+    portal.come_back()
     expect(page.locator('#notice')).to_contain_text('Windows Desktop has more time.')
     assert portal.changes == [('/extend', {'launch': _lab('ends_soon')['launch']})]
+
+
+def test_a_hide_without_an_answer_gives_up(page: Page, portal: Portal):
+    job = _job('failed')
+    portal.jobs = [job]
+    portal.answers[f'/api/jobs/{job["id"]}/dismiss'] = _hang
+    portal.open('/labs')
+    page.get_by_role('button', name='Hide').click()
+    page.wait_for_timeout(100)
+    portal.wait(31)
+    _expect_connection(page.locator('#notice'), 'If it is still here afterwards, hide it again.')
+
+
+def _hide_tab(page, is_hidden):
+    page.evaluate("""(isHidden) => {
+      window.isHidden = isHidden;
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.isHidden });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""", is_hidden)
+
+
+def test_a_hidden_tab_does_not_look_for_a_lost_change(page: Page, portal: Portal):
+    portal.answers['/create'] = _hang
+    portal.open('/launch')
+    _launch(page).click()
+    page.wait_for_timeout(100)
+    _hide_tab(page, True)
+    portal.reads.clear()
+    portal.wait_with_answers(70)
+    _expect_connection(_message(page), CHECKING)
+    assert portal.reads == []
+    portal.sent('/create')
+    portal.jobs = [_job('running_create', request_key=portal.keys[0])]
+    _hide_tab(page, False)
+    expect(page).to_have_url(f'{portal.url}/labs')
+
+
+def test_a_hidden_tab_does_not_start_to_ask_after_a_lost_answer(page: Page, portal: Portal):
+    portal.labs = [_lab('ends_soon')]
+    portal.answers['/extend'] = _hang
+    portal.open('/labs')
+    page.get_by_role('button', name='Extend Windows Desktop').click()
+    page.wait_for_timeout(100)
+    _hide_tab(page, True)
+    portal.reads.clear()
+    portal.wait_with_answers(40)
+    expect(page.locator('#notice')).to_contain_text(CHECKING)
+    assert portal.reads == []
+
+
+# Catches every open tab asking a portal in trouble every two seconds.
+def test_errors_make_the_page_ask_less_often(page: Page, portal: Portal):
+    portal.jobs = [_job('running_check')]
+    portal.open('/labs')
+    expect(_steps(page)).to_have_count(6)
+    portal.is_away = True
+    portal.wait_with_answers(4)
+    portal.reads.clear()
+    portal.wait_with_answers(60)
+    assert 2 <= portal.reads.count('/api/jobs') <= 5
+
+
+def test_several_jobs_that_end_at_once_reload_the_labs_once(page: Page, portal: Portal):
+    jobs = [_job('running_create'), _job('running_ordered'), _job('running_cloud')]
+    portal.jobs = jobs
+    portal.open('/labs')
+    expect(page.locator('#labs .panel')).to_have_count(3)
+    page.wait_for_timeout(200)
+    portal.reads.clear()
+    portal.jobs = [_job('failed', id=job['id']) for job in jobs]
+    portal.wait(5)
+    expect(page.locator('#labs .panel').first).to_contain_text('did not start')
+    page.wait_for_timeout(200)
+    assert portal.reads.count('/api/labs') == 1
 
 
 # ---- What happens elsewhere ---------------------------------------------------
@@ -285,8 +484,8 @@ def test_a_launch_that_is_settled_after_all_is_reported(page: Page, portal: Port
     portal.jobs = [_job('unconfirmed_not_recorded')]
     portal.open('/labs')
     expect(_panel(page, 'Pivot Lab')).to_contain_text('not confirmed')
-    portal.jobs = [_job('done', id=_job('unconfirmed_not_recorded')['id'])]
     portal.labs = [_lab('up')]
+    portal.jobs = [_job('done', id=_job('unconfirmed_not_recorded')['id'], launch=portal.labs[0]['launch'])]
     portal.wait(31)
     expect(page.locator('#notice')).to_contain_text('Pivot Lab is in your list')
     expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
@@ -317,22 +516,27 @@ def test_a_hidden_tab_asks_nothing_and_catches_up(page: Page, portal: Portal):
     portal.jobs = [_job('running_create')]
     portal.open('/labs')
     expect(_steps(page)).to_have_count(6)
-    page.evaluate("""() => {
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.isHidden });
-      window.setHidden = (isHidden) => {
-        window.isHidden = isHidden;
-        document.dispatchEvent(new Event('visibilitychange'));
-      };
-      window.setHidden(true);
-    }""")
+    _hide_tab(page, True)
     page.wait_for_timeout(200)
     portal.reads.clear()
     portal.wait(120)
     assert portal.reads == []
     portal.jobs = []
     portal.labs = [_lab('up')]
-    page.evaluate('window.setHidden(false)')
+    _hide_tab(page, False)
     expect(_panel(page, 'Pivot Lab')).to_contain_text('10.101.4.12')
+
+
+# Catches "is in your list" about a lab that another device has destroyed since.
+def test_a_launch_that_is_done_is_only_listed_if_the_list_says_so(page: Page, portal: Portal):
+    running = _job('running_create')
+    portal.jobs = [running]
+    portal.open('/labs')
+    expect(_panel(page, 'Pivot Lab')).to_contain_text('starting')
+    portal.jobs = [_job('done', id=running['id'])]
+    portal.wait(5)
+    expect(page.locator('#notice')).to_contain_text(
+        'The launch of Pivot Lab has finished, but the lab is not in your list any more.')
 
 
 # ---- Ending, extending, trying again ------------------------------------------
@@ -373,7 +577,10 @@ def test_a_refused_change_shows_the_reason(page: Page, portal: Portal):
     portal.answers['/extend'] = (gone['status'], gone['answer'])
     portal.open('/labs')
     page.get_by_role('button', name='Extend Windows Desktop').click()
-    expect(page.locator('#notice')).to_contain_text('This lab is already gone.')
+    # The portal says the same about a lab that somebody else has taken over.
+    expect(page.locator('#notice')).to_contain_text(
+        'This launch of Windows Desktop is no longer available to you.')
+    expect(page.locator('#notice .bad')).to_have_text('error')
 
 
 def test_try_again_sends_the_same_form(page: Page, portal: Portal):
@@ -382,7 +589,7 @@ def test_try_again_sends_the_same_form(page: Page, portal: Portal):
     portal.open('/labs', STAFF)
     page.get_by_role('button', name='Try again').click()
     expect(page.locator('#labs')).to_contain_text('starting')
-    assert portal.changes == [('/create', _job('staff_failed')['retry'])]
+    assert portal.sent('/create') == [_job('staff_failed')['retry']]
 
 
 def test_a_failed_launch_can_be_reported_and_hidden(page: Page, portal: Portal):
@@ -422,10 +629,9 @@ def test_a_replacement_starts_only_after_the_question(page: Page, portal: Portal
     _launch(page).click()
     dialog.get_by_role('button', name='Start the replacement').click()
     expect(page).to_have_url(f'{portal.url}/labs')
-    assert portal.changes[1:] == [
-        ('/create', {'deployment_group': 'Pivot Lab'}),
-        ('/create', {'deployment_group': 'Pivot Lab',
-                     'replacement_confirmation': offer['replacement_confirmation']})]
+    assert portal.sent('/create')[1:] == [
+        {'deployment_group': 'Pivot Lab'},
+        {'deployment_group': 'Pivot Lab', 'replacement_confirmation': offer['replacement_confirmation']}]
 
 
 @pytest.mark.parametrize('name, has_link', [('paused_by_game', False), ('launch_in_progress', True)])
@@ -435,7 +641,16 @@ def test_a_refused_launch_says_why_above_the_button(page: Page, portal: Portal, 
     portal.open('/launch')
     _launch(page).click()
     expect(page.get_by_role('alert')).to_contain_text(refusal['answer']['error'])
-    expect(page.get_by_role('alert').get_by_role('link')).to_have_count(1 if has_link else 0)
+    expect(page.locator('#lab-detail .launch__message')).to_have_class(re.compile('bad'))
+    link = page.get_by_role('alert').get_by_role('link')
+    expect(link).to_have_count(1 if has_link else 0)
+    if has_link:
+        # Not to the list: to the job that is in the way.
+        job = refusal['answer']['job']
+        portal.jobs = [_job('failed'), job]
+        link.click()
+        expect(page.locator(f'#job-{job["id"]}')).to_be_focused()
+        return
     expect(_launch(page)).to_be_enabled()
 
 
@@ -449,8 +664,8 @@ class TestLaunchChoice:
     def open_launch_page(self, page: Page, portal: Portal):
         self.account = {'login_id': 'admin', 'entry_vlan_tag': 1100, 'internal_vlan_tag': 2100}
         page.route('**/auth/me', lambda route: route.fulfill(json={'success': True, 'user': self.account}))
-        page.route('**/admin/groups', lambda route: route.fulfill(json={'groups': [
-            {'name': 'team-1', 'display_name': '<b>Team</b> One'}]}))
+        self.groups = [{'name': 'team-1', 'display_name': '<b>Team</b> One'}]
+        page.route('**/admin/groups', lambda route: route.fulfill(json={'groups': self.groups}))
         portal.offer = case('templates', 'staff')['answer']
         portal.answers['/create'] = _accept_launch(portal)
         self.open = lambda lab: portal.open(f'/launch#lab={lab.replace(" ", "+")}', STAFF)
@@ -468,8 +683,8 @@ class TestLaunchChoice:
         page.get_by_label('student group').select_option(label='<b>Team</b> One (team-1)')
         _launch(page).click()
         expect(page).to_have_url(f'{portal.url}/labs')
-        assert portal.changes == [('/create', {
-            'deployment_group': 'Team Lab', 'deploy_for': 'group', 'group_slug': 'team-1'})]
+        assert portal.sent('/create') == [{
+            'deployment_group': 'Team Lab', 'deploy_for': 'group', 'group_slug': 'team-1'}]
 
     def test_a_choice_does_not_carry_over_to_another_lab(self, page: Page, portal: Portal):
         self.open('Team Lab')
@@ -481,7 +696,19 @@ class TestLaunchChoice:
         page.get_by_text('just me', exact=True).click()
         _launch(page).click()
         expect(page).to_have_url(f'{portal.url}/labs')
-        assert portal.changes == [('/create', {'deployment_group': 'Staff Demo', 'deploy_for': 'me'})]
+        assert portal.sent('/create') == [{'deployment_group': 'Staff Demo', 'deploy_for': 'me'}]
+
+    # Catches a list of groups from this morning.
+    def test_the_groups_are_loaded_each_time_somebody_chooses_one(self, page: Page):
+        self.open('Team Lab')
+        page.get_by_text('a group', exact=True).click()
+        picker = page.get_by_label('student group')
+        picker.select_option('team-1')
+        self.groups = [{'name': 'team-2', 'display_name': 'Team Two'}]
+        page.get_by_text('just me', exact=True).click()
+        page.get_by_text('a group', exact=True).click()
+        expect(picker.locator('option')).to_have_text(['choose a group', 'Team Two (team-2)'])
+        expect(picker).to_have_value('')
 
     def test_an_account_without_networks_cannot_choose_just_me(self, page: Page):
         self.account = {'login_id': 'admin', 'entry_vlan_tag': None, 'internal_vlan_tag': None}
@@ -512,10 +739,10 @@ def test_the_whole_flow_by_keyboard(page: Page, portal: Portal):
     expect(_launch(page)).to_be_focused()
     page.keyboard.press('Enter')
     expect(page).to_have_url(f'{portal.url}/labs')
-    assert portal.changes == [('/create', {'deployment_group': 'Active Recon'})]
+    assert portal.sent('/create') == [{'deployment_group': 'Active Recon'}]
 
     expect(_panel(page, 'Active Recon')).to_contain_text('starting')
-    portal.jobs, portal.labs = [_job('done', id=_job('running_cloud')['id'])], [lab]
+    portal.jobs, portal.labs = [_job('done', id=_job('running_cloud')['id'], launch=lab['launch'])], [lab]
     portal.wait(5)
     button = page.get_by_role('button', name='Destroy Active Recon')
     expect(button).to_be_visible()
@@ -530,6 +757,20 @@ def test_the_whole_flow_by_keyboard(page: Page, portal: Portal):
     expect(_panel(page, 'Active Recon')).to_contain_text('destroying')
 
 
+# Catches a button that opens another lab than the one it names: an attribute
+# turns the end of a line into another one.
+def test_labs_whose_names_look_alike_to_the_browser_stay_apart(page: Page, portal: Portal):
+    template = portal.offer['deployment_groups'][0]
+    portal.offer['deployment_groups'] = [
+        {**template, 'display_name': 'Lab\nA', 'description': 'first'},
+        {**template, 'display_name': 'Lab\rA', 'description': 'second'}]
+    portal.open('/launch')
+    for name in ('second', 'first'):
+        page.locator('.lab', has_text=name).click()
+        expect(page.locator('#lab-detail .launch__about')).to_have_text(name)
+        expect(page.locator('.lab[aria-current]')).to_contain_text(name)
+
+
 # Catches a page that takes the focus away with each answer of the portal.
 def test_the_focus_survives_new_answers(page: Page, portal: Portal):
     portal.labs = [_lab('recon'), _lab('up')]
@@ -540,6 +781,34 @@ def test_the_focus_survives_new_answers(page: Page, portal: Portal):
     portal.wait(31)
     expect(_panel(page, 'Active Recon')).to_have_count(0)
     expect(button).to_be_focused()
+
+
+# Catches the focus on the button of another machine, whose row has moved up.
+def test_the_focus_stays_on_the_same_machine(page: Page, portal: Portal):
+    lab = _lab('group_through')
+    portal.labs = [lab]
+    portal.open('/labs')
+    button = page.get_by_role('button', name='copy ssh student@10.161.1.9')
+    button.focus()
+    lab['hosts'].reverse()
+    portal.wait(31)
+    expect(page.locator('#labs tbody tr').first).to_contain_text('srv01')
+    expect(button).to_be_focused()
+    lab['hosts'].pop()
+    portal.wait(31)
+    expect(page.locator('#labs tbody tr')).to_have_count(1)
+    expect(button).to_be_focused()
+
+
+# Catches "Try again" that turns into "Hide" under the finger.
+def test_a_button_that_is_gone_gives_the_focus_to_the_heading(page: Page, portal: Portal):
+    portal.jobs = [_job('failed')]
+    portal.open('/labs')
+    page.get_by_role('button', name='Try again').focus()
+    portal.jobs = [_job('failed', retry=None)]
+    portal.wait(31)
+    expect(page.get_by_role('button', name='Try again')).to_have_count(0)
+    expect(page.get_by_role('heading', name='Pivot Lab')).to_be_focused()
 
 
 def test_on_a_phone_the_back_button_leads_to_the_list(page: Page, portal: Portal):
@@ -584,6 +853,38 @@ def test_a_desktop_gives_its_file_and_its_help(page: Page, portal: Portal):
     page.get_by_role('button', name='how to connect srv01').click()
     expect(dialog).to_contain_text('xfreerdp3 /u:USER /v:10.201.4.21:3390')
     expect(dialog).not_to_contain_text('student')
+
+
+# Catches a dialog that goes on naming the address of a machine that is gone.
+@pytest.mark.parametrize('address, sentence', [
+    (None, 'desktop of Windows Desktop is not there any more, so its help was closed.'),
+    ('10.101.4.99', 'The login of desktop has changed, so its help was closed.')])
+def test_the_help_closes_when_it_is_not_true_any_more(page: Page, portal: Portal, address, sentence):
+    lab = _lab('ends_soon')
+    portal.labs = [lab, _lab('recon')]
+    portal.open('/labs')
+    page.get_by_role('button', name='how to connect desktop').click()
+    dialog = page.locator('#rdp-help')
+    expect(dialog).to_contain_text('10.101.4.21')
+    portal.labs = [_lab('recon')]
+    if address:
+        lab['hosts'][0]['address'] = address
+        portal.labs.append(lab)
+    portal.wait(31)
+    expect(dialog).to_be_hidden()
+    assert '10.101.4.21' not in dialog.text_content()
+    expect(page.locator('#notice')).to_contain_text(sentence)
+    expect(page.get_by_role('heading', level=1)).to_be_focused()
+
+
+# Catches "xfreerdp3 /u:DOMAIN\\Alice Smith", which a shell reads as something else.
+def test_the_command_in_the_help_is_quoted(page: Page, portal: Portal):
+    lab = _lab('ends_soon')
+    lab['hosts'][0]['connect']['username'] = 'DOMAIN\\Alice Smith'
+    portal.labs = [lab]
+    portal.open('/labs')
+    page.get_by_role('button', name='how to connect desktop').click()
+    expect(page.locator('#rdp-help')).to_contain_text("xfreerdp3 /u:'DOMAIN\\Alice Smith' /v:10.101.4.21 ")
 
 
 def test_before_a_launch_the_help_has_no_address(page: Page, portal: Portal):
@@ -662,11 +963,50 @@ def test_the_vpn_key_is_fetched_only_when_asked_for(page: Page, portal_with_a_ke
     assert not [text for text in console + asked + [page.url] if KEY in text]
 
 
-def test_a_key_that_cannot_be_fetched_is_an_error_text(page: Page, portal_with_a_key):
+# Catches a key that comes back to the page after it was hidden.
+def test_a_key_that_arrives_late_is_not_shown(page: Page, portal_with_a_key):
+    url = portal_with_a_key
+    page.request.post(f'{url}/auth/login', form={'login_id': 'student01', 'password': 'student-pass-1'})
+    held = []
+    page.route('**/auth/me', lambda route: held.append(route))
+    page.goto(f'{url}/vpn')
+    show = page.locator('#vpn-join [data-part="show"]')
+    for _ in range(3):
+        show.click()
+    page.wait_for_timeout(200)
+    assert len(held) == 1  # one request at a time
+    held.pop().continue_()
+    expect(page.locator('#vpn-join code')).to_contain_text(KEY)
+
+    page.locator('#vpn-join [data-part="copy"]').click()
+    page.wait_for_timeout(200)
+    show.click()
+    expect(page.locator('#vpn-join code')).to_contain_text('hidden')
+    try:
+        held.pop().continue_()
+    except Error:
+        pass  # The page has cancelled the request.
+    page.wait_for_timeout(300)
+    assert KEY not in page.content()
+
+    show.click()
+    page.wait_for_timeout(200)
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
+    try:
+        held.pop().continue_()
+    except Error:
+        pass
+    page.wait_for_timeout(300)
+    assert KEY not in page.content()
+    expect(show).to_have_text('show')
+
+
+def test_a_key_that_cannot_be_fetched_is_a_matter_of_the_connection(page: Page, portal_with_a_key):
     url = portal_with_a_key
     page.request.post(f'{url}/auth/login', form={'login_id': 'student01', 'password': 'student-pass-1'})
     page.goto(f'{url}/vpn')
     page.route('**/auth/me', lambda route: route.abort())
     page.get_by_role('button', name='show the key').click()
     expect(page.locator('#vpn-problem')).to_contain_text('The portal did not answer.')
+    expect(page.locator('#vpn-problem')).to_have_class('hint warn')
     expect(page.locator('#vpn-join code')).to_contain_text('hidden')

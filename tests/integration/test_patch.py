@@ -81,6 +81,34 @@ def test_the_focus_and_what_was_typed_stay(run):
         place.querySelector('[name="rb"]').checked]""") == [True, 'half typ', True, True]
 
 
+# Catches a keyboard that is thrown back to the top of the page.
+def test_the_focus_survives_a_move_and_has_a_place_when_its_element_is_gone(run):
+    assert run("""
+      document.body.insertAdjacentHTML('afterbegin', '<h1>title</h1>');
+      const part = (key, isOff) => html`<section data-key="${key}"><h2 tabindex="-1">${key}</h2>
+        ${isOff !== 'gone' && html`<button data-key="go" ${isOff && 'disabled'}>go</button>`}</section>`;
+      const where = () => document.activeElement.textContent;
+      const places = [];
+      patch(place, html`${part('a')}${part('b')}${part('c')}`);
+      const button = place.querySelector('[data-key="c"] button');
+      button.focus();
+      patch(place, html`${part('c')}${part('a')}${part('b')}`);
+      places.push(document.activeElement === button);
+      patch(place, html`${part('c', true)}${part('a')}`);
+      places.push(where());
+      place.querySelector('[data-key="a"] button').focus();
+      patch(place, html`${part('c')}${part('a', 'gone')}`);
+      places.push(where());
+      patch(place, html`${part('c')}`);
+      places.push(where());
+      patch(place, html`<p>nothing</p>`);
+      places.push(where());
+      document.activeElement.blur();
+      patch(place, html`${part('c')}`);
+      places.push(document.activeElement === document.body);
+      return places""") == [True, 'c', 'a', 'c', 'title', True]
+
+
 def test_an_open_dialog_a_running_time_and_a_copied_button_stay(run):
     assert run("""
       const view = (left) => html`<dialog><p>${left}</p></dialog>

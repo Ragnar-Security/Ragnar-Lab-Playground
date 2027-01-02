@@ -203,6 +203,12 @@ const NOTICES = {
   ok: ['done', 'ok'], warn: ['note', 'warn'], bad: ['error', 'bad'], connection: ['connection', 'warn'],
 };
 
+/** Returns the class for text of this kind that is not a notice, for example
+ * next to a button: html`<p class="hint ${colorOf(kindOf(error))}">...` */
+export function colorOf(kind) {
+  return NOTICES[kind][1];
+}
+
 /** Shows the answer to what the person just did, below the title of the page.
  * `kind` is ok, warn, bad or connection; kindOf() in connection.js chooses for
  * an error. It stays until the next one; notice('') removes

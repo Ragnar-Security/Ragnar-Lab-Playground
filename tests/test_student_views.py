@@ -3,6 +3,9 @@ examples in tests/fixtures/lab_api: the network path, the jobs, running labs, an
 the labs to launch."""
 
 import re
+import shlex
+import shutil
+import subprocess
 from html import unescape
 
 import pytest
@@ -260,7 +263,7 @@ def _headline(markup):
 def _rows(markup):
     """(host, address, start here) of each row."""
     return [tuple(_text(cell) for cell in re.findall(r'<td[^>]*>(.*?)</td>', row, re.S))
-            for row in re.findall(r'<tr role="row" class="">(.*?)</tr>', markup, re.S)]
+            for row in re.findall(r'<tr role="row" class=""[^>]*>(.*?)</tr>', markup, re.S)]
 
 
 @pytest.mark.parametrize('name, headline', [
@@ -370,18 +373,47 @@ def test_no_labs_is_said_only_when_the_portal_has_answered():
     for jobs, labs in ((None, None), ([], None), (None, [])):
         text = _text(_labs_page(jobs=jobs, labs=labs))
         assert text == 'Loading your labs.'
-        assert _text(_labs_page(jobs=jobs, labs=labs, problem='No answer.')) == 'No answer.'
+        problem = {'text': 'No answer.', 'kind': 'connection'}
+        assert _text(_labs_page(jobs=jobs, labs=labs, problem=problem)) == 'No answer.'
     assert 'You have no labs.' not in _labs_page(jobs=[_job('failed')])
 
 
-@pytest.mark.parametrize('name, sentence', [
-    ('done', 'Pivot Lab is in your list, and its time is running.'),
-    ('done_already_there', 'Windows Desktop was there already, so nothing was created.'),
-    ('destroy_done', 'Active Recon is gone. Not done yet: remove the network: still in use or not '
+@pytest.mark.parametrize('name, is_listed, sentence', [
+    ('done', True, 'Pivot Lab is in your list, and its time is running.'),
+    # Another device has destroyed it since.
+    ('done', False, 'The launch of Pivot Lab has finished, but the lab is not in your list any more.'),
+    ('done_already_there', True, 'Windows Desktop was there already, so nothing was created.'),
+    ('destroy_done', False, 'Active Recon is gone. Not done yet: remove the network: still in use or not '
                      'answering; the portal removes it later.')])
-def test_what_is_said_when_a_job_is_done(name, sentence):
-    assert render_view('jobs', 'doneSentence', _job(name)) == sentence
+def test_what_is_said_when_a_job_is_done(name, is_listed, sentence):
+    assert render_view('jobs', 'doneSentence', _job(name), is_listed) == sentence
 
+
+# Catches steps that melt into one, because two machines have the same name.
+def test_every_step_has_a_key_of_its_own():
+    job = _job('staff_bulk_running')
+    job['steps'] = [{**job['steps'][0], 'state': 'done'}, job['steps'][0], *job['steps'][1:]]
+
+    def keys():
+        markup = render_view('jobs', 'jobView', job)
+        return re.findall(r'<li class="log__line[^>]*data-key="([^"]*)"', markup)
+
+    before = keys()
+    assert len(before) == len(set(before)) == 4
+    # A step that appears in front leaves the keys of the others alone.
+    job['steps'].insert(0, {'text': 'check', 'state': 'done', 'at': 0, 'reason': None})
+    assert keys()[1:] == before
+
+
+# Catches old data that looks like new data, and a missing answer in red.
+def test_what_is_on_the_page_without_a_connection_says_when_it_was_seen():
+    markup = _labs_page(jobs=[_job('running_create')], labs=[_lab('up')], jobsSeen='21:14', labsSeen='21:15',
+                        problem={'text': 'The portal did not answer.', 'kind': 'connection'})
+    assert 'starting 00:01:12 so far , last seen 21:14' in _text(markup)
+    assert 'up 03:57:41 left , last seen 21:15' in _text(markup)
+    assert '<p class="prose warn labs__line">' in markup and 'class="prose bad' not in markup
+    assert '<p class="prose bad labs__line">' in _labs_page(problem={'text': 'Broken.', 'kind': 'bad'})
+    assert 'last seen' not in _labs_page(jobs=[_job('running_create')], labs=[_lab('up')])
 
 # ---- Remote Desktop: the file itself is in tests/integration/test_student_pages.py
 
@@ -408,6 +440,35 @@ def test_a_hidden_or_missing_address_gives_no_rdp_file():
         assert '.rdp' not in _desktop_row(**changes)
 
 
+# ---- Commands ----------------------------------------------------------------
+
+WORDS = ['student', 'a b', "it's", '"x"', 'DOMAIN\\Alice Smith', '$HOME', '`id`', '$(id)', 'a;b', '*', '~', '#x',
+         '!x', 'a&b|c>d', '', "'", 'M\u00fcller']
+
+
+# Catches a user name that a shell takes apart or runs.
+@pytest.mark.skipif(shutil.which('sh') is None, reason='needs a POSIX shell')
+@pytest.mark.parametrize('word', WORDS)
+def test_a_shell_reads_a_quoted_value_as_it_was(word):
+    quoted = render_view('shell', 'shellQuote', word)
+    assert quoted == shlex.quote(word)
+    read = subprocess.run(['sh', '-c', f"printf '[%s]' /u:{quoted}"], capture_output=True, text=True, encoding='utf-8')
+    assert read.stdout == f'[/u:{word}]'
+
+
+@pytest.mark.parametrize('word', ['a\nb', 'a\rb', 'a\tb', '\x1b[2J', '\x7f', '\x9b'])
+def test_a_control_character_gives_no_command(word):
+    assert render_view('shell', 'shellQuote', word) == 'null'
+    assert render_view('rdp', 'linuxCommand', '10.0.0.1', word) == 'null'
+
+
+def test_the_command_for_linux_is_one_line_a_shell_understands():
+    assert render_view('rdp', 'linuxCommand', '10.0.0.1:3390', 'DOMAIN\\Alice Smith') == (
+        "xfreerdp3 /u:'DOMAIN\\Alice Smith' /v:10.0.0.1:3390 /dynamic-resolution +clipboard")
+    assert render_view('rdp', 'linuxCommand', None, None) == (
+        'xfreerdp3 /u:USER /v:ADDRESS /dynamic-resolution +clipboard')
+
+
 # ---- Launch ------------------------------------------------------------------
 
 def _offer(name, viewer='student'):
@@ -417,7 +478,7 @@ def _offer(name, viewer='student'):
 
 def _detail(name, viewer='student', **state):
     return render_view('launch', 'labDetail', {
-        'lab': _offer(name, viewer), 'isStaff': viewer == 'staff', 'hasNetworks': True, 'choice': None,
+        'lab': _offer(name, viewer), 'position': 3, 'isStaff': viewer == 'staff', 'hasNetworks': True, 'choice': None,
         'groups': [{'name': 'team-1', 'display_name': '<b>One'}], 'groupSlug': '', 'groupsError': None,
         'message': None, 'isSending': False, **state})
 
@@ -430,7 +491,7 @@ def _facts(markup):
 def test_the_list_says_what_each_lab_is():
     labs = case('templates', 'student')['answer']['deployment_groups']
     entries = [_text(entry) for entry in re.findall(r'<li .*?</li>', render_view(
-        'launch', 'labList', {'labs': labs, 'filter': '', 'chosen': 'Pivot Lab'}), re.S)]
+        'launch', 'labList', {'labs': labs, 'filter': '', 'chosen': 0}), re.S)]
     assert entries[0] == '> Pivot Lab Reach a server that your own machine cannot see. 3 hosts proxmox 8h'
     assert '> Active Recon Scan one server and find everything it offers. 1 host gcp 4h' in entries
     # A lab that may run in several places: a student is not told where.
@@ -440,8 +501,10 @@ def test_the_list_says_what_each_lab_is():
 def test_the_filter_looks_for_every_word():
     def found(text):
         markup = render_view('launch', 'labList', {
-            'labs': case('templates', 'student')['answer']['deployment_groups'], 'filter': text, 'chosen': None})
-        return [unescape(name) for name in re.findall(r'data-lab="([^"]*)"', markup)] or _text(markup)
+            'labs': case('templates', 'student')['answer']['deployment_groups'], 'filter': text, 'chosen': -1})
+        labs = case('templates', 'student')['answer']['deployment_groups']
+        return [labs[int(position)]['display_name'] for position in re.findall(
+            r'data-lab="([^"]*)"', markup)] or _text(markup)
 
     assert found(' WINDOWS  desktop') == ['Windows Desktop']
     assert found('domain administrator') == ['Small Domain']
@@ -449,7 +512,7 @@ def test_the_filter_looks_for_every_word():
 
 
 def test_no_labs_to_launch():
-    assert _text(render_view('launch', 'labList', {'labs': [], 'filter': '', 'chosen': None})
+    assert _text(render_view('launch', 'labList', {'labs': [], 'filter': '', 'chosen': -1})
                  ) == 'There is nothing for you to launch yet.'
     assert _detail('Pivot Lab', lab=None) == ''
 
@@ -503,8 +566,10 @@ def test_a_group_is_picked_from_a_list():
 def test_the_launch_button_and_the_message_above_it():
     busy = _detail('Pivot Lab', isSending=True)
     assert re.search(r'data-action="launch"[^>]*disabled', busy) and 'Launching' in _text(busy)
-    refused = _detail('Pivot Lab', message={'text': '<b>no', 'kind': 'bad', 'hasJob': True})
-    assert '&lt;b&gt;no' in refused and 'href="/labs"' in refused
+    refused = _detail('Pivot Lab', message={'text': '<b>no', 'kind': 'bad', 'link': '/labs#job=7'})
+    assert '&lt;b&gt;no' in refused and 'href="/labs#job=7"' in refused and 'class="hint bad' in refused
+    lost = _detail('Pivot Lab', message={'text': 'No answer.', 'kind': 'connection', 'link': None})
+    assert 'class="hint warn' in lost and 'href=' not in lost
 
 
 # ---- Every example, and names from others ------------------------------------
@@ -525,6 +590,6 @@ def test_every_example_is_shown_without_a_gap():
 def test_hostile_names_stay_text_in_labs_and_offers():
     offers = case('templates', 'student')['answer']['deployment_groups']
     for markup in (_lab_view('hostile_name'), _detail(HOSTILE_LAB),
-                   render_view('launch', 'labList', {'labs': offers, 'filter': '', 'chosen': None})):
+                   render_view('launch', 'labList', {'labs': offers, 'filter': '', 'chosen': -1})):
         assert HOSTILE_LAB in _text(markup)
         assert not re.search(r'<(img|script|i|b)[ >]', markup)

@@ -197,8 +197,8 @@ def test_status_bar_counts_the_labs_of_this_person(app, student):
         db.session.add(StudentGroupMember(group_id=mine.id, user_id=me))
 
         # One lab with two machines, and the group's lab of the same name.
-        _machine(1, me, minutes=200)
-        _machine(2, me, 'lab a/files', minutes=200)
+        _machine(1, me, minutes=200, deployment_id='a')
+        _machine(2, me, 'lab a/files', minutes=200, deployment_id='a')
         _machine(3, other, minutes=90, owner_group_id=mine.id)
         # None of these is a running lab of this person.
         _machine(4, other, minutes=5)
@@ -226,6 +226,18 @@ def test_status_bar_counts_what_staff_launched_for_a_group(app, staff):
     assert _status(staff)[0] == '1 lab'
 
 
+# Catches two launches that count as one because lab and group have the same name.
+def test_the_same_lab_for_two_groups_is_two_labs(app, staff):
+    with app.app_context():
+        groups = [StudentGroup(name=name, display_name='Team') for name in ('team-1', 'team-2')]
+        db.session.add_all(groups)
+        db.session.flush()
+        for number, group in enumerate(groups):
+            _machine(number, User.query.one().id, owner_group_id=group.id, deployment_id=f'launch-{number}')
+        db.session.commit()
+    assert _status(staff)[0] == '2 labs'
+
+
 # A page writes the sentence again when the labs change. Catches two wordings.
 @pytest.mark.parametrize('minutes', [(), (200,), (200, 30)])
 def test_the_script_says_about_the_labs_what_the_server_says(app, student, minutes):
@@ -236,9 +248,9 @@ def test_the_script_says_about_the_labs_what_the_server_says(app, student, minut
         _machine(90, me, 'replaced/x', minutes=5, replaced_at=datetime.now())
         db.session.commit()
 
-    def lab(name, seconds, *notices):
-        return {'name': name, 'group': None, 'seconds_left': seconds,
-                'notices': [{'kind': notice, 'text': ''} for notice in notices]}
+    def lab(launch, seconds, *notices, state='up', until_game_ends=False):
+        return {'launch': launch, 'name': 'same name', 'group': None, 'seconds_left': seconds,
+                'state': state, 'until_game_ends': until_game_ends, 'notices': [{'kind': notice, 'text': ''} for notice in notices]}
 
     def read(markup):
         text = re.sub(r'\s+', ' ', re.sub(r'<[^>]*>', ' ', markup)).strip()
@@ -248,7 +260,8 @@ def test_the_script_says_about_the_labs_what_the_server_says(app, student, minut
     from_server = re.search(r'id="lab-summary">(.*?)</div>', html, re.S).group(1)
     from_script = render_view('../core/lab_summary', 'labSummary', [
         *(lab(f'lab {number}', left * 60 - 1) for number, left in enumerate(minutes)),
-        lab('expired', 0), lab('replaced', 300, 'replaced'), lab('game', None)])
+        lab('expired', 0), lab('replaced', 300, 'replaced'), lab('game', 300, until_game_ends=True),
+        lab('leftover', 300, state='being_removed')])
     assert read(from_script) == read(from_server)
 
 

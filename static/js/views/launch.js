@@ -8,6 +8,7 @@
  * on the page never says something else than what will be sent. */
 
 import { html, sitePath } from '../core/dom.js';
+import { colorOf } from '../core/ui.js';
 import { pathView } from './path.js';
 
 const PLACES = { proxmox: 'Proxmox', qemu: 'Proxmox', lxc: 'Proxmox', aws: 'AWS', gcp: 'Google Cloud' };
@@ -126,7 +127,7 @@ export function selfLaunchObstacle(lab, hasNetworks) {
 
 function groupSelect({ groups, groupsError, groupSlug }) {
   if (groupsError) {
-    return html`<p class="hint ${groupsError.kind === 'bad' ? 'bad' : 'warn'}">${groupsError.text}
+    return html`<p class="hint ${colorOf(groupsError.kind)}">${groupsError.text}
       <button class="button button--inline" type="button" data-action="load-groups">try again</button></p>`;
   }
   return html`
@@ -166,9 +167,6 @@ function choiceView(state) {
     </div>`;
 }
 
-/* The same colors as in notice() */
-const MESSAGE_COLORS = { ok: 'ok', warn: 'warn', connection: 'warn', bad: 'bad' };
-
 /** Returns the chosen lab with everything that launching it needs. `state` has
  *
  * - lab          the lab, as GET /templates sends it, or null
@@ -202,7 +200,7 @@ export function labDetail(state) {
         ${isStaff && lab.group_mode && choiceView(state)}
         <div class="panel__section" data-key="launch">
           <div role="alert">${message && html`
-            <p class="hint ${MESSAGE_COLORS[message.kind]} launch__message">${message.text}${
+            <p class="hint ${colorOf(message.kind)} launch__message">${message.text}${
               sitePath(message.link) && html` <a class="link" href="${sitePath(message.link)}">Open My labs</a>`}</p>`}</div>
           <button class="button button--main button--wide" type="button" data-action="launch"
             data-shortcut="Enter" ${isSending && 'disabled'}>${isSending ? 'Launching' : 'Launch'}

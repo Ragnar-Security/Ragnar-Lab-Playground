@@ -7,7 +7,7 @@
 
 import { get, isCancelled } from '../core/api.js';
 import { kindOf } from '../core/connection.js';
-import { copyText } from '../core/ui.js';
+import { colorOf, copyText } from '../core/ui.js';
 import { shellQuote } from '../views/shell.js';
 
 const command = document.getElementById('vpn-join');
@@ -38,7 +38,7 @@ async function withKey(use) {
     if (word) use(word);
     else say('Your account has no key that works. Ask your instructor.');
   } catch (error) {
-    if (!isCancelled(error)) say(error.message, kindOf(error) === 'bad' ? 'bad' : 'warn');
+    if (!isCancelled(error)) say(error.message, colorOf(kindOf(error)));
   } finally {
     if (request === mine) request = null;
   }
